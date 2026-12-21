@@ -4,12 +4,14 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{
+    day_file::Removed,
     error::CommandError,
     import::ImportReport,
     models::{ModelRecord, ModelStatus},
     settings::AppSettings,
     stats::BasicStats,
     sync_history::GitHubSyncActivity,
+    text_replace::TextReplacement,
     transcript::{metadata_for_text, Transcript, TranscriptSearchResult, TranscriptSort},
 };
 
@@ -24,6 +26,15 @@ const CORRUPT_SETTINGS_KEY: &str = "app_settings_corrupt";
 const LAST_TRANSCRIPT_ID_KEY: &str = "last_transcript_id";
 const LAST_TRANSCRIPT_BUFFER_KEY: &str = "last_transcript_buffer";
 const GITHUB_SYNC_ACTIVITY_KEY: &str = "github_sync_activity";
+/// The entries deleted or edited here that the next sync takes out of the
+/// GitHub backup (`day_file::Removed`), as JSON. No text, only hashes.
+const GITHUB_REMOVED_KEY: &str = "github_removed_entries";
+/// The most entries [`GITHUB_REMOVED_KEY`] holds: past it the oldest go,
+/// should a backup that was set up once never sync again.
+const GITHUB_REMOVED_LIMIT: usize = 10_000;
+/// The replacements this computer last put in the GitHub backup, with their
+/// repository, as JSON (`note_sync`).
+const GITHUB_REPLACEMENTS_KEY: &str = "github_replacements_uploaded";
 /// The app version whose "What's new" card was last dismissed (or skipped on
 /// a fresh install). Its own key, so whole-settings saves never overwrite it.
 const WHATS_NEW_SEEN_KEY: &str = "whats_new_seen_version";
@@ -247,6 +258,68 @@ impl Database {
             )
             .map_err(CommandError::database)?;
         Ok(())
+    }
+
+    /// The entries deleted or edited here since they were last taken out of
+    /// the GitHub backup.
+    pub fn github_removed(&self) -> Result<Vec<Removed>, CommandError> {
+        let value = self.get_setting_value(GITHUB_REMOVED_KEY)?;
+        Ok(value
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default())
+    }
+
+    /// `done` were taken out of the backup: only what was removed since is
+    /// still to do.
+    pub fn forget_github_removed(&self, done: &[Removed]) -> Result<(), CommandError> {
+        if done.is_empty() {
+            return Ok(());
+        }
+        let mut left = self.github_removed()?;
+        for entry in done {
+            if let Some(at) = left.iter().position(|other| other == entry) {
+                left.remove(at);
+            }
+        }
+        self.upsert_setting(GITHUB_REMOVED_KEY, &serde_json::to_string(&left)?)
+    }
+
+    /// The person deleted `item`, or replaced its words: this version of it
+    /// leaves the GitHub backup too at the next sync. Nothing while no
+    /// repository was ever set up. Entries that go by age or with "Clear
+    /// history" are not noted here: the backup is there to outlive them.
+    fn leaves_github_too(&self, item: &Transcript) -> Result<(), CommandError> {
+        if self.get_settings()?.github_repo.trim().is_empty() {
+            return Ok(());
+        }
+        let mut removed = self.github_removed()?;
+        removed.extend(crate::github_backup::removal_of(item));
+        let extra = removed.len().saturating_sub(GITHUB_REMOVED_LIMIT);
+        removed.drain(..extra);
+        self.upsert_setting(GITHUB_REMOVED_KEY, &serde_json::to_string(&removed)?)
+    }
+
+    /// The replacements this computer last uploaded to `repo`; none when it
+    /// never did.
+    pub fn github_replacements(&self, repo: &str) -> Result<Vec<TextReplacement>, CommandError> {
+        let value = self.get_setting_value(GITHUB_REPLACEMENTS_KEY)?;
+        let stored: Option<(String, Vec<TextReplacement>)> =
+            value.and_then(|value| serde_json::from_str(&value).ok());
+        Ok(stored
+            .filter(|(stored_repo, _)| stored_repo == repo)
+            .map(|(_, rows)| rows)
+            .unwrap_or_default())
+    }
+
+    pub fn save_github_replacements(
+        &self,
+        repo: &str,
+        rows: &[TextReplacement],
+    ) -> Result<(), CommandError> {
+        self.upsert_setting(
+            GITHUB_REPLACEMENTS_KEY,
+            &serde_json::to_string(&(repo, rows))?,
+        )
     }
 
     pub fn list_recent_transcripts(&self, limit: u32) -> Result<Vec<Transcript>, CommandError> {
@@ -575,6 +648,7 @@ impl Database {
         let mut skipped = 0_u32;
         let mut replaced = 0_u32;
         let mut replaced_ids = Vec::new();
+        let mut replaced_entries = Vec::new();
 
         for transcript in transcripts {
             let exists = transaction
@@ -592,6 +666,23 @@ impl Database {
             }
 
             if exists {
+                let before = transaction
+                    .query_row(
+                        "SELECT id, text, created_at, duration_ms, word_count, character_count,
+                                model_id, language, output_mode, paste_method, transcription_latency_ms,
+                                audio_path, is_note, analysis, analysis_model, analysis_created_at
+                         FROM transcripts
+                         WHERE id = ?1",
+                        [&transcript.id],
+                        transcript_from_row,
+                    )
+                    .map_err(CommandError::database)?;
+                if before.text != transcript.text
+                    || before.created_at != transcript.created_at
+                    || before.is_note != transcript.is_note
+                {
+                    replaced_entries.push(before);
+                }
                 write_restored_transcript(&transaction, transcript, true)
                     .map_err(CommandError::database)?;
                 replaced += 1;
@@ -604,6 +695,16 @@ impl Database {
         }
 
         transaction.commit().map_err(CommandError::database)?;
+        // Nor in the one on GitHub. The restore is done: a note that cannot
+        // be made leaves the old words there, and fails nothing here.
+        for before in &replaced_entries {
+            if let Err(error) = self.leaves_github_too(before) {
+                log::warn!(
+                    "A replaced entry stays in the GitHub backup: {}",
+                    error.message
+                );
+            }
+        }
         // Replaced entries' old text must not stay in the backup.
         if !replaced_ids.is_empty() {
             self.history_rows_removed(crate::before_native::Rows::Ids(replaced_ids));
@@ -818,6 +919,9 @@ impl Database {
             return Err(transcript_not_found(id));
         };
 
+        if transcript.text.trim() != text {
+            self.leaves_github_too(&transcript)?;
+        }
         let metadata = metadata_for_text(text);
         transcript.text = text.to_string();
         transcript.word_count = metadata.word_count;
@@ -867,6 +971,9 @@ impl Database {
     }
 
     pub fn delete_transcript(&self, id: &str) -> Result<(), CommandError> {
+        if let Some(transcript) = self.get_transcript_by_id(id)? {
+            self.leaves_github_too(&transcript)?;
+        }
         let clips = self.clip_paths(
             "SELECT audio_path FROM transcripts WHERE id = ?1 AND audio_path IS NOT NULL",
             [id],

@@ -47,3 +47,4 @@ superbase -> Supabase
 The first time Scribe 0.15.1 starts, it moves the replacements kept in its settings into `replacements.txt`, in the same order.
 It keeps a copy of that list next to the file, as `replacements-backup-from-settings.json`.
 With GitHub backup on, `replacements.txt` is backed up with your notes as `scribe/replacements.txt` whenever it changes.
+Replacements only the backup has stay in it, unless you deleted them on this computer after it had backed them up, and a list with no replacements is never uploaded.
