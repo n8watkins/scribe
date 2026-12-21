@@ -10,6 +10,8 @@
 # appended to "<InfoPath>.events" ("activated" or "deactivated"), so the test
 # can tell if anything took the focus from it, however briefly, and so is
 # every mouse button press and release it gets ("mouse down", "mouse up").
+# -MoreWindows adds two more windows to the same app: a second, separate one,
+# and a dialog that belongs to the first (its owner), each with a text box.
 # Run with Windows PowerShell in STA mode:
 #   powershell -NoProfile -STA -ExecutionPolicy Bypass -File target.ps1 -Title T -InfoPath p -Left 20 -Top 20
 param(
@@ -21,7 +23,8 @@ param(
   [switch]$Game,
   # An ordinary app window, not always on top: the other stand-ins (always on
   # top) then sit above it like a browser's picture-in-picture video.
-  [switch]$NotTopMost
+  [switch]$NotTopMost,
+  [switch]$MoreWindows
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -77,8 +80,33 @@ if ($PasteDelayMs -ne 0) {
   })
 }
 
+function New-ExtraWindow([string]$Name, [int]$X) {
+  $extra = New-Object System.Windows.Forms.Form
+  $extra.Text = "$Title $Name"
+  $extra.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+  $extra.Left = $X
+  $extra.Top = $Top
+  $extra.Width = 240
+  $extra.Height = 200
+  $extra.TopMost = $form.TopMost
+  $extraBox = New-Object System.Windows.Forms.TextBox
+  $extraBox.Multiline = $true
+  $extraBox.Dock = [System.Windows.Forms.DockStyle]::Fill
+  $extra.Controls.Add($extraBox)
+  return @{ form = $extra; box = $extraBox }
+}
+
 $form.Add_Shown({
-  $info = @{ form = [int64]$form.Handle; box = [int64]$box.Handle; pid = $PID } | ConvertTo-Json -Compress
+  $info = @{ form = [int64]$form.Handle; box = [int64]$box.Handle; pid = $PID }
+  if ($MoreWindows) {
+    $second = New-ExtraWindow "second window" ($Left + 490)
+    $second.form.Show()
+    $dialog = New-ExtraWindow "dialog" ($Left + 740)
+    $dialog.form.Show($form)
+    $info.second = @{ form = [int64]$second.form.Handle; box = [int64]$second.box.Handle }
+    $info.dialog = @{ form = [int64]$dialog.form.Handle; box = [int64]$dialog.box.Handle }
+  }
+  $info = $info | ConvertTo-Json -Compress
   # Written whole and renamed into place, so the reader never sees half a file.
   Set-Content -Path "$InfoPath.tmp" -Value $info -Encoding ascii
   Move-Item -Force "$InfoPath.tmp" $InfoPath
