@@ -19,6 +19,16 @@ use std::path::{Path, PathBuf};
 
 /// Written into the data folder once a migration finished every step.
 pub const MIGRATED_MARKER: &str = ".rebrand-migrated";
+/// Written once the old database is in place, whatever else is left to do.
+const DATABASE_COPIED: &str = ".rebrand-database-copied";
+/// Written when the old database could not be copied: the one Scribe then
+/// started with is an empty one of its own.
+const DATABASE_NOT_COPIED: &str = ".rebrand-database-not-copied";
+/// What that empty database is renamed to when the old one takes its place.
+const REPLACED_DATABASE: &str = "scribe.sqlite3.replaced";
+/// The old database's name, and the new one's.
+const OLD_DATABASE: &str = "localdictate.sqlite3";
+const NEW_DATABASE: &str = "scribe.sqlite3";
 
 /// How a log line names a folder or file: the migration's and the clean-up's
 /// folders here, and an update's setup (`updates::launch_pending_logged`,
@@ -98,49 +108,10 @@ pub fn migrate_pre_rebrand_data_logged(identifier: &str, new_data_dir: &Path, lo
 
     log::info!("{}", migrating_line(log_paths, &old_data_dir, new_data_dir));
 
-    let new_db = new_data_dir.join("scribe.sqlite3");
     // Track whether every step succeeded; the marker is only written if so, so
-    // an incomplete migration retries on the next launch.
-    let mut complete = true;
-
-    // Copy the DB only when the destination has none yet. Stage to a temp file
-    // and atomically rename into place, so a crash or failed copy can never
-    // leave a truncated scribe.sqlite3 that the app would then try to open.
-    if !new_db.exists() {
-        let old_db = old_data_dir.join("localdictate.sqlite3");
-        if old_db.is_file() {
-            let staging = new_data_dir.join("scribe.sqlite3.migrating");
-            let _ = std::fs::remove_file(&staging);
-            match std::fs::copy(&old_db, &staging) {
-                Ok(_) => {
-                    // Sidecars first (SQLite recovers if they're stale), then
-                    // the main DB is renamed in last as the atomic commit point.
-                    for (old_name, new_name) in [
-                        ("localdictate.sqlite3-wal", "scribe.sqlite3-wal"),
-                        ("localdictate.sqlite3-shm", "scribe.sqlite3-shm"),
-                    ] {
-                        let src = old_data_dir.join(old_name);
-                        if src.exists() {
-                            let _ = std::fs::copy(&src, new_data_dir.join(new_name));
-                        }
-                    }
-                    if let Err(error) = std::fs::rename(&staging, &new_db) {
-                        log::warn!("Could not finalize migrated database: {}", error);
-                        let _ = std::fs::remove_file(&staging);
-                        complete = false;
-                    }
-                }
-                Err(error) => {
-                    log::warn!(
-                        "Could not copy database during rebrand migration: {}",
-                        error
-                    );
-                    let _ = std::fs::remove_file(&staging);
-                    complete = false;
-                }
-            }
-        }
-    }
+    // an incomplete migration retries on the next launch, and the old folder is
+    // never deleted (`data_hygiene::repair_rebrand_paths`).
+    let mut complete = carry_database(&old_data_dir, new_data_dir);
 
     // Clips and models: resumable (skip-existing), so re-running after an
     // interrupted migration just fills in whatever is missing.
@@ -164,6 +135,124 @@ pub fn migrate_pre_rebrand_data_logged(identifier: &str, new_data_dir: &Path, lo
     } else {
         log::warn!("Rebrand migration incomplete; it will retry on the next launch");
     }
+}
+
+/// Brings the old database across, once; whether the new folder has it. A
+/// database already in the new folder counts only when it is known to be the
+/// old one ([`DATABASE_COPIED`]) or shows it ([`holds_entries_of`]): after a
+/// copy that failed, Scribe started with an empty one of its own, and taking
+/// that for the old one would delete the history with the old folder.
+fn carry_database(old_dir: &Path, new_dir: &Path) -> bool {
+    let old_db = old_dir.join(OLD_DATABASE);
+    let new_db = new_dir.join(NEW_DATABASE);
+    let copied = new_dir.join(DATABASE_COPIED);
+    let not_copied = new_dir.join(DATABASE_NOT_COPIED);
+    if !old_db.is_file() || copied.exists() {
+        return true;
+    }
+    if new_db.exists() {
+        if holds_entries_of(&new_db, &old_db) {
+            return true;
+        }
+        if !not_copied.exists() || entries(&new_db) != Some(0) {
+            log::warn!(
+                "The old database was not carried forward and Scribe has one of its own by now; the old data folder is kept"
+            );
+            return false;
+        }
+        log::info!("Trying again to carry the old database forward");
+    }
+    match copy_database(old_dir, new_dir) {
+        Ok(()) => {
+            let _ = std::fs::write(&copied, b"copied\n");
+            let _ = std::fs::remove_file(&not_copied);
+            true
+        }
+        Err(error) => {
+            log::warn!(
+                "Could not copy database during rebrand migration: {}",
+                error
+            );
+            let _ = std::fs::write(&not_copied, b"the next start tries again\n");
+            false
+        }
+    }
+}
+
+/// Copies the old database, with its write-ahead log, under names of their
+/// own first, and only once both are whole puts them in place, the database
+/// last: a crash or a failed copy never leaves a truncated scribe.sqlite3, nor
+/// one without the log's newest entries. An empty database Scribe made for
+/// itself meanwhile is renamed ([`REPLACED_DATABASE`]).
+fn copy_database(old_dir: &Path, new_dir: &Path) -> std::io::Result<()> {
+    let new_db = new_dir.join(NEW_DATABASE);
+    let new_log = new_dir.join(format!("{NEW_DATABASE}-wal"));
+    let staged_db = new_dir.join(format!("{NEW_DATABASE}.migrating"));
+    let staged_log = new_dir.join(format!("{NEW_DATABASE}-wal.migrating"));
+    let copied = (|| {
+        std::fs::copy(old_dir.join(OLD_DATABASE), &staged_db)?;
+        let old_log = old_dir.join(format!("{OLD_DATABASE}-wal"));
+        let has_log = old_log.try_exists()?;
+        if has_log {
+            std::fs::copy(&old_log, &staged_log)?;
+        }
+        if new_db.exists() {
+            std::fs::rename(&new_db, new_dir.join(REPLACED_DATABASE))?;
+        }
+        // The log's index is rebuilt by SQLite; one of another database, or
+        // that one's log, must not be there.
+        for left in [new_log.clone(), new_dir.join(format!("{NEW_DATABASE}-shm"))] {
+            match std::fs::remove_file(left) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        if has_log {
+            std::fs::rename(&staged_log, &new_log)?;
+        }
+        std::fs::rename(&staged_db, &new_db)
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&staged_db);
+        let _ = std::fs::remove_file(&staged_log);
+    }
+    copied
+}
+
+fn read_only(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
+    use rusqlite::OpenFlags;
+    rusqlite::Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+}
+
+/// How many entries the database at `path` holds; `None` when it cannot be
+/// read.
+fn entries(path: &Path) -> Option<i64> {
+    let conn = read_only(path).ok()?;
+    conn.query_row("SELECT COUNT(*) FROM transcripts", [], |row| row.get(0))
+        .ok()
+}
+
+/// Whether the new database shows it came from the old one: it has one of its
+/// entries, or the old one has none to lose. A database that cannot be read
+/// shows nothing.
+fn holds_entries_of(new_db: &Path, old_db: &Path) -> bool {
+    let shown = || -> rusqlite::Result<bool> {
+        let (new, old) = (read_only(new_db)?, read_only(old_db)?);
+        let mut known = new.prepare("SELECT 1 FROM transcripts WHERE id = ?1")?;
+        let mut ids = old.prepare("SELECT id FROM transcripts ORDER BY created_at DESC")?;
+        let mut any = false;
+        for id in ids.query_map([], |row| row.get::<_, String>(0))? {
+            any = true;
+            if known.exists([id?])? {
+                return Ok(true);
+            }
+        }
+        Ok(!any)
+    };
+    shown().unwrap_or(false)
 }
 
 /// Recursively copy `from` into `to`, creating `to` (and subdirectories) as
@@ -253,15 +342,104 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("com.natkins.localdictate.dev");
         let new = dir.path().join(DEV);
-        write(&old.join("localdictate.sqlite3"), "old db");
         write(&old.join("clips/a.wav"), "old clip");
-        write(&new.join("scribe.sqlite3"), "new db");
         write(&new.join("clips/a.wav"), "new clip");
+        database(&old.join(OLD_DATABASE), &["carried"]);
+        // Carried by an earlier version, which left no word of it.
+        std::fs::copy(old.join(OLD_DATABASE), new.join(NEW_DATABASE)).unwrap();
+        database(&new.join(NEW_DATABASE), &["dictated since"]);
 
         migrate_pre_rebrand_data(DEV, &new);
-        assert_eq!(read(&new.join("scribe.sqlite3")), "new db");
+        assert_eq!(
+            texts(&new.join(NEW_DATABASE)),
+            ["carried", "dictated since"]
+        );
         assert_eq!(read(&new.join("clips/a.wav")), "new clip");
         assert!(migration_complete(&new));
+    }
+
+    /// Saves dictations saying `texts` in the database at `path`.
+    fn database(path: &Path, texts: &[&str]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = crate::db::Database::open(path).unwrap();
+        for text in texts {
+            let entry =
+                crate::transcript::Transcript::new_last_buffer(*text, None, None, None).unwrap();
+            db.save_note_transcript(&entry).unwrap();
+        }
+    }
+
+    fn texts(path: &Path) -> Vec<String> {
+        let db = crate::db::Database::open(path).unwrap();
+        let mut texts: Vec<_> = db
+            .list_recent_transcripts(100)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.text)
+            .collect();
+        texts.sort();
+        texts
+    }
+
+    /// The first copy of the database fails and Scribe starts with an empty
+    /// one: the old folder stays, and the next start brings the history
+    /// across.
+    #[test]
+    fn a_database_that_could_not_be_copied_is_carried_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("com.natkins.localdictate");
+        let new = dir.path().join(STABLE);
+        database(&old.join(OLD_DATABASE), &["only in the old folder"]);
+        // The staged copy's name is taken by a folder: the copy fails.
+        let staging = new.join("scribe.sqlite3.migrating");
+        std::fs::create_dir_all(staging.join("x")).unwrap();
+
+        migrate_pre_rebrand_data(STABLE, &new);
+        assert!(!migration_complete(&new));
+        database(&new.join(NEW_DATABASE), &[]);
+        migrate_pre_rebrand_data(STABLE, &new);
+        assert!(!migration_complete(&new), "still failing, still not done");
+
+        std::fs::remove_dir_all(&staging).unwrap();
+        migrate_pre_rebrand_data(STABLE, &new);
+        assert!(migration_complete(&new));
+        assert_eq!(texts(&new.join(NEW_DATABASE)), ["only in the old folder"]);
+        assert!(new.join(REPLACED_DATABASE).exists());
+        assert!(old.join(OLD_DATABASE).exists(), "only read here");
+    }
+
+    /// Dictated into since: Scribe's own database is never replaced, and the
+    /// old folder is never taken for copied.
+    #[test]
+    fn a_database_dictated_into_since_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("com.natkins.localdictate");
+        let new = dir.path().join(STABLE);
+        database(&old.join(OLD_DATABASE), &["only in the old folder"]);
+        database(&new.join(NEW_DATABASE), &["dictated since"]);
+        for not_copied in [false, true] {
+            if not_copied {
+                write(&new.join(DATABASE_NOT_COPIED), "");
+            }
+            migrate_pre_rebrand_data(STABLE, &new);
+            assert!(!migration_complete(&new));
+            assert_eq!(texts(&new.join(NEW_DATABASE)), ["dictated since"]);
+        }
+    }
+
+    /// The write-ahead log holds the newest entries: a copy without it is not
+    /// a copy.
+    #[test]
+    fn a_log_that_cannot_be_copied_fails_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("com.natkins.localdictate");
+        let new = dir.path().join(STABLE);
+        std::fs::create_dir_all(&new).unwrap();
+        write(&old.join(OLD_DATABASE), "db");
+        std::fs::create_dir(old.join("localdictate.sqlite3-wal")).unwrap();
+        migrate_pre_rebrand_data(STABLE, &new);
+        assert!(!migration_complete(&new));
+        assert!(!new.join(NEW_DATABASE).exists());
     }
 
     #[test]

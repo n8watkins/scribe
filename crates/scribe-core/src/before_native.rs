@@ -19,9 +19,10 @@
 //! - Once the native engine has opened the database ([`record_native_opened`],
 //!   a marker of its own), no backup is ever taken: the data is no longer
 //!   the Tauri app's alone.
-//! - A backup that fails (a full disk, an unreadable database) is logged and
-//!   the app starts anyway; a start that fails before the engine opens the
-//!   data tries again, at most [`MAX_ATTEMPTS`] in all.
+//! - A backup that fails (a file held for a moment, a full disk) is tried
+//!   again in the same start ([`at_start_with_retries`]), because the engine
+//!   opens the data right after it; at most [`MAX_ATTEMPTS`] in all. Then it
+//!   is logged and the app starts anyway.
 //! - A copy taken is removed at the first start at least [`KEEP_FOR`] after
 //!   it was taken, whatever the version; never earlier (a clock set back
 //!   keeps it).
@@ -60,8 +61,10 @@ pub const NATIVE_OPENED_FILE: &str = "native-switch.opened";
 pub const DATABASE: &str = "scribe.sqlite3";
 /// The text replacements file, in the data folder and in the backup.
 pub const REPLACEMENTS: &str = crate::replacements_file::FILE_NAME;
-/// How many starts try the backup before giving up.
+/// How many times the backup is tried before giving up.
 pub const MAX_ATTEMPTS: u32 = 3;
+/// The pause before the next try in the same start.
+const RETRY_PAUSE: Duration = Duration::from_millis(400);
 /// How long a backup is kept: removed at the first start after this.
 pub const KEEP_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How long a copy waits in all while another connection holds the source.
@@ -450,7 +453,22 @@ fn buffer_goes(conn: &Connection, rows: &Rows) -> Result<bool, String> {
 }
 
 /// The installed native copy's step at each start, before its engine opens
-/// the data: takes the backup once, or removes it when its time has come.
+/// the data: [`at_start`], tried again after a short pause while it fails
+/// and tries are left. The start is the only chance there is: the engine opens
+/// the data next, and from then on no backup is taken. A database that stayed
+/// busy for [`BUSY_LIMIT`] is not waited for again.
+pub fn at_start_with_retries(data_dir: &Path, version: &str, now: SystemTime) -> Outcome {
+    let began = Instant::now();
+    loop {
+        let outcome = at_start(data_dir, version, now);
+        if !matches!(outcome, Outcome::Failed { .. }) || began.elapsed() >= BUSY_LIMIT {
+            return outcome;
+        }
+        std::thread::sleep(RETRY_PAUSE);
+    }
+}
+
+/// One try: takes the backup once, or removes it when its time has come.
 /// Never fails the start: whatever goes wrong is logged and recorded.
 pub fn at_start(data_dir: &Path, version: &str, now: SystemTime) -> Outcome {
     let outcome = {
@@ -1185,6 +1203,36 @@ mod tests {
         assert_eq!(at_start(dir.path(), "0.21.0", start()), Outcome::Done);
         assert!(!dir.path().join(FOLDER).exists());
         assert!(dir.path().join(DATABASE).exists());
+    }
+
+    /// The start itself tries three times: a file in the way for a moment
+    /// costs a pause, not the backup.
+    #[test]
+    fn one_start_tries_three_times() {
+        let dir = tauri_data();
+        let in_the_way = dir.path().join(FOLDER);
+        std::fs::write(&in_the_way, "in the way").unwrap();
+        let freed = std::thread::spawn({
+            let in_the_way = in_the_way.clone();
+            move || {
+                std::thread::sleep(RETRY_PAUSE / 2);
+                std::fs::remove_file(in_the_way).unwrap();
+            }
+        });
+        assert_eq!(
+            at_start_with_retries(dir.path(), "0.21.0", start()),
+            Outcome::Taken
+        );
+        freed.join().unwrap();
+        assert_eq!(texts(&copy_path(dir.path())), ["kept across the switch"]);
+
+        // In the way for good: given up in the same start.
+        let dir = tauri_data();
+        std::fs::write(dir.path().join(FOLDER), "in the way").unwrap();
+        assert_eq!(
+            at_start_with_retries(dir.path(), "0.21.0", start()),
+            Outcome::GaveUp
+        );
     }
 
     /// A start that stopped while taking counts as an attempt.

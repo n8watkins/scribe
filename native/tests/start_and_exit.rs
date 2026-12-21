@@ -56,7 +56,7 @@ fn the_start_is_counted_right_after_the_single_copy_guard() {
             "Acquired::Forwarded",
             "count_start_and_run_safe_mode(&args, copy, &paths);",
             "updates::test_fail_start(",
-            "before_native::at_start(paths.data_dir(), APP_VERSION, SystemTime::now());",
+            "before_native::at_start_with_retries(paths.data_dir(), APP_VERSION, SystemTime::now());",
             "run(&args, copy, &folders, paths)",
             "drop(single_copy);",
             "AfterStop::Restart => start_again()",
@@ -158,6 +158,30 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
     assert!(run[branch..spawned].lines().count() <= 2);
     // No plugin fallback in this shell.
     assert!(!MAIN.contains("set_fallback("));
+}
+
+/// Every way `run` gives up on starting says so in a message box: a release
+/// build has no console, so the log alone would leave the person with
+/// nothing. Not when nobody is there to close it.
+#[test]
+fn a_start_that_fails_is_said() {
+    let run = body("run");
+    let failures = run.matches("return AfterStop::Exit(1);").count();
+    assert_eq!(
+        failures, 4,
+        "the window system, the host, the engine, the window"
+    );
+    assert_eq!(run.matches("say_failed_start(args, ").count(), failures);
+    in_order(
+        body("say_failed_start"),
+        "say_failed_start",
+        &[
+            "args.may_show_dialog(",
+            "args.self_test().is_some()",
+            "start_failure::message(",
+            "scribe_native::win::warn_box(",
+        ],
+    );
 }
 
 #[test]

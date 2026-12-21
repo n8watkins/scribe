@@ -206,10 +206,26 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
         settings.output_mode,
         settings.selected_model_id
     );
-    db.enforce_history_retention(settings.history_retention_days)
-        .map_err(|e| failed("History retention", e.message))?;
-    db.enforce_notes_retention(settings.notes_retention_days)
-        .map_err(|e| failed("Notes retention", e.message))?;
+    // Optional work, which a full disk or another program holding the
+    // database can stop: it never stops the start, and the next one (or the
+    // next dictation) does it.
+    for (what, trimmed) in [
+        (
+            "dictations",
+            db.enforce_history_retention(settings.history_retention_days),
+        ),
+        (
+            "notes",
+            db.enforce_notes_retention(settings.notes_retention_days),
+        ),
+    ] {
+        if let Err(error) = trimmed {
+            log::warn!(
+                "Old {what} could not be deleted at this start. {}",
+                error.message
+            );
+        }
+    }
     // The installed copy only (`host::sign_in_for_this_copy`), as the Tauri
     // setup: repair an entry left pointing at a missing program, write a
     // missing one, and follow Windows' Startup apps switch. Any other copy

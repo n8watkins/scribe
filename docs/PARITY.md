@@ -287,6 +287,7 @@ Built in one pass (2026-12-08).
 | The file's path as the name's tooltip | Different: the summary's accessible description, no tooltip drawn | not checked |
 | Skipped lines: "N lines skipped: 4, 11. Each needs "heard -> written"." | Done | W outside, headless, unit, pictures (`busy`) |
 | replacements.txt edited elsewhere shows within about 2 s (the engine's watcher), and again when the window comes to the front | Done (the engine's `ReplacementsChanged`; the window's focus reads it again) | W outside, headless |
+| A replacements.txt that cannot be read (another program holds it, or it is not text) | Both: the engine keeps the last list it read, and an add or a remove is refused and says why. Different: the native page also says so when it reads the file, and stops once it reads again; today's page shows the last list without a word (Tauri app not changed) | headless, on the real engine (`words_engine.rs`) |
 | Add (Heard → Written, Enter or the button, off while empty or adding): "Added 1." or "Added 0; 1 you already had.", the form emptied only when it worked | Done | W add, headless, unit |
 | Find: filters by heard or written phrase, case ignored; "No match." or "None yet." | Done | W find-remove, headless, unit |
 | The list: four 26 px rows, more scroll inside with the bar in its gutter, every other row shaded, the remove button faint until the row is under the mouse or the button has the keyboard's focus | Done; a remove button the keyboard reaches is scrolled into view | W find-remove, K tab-order, pictures |
@@ -794,6 +795,13 @@ No test reaches a real server: the fixture engine answers as a server with model
 | More reached by Tab, Enter opens it; a click opens it | Done (the kit's `FlowText`) | Windows (a click on one leaves the other; Enter on the other) |
 | Every control named for a screen reader; the texts read | Done: the fields by today's `aria-label`s, the cards' texts as text | headless, Windows K |
 | Memory with the page open, reopened and closed | Within Home's ceilings (20 MB open, 2 MB for five reopenings, 8 MB closed) | Windows M |
+
+## A start that fails
+
+| What | Native | Proof |
+| --- | --- | --- |
+| Deleting old entries at the start fails (a full disk, another program holding the database) | Different: logged, and the start goes on; today's app does not start (Tauri app not changed) | headless, on the real engine (`startup.rs`) |
+| The database, the data folder, the window or the hotkeys cannot be opened | Different: a message box says what is wrong, what to do and where the data and the log are (`native/src/start_failure.rs`), never when nobody is there to close it (`--no-dialog`, a CI runner, a self-test run); today's app only logs it | unit (the words, on real SQLite errors), string pins (`start_and_exit.rs`); the box itself is not checked by a person |
 
 ## Known gaps
 
