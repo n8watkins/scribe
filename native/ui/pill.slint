@@ -15,9 +15,10 @@ export enum PillTone { idle, recording, pending, ready, error }
 // drawn from the SVG (the software renderer cuts a stroked path off at its
 // own bounds, which the trial's stroked check mark would hit).
 component CheckIcon inherits Icon {
-    name: IconName.check;
+    in property <bool> warn;
+    name: root.warn ? IconName.alert : IconName.check;
     size: 14px;
-    colorize: #22c55e;
+    colorize: root.warn ? #f59e0b : #22c55e;
 }
 
 // .pill-pulse: a 7 px dot (11 px in dot layout). Recording: the 1.1 s
@@ -111,6 +112,9 @@ export component PillWindow inherits Window {
     in property <string> label;
     in property <string> live-text: "Listening...";
     in property <string> confirm-text;
+    in property <string> confirm-label: "Transcribed";
+    // The text did not reach the app: a warning in the check's place.
+    in property <bool> undelivered;
     // What a screen reader says the pill does (its React `title`).
     in property <string> hint;
     in property <[float]> bars: [0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14];
@@ -187,7 +191,7 @@ export component PillWindow inherits Window {
         background: area.has-hover ? root.bg.with-alpha(0.94) : root.bg.with-alpha(0.84);
         animate background, border-color { duration: 140ms; easing: ease; }
         accessible-role: button;
-        accessible-label: root.recording ? "Stop dictation" : root.confirming ? "Transcribed" : root.label;
+        accessible-label: root.recording ? "Stop dictation" : root.confirming ? root.confirm-label : root.label;
         accessible-description: root.hint;
         accessible-action-default => {
             root.activate();
@@ -213,7 +217,7 @@ export component PillWindow inherits Window {
             }
         }
 
-        // 1. Confirmation: check + "Transcribed" + Copy, then the text in text layout.
+        // 1. Confirmation: check + "Transcribed" (or a warning + "Not pasted") + Copy, then the text in text layout.
         if root.confirming: Rectangle {
             x: shell.pad-x;
             width: shell.cw;
@@ -223,6 +227,7 @@ export component PillWindow inherits Window {
                 y: 0;
                 height: copy-btn.height;
                 CheckIcon {
+                    warn: root.undelivered;
                     x: 0;
                     y: (parent.height - self.height) / 2;
                 }
@@ -232,7 +237,7 @@ export component PillWindow inherits Window {
                     width: copy-btn.x - 8px - self.x;
                     height: parent.height;
                     vertical-alignment: center;
-                    text: "Transcribed";
+                    text: root.confirm-label;
                     font-size: 11.5px;
                     font-weight: 600;
                     color: #e2e8f0;
@@ -303,6 +308,7 @@ export component PillWindow inherits Window {
             height: root.is-text ? shell.ch : shell.height;
             property <length> mark-w: root.tone == PillTone.ready ? 14px : root.is-dot ? 11px : 7px;
             if root.tone == PillTone.ready: CheckIcon {
+                warn: root.undelivered;
                 x: root.is-dot ? (parent.width - self.width) / 2 : 0;
                 y: root.is-text ? 0 : (parent.height - self.height) / 2;
             }

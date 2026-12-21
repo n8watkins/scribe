@@ -15,6 +15,7 @@ use scribe_core::{
     dictation::{DictationResult, DictationStatus},
     events::CoreEvent,
     incremental::PartialTranscriptEvent,
+    output::OutputFailedPayload,
     settings::{AppSettings, PillDisplayMode},
     transcript::Transcript,
 };
@@ -312,6 +313,24 @@ fn the_pill_follows_a_dictation_in_all_thirteen_states() {
     assert!(shown());
     advance(8_000);
     assert!(!shown(), "the confirmation goes after 8 s");
+
+    // Not one of today's states: a dictation whose paste failed keeps its
+    // text and Copy, and does not say "Transcribed".
+    recording_started(false);
+    status(AppStatus::Recording);
+    status(AppStatus::Transcribing);
+    status(AppStatus::Ready);
+    send(CoreEvent::OutputFailed(OutputFailedPayload {
+        transcript_id: "t1".into(),
+        code: "paste_failed".into(),
+        message: "Could not send the paste shortcut.".into(),
+    }));
+    assert!(says("Not pasted") && !says("Done"));
+    transcribed("Ask not what your country can do for you.");
+    assert!(says("Not pasted") && says("Copy") && !says("Transcribed"));
+    status(AppStatus::Idle);
+    advance(8_000);
+    assert!(!shown());
 
     // 13. confirm-text: the transcript under the head, grown to fit.
     mode(PillDisplayMode::VisualizerWithText);
