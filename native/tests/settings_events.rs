@@ -171,13 +171,18 @@ fn a_saves_event_reaches_the_page_before_its_answer() {
     assert!(matches!(heard[1], Heard::Answer(Err(_))), "{heard:?}");
     assert_eq!(engine.settings().unwrap().keep_dictations, Some(7));
 
-    // The same through the page, for the notes' window: it shows what was
-    // stored, not the value it had before the refused answer, and says why.
+    // The same through the page, for the notes' window, once the user agreed
+    // to what it deletes: it shows what was stored, not the value it had
+    // before the refused answer, and says why.
     let (send, receive) = mpsc::channel();
     {
         let page = page.clone();
         std::thread::spawn(move || {
             page.set(Change::KeepNotes(Some(7)));
+            page.wait_idle();
+            let shorter = page.take_shorter().expect("the page asks first");
+            assert_eq!(shorter.past.entries, 1);
+            page.set_confirmed(shorter.change, || {});
             page.wait_idle();
             let _ = send.send(());
         });
