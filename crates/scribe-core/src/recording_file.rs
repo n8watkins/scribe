@@ -84,10 +84,7 @@ use rubato::{
 };
 
 use crate::{
-    audio::{
-        chunk_rms, SILENCE_RMS_THRESHOLD, TARGET_BITS_PER_SAMPLE, TARGET_CHANNELS,
-        TARGET_SAMPLE_RATE,
-    },
+    audio::{chunk_rms, FaintSound, TARGET_BITS_PER_SAMPLE, TARGET_CHANNELS, TARGET_SAMPLE_RATE},
     error::CommandError,
 };
 
@@ -1041,6 +1038,9 @@ struct Trim {
     /// The window being filled, and where it starts in the recording.
     window: Vec<f32>,
     window_start: usize,
+    /// Which windows are loud: sound, down to very quiet speech, but not
+    /// the room's own noise.
+    sound: FaintSound,
     /// Whether a window was loud yet.
     heard: bool,
     /// Until then: the samples a first loud window would keep before it,
@@ -1057,6 +1057,7 @@ impl Trim {
             padding: (source_rate as usize * TRIM_PADDING_MS as usize) / 1_000,
             window: Vec::with_capacity(window_len),
             window_start: 0,
+            sound: FaintSound::new(TRIM_WINDOW_MS),
             heard: false,
             recent: VecDeque::new(),
             recent_start: 0,
@@ -1194,7 +1195,7 @@ impl RecordingFile {
         let end = start + trim.window.len();
         let loud = if trim.window.is_empty() {
             None
-        } else if chunk_rms(&trim.window) >= SILENCE_RMS_THRESHOLD {
+        } else if trim.sound.hears(chunk_rms(&trim.window)) {
             let keep_until = end + trim.padding;
             Some(if trim.heard {
                 Loud::Again { keep_until }

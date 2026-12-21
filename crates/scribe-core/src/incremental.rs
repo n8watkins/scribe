@@ -55,10 +55,12 @@ use crate::{
 // for speech with no qualifying pause, bounded to Whisper's ~30 s window so a
 // segment can never be truncated.
 
-/// When pause-based cutting is disabled, how much trailing audio to keep while
-/// bounding the buffer at the length cap during speechless input. Independent
-/// of the user's pause threshold.
-const SILENCE_KEEP_MS: u64 = 1_000;
+/// The audio just before a segment's first chunk with sound that the segment
+/// takes with it. A word often starts below that level ("hoist", "he",
+/// "please"), and without its start Whisper writes another one ("voice",
+/// "you", "at least"). As much as the saved recording keeps before its first
+/// sound.
+const SEGMENT_LEAD_MS: u64 = crate::recording_file::TRIM_PADDING_MS as u64;
 /// Trailing silence appended to each segment WAV. Whisper tends to drop the
 /// final word when the audio ends abruptly mid-/right-after speech, which the
 /// tail segment otherwise does.
@@ -99,8 +101,9 @@ pub fn emit_partial_transcript(
 /// Cuts a stream of audio chunks into transcribable segments. A segment is
 /// finalized once it contains speech (any chunk RMS at or above
 /// [`AUTO_STOP_SPEECH_RMS`]) and ends in `pause_ms` of continuous silence (when
-/// pause-based cutting is enabled), or once it reaches `max_ms`. Silence-only
-/// audio between segments is never accumulated.
+/// pause-based cutting is enabled), or once it reaches `max_ms`, whether or not
+/// it reached the speech level. Silence-only audio between segments is never
+/// accumulated, but for the [`SEGMENT_LEAD_MS`] a segment starts with.
 struct Segmenter {
     sample_rate: u32,
     samples: Vec<f32>,
@@ -114,6 +117,15 @@ struct Segmenter {
     /// How much sound the segment taken last held, in ms: what tells a
     /// near-silent segment (see [`NEAR_SILENT_SPEECH_MS`]).
     taken_speech_ms: u64,
+    /// Whether the segment taken last is quiet: it has sound (at or above
+    /// [`SILENCE_RMS_THRESHOLD`]) but no chunk at the speech level
+    /// ([`AUTO_STOP_SPEECH_RMS`]). A phrase said softly, or only a breath, a
+    /// click or room noise.
+    taken_quiet: bool,
+    /// The newest [`SEGMENT_LEAD_MS`] of audio not in a segment, which the
+    /// next segment starts with (at most twice that is held, to move it
+    /// less often).
+    lead: Vec<f32>,
     /// Pause length that finalizes a segment, or `None` to disable pause-based
     /// cutting (segments then end only at `max_ms`).
     pause_ms: Option<u64>,
@@ -141,6 +153,8 @@ impl Segmenter {
             trailing_silence_samples: 0,
             sound: Vec::new(),
             taken_speech_ms: 0,
+            taken_quiet: false,
+            lead: Vec::new(),
             pause_ms,
             max_ms,
         }
@@ -154,9 +168,15 @@ impl Segmenter {
         }
 
         let rms = audio::chunk_rms(chunk);
-        // Silence between segments never starts a new segment.
-        if self.samples.is_empty() && rms < SILENCE_RMS_THRESHOLD {
-            return None;
+        if self.samples.is_empty() {
+            // Silence between segments never starts a new segment.
+            if rms < SILENCE_RMS_THRESHOLD {
+                self.keep_lead(chunk);
+                return None;
+            }
+            let lead = self.lead.len().saturating_sub(self.lead_len());
+            self.samples.extend_from_slice(&self.lead[lead..]);
+            self.lead.clear();
         }
 
         let start = self.samples.len();
@@ -181,44 +201,53 @@ impl Segmenter {
             if self.speech_detected
                 && audio::duration_ms(self.trailing_silence_samples, self.sample_rate) >= pause_ms
             {
-                return Some(self.take_segment());
+                let segment = self.take_segment();
+                // The next phrase may start right now, softly.
+                self.keep_lead(&segment[segment.len().saturating_sub(self.lead_len())..]);
+                return Some(segment);
             }
         }
 
+        // At the cap everything goes, also sound that never reached the
+        // speech level: it can be soft speech, and once the text so far is
+        // not empty nothing goes back to the whole recording for it.
         if audio::duration_ms(self.samples.len(), self.sample_rate) >= self.max_ms {
-            if self.speech_detected {
-                return Some(self.take_segment_at_quietest_point());
-            }
-            // Speech never showed up: keep only a short tail so the buffer
-            // stays bounded. Everything dropped is below the speech
-            // threshold; the full recording still captures it.
-            let keep = ((self.sample_rate as u64 * SILENCE_KEEP_MS) / 1_000) as usize;
-            let drop = self.samples.len().saturating_sub(keep);
-            self.samples.drain(..drop);
-            self.sound = sound_from(&self.sound, drop);
-            self.trailing_silence_samples = self.trailing_silence_samples.min(self.samples.len());
+            return Some(self.take_segment_at_quietest_point());
         }
 
         None
     }
 
+    /// [`SEGMENT_LEAD_MS`] in samples.
+    fn lead_len(&self) -> usize {
+        (self.sample_rate as u64 * SEGMENT_LEAD_MS / 1_000) as usize
+    }
+
+    /// Adds audio that is in no segment to the lead-in of the next one.
+    fn keep_lead(&mut self, samples: &[f32]) {
+        self.lead.extend_from_slice(samples);
+        let len = self.lead_len();
+        if self.lead.len() > 2 * len {
+            self.lead.drain(..self.lead.len() - len);
+        }
+    }
+
     /// Final flush at stop: whatever is left, with no trailing-silence
     /// requirement. `None` when nothing is left. A tail is only ever
-    /// kept from its first chunk with sound (silence never starts one), so
-    /// it always holds sound; [`Tail::quiet`] says none of it reached the
-    /// speech level.
+    /// kept when it holds sound (silence never starts one);
+    /// [`Tail::quiet`] says none of it reached the speech level.
     fn take_tail(&mut self) -> Option<Tail> {
         if self.samples.is_empty() {
             return None;
         }
-        let quiet = !self.speech_detected;
         Some(Tail {
             samples: self.take_segment(),
-            quiet,
+            quiet: self.taken_quiet,
         })
     }
 
     fn take_segment(&mut self) -> Vec<f32> {
+        self.taken_quiet = !self.speech_detected;
         self.speech_detected = false;
         self.trailing_silence_samples = 0;
         self.taken_speech_ms =
@@ -227,20 +256,28 @@ impl Segmenter {
         std::mem::take(&mut self.samples)
     }
 
-    /// The length cap was reached in speech with no qualifying pause. Cutting
+    /// The length cap was reached with no qualifying pause. Cutting
     /// exactly at the cap can land inside a word, and each side is then
     /// transcribed as half a word ("inqu" + "iring"). So the cut goes at the
     /// quietest stretch of the last [`CAP_CUT_SEARCH_MS`] (the gap between
     /// two words), and the audio after it stays as the start of the next
-    /// segment. Audio with no quieter point (a constant tone) is cut at the
-    /// cap, as before.
+    /// segment, unless it holds no sound: silence starts no segment. Audio
+    /// with no quieter point (a constant tone) is cut at the cap.
     fn take_segment_at_quietest_point(&mut self) -> Vec<f32> {
+        self.taken_quiet = !self.speech_detected;
         let cut = quietest_cut(&self.samples, self.sample_rate);
         let rest = self.samples.split_off(cut);
         let segment = std::mem::replace(&mut self.samples, rest);
         // The sound recorded by position is split exactly at the cut.
         self.taken_speech_ms = audio::duration_ms(sound_before(&self.sound, cut), self.sample_rate);
         self.sound = sound_from(&self.sound, cut);
+        if self.sound.is_empty() {
+            let rest = std::mem::take(&mut self.samples);
+            self.speech_detected = false;
+            self.trailing_silence_samples = 0;
+            self.keep_lead(&rest);
+            return segment;
+        }
         // Whether the part that stays holds speech, which lets it end at a
         // pause: measured on it 20 ms at a time.
         let window = ((self.sample_rate as u64 * 20 / 1_000) as usize).max(1);
@@ -421,14 +458,14 @@ fn comparable_word(word: &str) -> String {
         .collect()
 }
 
-/// Whether a segment's text is added to the transcript. A quiet tail
-/// ([`Tail::quiet`]) may be only a breath or a click, for which the model
-/// writes its classic words for silence ("Thank you."); that text is
-/// dropped, as the stop does for a recording it is unsure holds a voice
+/// Whether a segment's text is added to the transcript. A quiet segment
+/// ([`Segmenter::taken_quiet`]) may be only a breath or a click, for which
+/// the model writes its classic words for silence ("Thank you."); that text
+/// is dropped, as the stop does for a recording it is unsure holds a voice
 /// (`voice::Verdict::holds_back`). Short words a soft speaker ends on
 /// ("Thanks.", "Okay.") are kept.
-fn keeps_tail_text(quiet_tail: bool, text: &str) -> bool {
-    !quiet_tail || !crate::voice::is_silence_phrase(text, false)
+fn keeps_text(quiet: bool, text: &str) -> bool {
+    !quiet || !crate::voice::is_silence_phrase(text, false)
 }
 
 /// Whether a segment's text may be dropped as an echo of the prompt: it
@@ -535,9 +572,10 @@ struct Segment {
     /// Under [`NEAR_SILENT_SPEECH_MS`] of speech: its text may be dropped
     /// as an echo of the prompt.
     near_silent: bool,
-    /// The quiet tail ([`Tail::quiet`]): its text is dropped when it is
-    /// only the model's words for silence.
-    quiet_tail: bool,
+    /// No chunk of it reached the speech level
+    /// ([`Segmenter::taken_quiet`]): its text is dropped when it is only the
+    /// model's words for silence.
+    quiet: bool,
 }
 
 /// Live segments held in memory at once, queued or being transcribed: 2,
@@ -702,7 +740,7 @@ impl WorkerLink {
             return;
         }
         if let Some(segment) = self.segmenter.push_chunk(chunk) {
-            self.send_segment(segment, false);
+            self.send_segment(segment, self.segmenter.taken_quiet);
         }
     }
 
@@ -733,8 +771,9 @@ impl WorkerLink {
         let _ = self.msg_tx.send(Msg::Cancel);
     }
 
-    /// `quiet_tail`: the samples are the quiet tail ([`Tail::quiet`]).
-    fn send_segment(&mut self, samples: Vec<f32>, quiet_tail: bool) {
+    /// `quiet`: the samples never reached the speech level
+    /// ([`Segmenter::taken_quiet`]).
+    fn send_segment(&mut self, samples: Vec<f32>, quiet: bool) {
         let mut normalized =
             audio::normalize_to_whisper_wav_samples(samples, self.segmenter.sample_rate);
         let pad_samples = (audio::TARGET_SAMPLE_RATE as u64 * SEGMENT_TAIL_PAD_MS / 1_000) as usize;
@@ -754,10 +793,10 @@ impl WorkerLink {
                     wav: Some(WavBytes(Arc::new(wav))),
                     written: None,
                     near_silent,
-                    quiet_tail,
+                    quiet,
                 });
             }
-            self.spill(path, wav, near_silent, quiet_tail)
+            self.spill(path, wav, near_silent, quiet)
         });
         match segment {
             Ok(segment) => {
@@ -783,7 +822,7 @@ impl WorkerLink {
         path: PathBuf,
         wav: Vec<u8>,
         near_silent: bool,
-        quiet_tail: bool,
+        quiet: bool,
     ) -> Result<Segment, CommandError> {
         let behind = || {
             CommandError::new(
@@ -828,7 +867,7 @@ impl WorkerLink {
             wav: None,
             written: Some(written_rx),
             near_silent,
-            quiet_tail,
+            quiet,
         })
     }
 }
@@ -1013,11 +1052,11 @@ fn run_coordinator(
                                 segment.near_silent,
                                 context.as_ref().map(|context| context.engine),
                             );
-                            if keeps_tail_text(segment.quiet_tail, &text) {
+                            if keeps_text(segment.quiet, &text) {
                                 append_segment(&mut joined, &text, droppable);
                             } else {
                                 log::info!(
-                                    "Session {}: the quiet tail was only the model's words for silence; not adding it",
+                                    "Session {}: a quiet segment was only the model's words for silence; not adding it",
                                     session_id
                                 );
                             }
@@ -1298,18 +1337,67 @@ mod tests {
         assert_eq!(tail.len(), RATE as usize * 2);
     }
 
+    /// Sound that stays between the two loudness levels (soft speech): the
+    /// buffer is bounded at the cap, and every sample of it is sent, none
+    /// thrown away.
     #[test]
-    fn hard_cap_without_speech_keeps_buffer_bounded_and_discards() {
+    fn soft_sound_at_the_hard_cap_is_sent_never_discarded() {
         let mut segmenter = new_segmenter();
 
         let segments = feed(&mut segmenter, &quiet(60_000));
 
-        assert!(segments.is_empty());
-        assert!(segmenter.samples.len() <= RATE as usize * 25 + CHUNK);
-        // Only the bounded rest is left, as a quiet tail.
+        assert_eq!(segments.len(), 2);
+        assert!(segmenter.taken_quiet);
         let tail = segmenter.take_tail().expect("a tail");
         assert!(tail.quiet);
         assert!(tail.samples.len() <= RATE as usize * 25 + CHUNK);
+        let sent: usize = segments.iter().map(Vec::len).sum();
+        assert_eq!(sent + tail.samples.len(), RATE as usize * 60);
+    }
+
+    /// A soft remark, then a think longer than the cap: the remark is sent
+    /// when the cap comes. What is left after the cut is silence, which
+    /// starts no segment.
+    #[test]
+    fn a_soft_remark_before_a_long_think_is_sent() {
+        let mut segmenter = new_segmenter();
+        let mut audio = quiet(1_500);
+        audio.extend(silence(27_000));
+
+        let segments = feed(&mut segmenter, &audio);
+
+        assert_eq!(segments.len(), 1);
+        let remark = quiet(1_500);
+        assert!(segments[0][..remark.len()] == remark[..]);
+        assert!(segmenter.take_tail().is_none(), "silence was kept");
+    }
+
+    /// The first word after a pause often starts softly ("h", "th", "f"),
+    /// below the level that starts a segment: the segment takes the 300 ms
+    /// before that point with it, as the saved recording does.
+    #[test]
+    fn a_segment_starts_with_the_audio_just_before_its_first_loud_chunk() {
+        let breath = vec![0.01; RATE as usize * 100 / 1_000];
+        let lead = RATE as usize * SEGMENT_LEAD_MS as usize / 1_000;
+        let mut segmenter = new_segmenter();
+        let mut audio = silence(1_000);
+        audio.extend(&breath);
+        audio.extend(speech(1_000));
+        audio.extend(silence(TEST_PAUSE_MS as usize));
+
+        let segments = feed(&mut segmenter, &audio);
+        assert_eq!(segments.len(), 1);
+        assert!(segments[0][lead - breath.len()..lead] == breath[..]);
+        assert_eq!(segments[0][lead], 0.5);
+
+        // Right after a cut at a pause: the lead is the end of that pause.
+        let mut next = breath.clone();
+        next.extend(speech(500));
+        assert!(feed(&mut segmenter, &next).is_empty());
+        let tail = speech_tail(&mut segmenter);
+        assert_eq!(tail.len(), lead + RATE as usize / 2);
+        assert!(tail[lead - breath.len()..lead] == breath[..]);
+        assert_eq!(tail[lead], 0.5);
     }
 
     #[test]
@@ -1321,10 +1409,11 @@ mod tests {
 
         let segments = feed(&mut segmenter, &audio);
 
-        // The leading second of silence is skipped entirely: the segment is
-        // just the speech plus the trailing-silence marker.
+        // The leading second of silence is skipped but for the lead-in: the
+        // segment is that, the speech and the trailing-silence marker.
         assert_eq!(segments.len(), 1);
-        assert_eq!(segments[0].len(), 16_000 + silence_marker_len());
+        let lead = RATE as usize * SEGMENT_LEAD_MS as usize / 1_000;
+        assert_eq!(segments[0].len(), lead + 16_000 + silence_marker_len());
     }
 
     #[test]
@@ -1885,16 +1974,20 @@ mod tests {
         let pad = (audio::TARGET_SAMPLE_RATE as u64 * SEGMENT_TAIL_PAD_MS / 1_000) as usize;
         let wav = segments[1].wav.as_ref().expect("held in memory");
         let samples = (wav.0.len() - 44) / 2;
-        assert_eq!(samples, RATE as usize * 600 / 1_000 + pad);
-        assert!(!segments[0].quiet_tail);
-        assert!(segments[1].quiet_tail);
+        // The phrase, and the lead-in before it.
+        assert_eq!(
+            samples,
+            RATE as usize * (600 + SEGMENT_LEAD_MS as usize) / 1_000 + pad
+        );
+        assert!(!segments[0].quiet);
+        assert!(segments[1].quiet);
     }
 
     /// A recording with no speech-level sound at all sends no segment: the
     /// coordinator has no text, and the stop transcribes the whole
     /// recording after its speech check, as before.
     #[test]
-    fn a_quiet_tail_alone_is_left_to_the_whole_recording() {
+    fn a_quiet_alone_is_left_to_the_whole_recording() {
         let dir = tempfile::tempdir().unwrap();
         let in_memory = Arc::new(AtomicUsize::new(0));
         let (mut link, msg_rx) = test_link(dir.path(), "quiet-only", RATE, in_memory, None);
@@ -1907,17 +2000,17 @@ mod tests {
         assert!(matches!(messages.as_slice(), [Msg::Finish]), "{messages:?}");
     }
 
-    /// A quiet tail's text is kept unless it is only the model's classic
+    /// A quiet segment's text is kept unless it is only the model's classic
     /// words for silence; any other segment's text is always kept.
     #[test]
-    fn a_quiet_tail_drops_only_the_words_for_silence() {
-        assert!(keeps_tail_text(true, "Talk soon."));
-        assert!(keeps_tail_text(true, "Thanks."));
-        assert!(keeps_tail_text(true, "Okay."));
-        assert!(!keeps_tail_text(true, "Thank you."));
-        assert!(!keeps_tail_text(true, " you"));
-        assert!(!keeps_tail_text(true, ""));
-        assert!(keeps_tail_text(false, "Thank you."));
+    fn a_quiet_segment_drops_only_the_words_for_silence() {
+        assert!(keeps_text(true, "Talk soon."));
+        assert!(keeps_text(true, "Thanks."));
+        assert!(keeps_text(true, "Okay."));
+        assert!(!keeps_text(true, "Thank you."));
+        assert!(!keeps_text(true, " you"));
+        assert!(!keeps_text(true, ""));
+        assert!(keeps_text(false, "Thank you."));
     }
 
     /// Transcription slower than speech: at most `SEGMENTS_IN_MEMORY`
