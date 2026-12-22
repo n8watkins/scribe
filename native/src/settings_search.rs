@@ -283,7 +283,7 @@ pub const INDEX: &[Entry] = &[
         "Folders on this device",
         YourData,
         "On this device",
-        "folder location path logs models data directory local",
+        "folder location path logs models data directory local failed recordings",
     ),
     e(
         "Export to a file",
@@ -333,7 +333,7 @@ pub const INDEX: &[Entry] = &[
     e(
         "Updates",
         General,
-        "update version install upgrade automatic check release",
+        "automatically check for updates install get beta versions upgrade release",
     ),
     e(
         "Release notes",
