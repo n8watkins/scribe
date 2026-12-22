@@ -355,6 +355,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.check.outputs.sha }}
           REAL: ${{ needs.check.outputs.real }}
+          WINDOWS_SHELL: ${{ inputs.windows_shell }}
         run: |
           set -euo pipefail
           setup="Scribe_${VERSION}_x64-setup.exe"
@@ -369,11 +370,17 @@ jobs:
           node .github/scripts/beta/verify-updater-signature.mjs --file "candidate/$setup" --sig "candidate/$setup.sig" \
             --pubkey-conf "$conf" --version "$VERSION"
           # The feed names this version, this signature and this file on the
-          # beta release, with the notes the Updates panel shows for it.
+          # beta release, with the notes the app shows for it: on the General
+          # page once it is found and on the update screen while it installs.
+          # A native beta's say that it is a new app and how to go back.
+          notes="Beta version $VERSION of Scribe, built from commit ${SHA::12}. It becomes the final release once it has been tried."
+          if [ "$WINDOWS_SHELL" = "native" ]; then
+            notes="$notes"$'\n\n'"$(cat .github/native-beta-note.md)"
+          fi
           jq -n --arg version "$VERSION" --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg signature "$(tr -d '\r\n' < "candidate/$setup.sig")" \
             --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/beta/$setup" \
-            --arg notes "Beta version $VERSION of Scribe, built from commit ${SHA::12}. It becomes the final release once it has been tried." \
+            --arg notes "$notes" \
             '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {"windows-x86_64": {signature: $signature, url: $url}}}' > feed.json
           mkdir -p out/files out/feed
           cp "candidate/$setup" "candidate/$setup.sig" "candidate/scribe-$VERSION.cdx.json" out/files/

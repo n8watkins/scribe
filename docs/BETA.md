@@ -27,6 +27,54 @@ That switch is off for every new and existing copy.
   The beta release carries only that setup: an MSI copy would get a second copy from it, and macOS and Linux do not install their own updates.
   Those copies do not show the switch, and their checks never read the beta feed.
 
+### The native beta
+
+The beta of `0.22.0` is a new app: Scribe rebuilt to run natively on Windows, without a web view (`docs/NATIVE-PHASE4.md`).
+It installs over the Scribe you have, uses the same data folder, and keeps the shortcuts, the sign-in entry and the updates.
+
+- **What may differ.**
+  Every page, the floating pill and the tray menu are drawn anew, so small things can look or respond a little differently (`docs/PARITY.md` lists the known ones).
+  "Sync to GitHub" on the History page's Notes tab is not there yet; the GitHub backup page still backs notes up.
+  It has no backup updater: when a download fails, Scribe tries again at a later start.
+- **Reporting a problem.**
+  On the About page click **Copy diagnostics** and paste it into [a new issue](https://github.com/n8watkins/scribe/issues/new), with what you did and what happened.
+  Issues are public, so read it through first.
+- **Not wanting it.**
+  Follow "Going back to the release" below; installing the older version alone does not work.
+
+### Going back to the release
+
+These steps put the published release (`0.21.2`, or the newest on the [releases page](https://github.com/n8watkins/scribe/releases/latest)) in place of a beta.
+The order matters: a release that still has "Get beta versions" on finds the beta at its next start and installs it again.
+
+1. Download `Scribe_<version>_x64-setup.exe` from the [latest release](https://github.com/n8watkins/scribe/releases/latest).
+2. In Scribe, open General and find Updates.
+   Turn off **Get beta versions**, then turn off **Install updates automatically**.
+3. Quit Scribe from its tray icon.
+4. In Windows, open Settings, Apps, Installed apps, find Scribe and choose Uninstall.
+   Leave **Delete the application data** unticked: ticking it removes your settings, history, recordings and models for good.
+5. Run the setup you downloaded, and start Scribe.
+6. Check the version on the About page, then turn **Install updates automatically** on again.
+   Leave **Get beta versions** off until you want betas again.
+
+The uninstall is needed because the release's setup does not replace a newer version by itself.
+
+**If the beta does not open**, you cannot reach the switches in it.
+Try to start it three times first: after two failed starts in a row, the next one looks for a repaired version before Scribe opens, and installs it if there is one.
+If that does not help:
+
+1. Download the release's setup (step 1 above).
+2. Disconnect the PC from the network.
+3. Uninstall Scribe with the data box unticked, and install the release (steps 4 and 5).
+4. In the release, turn off **Get beta versions** (step 2).
+5. Connect again.
+
+**What happens to your data.**
+Both apps use the same folder and the same files, so nothing is converted and nothing is lost either way: settings, history, notes, words, recordings, models and the GitHub sign-in stay, including what you dictated and changed while on the beta.
+The first time the native app starts on your data it also copies the history database and your text replacements into `%APPDATA%\com.natkins.scribe\before-native`.
+You do not need that copy to go back.
+Scribe removes it after 30 days, and sooner when you clear your history.
+
 ## How it works
 
 | | Stable | Beta |
@@ -45,10 +93,12 @@ That switch is off for every new and existing copy.
 - The beta feed wins only with a version strictly newer than the stable feed's, so a beta feed left behind by a final release is ignored.
   It must also name a release candidate (`X.Y.Z-rc.N`): any other version on it is ignored and logged, however new.
 - A beta setup is checked like a stable one: signed by the updater key, for the version the feed announces, under a file name starting `Scribe_`.
-- If the native download fails, the backup updater (the plugin) reads the stable feed its config names, never the beta feed, so it can only install a stable release.
+- In the Tauri app, if the native download fails, the backup updater (the plugin) reads the stable feed its config names, never the beta feed, so it can only install a stable release.
+  The native app has no backup updater: a failed download is tried again at a later start.
 - Safe mode (after two failed starts) runs before the settings are read.
   A copy running a beta reads the beta feed as well, whether "Get beta versions" is on or off, so a beta that cannot start is repaired by the next beta or the final release; every other copy reads the stable feed alone.
 - `.github/workflows/updater.yml` proves it on real Windows installs: a copy that never opted in never asks for the beta feed; one that opted in installs `0.99.0-rc.1`, then the final `0.99.0`; one that turns the switch off on a beta stays on it rather than going back to an older stable release.
+- `.github/workflows/native-updater.yml` proves the native app's own part on real installs: a native `0.99.0-rc.1` updates itself to `0.99.0-rc.2` and to the final `0.99.0`, is repaired by the next beta after two failed starts, and gives way to the published release by the steps in "Going back to the release".
 
 ## Publishing a beta
 
