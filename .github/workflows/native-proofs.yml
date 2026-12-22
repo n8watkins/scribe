@@ -535,7 +535,9 @@ jobs:
         env:
           NIGHTLY: ${{ needs.changes.outputs.nightly }}
         run: |
-          $more = if ($env:NIGHTLY -eq "true") { @("-Reader") } else { @() }
+          # @() around the if, or its one item comes out as a plain string and
+          # @more hands it on letter by letter.
+          $more = @(if ($env:NIGHTLY -eq "true") { "-Reader" })
           powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\round_trips.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-round-trips @more
           exit $LASTEXITCODE
 
