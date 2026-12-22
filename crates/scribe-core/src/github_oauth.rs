@@ -1073,8 +1073,8 @@ mod tests {
         Vec<u64>,
         Vec<String>,
     ) {
-        let answers = answers.iter().map(|body| (200, body.to_string())).collect();
-        let (base, handle) = mock_server(answers);
+        let bodies = answers.iter().map(|body| (200, body.to_string())).collect();
+        let (base, handle) = mock_server(bodies);
         let mut waits = Vec::new();
         let result = poll_token_endpoint(
             &base,
@@ -1083,6 +1083,14 @@ mod tests {
             5,
             &AtomicBool::new(false),
             |wait| waits.push(wait.as_secs()),
+        );
+        // Checked before the join: with an answer left, the server would wait
+        // for a request that never comes.
+        assert_eq!(
+            waits.len(),
+            answers.len(),
+            "one poll for each answer; it ended with {:?}",
+            result.as_ref().err()
         );
         (result, waits, handle.join().unwrap())
     }
