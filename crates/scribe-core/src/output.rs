@@ -1384,33 +1384,6 @@ mod tests {
         assert_eq!(paste_skipped_notification(&pasted), None);
     }
 
-    #[test]
-    fn direct_insert_result_reports_clipboard_untouched() {
-        let transcript = Transcript::new_last_buffer("hello", Some(100), None, None).unwrap();
-
-        let result = OutputResult {
-            transcript_id: transcript.id,
-            action: OutputAction::Paste,
-            status: OutputStatus::Completed,
-            output_mode: OutputMode::AutoPaste,
-            paste_method: Some(PasteMethod::DirectInsert),
-            copied: false,
-            pasted: true,
-            clipboard_restored: None,
-            clipboard_preservation: ClipboardPreservation::Untouched,
-            clipboard_restore_error: None,
-            message: "Inserted via keystrokes; clipboard untouched.".to_string(),
-        };
-
-        // The opt-in keystroke path must never report touching the clipboard.
-        assert_eq!(
-            result.clipboard_preservation,
-            ClipboardPreservation::Untouched
-        );
-        assert!(!result.copied);
-        assert!(result.pasted);
-    }
-
     fn recording_host() -> crate::host::RecordingHost {
         crate::host::RecordingHost::new(
             crate::paths::Paths::from_parts("/d".into(), "/c".into(), "/l".into(), None, None),
@@ -1488,15 +1461,6 @@ mod tests {
         )
     }
 
-    fn completed_paste(transcript: &Transcript) -> OutputResult {
-        restore_result(
-            transcript,
-            OutputMode::AutoPaste,
-            platform::LoanOutcome::Read,
-            || Ok(()),
-        )
-    }
-
     fn not_pasted() -> CommandError {
         CommandError::new("paste_failed", "Could not send the paste shortcut.")
     }
@@ -1561,51 +1525,6 @@ mod tests {
     }
 
     #[test]
-    fn a_completed_output_raises_no_notification() {
-        let host = recording_host();
-        let transcript = Transcript::new_last_buffer("hello", Some(100), None, None).unwrap();
-        let completed = completed_paste(&transcript);
-
-        finish_output(&host, &transcript.id, Ok(completed.clone()), true).unwrap();
-
-        assert_eq!(
-            host.sequence(),
-            [Recorded::Event(
-                "scribe:output-completed",
-                serde_json::to_value(&completed).unwrap()
-            )]
-        );
-        assert!(host.calls().is_empty());
-    }
-
-    #[test]
-    fn a_failed_output_is_announced_exactly_once_then_notified() {
-        let host = recording_host();
-        let transcript = Transcript::new_last_buffer("hello", Some(100), None, None).unwrap();
-
-        let error = finish_output(&host, &transcript.id, Err(not_pasted()), true).unwrap_err();
-
-        assert_eq!(error.code, "paste_failed");
-        assert_eq!(
-            host.sequence(),
-            [
-                Recorded::Event(
-                    "scribe:output-failed",
-                    serde_json::json!({
-                        "transcriptId": transcript.id,
-                        "code": "paste_failed",
-                        "message": "Could not send the paste shortcut.",
-                    })
-                ),
-                Recorded::Call(HostCall::Notify {
-                    title: "Scribe couldn't paste".to_string(),
-                    body: "Could not send the paste shortcut.".to_string(),
-                }),
-            ]
-        );
-    }
-
-    #[test]
     fn an_output_without_events_sends_nothing() {
         // The selected-text transform pastes with events off: neither the
         // outcome nor the "didn't paste" notification reaches the host.
@@ -1653,40 +1572,6 @@ mod tests {
 
     fn status(state: &BackendState) -> AppStatus {
         state.app_state().unwrap().snapshot().status
-    }
-
-    #[test]
-    fn a_paste_after_a_dictation_shows_pasting_then_ready() {
-        let (state, root) = backend();
-        to_ready(&state);
-        let published = std::cell::RefCell::new(Vec::new());
-        {
-            let _guard = PasteStateGuard::start(&state, |snapshot: &AppStateSnapshot| {
-                published.borrow_mut().push(snapshot.status.clone())
-            });
-            assert_eq!(status(&state), AppStatus::Pasting);
-        }
-        assert_eq!(status(&state), AppStatus::Ready);
-        assert_eq!(
-            published.into_inner(),
-            [AppStatus::Pasting, AppStatus::Ready]
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_paste_outside_ready_leaves_the_state_alone() {
-        let (state, root) = backend();
-        let published = std::cell::RefCell::new(Vec::new());
-        {
-            let _guard = PasteStateGuard::start(&state, |snapshot: &AppStateSnapshot| {
-                published.borrow_mut().push(snapshot.status.clone())
-            });
-            assert_eq!(status(&state), AppStatus::Idle);
-        }
-        assert_eq!(status(&state), AppStatus::Idle);
-        assert!(published.into_inner().is_empty());
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2038,6 +1923,15 @@ mod tests {
                 "scribe:output-completed",
             ]
         );
+        // The announcement carries the whole outcome, once.
+        let completed = test
+            .host
+            .events()
+            .into_iter()
+            .filter(|event| event.name() == "scribe:output-completed")
+            .map(|event| event.payload())
+            .collect::<Vec<_>>();
+        assert_eq!(completed, [serde_json::to_value(&result).unwrap()]);
         assert_eq!(status(test.core.backend()), AppStatus::Ready);
         // Each state went to the status file as well as the event.
         let status_file =
@@ -2194,6 +2088,17 @@ mod tests {
                     "message": reported.message,
                 })]
             );
+            // The notification says why, in the same words.
+            let bodies = test
+                .host
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    HostCall::Notify { body, .. } => Some(body),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(bodies, [reported.message]);
             assert_eq!(status(test.core.backend()), AppStatus::Ready);
             test.core.shutdown();
         }

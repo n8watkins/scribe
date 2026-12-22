@@ -622,21 +622,4 @@ mod tests {
         assert!(payload.get("hotkeys").is_some());
         assert!(payload.get("output_mode").is_none());
     }
-
-    /// The hotkey failure payload is the one `hotkeys` sends today.
-    #[test]
-    fn the_hotkey_failure_payload_matches_the_hotkeys_module() {
-        let failures = vec![HotkeyRegistrationFailure {
-            action: HotkeyAction::TransformSelection,
-            shortcut: "Ctrl+Alt+T".into(),
-            message: "Taken.".into(),
-        }];
-        let today = serde_json::to_value(crate::hotkeys::RegistrationFailedEvent {
-            failures: &failures,
-        })
-        .unwrap();
-        let event =
-            CoreEvent::HotkeyRegistrationFailed(HotkeyRegistrationFailedPayload { failures });
-        assert_eq!(event.payload(), today);
-    }
 }

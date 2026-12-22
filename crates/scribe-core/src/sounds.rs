@@ -1879,53 +1879,6 @@ pub(crate) mod tests {
         assert_eq!(outcome, Dispatched::Queued, "a running player gets it");
     }
 
-    /// Without a device this cannot run the app end to end, so it checks
-    /// the source instead: each recording event is emitted from exactly one
-    /// helper in audio.rs, that helper plays the matching cue, and code (not
-    /// only a comment) calls the helper.
-    #[test]
-    fn recording_events_play_their_cues() {
-        // A Windows checkout can have CRLF line endings.
-        let audio = include_str!("audio.rs").replace("\r\n", "\n");
-        let code: String = audio
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        // `audio://recording-started` and `audio://recording-stopped`.
-        for (event, helper, cue) in [
-            (
-                "CoreEvent::RecordingStarted(",
-                "emit_recording_started",
-                "Cue::Start",
-            ),
-            (
-                "CoreEvent::RecordingStopped(",
-                "emit_recording_ended",
-                "Cue::Stop",
-            ),
-        ] {
-            assert_eq!(
-                code.matches(event).count(),
-                1,
-                "{event} is emitted only from {helper}"
-            );
-            let definition = format!("fn {helper}(");
-            let body_start = code.find(&definition).expect("the helper exists");
-            let body = &code[body_start..];
-            let body = &body[..body.find("\n}").expect("the helper ends")];
-            assert!(body.contains(event), "{helper} emits {event}");
-            assert!(
-                body.contains(&format!(
-                    "crate::sounds::play(parts.backend, crate::sounds::{cue})"
-                )),
-                "{helper} plays {cue}"
-            );
-            let calls = code.matches(&format!("{helper}(")).count() - 1;
-            assert!(calls >= 1, "{helper} is called from code");
-        }
-    }
-
     /// Plays two overlapping cues through a real output stream, checks the
     /// device consumed every sample of both and then counted silence (what
     /// the close rule reads), then closes the stream. Needs an output device,

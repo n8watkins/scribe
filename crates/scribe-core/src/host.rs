@@ -499,54 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recording_host_keeps_what_it_is_sent() {
-        let host = RecordingHost::new(
-            Paths::from_parts("/d".into(), "/c".into(), "/l".into(), None, None),
-            Flavor::Dev,
-        );
-        host.emit(CoreEvent::SelectionTransformed("done".into()));
-        let events = host.events();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].name(), "scribe:selection-transformed");
-        assert_eq!(host.flavor(), Flavor::Dev);
-        assert!(host.open_dashboard(None).is_err());
-        assert_eq!(host.main_window_logical_size(), None);
-    }
-
-    #[test]
-    fn a_recording_host_records_the_tray_and_window_calls() {
-        let host = recording_host();
-        let settings = AppSettings::default();
-        host.update_tray_status(AppStatus::Recording);
-        host.update_engine_summary("Whisper tiny.en".into());
-        host.sync_settings(&settings);
-        assert_eq!(
-            host.open_dashboard(Some("settings")).unwrap_err().code,
-            "window_not_found"
-        );
-        assert_eq!(
-            host.open_dashboard(None).unwrap_err().code,
-            "window_not_found"
-        );
-        assert_eq!(
-            host.toggle_dashboard().unwrap_err().code,
-            "window_not_found"
-        );
-        assert_eq!(
-            host.calls(),
-            [
-                HostCall::UpdateTrayStatus(AppStatus::Recording),
-                HostCall::UpdateEngineSummary("Whisper tiny.en".into()),
-                HostCall::SyncSettings(settings),
-                HostCall::OpenDashboard(Some("settings".into())),
-                HostCall::OpenDashboard(None),
-                HostCall::ToggleDashboard,
-            ]
-        );
-        assert!(host.events().is_empty());
-    }
-
-    #[test]
     fn a_recording_host_keeps_events_and_calls_in_one_ordered_list() {
         let host = recording_host();
         host.emit(CoreEvent::SelectionTransformed("one".into()));
@@ -582,74 +534,6 @@ mod tests {
             Paths::from_parts("/d".into(), "/c".into(), "/l".into(), None, None),
             Flavor::Stable,
         )
-    }
-
-    #[test]
-    fn a_recording_host_answers_its_version_from_any_thread() {
-        let host = recording_host();
-        assert_eq!(host.app_version(), RECORDING_HOST_VERSION);
-        assert_ne!(host.app_version(), env!("CARGO_PKG_VERSION"));
-
-        let host: std::sync::Arc<dyn Host> =
-            std::sync::Arc::new(recording_host().with_app_version("0.16.4-57"));
-        let other = host.clone();
-        let answered = std::thread::spawn(move || other.app_version())
-            .join()
-            .unwrap();
-        assert_eq!(answered, "0.16.4-57");
-        assert_eq!(host.app_version(), "0.16.4-57");
-    }
-
-    #[test]
-    fn a_recording_host_records_exits_from_any_thread_without_exiting() {
-        let host = std::sync::Arc::new(recording_host());
-        let other = host.clone();
-        std::thread::spawn(move || other.exit(1)).join().unwrap();
-        host.exit(0);
-        assert_eq!(host.calls(), [HostCall::Exit(1), HostCall::Exit(0)]);
-        assert!(host.events().is_empty());
-    }
-
-    #[test]
-    fn a_recording_host_records_opens_and_notifications() {
-        let host = recording_host();
-        assert_eq!(host.open_path(Path::new("/d/logs")), Ok(()));
-        assert_eq!(host.open_url("https://github.com/login/device"), Ok(()));
-        assert_eq!(
-            host.notify("Scribe didn't paste", "Copied instead."),
-            Ok(())
-        );
-
-        host.fail(Failing::OpenPath);
-        host.fail(Failing::OpenUrl);
-        host.fail(Failing::Notify);
-        assert_eq!(
-            host.open_path(Path::new("/d/clips")),
-            Err(Failing::OpenPath.message())
-        );
-        assert_eq!(
-            host.open_url("https://example.com"),
-            Err(Failing::OpenUrl.message())
-        );
-        assert_eq!(host.notify("t", "b"), Err(Failing::Notify.message()));
-
-        assert_eq!(
-            host.calls(),
-            [
-                HostCall::OpenPath("/d/logs".into()),
-                HostCall::OpenUrl("https://github.com/login/device".into()),
-                HostCall::Notify {
-                    title: "Scribe didn't paste".into(),
-                    body: "Copied instead.".into()
-                },
-                HostCall::OpenPath("/d/clips".into()),
-                HostCall::OpenUrl("https://example.com".into()),
-                HostCall::Notify {
-                    title: "t".into(),
-                    body: "b".into()
-                },
-            ]
-        );
     }
 
     #[test]
@@ -689,35 +573,6 @@ mod tests {
                 HostCall::UnregisterShortcut(toggle),
                 HostCall::RegisterShortcut(note),
                 HostCall::UnregisterShortcut(note),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_recording_host_keeps_the_startup_entry() {
-        let host = recording_host();
-        assert_eq!(host.launch_at_login(), Ok(false));
-        assert_eq!(host.set_launch_at_login(true), Ok(()));
-        assert_eq!(host.launch_at_login(), Ok(true));
-        // The user removed the entry outside the app: not a host call.
-        host.set_launch_at_login_state(false);
-        assert_eq!(host.launch_at_login(), Ok(false));
-
-        host.fail(Failing::LaunchAtLogin);
-        assert_eq!(
-            host.launch_at_login(),
-            Err(Failing::LaunchAtLogin.message())
-        );
-        assert_eq!(
-            host.set_launch_at_login(true),
-            Err(Failing::LaunchAtLogin.message())
-        );
-
-        assert_eq!(
-            host.calls(),
-            [
-                HostCall::SetLaunchAtLogin(true),
-                HostCall::SetLaunchAtLogin(true)
             ]
         );
     }

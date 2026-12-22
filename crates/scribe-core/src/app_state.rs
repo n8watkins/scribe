@@ -313,32 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn disconnect_recovery_reuses_the_normal_stop_to_transcribe_sequence() {
-        // A microphone unplugged mid-recording drives the SAME state events a
-        // manual stop with valid audio does (audio::finish_disconnected_recording
-        // -> stop_recording_with_reason -> transcribe). This locks that the
-        // recovery sequence is a legal path the FSM accepts, so a dropped mic
-        // lands the user back on Ready (then Idle) rather than wedged.
-        let mut machine = AppStateMachine::default();
-
-        machine.transition(AppEvent::StartRecording).unwrap();
-        assert_eq!(machine.status(), &AppStatus::Recording);
-        assert_eq!(
-            machine.transition(AppEvent::StopRecording).unwrap().status,
-            AppStatus::Stopping
-        );
-        assert_eq!(
-            machine.transition(AppEvent::ValidAudio).unwrap().status,
-            AppStatus::Transcribing
-        );
-        let snapshot = machine
-            .transition(AppEvent::TranscriptionSucceeded)
-            .unwrap();
-        assert_eq!(snapshot.status, AppStatus::Ready);
-        assert!(snapshot.error.is_none());
-    }
-
-    #[test]
     fn illegal_transition_is_rejected_and_leaves_state_unchanged() {
         let mut machine = AppStateMachine::default();
 

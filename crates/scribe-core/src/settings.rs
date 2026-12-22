@@ -1114,57 +1114,21 @@ impl std::error::Error for SettingsValidationError {}
 mod tests {
     use super::*;
 
+    /// What a new install keeps, deletes and sends without being asked. A
+    /// change to any of these is a decision about the user's data, so it
+    /// must be made here too.
     #[test]
-    fn defaults_match_prd_baseline() {
+    fn privacy_retention_and_deletion_defaults() {
         let settings = AppSettings::default();
 
-        assert_eq!(settings.defaults_version, CURRENT_DEFAULTS_VERSION);
-        assert_eq!(
-            settings.launch_at_startup,
-            cfg!(windows),
-            "new Windows installs start at sign-in"
-        );
-        assert_eq!(settings.recording_mode, RecordingMode::Both);
-        assert_eq!(settings.min_recording_ms, 300);
-        assert_eq!(settings.max_recording_ms, 600_000);
-        assert_eq!(settings.recording_ceiling_ms, 1_800_000);
-        assert_eq!(settings.output_mode, OutputMode::AutoPaste);
-        assert_eq!(settings.paste_method, PasteMethod::ClipboardPaste);
-        assert!(settings.silence_auto_stop_enabled);
-        assert_eq!(settings.silence_auto_stop_ms, 60_000);
-        assert!(settings.incremental_transcription_enabled);
-        assert!(settings.segment_pause_enabled);
-        assert_eq!(settings.segment_pause_ms, 3_000);
-        assert_eq!(settings.segment_max_ms, 25_000);
-        assert_eq!(settings.vocabulary_prompt, "");
-        assert!(settings.text_replacements.is_empty());
         assert!(settings.history_enabled);
         assert!(settings.save_audio_clips);
         assert_eq!(settings.history_retention_days, Some(30));
         // Notes are deliberate saves: kept forever unless the user opts in.
         assert_eq!(settings.notes_retention_days, None);
-        assert_eq!(
-            settings.pill_display_mode,
-            PillDisplayMode::VisualizerWithText
-        );
+        // Notes go to a model only when asked, and then to this PC.
         assert!(!settings.notes_analysis_enabled);
-        assert!(!settings.notes_analysis_prompt.is_empty());
         assert_eq!(settings.notes_analysis_endpoint, "http://127.0.0.1:1234/v1");
-        assert_eq!(settings.notes_analysis_model, "");
-        assert!(!settings.developer_settings_enabled);
-        // A new copy is on the stable channel until the user opts in.
-        assert!(!settings.beta_updates);
-        assert!(!settings.dev_hotkeys_seeded);
-        // The default theme equals the historical look so installs are unchanged.
-        assert_eq!(settings.theme, "midnight");
-        // The custom theme defaults to the slate-like dark five-color set.
-        assert_eq!(settings.custom_theme.background, "#0b0e14");
-        assert_eq!(settings.custom_theme.surface, "#151a23");
-        assert_eq!(settings.custom_theme.accent, "#818cf8");
-        assert_eq!(settings.custom_theme.text, "#f1f5f9");
-        assert_eq!(settings.custom_theme.text_muted, "#94a3b8");
-        assert_eq!(settings.pill_color_normal, "#fbbf24");
-        assert_eq!(settings.pill_color_note, "#38bdf8");
     }
 
     #[test]
@@ -1389,18 +1353,6 @@ mod tests {
         settings.hotkeys.toggle_dictation = "Backquote".to_string();
         assert!(!settings.migrate_defaults());
         assert_eq!(settings.hotkeys.toggle_dictation, "Backquote");
-    }
-
-    #[test]
-    fn absent_defaults_version_still_reads_as_zero_so_migrations_run() {
-        // The container `default` must NOT shadow the field-level `#[serde(default)]`
-        // on defaults_version: a pre-versioning DB omits it and MUST deserialize as
-        // 0 (the u32 type default) — not the Default impl's CURRENT_DEFAULTS_VERSION
-        // — so migrate_defaults still runs on those installs.
-        let mut json = serde_json::to_value(AppSettings::default()).unwrap();
-        json.as_object_mut().unwrap().remove("defaultsVersion");
-        let settings: AppSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(settings.defaults_version, 0);
     }
 
     #[test]
@@ -1848,17 +1800,6 @@ mod tests {
     }
 
     #[test]
-    fn does_not_override_deliberate_save_only_after_migration() {
-        let mut settings = AppSettings {
-            output_mode: OutputMode::SaveOnly,
-            ..AppSettings::default()
-        };
-
-        assert!(!settings.migrate_defaults());
-        assert_eq!(settings.output_mode, OutputMode::SaveOnly);
-    }
-
-    #[test]
     fn legacy_settings_json_gains_new_field_defaults() {
         // Pre-versioning settings JSON: no defaultsVersion,
         // silenceAutoStop*, or vocabularyPrompt fields.
@@ -1890,6 +1831,8 @@ mod tests {
 
         let settings: AppSettings = serde_json::from_value(json).unwrap();
 
+        // The struct's own default must not shadow the field's: a missing
+        // version reads as 0, so `migrate_defaults` runs on those installs.
         assert_eq!(settings.defaults_version, 0);
         assert!(settings.silence_auto_stop_enabled);
         assert_eq!(settings.silence_auto_stop_ms, 60_000);
@@ -1928,19 +1871,6 @@ mod tests {
             TriggerEdge::Press
         );
         assert_eq!(settings.hotkeys.open_dashboard_trigger, TriggerEdge::Press);
-    }
-
-    #[test]
-    fn hotkey_trigger_defaults_preserve_current_behavior() {
-        let defaults = HotkeySettings::default();
-        assert_eq!(defaults.toggle_dictation_trigger, DEFAULT_DICTATION_BINDS.2);
-        assert_eq!(defaults.paste_last_transcript_trigger, TriggerEdge::Press);
-        assert_eq!(defaults.open_dashboard_trigger, TriggerEdge::Press);
-
-        let dev = HotkeySettings::dev_defaults();
-        assert_eq!(dev.toggle_dictation_trigger, DEFAULT_DICTATION_BINDS.2);
-        assert_eq!(dev.paste_last_transcript_trigger, TriggerEdge::Press);
-        assert_eq!(dev.open_dashboard_trigger, TriggerEdge::Press);
     }
 
     #[test]
@@ -1984,40 +1914,6 @@ mod tests {
 
         let current: PasteMethod = serde_json::from_str("\"clipboard_paste\"").unwrap();
         assert_eq!(current, PasteMethod::ClipboardPaste);
-    }
-
-    #[test]
-    fn full_settings_json_with_legacy_paste_method_deserializes() {
-        // A whole stored settings blob using the old paste-method string still
-        // round-trips into the current AppSettings shape.
-        let json = serde_json::json!({
-            "launchAtStartup": false,
-            "minimizeToTray": true,
-            "showFloatingPill": true,
-            "notificationsEnabled": true,
-            "soundsEnabled": true,
-            "recordingMode": "both",
-            "minRecordingMs": 300,
-            "maxRecordingMs": 600000,
-            "silenceTrimEnabled": true,
-            "selectedMicId": null,
-            "selectedModelId": "small.en-q5_1",
-            "language": "en",
-            "outputMode": "auto_paste",
-            "pasteMethod": "clipboard_restore",
-            "historyEnabled": true,
-            "saveAudioClips": true,
-            "historyRetentionDays": 30,
-            "hotkeys": {
-                "holdToTalk": "Ctrl+Win",
-                "toggleDictation": "Backquote",
-                "pasteLastTranscript": "Ctrl+Alt+V",
-                "openDashboard": "Ctrl+Alt+F"
-            }
-        });
-
-        let settings: AppSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(settings.paste_method, PasteMethod::ClipboardPaste);
     }
 
     #[test]

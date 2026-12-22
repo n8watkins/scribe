@@ -1371,17 +1371,6 @@ mod tests {
     }
 
     #[test]
-    fn a_skipped_start_errors_for_a_waiting_caller() {
-        let fake = Fake::default();
-        fake.set(AppStatus::Transcribing);
-        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
-
-        let error = worker.call(start()).unwrap_err();
-        assert_eq!(error.code, "recording_unavailable");
-        assert!(fake.ran().is_empty());
-    }
-
-    #[test]
     fn a_panicking_command_does_not_stop_the_worker() {
         let fake = Fake {
             panic_on_cancel: true,
@@ -1624,8 +1613,13 @@ mod tests {
         let error = block_on(worker.call_async(DictationCommand::PasteLast)).unwrap_err();
         assert_eq!(error.code, "no_last_transcript");
         fake.set(AppStatus::Transcribing);
+        // A start that is skipped is an error for whoever waits for it.
+        let ran = fake.ran();
         let error = block_on(worker.call_async(start())).unwrap_err();
         assert_eq!(error.code, "recording_unavailable");
+        let error = worker.call(start()).unwrap_err();
+        assert_eq!(error.code, "recording_unavailable");
+        assert_eq!(fake.ran(), ran, "a skipped start ran");
         assert!(fake.reported.lock().unwrap().is_empty());
         assert_eq!(worker.pending_starts.load(Ordering::SeqCst), 0);
     }

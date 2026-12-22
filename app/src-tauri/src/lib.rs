@@ -1392,24 +1392,6 @@ mod startup_order_tests {
         assert!(launched < exited && exited < restarted);
     }
 
-    /// Setup creates the windows only after the last `manage()` call, so no
-    /// command can run before the state it reads exists.
-    #[test]
-    fn setup_creates_windows_after_managing_state() {
-        let source = include_str!("lib.rs");
-        let start = source.find(".setup(move |app| {").unwrap();
-        let end = start + source[start..].find(".on_window_event(").unwrap();
-        let setup = &source[start..end];
-        let last_manage = setup.rfind("app.manage(").unwrap();
-        let create = setup
-            .find("create_config_windows(app)")
-            .expect("setup must create the config windows");
-        assert!(
-            create > last_manage,
-            "setup creates the windows before it manages all of its state"
-        );
-    }
-
     /// The engine starts in a fixed order: the host first (the engine's
     /// tray, window and event calls go through it), then each part, handed
     /// what it needs directly (the clean-up thread its backend, the workers

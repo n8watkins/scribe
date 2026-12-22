@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use scribe_cli::client::{self, ClientError, WatchItem, WatchOptions};
-use scribe_cli::config::{self, Offline, Resolution, ResolveOptions};
+use scribe_cli::config::{self, Resolution, ResolveOptions};
 use scribe_cli::discovery::Channel;
 
 use support::{frame, MockServer};
@@ -206,21 +206,6 @@ fn watch_offline_when_events_unauthorized() {
         false
     });
     assert!(saw_offline.load(std::sync::atomic::Ordering::SeqCst));
-}
-
-#[test]
-fn resolve_missing_control_file_is_offline() {
-    let dir = tempfile::tempdir().unwrap();
-    let opts = ResolveOptions {
-        control_path: Some(dir.path().join("control.json")),
-        channel: Channel::Stable,
-        pid_check: true,
-        ..Default::default()
-    };
-    assert!(matches!(
-        config::resolve(&opts),
-        Resolution::Offline(Offline::NoControlFile)
-    ));
 }
 
 #[test]

@@ -532,7 +532,7 @@ mod tests {
         let mut command = if cfg!(windows) {
             let mut command = Command::new("cmd");
             command.arg("/C").arg(format!(
-                "ping -n 4 127.0.0.1 >nul & echo done> \"{}\"",
+                "ping -n 3 127.0.0.1 >nul & echo done> \"{}\"",
                 marker.display()
             ));
             command
@@ -540,20 +540,22 @@ mod tests {
             let mut command = Command::new("sh");
             command
                 .arg("-c")
-                .arg(format!("sleep 3; echo done > '{}'", marker.display()));
+                .arg(format!("sleep 2; echo done > '{}'", marker.display()));
             command
         };
         command.current_dir(dir.path());
         let started = Instant::now();
-        let error = run_with_timeout(command, Duration::from_millis(300), &AtomicBool::new(false))
+        let error = run_with_timeout(command, Duration::from_millis(200), &AtomicBool::new(false))
             .unwrap_err();
         assert!(error.contains("took longer than"), "{error}");
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < Duration::from_millis(1_500),
             "returned at the limit, not when the tool ended ({:?})",
             started.elapsed()
         );
-        std::thread::sleep(Duration::from_secs(4));
+        // The tool would have finished two seconds in: a second past that,
+        // its mark is there unless it was killed.
+        std::thread::sleep(Duration::from_secs(3).saturating_sub(started.elapsed()));
         assert!(!marker.exists(), "the tool was killed before it finished");
     }
 

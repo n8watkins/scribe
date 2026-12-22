@@ -212,14 +212,6 @@ pub struct HotkeyRegistrationFailure {
     pub message: String,
 }
 
-/// The payload this module sent before `CoreEvent` existed; the `events.rs`
-/// tests check `CoreEvent::HotkeyRegistrationFailed` against it.
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct RegistrationFailedEvent<'a> {
-    pub(crate) failures: &'a [HotkeyRegistrationFailure],
-}
-
 /// Notifies the frontend that one or more hotkey bindings could not be
 /// registered. No-op when `failures` is empty.
 pub fn emit_registration_failures(host: &dyn Host, failures: &[HotkeyRegistrationFailure]) {
@@ -2201,8 +2193,9 @@ mod tests {
         )
     }
 
-    /// The failures go to the host under today's event name, with the
-    /// payload this module sent through `app.emit` before.
+    /// The failures go to the host under the event name and with the payload
+    /// the web view listens for (`HotkeyRegistrationFailedEvent` in
+    /// app/src/backend.ts).
     #[test]
     fn registration_failures_reach_the_host_as_before() {
         let host = recording_host();
@@ -2217,14 +2210,15 @@ mod tests {
         let events = host.events();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].name(), "scribe:hotkey-registration-failed");
-        let before = serde_json::to_value(RegistrationFailedEvent {
-            failures: &failures,
-        })
-        .unwrap();
-        assert_eq!(events[0].payload(), before);
         assert_eq!(
-            events[0].payload()["failures"][0]["action"],
-            serde_json::json!("holdToTalk")
+            events[0].payload(),
+            serde_json::json!({
+                "failures": [{
+                    "action": "holdToTalk",
+                    "shortcut": "Ctrl+Alt+Space",
+                    "message": "Taken by another app.",
+                }]
+            })
         );
     }
 
@@ -2763,12 +2757,24 @@ mod tests {
         emit_registration_failures(&host, &registration.failures);
         let events = host.events();
         assert_eq!(events.len(), 1);
+        let sent = |action: &str, shortcut: &str| {
+            serde_json::json!({
+                "action": action,
+                "shortcut": shortcut,
+                "message": CommandError::hotkey_registration_failed(shortcut).message,
+            })
+        };
         assert_eq!(
             events[0].payload(),
-            serde_json::to_value(RegistrationFailedEvent {
-                failures: &registration.failures,
+            serde_json::json!({
+                "failures": [
+                    sent("holdToTalk", &hotkeys.hold_to_talk),
+                    sent("toggleDictation", &hotkeys.toggle_dictation),
+                    sent("pasteLastTranscript", &hotkeys.paste_last_transcript),
+                    sent("openDashboard", &hotkeys.open_dashboard),
+                    sent("discardDictation", &hotkeys.discard_dictation),
+                ]
             })
-            .unwrap()
         );
     }
 
@@ -3481,22 +3487,6 @@ mod tests {
             .filter(|call| matches!(call, HostCall::UnregisterShortcut(_)))
             .count();
         assert_eq!(released, 5, "every held shortcut was asked for");
-    }
-
-    /// The Hotkeys page asks the host what it holds.
-    #[test]
-    fn the_status_asks_the_host_what_it_holds() {
-        let host = recording_host();
-        let runtime = HotkeyRuntime::default();
-        let hotkeys = keyed_hotkeys();
-        let status = status_in(&host, &runtime, &hotkeys);
-        assert!(!binding(&status, HotkeyAction::ToggleDictation).registered);
-
-        register_bindings(&host, &runtime, &hotkeys);
-        let status = status_in(&host, &runtime, &hotkeys);
-        assert!(binding(&status, HotkeyAction::ToggleDictation).registered);
-        assert_eq!(binding(&status, HotkeyAction::ToggleDictation).error, None);
-        assert!(host.events().is_empty());
     }
 
     // The note chord's grab of Q.
