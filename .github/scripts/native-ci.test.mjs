@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { classify, pagePatterns, touchesNative } from "./native-ci.mjs";
+import { appDependencies, classify, pagePatterns, touchesNative } from "./native-ci.mjs";
 
 const pages = ["history", "words"];
 const run = (files) => classify(files, { pages });
@@ -340,4 +340,15 @@ test("the result check fails on a failed, cancelled or, on a full run, skipped j
   assert.deepEqual(problems(ok, { full: false }), []);
   assert.deepEqual(problems(ok, { full: true }), ["page did not run on a full run"]);
   assert.deepEqual(problems({ look: { result: "failure" }, frame: { result: "cancelled" } }, { full: false }), ["look failure", "frame cancelled"]);
+});
+
+test("the app's tauri build runs when its dependencies change", () => {
+  for (const f of ["app/package.json", "app/package-lock.json", "Cargo.lock", "Cargo.toml", "app/src-tauri/Cargo.toml", "app/src-tauri/tauri.conf.json", "crates/scribe-core/Cargo.toml", ".github/workflows/ci.yml"]) {
+    assert.equal(appDependencies(["README.md", f]), true, f);
+  }
+  for (const f of ["package.json", "package-lock.json", "native/Cargo.lock", "cli/Cargo.lock", "integrations/mcp-server/package-lock.json", "app/src/App.tsx"]) {
+    assert.equal(appDependencies([f]), false, f);
+  }
+  // A manual run, and a list that could not be read.
+  assert.equal(appDependencies(null), true);
 });
