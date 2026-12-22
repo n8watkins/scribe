@@ -3245,12 +3245,6 @@ mod tests {
     }
 }
 
-/// The owner's report: memory grew about 10 MB a minute while he talked (a
-/// 48 kHz microphone, 11 minutes). The recording worker is fed minutes of
-/// synthetic 48 kHz audio faster than real time, with no microphone, and
-/// the test binary's counting allocator (`test_heap`) says how much more the
-/// process held at its peak, start to stop included. Each length runs in a
-/// test process of its own, so no other test's allocations are counted.
 /// The stop's timing: every sample captured before the stop reaches both
 /// the saved recording and the live transcript's last segment.
 #[cfg(test)]
@@ -3450,6 +3444,12 @@ mod stop_timing {
     }
 }
 
+/// The owner's report: memory grew about 10 MB a minute while he talked (a
+/// 48 kHz microphone, 11 minutes). The recording worker is fed minutes of
+/// synthetic 48 kHz audio faster than real time, with no microphone, and
+/// the test binary's counting allocator (`test_heap`) says how much more the
+/// process held at its peak, start to stop included. Each length runs in a
+/// test process of its own, so no other test's allocations are counted.
 #[cfg(test)]
 mod recording_memory {
     use super::*;

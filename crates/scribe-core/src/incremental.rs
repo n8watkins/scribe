@@ -19,7 +19,7 @@
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -31,13 +31,14 @@ use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
 use serde::Serialize;
 
 use crate::{
-    audio::{self, AUTO_STOP_SPEECH_RMS, SILENCE_RMS_THRESHOLD},
+    audio::{self, FaintSound, AUTO_STOP_SPEECH_RMS, SILENCE_RMS_THRESHOLD},
     backend::BackendState,
     core::Core,
     error::CommandError,
     events::CoreEvent,
     host::Host,
     model_manager,
+    voice::{SileroVad, VoiceDetector},
     whisper::{WavBytes, WhisperRequest},
 };
 
@@ -61,6 +62,11 @@ use crate::{
 /// "you", "at least"). As much as the saved recording keeps before its first
 /// sound.
 const SEGMENT_LEAD_MS: u64 = crate::recording_file::TRIM_PADDING_MS as u64;
+/// How much audio that no segment holds is checked for a voice at a time.
+const UNHEARD_MAX_MS: u64 = 10_000;
+/// Such audio waiting for its check, at most (about 5 MB). Past it (the
+/// speech model is that far behind) the live transcript is given up.
+const UNHEARD_IN_MEMORY: usize = 16;
 /// Trailing silence appended to each segment WAV. Whisper tends to drop the
 /// final word when the audio ends abruptly mid-/right-after speech, which the
 /// tail segment otherwise does.
@@ -122,10 +128,14 @@ struct Segmenter {
     /// ([`AUTO_STOP_SPEECH_RMS`]). A phrase said softly, or only a breath, a
     /// click or room noise.
     taken_quiet: bool,
-    /// The newest [`SEGMENT_LEAD_MS`] of audio not in a segment, which the
-    /// next segment starts with (at most twice that is held, to move it
-    /// less often).
-    lead: Vec<f32>,
+    /// The audio since the last segment, which is in none.
+    between: Between,
+    /// Tells very quiet sound in it from the room.
+    faint: FaintSound,
+    /// Audio that no segment holds, with a faint sound in it: it may be
+    /// speech too quiet for a segment. Taken after each chunk
+    /// ([`WorkerLink::push_chunk`]).
+    unheard: Option<Vec<f32>>,
     /// Pause length that finalizes a segment, or `None` to disable pause-based
     /// cutting (segments then end only at `max_ms`).
     pause_ms: Option<u64>,
@@ -154,7 +164,9 @@ impl Segmenter {
             sound: Vec::new(),
             taken_speech_ms: 0,
             taken_quiet: false,
-            lead: Vec::new(),
+            between: Between::default(),
+            faint: FaintSound::new(sample_rate),
+            unheard: None,
             pause_ms,
             max_ms,
         }
@@ -168,15 +180,17 @@ impl Segmenter {
         }
 
         let rms = audio::chunk_rms(chunk);
+        let faint = self.faint.hears(chunk);
         if self.samples.is_empty() {
             // Silence between segments never starts a new segment.
             if rms < SILENCE_RMS_THRESHOLD {
-                self.keep_lead(chunk);
+                self.skip(chunk, faint);
                 return None;
             }
-            let lead = self.lead.len().saturating_sub(self.lead_len());
-            self.samples.extend_from_slice(&self.lead[lead..]);
-            self.lead.clear();
+            // The segment starts with the end of it; the rest is in none.
+            let (skipped, lead) = std::mem::take(&mut self.between).split(self.lead_len());
+            self.unheard = skipped;
+            self.samples = lead.samples;
         }
 
         let start = self.samples.len();
@@ -203,7 +217,8 @@ impl Segmenter {
             {
                 let segment = self.take_segment();
                 // The next phrase may start right now, softly.
-                self.keep_lead(&segment[segment.len().saturating_sub(self.lead_len())..]);
+                let lead = segment.len().saturating_sub(self.lead_len());
+                self.between.samples.extend_from_slice(&segment[lead..]);
                 return Some(segment);
             }
         }
@@ -223,13 +238,26 @@ impl Segmenter {
         (self.sample_rate as u64 * SEGMENT_LEAD_MS / 1_000) as usize
     }
 
-    /// Adds audio that is in no segment to the lead-in of the next one.
-    fn keep_lead(&mut self, samples: &[f32]) {
-        self.lead.extend_from_slice(samples);
-        let len = self.lead_len();
-        if self.lead.len() > 2 * len {
-            self.lead.drain(..self.lead.len() - len);
+    /// Adds audio that starts no segment to what is between segments.
+    /// `faint`: there is a faint sound in it. Without one only the next
+    /// segment's lead-in is held (at most twice that, to move it less
+    /// often), with one everything, up to [`UNHEARD_MAX_MS`] at a time.
+    fn skip(&mut self, samples: &[f32], faint: bool) {
+        self.between.push(samples, faint);
+        let (len, lead) = (self.between.samples.len(), self.lead_len());
+        if self.between.faint.is_empty() {
+            if len > 2 * lead {
+                self.between.samples.drain(..len - lead);
+            }
+        } else if audio::duration_ms(len, self.sample_rate) >= UNHEARD_MAX_MS {
+            (self.unheard, self.between) = std::mem::take(&mut self.between).split(lead);
         }
+    }
+
+    /// Final flush at stop, of the audio no segment holds: `Some` when there
+    /// is a faint sound in it.
+    fn take_unheard_tail(&mut self) -> Option<Vec<f32>> {
+        std::mem::take(&mut self.between).split(0).0
     }
 
     /// Final flush at stop: whatever is left, with no trailing-silence
@@ -275,7 +303,12 @@ impl Segmenter {
             let rest = std::mem::take(&mut self.samples);
             self.speech_detected = false;
             self.trailing_silence_samples = 0;
-            self.keep_lead(&rest);
+            let mut faint = FaintSound::new(self.sample_rate);
+            let window = ((self.sample_rate as u64 * CUT_HOP_MS / 1_000) as usize).max(1);
+            for chunk in rest.chunks(window) {
+                let heard = faint.hears(chunk);
+                self.skip(chunk, heard);
+            }
             return segment;
         }
         // Whether the part that stays holds speech, which lets it end at a
@@ -287,6 +320,41 @@ impl Segmenter {
             .any(|chunk| audio::chunk_rms(chunk) >= AUTO_STOP_SPEECH_RMS);
         self.trailing_silence_samples = self.trailing_silence_samples.min(self.samples.len());
         segment
+    }
+}
+
+/// The audio between two segments: too quiet to start one.
+#[derive(Default)]
+struct Between {
+    /// Its newest [`SEGMENT_LEAD_MS`] at least, which the next segment
+    /// starts with; may begin with the end of the segment before.
+    samples: Vec<f32>,
+    /// Where the chunks with a faint sound start.
+    faint: Vec<usize>,
+}
+
+impl Between {
+    fn push(&mut self, samples: &[f32], faint: bool) {
+        if faint {
+            self.faint.push(self.samples.len());
+        }
+        self.samples.extend_from_slice(samples);
+    }
+
+    /// Its last `lead` samples, and what comes before them when there is a
+    /// faint sound in that.
+    fn split(mut self, lead: usize) -> (Option<Vec<f32>>, Between) {
+        let cut = self.samples.len().saturating_sub(lead);
+        let rest = Between {
+            samples: self.samples.split_off(cut),
+            faint: self
+                .faint
+                .iter()
+                .filter_map(|at| at.checked_sub(cut))
+                .collect(),
+        };
+        let faint = self.faint.len() > rest.faint.len();
+        (faint.then_some(self.samples), rest)
     }
 }
 
@@ -458,7 +526,8 @@ fn comparable_word(word: &str) -> String {
         .collect()
 }
 
-/// Whether a segment's text is added to the transcript. A quiet segment
+/// Whether a segment's text is added to the transcript when the voice
+/// detector can't tell whether someone spoke. A quiet segment
 /// ([`Segmenter::taken_quiet`]) may be only a breath or a click, for which
 /// the model writes its classic words for silence ("Thank you."); that text
 /// is dropped, as the stop does for a recording it is unsure holds a voice
@@ -466,13 +535,6 @@ fn comparable_word(word: &str) -> String {
 /// ("Thanks.", "Okay.") are kept.
 fn keeps_text(quiet: bool, text: &str) -> bool {
     !quiet || !crate::voice::is_silence_phrase(text, false)
-}
-
-/// Whether a segment's text may be dropped as an echo of the prompt: it
-/// was near-silent and transcribed by Whisper. Parakeet is not prompted
-/// with the text so far, so it never echoes it.
-fn echo_droppable(near_silent: bool, engine: Option<crate::models::EngineKind>) -> bool {
-    near_silent && engine.is_some_and(|engine| engine != crate::models::EngineKind::Parakeet)
 }
 
 /// Whether `piece` is 2 or more words that `joined` already ends with.
@@ -615,10 +677,23 @@ fn run_spill(jobs: Receiver<SpillJob>, #[cfg(test)] gate: Option<Arc<Mutex<()>>>
     }
 }
 
+/// Audio (as a 16 kHz WAV) that is in no segment: every chunk of it was
+/// under the silence level, but there is a faint sound in it.
+#[derive(Debug)]
+struct Unheard {
+    /// Where it is written for the voice detector, which reads a file.
+    path: PathBuf,
+    wav: WavBytes,
+    /// Counts it as waiting ([`WorkerLink::unheard_waiting`]).
+    _waiting: Arc<()>,
+}
+
 #[derive(Debug)]
 enum Msg {
     /// An ordered, finished segment WAV (16 kHz mono PCM16) to transcribe.
     Segment(Segment),
+    /// Audio that no segment holds, to check for a voice.
+    Unheard(Unheard),
     /// The worker could not produce a segment; the session must fall back.
     Fail,
     /// End of stream: all segments (including the tail) have been sent.
@@ -637,8 +712,14 @@ pub struct AssembledTranscript {
 /// Handle the dictation stop path uses to collect (or cancel) a session.
 pub struct SessionHandle {
     msg_tx: Sender<Msg>,
-    result_rx: Receiver<Result<AssembledTranscript, ()>>,
+    result_rx: Receiver<Result<AssembledTranscript, GaveUp>>,
 }
+
+/// The live transcript can't be used (a segment failed, or speech too quiet
+/// for a segment was heard); the log says why. The whole recording is
+/// transcribed instead.
+#[derive(Debug, PartialEq, Eq)]
+struct GaveUp;
 
 impl SessionHandle {
     /// Waits for the coordinator's assembled transcript. Errors describe why
@@ -646,7 +727,7 @@ impl SessionHandle {
     pub fn wait(&self, timeout: Duration) -> Result<AssembledTranscript, String> {
         match self.result_rx.recv_timeout(timeout) {
             Ok(Ok(assembled)) => Ok(assembled),
-            Ok(Err(())) => Err("a segment transcription failed".to_string()),
+            Ok(Err(GaveUp)) => Err("the live transcript was given up".to_string()),
             Err(RecvTimeoutError::Timeout) => {
                 Err(format!("timed out after {} s", timeout.as_secs()))
             }
@@ -728,12 +809,38 @@ pub struct WorkerLink {
     /// The spill thread's queue, started at the first segment past
     /// [`SEGMENTS_IN_MEMORY`].
     spill: Option<Sender<SpillJob>>,
+    next_unheard: u32,
+    /// Held once more by each [`Unheard`] not yet done by the coordinator.
+    unheard_waiting: Arc<()>,
     /// Holds the spill thread before each write while a test holds it.
     #[cfg(test)]
     spill_gate: Option<Arc<Mutex<()>>>,
 }
 
 impl WorkerLink {
+    fn new(
+        session_id: &str,
+        temp_dir: PathBuf,
+        msg_tx: Sender<Msg>,
+        segmenter: Segmenter,
+        in_memory: Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            temp_dir,
+            msg_tx,
+            segmenter,
+            next_segment: 0,
+            failed: false,
+            in_memory,
+            spill: None,
+            next_unheard: 0,
+            unheard_waiting: Arc::default(),
+            #[cfg(test)]
+            spill_gate: None,
+        }
+    }
+
     /// Feeds one chunk of mono samples at the source rate.
     pub fn push_chunk(&mut self, chunk: &[f32]) {
         if self.failed {
@@ -741,6 +848,9 @@ impl WorkerLink {
         }
         if let Some(segment) = self.segmenter.push_chunk(chunk) {
             self.send_segment(segment, self.segmenter.taken_quiet);
+        }
+        if let Some(unheard) = self.segmenter.unheard.take() {
+            self.send_unheard(unheard);
         }
     }
 
@@ -750,13 +860,17 @@ impl WorkerLink {
     /// A quiet tail ([`Tail::quiet`]) is sent too once a segment was: the
     /// text so far is then not empty, so the dictation uses it and never
     /// falls back to the full recording, and a soft last phrase dropped
-    /// here would be lost from the transcript. Its text is dropped when it
-    /// is only the model's words for silence (`run_coordinator`). With no
+    /// here would be lost from the transcript. The coordinator leaves it out
+    /// when there is no voice in it ([`add_segment`]). With no
     /// segment sent, a quiet tail is left out as before: the coordinator
     /// then has no text, and the whole recording is transcribed, after
     /// the stop's speech check.
     pub fn finish(mut self) {
         if !self.failed {
+            // First: when it holds a voice, the tail need not be transcribed.
+            if let Some(unheard) = self.segmenter.take_unheard_tail() {
+                self.send_unheard(unheard);
+            }
             match self.segmenter.take_tail() {
                 Some(tail) if !tail.quiet => self.send_segment(tail.samples, false),
                 Some(tail) if self.next_segment > 0 => self.send_segment(tail.samples, true),
@@ -769,6 +883,34 @@ impl WorkerLink {
     /// Discards the session (recording cancelled or too short).
     pub fn cancel(self) {
         let _ = self.msg_tx.send(Msg::Cancel);
+    }
+
+    /// Sends audio that no segment holds to be checked for a voice.
+    fn send_unheard(&mut self, samples: Vec<f32>) {
+        let samples = audio::normalize_to_whisper_wav_samples(samples, self.segmenter.sample_rate);
+        let waiting = Arc::strong_count(&self.unheard_waiting) - 1;
+        let message = match audio::wav_bytes(&samples) {
+            Ok(wav) if waiting < UNHEARD_IN_MEMORY => {
+                self.next_unheard += 1;
+                Msg::Unheard(Unheard {
+                    path: self.temp_dir.join(format!(
+                        "{}-segment-unheard-{}.wav",
+                        self.session_id, self.next_unheard
+                    )),
+                    wav: WavBytes(Arc::new(wav)),
+                    _waiting: self.unheard_waiting.clone(),
+                })
+            }
+            _ => {
+                log::warn!(
+                    "Too far behind to check the quiet parts of session {}; falling back to full-clip transcription.",
+                    self.session_id
+                );
+                self.failed = true;
+                Msg::Fail
+            }
+        };
+        let _ = self.msg_tx.send(message);
     }
 
     /// `quiet`: the samples never reached the speech level
@@ -884,17 +1026,13 @@ pub(crate) fn test_link(
     max_ms: u64,
 ) -> (WorkerLink, impl Fn() -> Vec<Vec<i16>>) {
     let (msg_tx, msg_rx) = unbounded::<Msg>();
-    let link = WorkerLink {
-        session_id: session.into(),
-        temp_dir: dir.to_path_buf(),
+    let link = WorkerLink::new(
+        session,
+        dir.to_path_buf(),
         msg_tx,
-        segmenter: Segmenter::new(rate, pause_ms, max_ms),
-        next_segment: 0,
-        failed: false,
-        in_memory: Arc::new(AtomicUsize::new(0)),
-        spill: None,
-        spill_gate: None,
-    };
+        Segmenter::new(rate, pause_ms, max_ms),
+        Arc::default(),
+    );
     let sent = move || {
         msg_rx
             .try_iter()
@@ -929,7 +1067,7 @@ pub fn start_session(
     max_ms: u64,
 ) -> Option<WorkerLink> {
     let (msg_tx, msg_rx) = unbounded::<Msg>();
-    let (result_tx, result_rx) = bounded::<Result<AssembledTranscript, ()>>(1);
+    let (result_tx, result_rx) = bounded::<Result<AssembledTranscript, GaveUp>>(1);
 
     let registry_state = core.backend();
     registry_state.incremental().register(
@@ -977,18 +1115,13 @@ pub fn start_session(
         },
         max_ms
     );
-    Some(WorkerLink {
-        session_id: session_id.to_string(),
+    Some(WorkerLink::new(
+        session_id,
         temp_dir,
         msg_tx,
-        segmenter: Segmenter::new(source_sample_rate, pause_ms, max_ms),
-        next_segment: 0,
-        failed: false,
+        Segmenter::new(source_sample_rate, pause_ms, max_ms),
         in_memory,
-        spill: None,
-        #[cfg(test)]
-        spill_gate: None,
-    })
+    ))
 }
 
 /// Settings and model resolved once per session, at the first segment.
@@ -1007,11 +1140,169 @@ struct SegmentContext {
     gpu_device_index: Option<u32>,
 }
 
+/// What the coordinator asks of the engine about one part of a dictation.
+trait LiveEngine {
+    /// The model's text for `segment`, given the text so far.
+    fn transcribe(&mut self, segment: &Segment, so_far: &str) -> Result<String, String>;
+    /// Whether the model is given the text so far, and so may echo it.
+    fn is_prompted(&self) -> bool;
+    /// Whether the voice detector hears a voice in the WAV `path`, written
+    /// there first when it is only in memory (`wav`). `None` when the
+    /// detector can't tell: it is missing, failed or was too slow.
+    fn hears_voice(&mut self, path: &Path, wav: Option<&WavBytes>) -> Option<bool>;
+}
+
+/// The app's speech model and voice detector, for one session.
+struct SessionEngine {
+    core: Core,
+    session_id: String,
+    context: Option<SegmentContext>,
+    /// Found at the first check.
+    detector: Option<SileroVad>,
+    /// The detector failed once: not asked again in this session, so a
+    /// detector that is stuck never holds up more than one phrase.
+    detector_failed: bool,
+}
+
+impl LiveEngine for SessionEngine {
+    fn transcribe(&mut self, segment: &Segment, so_far: &str) -> Result<String, String> {
+        transcribe_segment(
+            &self.core,
+            &self.session_id,
+            &mut self.context,
+            segment,
+            so_far,
+        )
+    }
+
+    fn is_prompted(&self) -> bool {
+        // Parakeet is not prompted with the text so far.
+        self.context
+            .as_ref()
+            .is_some_and(|context| context.engine != crate::models::EngineKind::Parakeet)
+    }
+
+    fn hears_voice(&mut self, path: &Path, wav: Option<&WavBytes>) -> Option<bool> {
+        if self.detector_failed {
+            return None;
+        }
+        let heard = match crate::dictation::test_voice_detector(&self.core) {
+            Some(answer) => answer,
+            None => self.speech_in(path, wav),
+        };
+        match heard {
+            Ok(speech) => Some(!speech.is_zero()),
+            Err(error) => {
+                log::warn!(
+                    "Session {}: the voice detector could not check a part of it; going on without it: {error}",
+                    self.session_id
+                );
+                self.detector_failed = true;
+                None
+            }
+        }
+    }
+}
+
+impl SessionEngine {
+    fn speech_in(&mut self, path: &Path, wav: Option<&WavBytes>) -> Result<Duration, String> {
+        let detector = match self.detector.take() {
+            Some(detector) => detector,
+            None => SileroVad::bundled(self.core.host().as_ref())
+                .map_err(|error| error.message)?
+                .for_live_parts(),
+        };
+        if let Some(wav) = wav {
+            fs::write(path, wav.0.as_slice())
+                .map_err(|error| format!("could not write its WAV: {error}"))?;
+        }
+        let speech = detector.speech(path);
+        self.detector = Some(detector);
+        speech
+    }
+}
+
+/// Transcribes `segment` and adds its text to the text so far. `Ok(false)`
+/// when it is left out: it holds only a click, a breath or noise, for which
+/// the model writes words nobody said ("Thanks for watching!").
+///
+/// Loudness can't tell a breath from a soft "Thank you.", so the voice
+/// detector is asked:
+/// - a segment with little sound, or none at the speech level, is asked
+///   about first; without a voice it isn't transcribed at all;
+/// - any other is asked about only when its text is one the model writes for
+///   noise (a voice then keeps it).
+///
+/// When the detector can't tell, everything is transcribed and kept but a
+/// quiet segment's classic words for silence ([`keeps_text`]).
+fn add_segment(
+    engine: &mut impl LiveEngine,
+    segment: &Segment,
+    joined: &mut String,
+) -> Result<bool, String> {
+    let unsure = segment.near_silent || segment.quiet;
+    let mut voice = None;
+    if unsure {
+        voice = engine.hears_voice(&segment.path, segment.wav.as_ref());
+        if voice == Some(false) {
+            return Ok(false);
+        }
+    }
+    let text = engine.transcribe(segment, joined)?;
+    if !unsure && !text.trim().is_empty() && crate::voice::is_silence_phrase(&text, true) {
+        voice = engine.hears_voice(&segment.path, segment.wav.as_ref());
+        if voice == Some(false) {
+            return Ok(false);
+        }
+    }
+    if voice != Some(true) && !keeps_text(segment.quiet, &text) {
+        return Ok(false);
+    }
+    let droppable = segment.near_silent && engine.is_prompted();
+    append_segment(joined, &text, droppable);
+    Ok(true)
+}
+
+/// Whether the live transcript can still be used after `unheard`, audio
+/// that is in no segment: not when there is a voice in it, or may be. The
+/// whole recording is then transcribed, so no words are left out.
+fn nothing_said_in(engine: &mut impl LiveEngine, unheard: &Unheard) -> bool {
+    let voice = engine.hears_voice(&unheard.path, Some(&unheard.wav));
+    let _ = fs::remove_file(&unheard.path);
+    voice == Some(false)
+}
+
 fn run_coordinator(
     core: Core,
     session_id: String,
     msg_rx: Receiver<Msg>,
-    result_tx: Sender<Result<AssembledTranscript, ()>>,
+    result_tx: Sender<Result<AssembledTranscript, GaveUp>>,
+    in_memory: Arc<AtomicUsize>,
+) {
+    let host = core.host().clone();
+    let engine = SessionEngine {
+        core,
+        session_id: session_id.clone(),
+        context: None,
+        detector: None,
+        detector_failed: false,
+    };
+    coordinate(
+        engine,
+        host.as_ref(),
+        &session_id,
+        msg_rx,
+        result_tx,
+        in_memory,
+    )
+}
+
+fn coordinate(
+    mut engine: impl LiveEngine,
+    host: &dyn Host,
+    session_id: &str,
+    msg_rx: Receiver<Msg>,
+    result_tx: Sender<Result<AssembledTranscript, GaveUp>>,
     in_memory: Arc<AtomicUsize>,
 ) {
     // A segment is done: its file goes, and one held in memory makes room.
@@ -1025,7 +1316,6 @@ fn run_coordinator(
     let mut joined = String::new();
     let mut segments: u32 = 0;
     let mut failed = false;
-    let mut context: Option<SegmentContext> = None;
 
     loop {
         match msg_rx.recv() {
@@ -1045,28 +1335,17 @@ fn run_coordinator(
                     failed = true;
                 }
                 if !failed {
-                    match transcribe_segment(&core, &session_id, &mut context, &segment, &joined) {
-                        Ok(text) => {
+                    match add_segment(&mut engine, &segment, &mut joined) {
+                        Ok(added) => {
                             segments += 1;
-                            let droppable = echo_droppable(
-                                segment.near_silent,
-                                context.as_ref().map(|context| context.engine),
-                            );
-                            if keeps_text(segment.quiet, &text) {
-                                append_segment(&mut joined, &text, droppable);
-                            } else {
+                            if !added {
                                 log::info!(
-                                    "Session {}: a quiet segment was only the model's words for silence; not adding it",
-                                    session_id
+                                    "Session {}: segment {} holds no voice, only a noise; leaving it out",
+                                    session_id,
+                                    segments
                                 );
                             }
-                            emit_partial_transcript(
-                                core.host().as_ref(),
-                                &session_id,
-                                &joined,
-                                segments,
-                                false,
-                            );
+                            emit_partial_transcript(host, session_id, &joined, segments, false);
                         }
                         Err(error) => {
                             log::warn!(
@@ -1080,10 +1359,18 @@ fn run_coordinator(
                 }
                 done(segment);
             }
+            Ok(Msg::Unheard(unheard)) => {
+                if !failed && !nothing_said_in(&mut engine, &unheard) {
+                    log::info!(
+                        "Session {session_id}: there may be speech too quiet for the live transcript; the whole recording will be transcribed"
+                    );
+                    failed = true;
+                }
+            }
             Ok(Msg::Fail) => failed = true,
             Ok(Msg::Finish) => {
                 let result = if failed {
-                    Err(())
+                    Err(GaveUp)
                 } else {
                     Ok(AssembledTranscript {
                         text: std::mem::take(&mut joined),
@@ -1551,16 +1838,204 @@ mod tests {
         );
     }
 
+    /// A stand-in for the model and the detector. The model writes `text`
+    /// for every segment; the detector answers `voice`.
+    struct Fake {
+        text: &'static str,
+        voice: Option<bool>,
+        prompted: bool,
+        transcribed: Arc<AtomicUsize>,
+        checked: Arc<AtomicUsize>,
+    }
+
+    impl Fake {
+        fn new(text: &'static str, voice: Option<bool>) -> Self {
+            Self {
+                text,
+                voice,
+                prompted: true,
+                transcribed: Arc::default(),
+                checked: Arc::default(),
+            }
+        }
+
+        /// The text after `so_far`, for a segment marked so.
+        fn adds(&mut self, near_silent: bool, quiet: bool, so_far: &str) -> String {
+            let segment = Segment {
+                path: PathBuf::new(),
+                wav: None,
+                written: None,
+                near_silent,
+                quiet,
+            };
+            let mut joined = so_far.to_string();
+            add_segment(self, &segment, &mut joined).unwrap();
+            joined
+        }
+    }
+
+    impl LiveEngine for Fake {
+        fn transcribe(&mut self, _: &Segment, _: &str) -> Result<String, String> {
+            self.transcribed.fetch_add(1, Ordering::SeqCst);
+            Ok(self.text.to_string())
+        }
+
+        fn is_prompted(&self) -> bool {
+            self.prompted
+        }
+
+        fn hears_voice(&mut self, _: &Path, _: Option<&WavBytes>) -> Option<bool> {
+            self.checked.fetch_add(1, Ordering::SeqCst);
+            self.voice
+        }
+    }
+
     /// Only a near-silent segment transcribed by Whisper, which is prompted
     /// with the text so far, may be dropped as an echo; never one from
     /// Parakeet, which gets no prompt.
     #[test]
     fn only_a_near_silent_whisper_segment_may_be_dropped() {
-        use crate::models::EngineKind;
-        assert!(echo_droppable(true, Some(EngineKind::Whisper)));
-        assert!(!echo_droppable(false, Some(EngineKind::Whisper)));
-        assert!(!echo_droppable(true, Some(EngineKind::Parakeet)));
-        assert!(!echo_droppable(true, None));
+        let so_far = "Best regards, J. Dyer.";
+        let twice = "Best regards, J. Dyer. J. Dyer.";
+        let mut whisper = Fake::new("J. Dyer.", Some(true));
+        assert_eq!(whisper.adds(true, false, so_far), so_far);
+        assert_eq!(whisper.adds(false, false, so_far), twice);
+        let mut parakeet = Fake::new("J. Dyer.", Some(true));
+        parakeet.prompted = false;
+        assert_eq!(parakeet.adds(true, false, so_far), twice);
+    }
+
+    /// The owner's "it types words I never said": a stop key, a click or a
+    /// breath after a pause is a segment of its own, and the model writes
+    /// words for it. Without a voice it is never given to the model.
+    #[test]
+    fn a_click_after_a_pause_adds_no_words() {
+        for text in ["We'll see you next week.", "Thank you.", "Bye!"] {
+            for quiet in [false, true] {
+                let mut engine = Fake::new(text, Some(false));
+                assert_eq!(engine.adds(true, quiet, "Send it."), "Send it.");
+                assert_eq!(engine.transcribed.load(Ordering::SeqCst), 0);
+            }
+        }
+        // A longer noise (a chair, a door) that the model takes for its
+        // usual words: checked after.
+        let mut engine = Fake::new("Thanks for watching!", Some(false));
+        assert_eq!(engine.adds(false, false, "Send it."), "Send it.");
+    }
+
+    /// Words said softly after a pause are kept, also those the model
+    /// writes for silence, when the detector hears a voice.
+    #[test]
+    fn a_soft_thank_you_after_a_pause_is_kept() {
+        for (near_silent, quiet) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut engine = Fake::new("Thank you.", Some(true));
+            assert_eq!(
+                engine.adds(near_silent, quiet, "Send it."),
+                "Send it. Thank you.",
+                "near-silent {near_silent}, quiet {quiet}"
+            );
+        }
+    }
+
+    /// A detector that is missing or fails never costs a word that was kept
+    /// before it was asked: only a quiet segment's classic words for
+    /// silence are left out.
+    #[test]
+    fn without_the_detector_no_words_are_lost() {
+        for (near_silent, quiet) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut engine = Fake::new("Okay.", None);
+            let text = engine.adds(near_silent, quiet, "Send it.");
+            assert_eq!(text, "Send it. Okay.");
+            let mut engine = Fake::new("Thank you.", None);
+            let text = engine.adds(near_silent, quiet, "Send it.");
+            assert_eq!(text == "Send it. Thank you.", !quiet);
+        }
+    }
+
+    /// Ordinary speech never waits for the detector.
+    #[test]
+    fn ordinary_speech_is_not_checked() {
+        let mut engine = Fake::new("We ship it on Friday.", Some(false));
+        assert_eq!(
+            engine.adds(false, false, "Hi."),
+            "Hi. We ship it on Friday."
+        );
+        assert_eq!(engine.checked.load(Ordering::SeqCst), 0);
+    }
+
+    /// Feeds `audio` through a session with the stand-in engine; what the
+    /// stop collects. No file may be left behind.
+    fn session(audio: &[f32], engine: Fake) -> Result<AssembledTranscript, GaveUp> {
+        let dir = tempfile::tempdir().unwrap();
+        let in_memory: Arc<AtomicUsize> = Arc::default();
+        let (mut link, msg_rx) = test_link(dir.path(), "session", RATE, in_memory.clone(), None);
+        for chunk in audio.chunks(CHUNK) {
+            link.push_chunk(chunk);
+        }
+        link.finish();
+        let (result_tx, result_rx) = bounded(1);
+        let test = crate::core::test_core::TestCore::new();
+        coordinate(
+            engine,
+            test.host.as_ref(),
+            "session",
+            msg_rx,
+            result_tx,
+            in_memory,
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        result_rx.try_recv().unwrap()
+    }
+
+    /// Under the silence level, clearly above the (digitally silent) room.
+    fn very_quiet(ms: usize) -> Vec<f32> {
+        vec![0.012; RATE as usize * ms / 1_000]
+    }
+
+    /// Speech under the silence level never starts a segment. Wherever it
+    /// is, the live text is given up for the whole recording's, unless the
+    /// detector says that nobody spoke.
+    #[test]
+    fn speech_too_quiet_for_a_segment_goes_to_the_whole_recording() {
+        let pause = TEST_PAUSE_MS as usize + 400;
+        let spoken = speech(1_000);
+        let remark = very_quiet(900);
+        let at_the_end = [&spoken[..], &silence(pause), &remark].concat();
+        let in_the_middle = [&at_the_end[..], &silence(pause), &spoken].concat();
+        // After a moment of the room, which every recording starts with.
+        let at_the_start = [&silence(100)[..], &remark, &silence(pause), &spoken].concat();
+        let for_long = [&spoken[..], &silence(pause), &very_quiet(25_000)].concat();
+        for (name, audio) in [
+            ("end", at_the_end),
+            ("middle", in_the_middle),
+            ("start", at_the_start),
+            ("for long", for_long),
+        ] {
+            for voice in [Some(true), None] {
+                let result = session(&audio, Fake::new("Words.", voice));
+                assert!(result.is_err(), "{name}, voice {voice:?}");
+            }
+            let result = session(&audio, Fake::new("Words.", Some(false)));
+            assert!(result.is_ok(), "{name}, no voice");
+        }
+    }
+
+    /// Pauses with nothing in them, a room's steady noise, and the soft
+    /// start of a word that its segment holds: nothing to check, so nothing
+    /// to wait for.
+    #[test]
+    fn silence_between_phrases_is_not_checked() {
+        let onset = very_quiet(100);
+        let spoken = speech(1_000);
+        let room = vec![0.006; RATE as usize * 12];
+        for pause in [silence(12_000), room] {
+            let audio = [&pause[..], &onset, &spoken, &pause, &onset, &spoken, &pause].concat();
+            let engine = Fake::new("Words.", Some(true));
+            let checked = engine.checked.clone();
+            let result = session(&audio, engine).unwrap();
+            assert_eq!(result.text, "Words. Words.");
+            assert_eq!(checked.load(Ordering::SeqCst), 0);
+        }
     }
 
     /// The segmenter counts each segment's speech: a segment started by a
@@ -1859,17 +2334,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rate = 48_000;
         let (msg_tx, msg_rx) = unbounded::<Msg>();
-        let mut link = WorkerLink {
-            session_id: "memory".into(),
-            temp_dir: dir.path().to_path_buf(),
+        let mut link = WorkerLink::new(
+            "memory",
+            dir.path().to_path_buf(),
             msg_tx,
-            segmenter: Segmenter::new(rate, Some(TEST_PAUSE_MS), TEST_MAX_MS),
-            next_segment: 0,
-            failed: false,
-            in_memory: Arc::new(AtomicUsize::new(0)),
-            spill: None,
-            spill_gate: None,
-        };
+            Segmenter::new(rate, Some(TEST_PAUSE_MS), TEST_MAX_MS),
+            Arc::default(),
+        );
         let samples: Vec<f32> = (0..rate as usize * 2)
             .map(|index| 0.5 * (index as f32 * 0.05).sin())
             .collect();
@@ -1903,17 +2374,14 @@ mod tests {
         gate: Option<Arc<Mutex<()>>>,
     ) -> (WorkerLink, Receiver<Msg>) {
         let (msg_tx, msg_rx) = unbounded::<Msg>();
-        let link = WorkerLink {
-            session_id: session.into(),
-            temp_dir: dir.to_path_buf(),
+        let mut link = WorkerLink::new(
+            session,
+            dir.to_path_buf(),
             msg_tx,
-            segmenter: Segmenter::new(rate, Some(TEST_PAUSE_MS), TEST_MAX_MS),
-            next_segment: 0,
-            failed: false,
+            Segmenter::new(rate, Some(TEST_PAUSE_MS), TEST_MAX_MS),
             in_memory,
-            spill: None,
-            spill_gate: gate,
-        };
+        );
+        link.spill_gate = gate;
         (link, msg_rx)
     }
 
