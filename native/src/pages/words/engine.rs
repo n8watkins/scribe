@@ -154,7 +154,10 @@ impl WordsEngine for CoreWords {
     }
 
     fn replacements(&self) -> Result<ReplacementsInfo, CommandError> {
-        Ok(self.0.replacements().current())
+        // A file that could not be read is said on the page, which keeps the
+        // rows it shows; the engine keeps using the last list it read.
+        let info = self.0.replacements().current();
+        self.0.replacements().problem().map_or(Ok(info), Err)
     }
 
     fn add(&self, rows: &[TextReplacement]) -> Result<AddReport, CommandError> {

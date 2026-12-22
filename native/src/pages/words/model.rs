@@ -13,7 +13,7 @@ use scribe_core::{
     prompt_budget::{
         HINT_CHAR_LIMIT, hint_as_sentence, hint_length, offers_sentence, trim_hint_to_chars,
     },
-    replacements_file::{AddReport, ReplacementsInfo},
+    replacements_file::{self, AddReport, ReplacementsInfo},
     text_replace::TextReplacement,
 };
 
@@ -351,6 +351,9 @@ pub struct WordsModel {
     pub importing: Option<String>,
     pub notice: Option<String>,
     pub replacements_error: Option<String>,
+    /// `replacements_error` says the file could not be read: it goes at the
+    /// next read that works.
+    pub unread: bool,
     /// Copy all just copied: "Copied" for a moment. The number tells one
     /// copy's moment from the next.
     pub copied: Option<u64>,
@@ -619,8 +622,16 @@ impl WordsModel {
     /// A remove's answer, or the error of any other replacements command.
     pub fn replacements_answer(&mut self, answer: Result<ReplacementsInfo, CommandError>) {
         match answer {
-            Ok(info) => self.info = Some(info),
-            Err(error) => self.replacements_error = Some(error_text(&error)),
+            Ok(info) => {
+                self.info = Some(info);
+                if std::mem::take(&mut self.unread) {
+                    self.replacements_error = None;
+                }
+            }
+            Err(error) => {
+                self.unread = error.code == replacements_file::READ_FAILED;
+                self.replacements_error = Some(error_text(&error));
+            }
         }
     }
 

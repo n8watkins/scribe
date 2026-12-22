@@ -430,3 +430,53 @@ fn install_is_refused_without_updates() {
     );
     core.shutdown();
 }
+
+/// Deleting what is past its window is optional work: when it cannot be
+/// done (a full disk, another program holding the database), Scribe starts
+/// all the same and the entries stay for a later start. A trigger that
+/// refuses every delete stands in for the full disk.
+#[test]
+fn a_failed_clean_up_never_stops_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = |text: &str| {
+        let mut entry =
+            scribe_core::transcript::Transcript::new_last_buffer(text, None, None, None).unwrap();
+        entry.created_at -= chrono::Duration::days(400);
+        entry
+    };
+    let core = engine::start(host_in(dir.path(), Flavor::Stable)).expect("the engine starts");
+    {
+        let db = core.backend().db().unwrap();
+        let mut settings = db.get_settings().unwrap();
+        settings.history_retention_days = Some(30);
+        settings.notes_retention_days = Some(30);
+        db.save_settings(&settings).unwrap();
+        let mut note = old("an old note");
+        note.is_note = true;
+        db.save_note_transcript(&note).unwrap();
+        db.save_note_transcript(&old("an old dictation")).unwrap();
+    }
+    core.shutdown();
+    drop(core);
+    let conn = rusqlite::Connection::open(dir.path().join("data/scribe.sqlite3")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER full BEFORE DELETE ON transcripts
+         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+    )
+    .unwrap();
+
+    let core = engine::start(host_in(dir.path(), Flavor::Stable))
+        .expect("the engine starts with a clean-up that fails");
+    let count = |core: &scribe_core::core::Core| {
+        let db = core.backend().db().unwrap();
+        db.list_recent_transcripts(10).unwrap().len()
+    };
+    assert_eq!(count(&core), 2);
+    core.shutdown();
+    drop(core);
+
+    conn.execute_batch("DROP TRIGGER full").unwrap();
+    let core = engine::start(host_in(dir.path(), Flavor::Stable)).expect("the engine starts");
+    assert_eq!(count(&core), 0, "a later start does it");
+    core.shutdown();
+}

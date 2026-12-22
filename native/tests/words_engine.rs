@@ -136,6 +136,47 @@ fn the_page_runs_on_the_real_engine() {
     assert_eq!(current.rows, vec![row("super base", "Supabase")]);
     assert_eq!(current.skipped_lines, vec![2]);
 
+    // A file that cannot be read (a folder stands in for one another
+    // program holds) is not an empty list: the page says so and keeps its
+    // rows, an add is refused and the file is left alone, and the words go
+    // once it reads again.
+    let aside = std::path::Path::new(&file).with_file_name("aside.txt");
+    let (path, controller_engine) = (std::path::PathBuf::from(&file), page.clone());
+    within("words-unread", move || {
+        let controller = WordsController::new(controller_engine);
+        controller.start();
+        controller.wait_idle();
+        std::fs::rename(&path, &aside).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        controller.refresh_replacements();
+        controller.wait_idle();
+        let view = controller.model().view();
+        assert_eq!(view.count, "1", "the rows stay");
+        let error = view.replacements_error.expect("the page says so");
+        assert!(
+            error.starts_with("Could not read replacements.txt"),
+            "{error}"
+        );
+        controller.edit_heard("new");
+        controller.edit_written("New");
+        controller.add_one();
+        controller.wait_idle();
+        let error = controller.model().replacements_error.unwrap();
+        assert!(error.contains("nothing was changed"), "{error}");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+        controller.refresh_replacements();
+        controller.wait_idle();
+        assert_eq!(controller.model().view().count, "1");
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("super base -> Supabase")
+        );
+        controller.close();
+        controller.wait_idle();
+    });
+
     // The same through the page's controller, end to end: it opens, saves
     // what was typed when left, and what was typed when it closes.
     let controller_engine: Arc<dyn WordsEngine> = page.clone();

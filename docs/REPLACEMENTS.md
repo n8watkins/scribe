@@ -17,6 +17,9 @@ superbase -> Supabase
 - Lines starting with `#` are comments, and blank lines are ignored.
 - A line without `->` is skipped, and Scribe tells you its line number.
 - Scribe also reads `=>` and `→` as the arrow.
+- Save the file as UTF-8 when your editor asks; files saved as ANSI or Unicode (UTF-16) are read too.
+  The first time Scribe adds or removes an entry in such a file, it saves it as UTF-8 and keeps the file as it was beside it, as `replacements-before-utf8.txt`.
+- While the file cannot be read (another program holds it, or it is not text), Scribe keeps using the replacements it read last and changes nothing in the file.
 
 ## How they apply
 
