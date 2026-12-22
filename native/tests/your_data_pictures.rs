@@ -1,8 +1,7 @@
 //! The golden pictures of the Your data page (Stage 4): the whole main
-//! window on Your data in each state the proofs picture beside today's
-//! (`scripts/your_data.ps1 -Look`, `gallery/web/your_data-compare.mjs`), in
-//! Midnight and Daylight, drawn headless by Slint's software renderer in the
-//! bundled Inter, on the fixture engine, against
+//! window on Your data in each state worth a picture, in Midnight and
+//! Daylight, drawn headless by Slint's software renderer in the bundled
+//! Inter, on the fixture engine, against
 //! `native/tests/your_data-goldens/<scene>-<theme>.png`. The same pattern and
 //! tolerance as History's: a pixel differs when a channel moves by more than
 //! 8 of 255, and a picture fails when more than 0.1% of its pixels do.
@@ -13,16 +12,13 @@
 //! result line), `restore` (the restore dialog, nothing already here),
 //! `restore-replace` (the same with two transcripts already here: the
 //! replace choice), `restore-older` (with dictations older than they are
-//! kept: how many, and the choice to keep them; the native page's own, so
-//! never beside today's), `clear` (All history's danger dialog), `compact`
-//! (960 x 660) and `narrow` (860 x 660: one column, scrolled by the page).
+//! kept: how many, and the choice to keep them), `clear` (All history's
+//! danger dialog), `compact` (960 x 660) and `narrow` (860 x 660: one
+//! column, scrolled by the page).
 //!
-//! With `SCRIBE_YOUR_DATA_PICTURES=<folder>` it also writes each scene's
-//! boxes there (`<scene>-geometry.json`, Midnight), in the shape today's
-//! geometry has (`gallery/web/your_data-scenes.mjs`), and the default
-//! page's boxes at 100, 125 and 150 percent (`default-geometry-<pct>.json`)
-//! at the window sizes the Windows look compares, in the shell's own font
-//! when `SCRIBE_YOUR_DATA_FONT=system`.
+//! `default-midnight-125` and `-150` are the layout on a scaled screen: the
+//! `default` scene at 125 percent (1120 x 760 logical px) and 150 percent
+//! (960 x 660, the most a small laptop leaves).
 //!
 //! Refresh with `SCRIBE_YOUR_DATA_GOLDENS=1 cargo test --test your_data_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -34,7 +30,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use scribe_native::nav::Page;
 use scribe_native::pages::your_data::{
     YourDataController,
@@ -67,8 +62,7 @@ const SCENES: [(&str, (u32, u32)); 10] = [
     ("narrow", (860, 660)),
 ];
 
-/// What today's fixture says when the data folder cannot be opened
-/// (`gallery/web/your_data-scenes.mjs`, `OPEN_FAILED`).
+/// What Scribe says when the data folder cannot be opened.
 fn open_failed() -> String {
     format!("Could not open folder {DATA_DIR}. Access is denied. (os error 5)")
 }
@@ -191,7 +185,6 @@ fn draw_all() -> Vec<(String, Picture)> {
         clock.set(clock.get() + by);
         slint::platform::update_timers_and_animations();
     };
-    let folder = std::env::var_os("SCRIBE_YOUR_DATA_PICTURES").map(PathBuf::from);
 
     let mut pictures = Vec::new();
     for (theme_name, theme) in [
@@ -222,156 +215,46 @@ fn draw_all() -> Vec<(String, Picture)> {
             render(&window, size);
             advance(Duration::from_secs(1));
             pictures.push((format!("{scene}-{theme_name}"), render(&window, size)));
-            if theme_name == "midnight"
-                && let Some(folder) = &folder
-            {
-                write_geometry(&ui, &folder.join(format!("{scene}-geometry.json")));
-            }
             main.close();
             advance(Duration::from_millis(50));
         }
     }
-    // The default page's boxes at 100, 125 and 150 percent, at the window
-    // sizes the Windows look compares (`scripts/your_data.ps1 -Look`).
-    if let Some(folder) = &folder {
-        for (scale, w, h) in [
-            (1.0f32, 1120u32, 760u32),
-            (1.25, 1120, 760),
-            (1.5, 960, 660),
-        ] {
-            let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-            main.use_your_data(Arc::new(FixtureYourData::new(None)));
-            main.open_without_focus().unwrap();
-            let window = windows.borrow_mut().pop().expect("the window's adapter");
-            let ui = main.window().unwrap();
-            let t = ui.global::<Theme>();
-            // `SCRIBE_YOUR_DATA_FONT=system`: the shell's own font (Segoe UI
-            // on Windows), for the boxes beside today's real app; otherwise
-            // the bundled Inter, beside today's in headless Chromium.
-            if std::env::var("SCRIBE_YOUR_DATA_FONT").map_or(true, |f| f != "system") {
-                inter(&ui);
-            }
-            window.dispatch_event(WindowEvent::ScaleFactorChanged {
-                scale_factor: scale,
-            });
-            window.set_size(PhysicalSize::new(
-                (w as f32 * scale).round() as u32,
-                (h as f32 * scale).round() as u32,
-            ));
-            main.navigate(Page::YourData);
-            let page = main.your_data().expect("the page opened");
-            page.wait_idle();
-            show::show(&ui, &page.model());
-            advance(Duration::from_secs(1));
-            // After the window took its size (which sets the scale itself).
-            t.set_device_scale(scale);
-            advance(Duration::from_secs(1));
-            write_geometry(
-                &ui,
-                &folder.join(format!("default-geometry-{}.json", (scale * 100.0) as u32)),
-            );
-            main.close();
-            advance(Duration::from_millis(50));
-        }
+    // The layout on a scaled screen.
+    for (scale, w, h) in [(1.25f32, 1120u32, 760u32), (1.5, 960, 660)] {
+        let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+        main.use_your_data(Arc::new(FixtureYourData::new(None)));
+        main.open_without_focus().unwrap();
+        let window = windows.borrow_mut().pop().expect("the window's adapter");
+        let ui = main.window().unwrap();
+        let t = ui.global::<Theme>();
+        t.set_name(ThemeName::Midnight);
+        inter(&ui);
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        window.set_size(PhysicalSize::new(size.0, size.1));
+        main.navigate(Page::YourData);
+        let page = main.your_data().expect("the page opened");
+        page.wait_idle();
+        show::show(&ui, &page.model());
+        advance(Duration::from_secs(1));
+        // After the window took its size (which sets the scale itself).
+        t.set_device_scale(scale);
+        advance(Duration::from_secs(1));
+        render(&window, size);
+        advance(Duration::from_secs(1));
+        pictures.push((
+            format!("default-midnight-{}", (scale * 100.0).round() as u32),
+            render(&window, size),
+        ));
+        main.close();
+        advance(Duration::from_millis(50));
     }
     pictures
-}
-
-/// Where the page's parts are (logical px), in the shape of today's
-/// geometry (`your_data-scenes.mjs`, `geometry`).
-fn write_geometry(ui: &ScribeWindow, path: &Path) {
-    use serde_json::{Value, json};
-    let b = |e: &ElementHandle| {
-        let (p, s) = (e.absolute_position(), e.size());
-        json!([p.x, p.y, s.width, s.height])
-    };
-    let sorted = |kind: &str| {
-        let mut all: Vec<ElementHandle> =
-            ElementHandle::find_by_element_type_name(ui, kind).collect();
-        all.sort_by(|a, b| {
-            let (pa, pb) = (a.absolute_position(), b.absolute_position());
-            (pa.y, pa.x).partial_cmp(&(pb.y, pb.x)).unwrap()
-        });
-        all
-    };
-    let boxes = |kind: &str| Value::Array(sorted(kind).iter().map(b).collect());
-    let first = |kind: &str| sorted(kind).first().map(b).unwrap_or(Value::Null);
-    let labelled = |label: &str, role: Option<AccessibleRole>| {
-        ElementHandle::find_by_accessible_label(ui, label)
-            .find(|e| role.is_none_or(|r| e.accessible_role() == Some(r)))
-            .map(|e| b(&e))
-            .unwrap_or(Value::Null)
-    };
-    let data = ui.global::<YourDataData>();
-    let device = sorted("DeviceCard");
-    let inside_device = |e: &ElementHandle| {
-        device.first().is_some_and(|d| {
-            let (dp, ds, p) = (d.absolute_position(), d.size(), e.absolute_position());
-            p.x >= dp.x && p.y >= dp.y && p.x <= dp.x + ds.width && p.y <= dp.y + ds.height
-        })
-    };
-    let folder_buttons: Vec<Value> = sorted("IconButton")
-        .iter()
-        .filter(|e| inside_device(e))
-        .map(b)
-        .collect();
-    let cards: Vec<Value> = ["HistoryCard", "DeviceCard", "ExportCard", "RestoreCard"]
-        .iter()
-        .map(|k| first(k))
-        .collect();
-    let mut export_rows = vec![first("ExportRow"), first("ChooseRow")];
-    export_rows.retain(|v| !v.is_null());
-    let line = data.get_notice() != "" || data.get_sync_error() != "";
-    let restore = data.get_restore_open();
-    let clear = labelled("Clear transcript history?", Some(AccessibleRole::Groupbox));
-    let dialog = if restore {
-        labelled("Restore Scribe backup?", Some(AccessibleRole::Groupbox))
-    } else {
-        clear.clone()
-    };
-    let dialog_parts = if dialog.is_null() {
-        Value::Null
-    } else {
-        let confirm = if restore {
-            labelled(
-                if data.get_replace() {
-                    "Restore and replace"
-                } else {
-                    "Restore"
-                },
-                Some(AccessibleRole::Button),
-            )
-        } else {
-            labelled("Clear history", None)
-        };
-        json!({
-            "preview": if restore { first("Counts") } else { Value::Null },
-            "cells": if restore { boxes("Count") } else { json!([]) },
-            "replace": if restore && data.get_restore_conflicts() > 0 { first("ReplaceOption") } else { Value::Null },
-            "actions": [labelled("Cancel", Some(AccessibleRole::Button)), confirm],
-        })
-    };
-    let found = json!({
-        "cards": cards,
-        "settingRows": boxes("SettingRow"),
-        "switches": boxes("Toggle"),
-        "selects": boxes("DropDown"),
-        "folderRows": boxes("FolderRow"),
-        "folderButtons": folder_buttons,
-        "deleteRow": first("DeleteRow"),
-        "lastTranscript": labelled(if data.get_clearing_last() { "Clearing..." } else { "Last transcript" }, Some(AccessibleRole::Button)),
-        "allHistory": labelled("All history", Some(AccessibleRole::Button)),
-        "dataError": if data.get_data_error() != "" { first("DataError") } else { Value::Null },
-        "hints": boxes("Hint"),
-        "exportRows": export_rows,
-        "exportButton": labelled("Export…", Some(AccessibleRole::Button)),
-        "chooseButton": labelled("Choose backup…", Some(AccessibleRole::Button)),
-        "status": if line { first("StatusLine") } else { Value::Null },
-        "dialog": dialog,
-        "dialogParts": dialog_parts,
-    });
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {
@@ -438,9 +321,6 @@ fn every_state_matches_its_golden_pictures() {
     let pictures = draw_all();
     let names: Vec<String> = pictures.iter().map(|(n, _)| format!("{n}.png")).collect();
     for (name, picture) in &pictures {
-        if let Some(folder) = std::env::var_os("SCRIBE_YOUR_DATA_PICTURES") {
-            picture.write(&Path::new(&folder).join(format!("{name}.png")));
-        }
         failures.extend(check(name, picture));
     }
     if let Ok(files) = std::fs::read_dir(goldens()) {

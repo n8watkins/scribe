@@ -11,14 +11,11 @@
 //! line), `compact` (960 x 660, the Compact window's tighter cards), `narrow`
 //! (860 x 660: the lower cards in one column) and `large` (1320 x 880, the
 //! Large window's thicker theme cards); and `custom` in the custom theme the
-//! gallery and the frame's look use, with its five colors open.
+//! kit's gallery uses, with its five colors open.
 //!
-//! With `SCRIBE_APPEARANCE_PICTURES=<folder>` it also writes the pictures
-//! and the page's boxes there: each scene's (`<scene>-geometry.json`, in
-//! Inter) and the default and custom scenes' at 100, 125 and 150 percent at
-//! the window sizes the Windows look compares (`scripts/appearance.ps1
-//! -Look`), in the shell's own font with `SCRIBE_APPEARANCE_FONT=system`
-//! (`<scene>-geometry-<percent>.json`).
+//! `default-midnight-125` and `-150` are the layout on a scaled screen: the
+//! `default` scene at 125 percent (1120 x 760 logical px) and 150 percent
+//! (960 x 660, the most a small laptop leaves).
 //!
 //! Refresh with `SCRIBE_APPEARANCE_GOLDENS=1 cargo test --test
 //! appearance_pictures`, then look at the pictures before committing them.
@@ -55,8 +52,7 @@ const SCENES: [(&str, &[&str], (u32, u32)); 6] = [
     ("custom", &["custom"], (1120, 760)),
 ];
 
-/// The custom theme of the gallery and the frame's look
-/// (`gallery/web/frame-capture.mjs`, `CUSTOM`).
+/// The custom theme of the kit's gallery (`gallery/src/lib.rs`, `CUSTOM`).
 pub fn look_custom() -> CustomTheme {
     CustomTheme {
         background: "#1a1410".into(),
@@ -141,8 +137,8 @@ fn theme_name(theme: &str) -> ThemeName {
     }
 }
 
-/// The page's stored settings for a theme: that theme chosen, the look's
-/// custom colors.
+/// The page's stored settings for a theme: that theme chosen, the
+/// gallery's custom colors.
 fn settings_for(theme: &str) -> AppSettings {
     AppSettings {
         theme: theme.into(),
@@ -176,7 +172,6 @@ fn draw_all() -> Vec<(String, Picture)> {
         clock.set(clock.get() + by);
         slint::platform::update_timers_and_animations();
     };
-    let folder = std::env::var_os("SCRIBE_APPEARANCE_PICTURES").map(PathBuf::from);
 
     let mut pictures = Vec::new();
     for (scene, themes, size) in SCENES {
@@ -213,135 +208,54 @@ fn draw_all() -> Vec<(String, Picture)> {
             render(&window, size);
             show::show(&ui, &page.model());
             advance(Duration::from_secs(1));
-            let name = format!("{scene}-{theme}");
-            if theme != "daylight"
-                && let Some(folder) = &folder
-            {
-                write_geometry(&ui, &folder.join(format!("{scene}-geometry.json")));
-            }
-            pictures.push((name, render(&window, size)));
+            pictures.push((format!("{scene}-{theme}"), render(&window, size)));
             main.close();
             advance(Duration::from_millis(50));
         }
     }
 
-    // The default and custom scenes' boxes at 100, 125 and 150 percent, at
-    // the window sizes the Windows look compares.
-    if let Some(folder) = &folder {
-        for scene in ["default", "custom"] {
-            let theme = if scene == "custom" {
-                "custom"
-            } else {
-                "midnight"
-            };
-            for (scale, w, h) in [
-                (1.0f32, 1120u32, 760u32),
-                (1.25, 1120, 760),
-                (1.5, 960, 660),
-            ] {
-                let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-                let engine = Arc::new(FixtureAppearance::new(None));
-                engine.set_settings(settings_for(theme));
-                main.use_appearance(engine);
-                main.open_without_focus().unwrap();
-                let window = windows.borrow_mut().pop().expect("the window's adapter");
-                let ui = main.window().unwrap();
-                let t = ui.global::<Theme>();
-                t.set_name(theme_name(theme));
-                t.set_custom(custom_colors(&look_custom()));
-                // `SCRIBE_APPEARANCE_FONT=system`: the shell's own font
-                // (Segoe UI on Windows), for the boxes beside today's real
-                // app; otherwise the bundled Inter.
-                if std::env::var("SCRIBE_APPEARANCE_FONT").map_or(true, |f| f != "system") {
-                    inter(&t);
-                }
-                window.dispatch_event(WindowEvent::ScaleFactorChanged {
-                    scale_factor: scale,
-                });
-                window.set_size(PhysicalSize::new(
-                    (w as f32 * scale).round() as u32,
-                    (h as f32 * scale).round() as u32,
-                ));
-                main.navigate(Page::Appearance);
-                let page = main.appearance().expect("the page opened");
-                advance(Duration::from_millis(50));
-                page.wait_idle();
-                show::show(&ui, &page.model());
-                advance(Duration::from_secs(1));
-                render(
-                    &window,
-                    (
-                        (w as f32 * scale).round() as u32,
-                        (h as f32 * scale).round() as u32,
-                    ),
-                );
-                show::show(&ui, &page.model());
-                // After the window took its size (which sets the scale).
-                t.set_device_scale(scale);
-                advance(Duration::from_secs(1));
-                write_geometry(
-                    &ui,
-                    &folder.join(format!(
-                        "{scene}-geometry-{}.json",
-                        (scale * 100.0).round() as u32
-                    )),
-                );
-                main.close();
-                advance(Duration::from_millis(50));
-            }
-        }
+    // The layout on a scaled screen.
+    for (scale, w, h) in [(1.25f32, 1120u32, 760u32), (1.5, 960, 660)] {
+        let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+        let engine = Arc::new(FixtureAppearance::new(None));
+        engine.set_settings(settings_for("midnight"));
+        main.use_appearance(engine);
+        main.open_without_focus().unwrap();
+        let window = windows.borrow_mut().pop().expect("the window's adapter");
+        let ui = main.window().unwrap();
+        let t = ui.global::<Theme>();
+        t.set_name(ThemeName::Midnight);
+        t.set_custom(custom_colors(&look_custom()));
+        inter(&t);
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        window.set_size(PhysicalSize::new(size.0, size.1));
+        main.navigate(Page::Appearance);
+        let page = main.appearance().expect("the page opened");
+        advance(Duration::from_millis(50));
+        page.wait_idle();
+        show::show(&ui, &page.model());
+        advance(Duration::from_secs(1));
+        // As above: the first drawing makes the page, which then reports
+        // the window's size.
+        render(&window, size);
+        show::show(&ui, &page.model());
+        // After the window took its size (which sets the scale).
+        t.set_device_scale(scale);
+        advance(Duration::from_secs(1));
+        pictures.push((
+            format!("default-midnight-{}", (scale * 100.0).round() as u32),
+            render(&window, size),
+        ));
+        main.close();
+        advance(Duration::from_millis(50));
     }
     pictures
-}
-
-/// Where the page's parts are (logical px), by what a screen reader calls
-/// them, for the comparison with today's geometry.
-fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
-    use i_slint_backend_testing::ElementHandle;
-    let mut found = serde_json::Map::new();
-    let mut put = |key: String, e: &ElementHandle| {
-        let (p, s) = (e.absolute_position(), e.size());
-        found.insert(key, serde_json::json!([p.x, p.y, s.width, s.height]));
-    };
-    for label in [
-        "Color theme",
-        "Midnight",
-        "Ocean",
-        "Slate",
-        "Emerald",
-        "Violet",
-        "Pewter",
-        "Custom",
-        "Background",
-        "Surface",
-        "Accent",
-        "Text",
-        "Muted text",
-        "Pill colors",
-        "Pill color",
-        "Note pill color",
-        "Pill background",
-        "Window size",
-        "Compact 960 x 660",
-        "Standard 1120 x 760",
-        "Large 1320 x 880",
-        "Keep the current size",
-    ] {
-        for e in ElementHandle::find_by_accessible_label(ui, label) {
-            let role = e
-                .accessible_role()
-                .map(|r| format!("{r:?}"))
-                .unwrap_or_default();
-            put(format!("{label} ({role})"), &e);
-        }
-    }
-    for kind in ["CustomField", "ThemeCard", "SizePreset", "PillSetting"] {
-        for (i, e) in ElementHandle::find_by_element_type_name(ui, kind).enumerate() {
-            put(format!("{kind} {i}"), &e);
-        }
-    }
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {
@@ -357,9 +271,6 @@ fn diffs() -> PathBuf {
 }
 
 fn check(name: &str, actual: &Picture) -> Option<String> {
-    if let Some(folder) = std::env::var_os("SCRIBE_APPEARANCE_PICTURES") {
-        actual.write(&Path::new(&folder).join(format!("{name}.png")));
-    }
     let path = goldens().join(format!("{name}.png"));
     if std::env::var("SCRIBE_APPEARANCE_GOLDENS").is_ok_and(|u| u == "1") {
         actual.write(&path);

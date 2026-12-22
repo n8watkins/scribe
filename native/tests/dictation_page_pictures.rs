@@ -14,13 +14,9 @@
 //! (960 x 660, the Compact window's tighter cards) and `open` (the Insert
 //! method list open).
 //!
-//! With `SCRIBE_DICTATION_PAGE_PICTURES=<folder>` it also writes the
-//! pictures there, and the page's boxes (logical px, by what a screen
-//! reader calls each control) for the scenes the Windows look compares
-//! (`LOOK_SCENES`) at 100, 125 and 150 percent and the window sizes it uses:
-//! `<scene>-geometry-<percent>.json`, in the shell's own font when
-//! `SCRIBE_DICTATION_PAGE_FONT=system` (Segoe UI on Windows,
-//! `scripts/dictation_page.ps1 -Look`), else in Inter.
+//! `default-midnight-125` and `-150` are the layout on a scaled screen: the
+//! `default` scene at 125 percent (1120 x 760 logical px) and 150 percent
+//! (960 x 660, the most a small laptop leaves).
 //!
 //! Refresh with `SCRIBE_DICTATION_PAGE_GOLDENS=1 cargo test --test
 //! dictation_page_pictures`, then look at the pictures before committing
@@ -49,8 +45,6 @@ use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
-/// The scenes the Windows look pictures beside today's and measures.
-const LOOK_SCENES: [&str; 4] = ["default", "type", "copy", "pill-off"];
 
 struct Headless {
     windows: Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>,
@@ -154,7 +148,6 @@ fn draw_all() -> Vec<(String, Picture)> {
         clock.set(clock.get() + by);
         slint::platform::update_timers_and_animations();
     };
-    let folder = std::env::var_os("SCRIBE_DICTATION_PAGE_PICTURES").map(PathBuf::from);
 
     let mut pictures = Vec::new();
     for (theme_name, theme) in [
@@ -203,91 +196,44 @@ fn draw_all() -> Vec<(String, Picture)> {
         }
     }
 
-    // The boxes the Windows look compares with today's, at each scale and
-    // window size of the look (`scripts/dictation_page.ps1 -Look`).
-    if let Some(folder) = &folder {
-        for name in LOOK_SCENES {
-            for (scale, w, h) in [
-                (1.0f32, 1120u32, 760u32),
-                (1.25, 1120, 760),
-                (1.5, 960, 660),
-            ] {
-                let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-                let engine = Arc::new(FixtureDictation::new(None));
-                engine.set_settings(scene(name).expect("a look scene"));
-                main.use_dictation_page(engine);
-                main.open_without_focus().unwrap();
-                let window = windows.borrow_mut().pop().expect("the window's adapter");
-                let ui = main.window().unwrap();
-                let t = ui.global::<Theme>();
-                if std::env::var("SCRIBE_DICTATION_PAGE_FONT").map_or(true, |f| f != "system") {
-                    inter(&t);
-                }
-                window.dispatch_event(WindowEvent::ScaleFactorChanged {
-                    scale_factor: scale,
-                });
-                window.set_size(PhysicalSize::new(
-                    (w as f32 * scale).round() as u32,
-                    (h as f32 * scale).round() as u32,
-                ));
-                main.navigate(Page::Dictation);
-                let page = main.dictation_page().expect("the page opened");
-                page.wait_idle();
-                show::show(&ui, &page.model());
-                advance(Duration::from_secs(1));
-                // After the window took its size (which sets the scale itself).
-                t.set_device_scale(scale);
-                advance(Duration::from_secs(1));
-                write_geometry(
-                    &ui,
-                    &folder.join(format!("{name}-geometry-{}.json", (scale * 100.0) as u32)),
-                );
-                main.close();
-                advance(Duration::from_millis(50));
-            }
-        }
+    // The layout on a scaled screen.
+    for (scale, w, h) in [(1.25f32, 1120u32, 760u32), (1.5, 960, 660)] {
+        let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+        let engine = Arc::new(FixtureDictation::new(None));
+        engine.set_settings(scene("default").unwrap());
+        main.use_dictation_page(engine);
+        main.open_without_focus().unwrap();
+        let window = windows.borrow_mut().pop().expect("the window's adapter");
+        let ui = main.window().unwrap();
+        let t = ui.global::<Theme>();
+        t.set_name(ThemeName::Midnight);
+        inter(&t);
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        window.set_size(PhysicalSize::new(size.0, size.1));
+        main.navigate(Page::Dictation);
+        let page = main.dictation_page().expect("the page opened");
+        page.wait_idle();
+        show::show(&ui, &page.model());
+        advance(Duration::from_secs(1));
+        // After the window took its size (which sets the scale itself).
+        t.set_device_scale(scale);
+        advance(Duration::from_secs(1));
+        render(&window, size);
+        advance(Duration::from_secs(1));
+        pictures.push((
+            format!("default-midnight-{}", (scale * 100.0).round() as u32),
+            render(&window, size),
+        ));
+        main.close();
+        advance(Duration::from_millis(50));
     }
     pictures
-}
-
-/// Where the page's cards, rows and controls are (logical px), by what a
-/// screen reader calls them: `"<label> (<role>)"`. Today's side
-/// (`gallery/web/dictation_page-scenes.mjs`) writes the same names.
-fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
-    use i_slint_backend_testing::ElementHandle;
-    let mut found = serde_json::Map::new();
-    for label in [
-        "After you dictate",
-        "Floating pill",
-        "After dictation",
-        "Insert method",
-        "Show floating pill",
-        "Pill style",
-        "Insert at cursor",
-        "Copy only",
-        "Save only",
-    ] {
-        for e in ElementHandle::find_by_accessible_label(ui, label) {
-            let role = e
-                .accessible_role()
-                .map(|r| format!("{r:?}"))
-                .unwrap_or_default();
-            let (p, s) = (e.absolute_position(), e.size());
-            found.insert(
-                format!("{label} ({role})"),
-                serde_json::json!([p.x, p.y, s.width, s.height]),
-            );
-        }
-    }
-    for (i, e) in ElementHandle::find_by_element_type_name(ui, "Segmented").enumerate() {
-        let (p, s) = (e.absolute_position(), e.size());
-        found.insert(
-            format!("Segmented {i}"),
-            serde_json::json!([p.x, p.y, s.width, s.height]),
-        );
-    }
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {
@@ -303,9 +249,6 @@ fn diffs() -> PathBuf {
 }
 
 fn check(name: &str, actual: &Picture) -> Option<String> {
-    if let Some(folder) = std::env::var_os("SCRIBE_DICTATION_PAGE_PICTURES") {
-        actual.write(&Path::new(&folder).join(format!("{name}.png")));
-    }
     let path = goldens().join(format!("{name}.png"));
     if std::env::var("SCRIBE_DICTATION_PAGE_GOLDENS").is_ok_and(|u| u == "1") {
         actual.write(&path);
