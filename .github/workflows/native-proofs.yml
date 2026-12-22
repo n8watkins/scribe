@@ -146,7 +146,9 @@ jobs:
     # Only for whether anything reads the comparison outputs below.
     needs: changes
     runs-on: windows-latest
-    timeout-minutes: 45
+    # Room for a run on main that starts with no cache: it builds the release
+    # profile too, and one cut off there saves no cache for the next.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -158,7 +160,8 @@ jobs:
 
       # The job that saves the Windows cache: on main it also builds the
       # release profile (the last step), so the one cache holds both.
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - id: rust-cache
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           shared-key: native
           workspaces: native
@@ -260,9 +263,10 @@ jobs:
           fi
 
       # Main only: the release profile's dependencies into the cache this
-      # job saves, for the build job and the dictation job to restore.
+      # job saves, for the build job and the dictation job to restore. Not
+      # after an exact hit: the action saves nothing then.
       - name: Build the release profile for the cache
-        if: env.SAVE_CACHE == 'true'
+        if: env.SAVE_CACHE == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native -p scribe-native-gallery
 
   # The release exe every proof runs, built once. `-p scribe-native-gallery`
