@@ -171,6 +171,7 @@ The switch itself is making `native` the default.
 8. **`beta.yml`**: calls `release.yml` with `flavor: beta`, so it builds the native setup with the same change; nothing else.
 
 Rollback: until Phase 5 the Tauri Windows build stays buildable from the same commit (`npm run tauri -- build` still works), so a withdrawn native release is replaced by a patch built the Tauri way.
+The release checks allow exactly that: `native-beta.mjs` passes a Tauri patch of a minor whose `X.Y.0` was released, and `check-sbom.ps1` compares crate counts lock file by lock file, so the missing native crates do not look like a loss.
 
 ## The order
 
@@ -178,7 +179,8 @@ Rollback: until Phase 5 the Tauri Windows build stays buildable from the same co
 2. The lanes that end the native shell's "before the switch" list merge: launch at startup (#265), start-up and updates (the native updater installs, safe mode, the start counter), and #299, which makes the installed copy Scribe with no flag (hotkeys, updates, toasts under the real name, the pre-rebrand migration, the one-time backup).
 3. #299's run-time rule (above) has replaced the `installed-data` feature.
 4. `release.yml` changes as above, in one pull request, with a manual run of Release (throwaway key, publishes nothing) attached.
-   No beta may carry the native exe while the feed still serves Tauri stable builds: the next Tauri stable would take beta users back to the Tauri app.
+   A native beta may go out while stable builds are still Tauri, because a Tauri build of its version or of a newer minor is then refused (`docs/BETA.md`, "Once a native beta is out").
+   Tauri patches of the older minor (`0.21.3`) stay possible and never reach a copy on the beta.
 5. A beta (`0.X.0-rc.1`) built by `beta.yml`, which the owner installs over his own copy through "Get beta versions" (`docs/BETA.md`); he checks Task Manager (no WebView2 process), the memory, dictation, and that his Run value, shortcuts, history and settings are kept.
 6. The stable release, behind his approval of the run in GitHub (`docs/BETA.md`, "The owner's approval").
 

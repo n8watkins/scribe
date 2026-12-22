@@ -1,0 +1,46 @@
+name: Main checks
+
+# Starts CI and the commit check on main's newest commit when nothing else
+# did. Update pull requests are merged with the workflow token (auto-merge.yml),
+# and GitHub starts no push workflow for that, so those commits had none of
+# the checks main requires: the Beta workflow refused them, and so does
+# `npm run release:check` (.github/scripts/required-checks.mjs). A commit
+# somebody pushed or merged already has its runs, and nothing starts.
+#
+# After every Auto-merge run that did something, whichever way the merge
+# happened (that workflow runs again each time a pull request's workflow
+# ends), and a few times a day in case one slipped through.
+on:
+  workflow_run:
+    workflows: ["Auto-merge"]
+    types: [completed]
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-checks
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: Start main's missing checks
+    if: github.repository == 'n8watkins/scribe' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # start ci.yml and commits.yml on main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Start them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/required-checks.mjs start

@@ -5,8 +5,10 @@
   "description": "Release tooling for Scribe (n8watkins/release-kit). The app itself is in app/.",
   "license": "MIT",
   "scripts": {
-    "release:check": "release-kit check && npm --prefix app ci && npm --prefix app run lint && npm --prefix app test && npm --prefix app run build",
+    "release:check": "node .github/scripts/required-checks.mjs release && release-kit check && npm --prefix app ci && npm run release:audit && npm --prefix app run lint && npm --prefix app test && npm --prefix app run build",
+    "release:audit": "npm --prefix app audit --omit=dev && npm --prefix app audit --audit-level=high",
     "release": "release-kit release",
+    "preversion": "node .github/scripts/beta/native-beta.mjs --new-version",
     "prepare": "git config core.hooksPath .githooks || true"
   },
   "devDependencies": {
