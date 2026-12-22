@@ -19,7 +19,9 @@
     "app/package-lock.json"
   ],
   "branches": ["main", "release/0.17"],
-  "workflows": "package",
   "repository": "n8watkins/scribe",
-  "visibility": "public"
+  "visibility": "public",
+  "level": "release",
+  "branchRules": false,
+  "squashOnly": true
 }
