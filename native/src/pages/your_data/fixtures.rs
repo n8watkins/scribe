@@ -15,7 +15,8 @@ use scribe_core::error::CommandError;
 use scribe_core::import::{ImportReport, TranscriptImportPreview};
 
 use super::engine::{
-    Change, DataSettings, ExportFormat, ExportScope, Folder, YourDataEngine, default_export_name,
+    Change, ChosenBackup, DataSettings, ExportFormat, ExportScope, Folder, Older, OlderEntries,
+    PastWindow, YourDataEngine, default_export_name,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -30,18 +31,26 @@ pub const FAILED_DIR: &str =
 pub const EXPORT_FOLDER: &str = "C:\\Users\\you\\Documents";
 
 /// The backup the fixture's open dialog "picks": twelve transcripts, two of
-/// them already here.
-pub fn backup() -> TranscriptImportPreview {
-    TranscriptImportPreview {
-        path: "C:\\Users\\you\\Documents\\scribe-export-2026-12-01.json".into(),
-        file_name: "scribe-export-2026-12-01.json".into(),
-        total: 12,
-        notes: 3,
-        dictations: 9,
-        conflicts: 2,
-        audio_paths_removed: 0,
-        metadata_corrected: 0,
-        fingerprint: "fixture-fingerprint".into(),
+/// them already here, none older than the windows.
+pub fn backup() -> ChosenBackup {
+    ChosenBackup {
+        file: TranscriptImportPreview {
+            path: "C:\\Users\\you\\Documents\\scribe-export-2026-12-01.json".into(),
+            file_name: "scribe-export-2026-12-01.json".into(),
+            total: 12,
+            notes: 3,
+            dictations: 9,
+            conflicts: 2,
+            audio_paths_removed: 0,
+            metadata_corrected: 0,
+            fingerprint: "fixture-fingerprint".into(),
+        },
+        older: Older {
+            dictations: 0,
+            keep_dictations: Some(30),
+            notes: 0,
+            keep_notes: None,
+        },
     }
 }
 
@@ -89,6 +98,10 @@ pub struct FixtureYourData {
     call_gate: Gate,
     /// The backup has no transcript that is already here.
     no_conflicts: Mutex<bool>,
+    /// How many of the backup's dictations are older than the window.
+    older: Mutex<u32>,
+    /// What any shorter window would delete.
+    past: Mutex<PastWindow>,
     /// The next command fails with this message.
     fail_next: Mutex<Option<String>>,
     calls: Mutex<Vec<String>>,
@@ -110,6 +123,8 @@ impl FixtureYourData {
             dialog_gate: Gate::default(),
             call_gate: Gate::default(),
             no_conflicts: Mutex::new(false),
+            older: Mutex::new(0),
+            past: Mutex::new(PastWindow::default()),
             fail_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,
@@ -141,6 +156,17 @@ impl FixtureYourData {
 
     pub fn set_no_conflicts(&self, none: bool) {
         *lock(&self.no_conflicts) = none;
+    }
+
+    pub fn set_older(&self, dictations: u32) {
+        *lock(&self.older) = dictations;
+    }
+
+    pub fn set_past(&self, entries: u32, recordings: u32) {
+        *lock(&self.past) = PastWindow {
+            entries,
+            recordings,
+        };
     }
 
     /// The next command fails with `message`.
@@ -194,6 +220,12 @@ impl YourDataEngine for FixtureYourData {
         Ok(*settings)
     }
 
+    fn past_window(&self, change: Change) -> Result<PastWindow, CommandError> {
+        let (key, value) = change.patch();
+        self.record(format!("past {key}={value}"))?;
+        Ok(*lock(&self.past))
+    }
+
     fn data_dir(&self) -> Result<String, CommandError> {
         self.record("data-dir".into())?;
         Ok(DATA_DIR.into())
@@ -240,7 +272,7 @@ impl YourDataEngine for FixtureYourData {
         )))
     }
 
-    fn preview_import(&self) -> Result<Option<TranscriptImportPreview>, CommandError> {
+    fn preview_import(&self) -> Result<Option<ChosenBackup>, CommandError> {
         self.record("preview-import".into())?;
         self.dialog_gate.pass();
         if !self.chosen() {
@@ -248,8 +280,9 @@ impl YourDataEngine for FixtureYourData {
         }
         let mut preview = backup();
         if *lock(&self.no_conflicts) {
-            preview.conflicts = 0;
+            preview.file.conflicts = 0;
         }
+        preview.older.dictations = *lock(&self.older);
         Ok(Some(preview))
     }
 
@@ -258,9 +291,16 @@ impl YourDataEngine for FixtureYourData {
         path: &str,
         replace_existing: bool,
         fingerprint: &str,
+        older: OlderEntries,
     ) -> Result<ImportReport, CommandError> {
+        // Said only when it was asked, as the dialog asks only then.
+        let answer = match (*lock(&self.older), older) {
+            (0, _) => "",
+            (_, OlderEntries::KeepForever) => " older=keep",
+            (_, OlderEntries::FollowWindow) => " older=window",
+        };
         self.record(format!(
-            "restore {path} replace={replace_existing} {fingerprint}"
+            "restore {path} replace={replace_existing} {fingerprint}{answer}"
         ))?;
         let conflicts = if *lock(&self.no_conflicts) { 0 } else { 2 };
         Ok(if replace_existing {

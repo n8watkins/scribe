@@ -4,7 +4,10 @@
 //!   database pointing into the old one; [`repair_rebrand_paths`] repoints
 //!   those references at the identical copies and the old folder is removed
 //!   once nothing refers to it.
-//! - [`sweep_orphan_clips`] deletes clips no transcript points at.
+//! - [`set_orphan_clips_aside`] moves clips no transcript points at into a
+//!   dated folder of their own, which is deleted [`SET_ASIDE_FOR`] later.
+//!   Clips older than the database itself are left where they are: a new
+//!   database (a damaged one was moved away) says nothing about them.
 //! - Temp recordings, "open in editor" copies and failed recordings are
 //!   cleaned up by age, at startup and when the user clears history. A
 //!   recording left half-written by a crash joins the failed recordings at
@@ -38,6 +41,9 @@ const STALE_TEMP_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// in the middle of being saved while the sweep runs.
 const ORPHAN_GRACE: Duration = Duration::from_secs(60 * 60);
 
+/// How many days clips no transcript points at are kept, once set aside.
+pub const SET_ASIDE_FOR: i64 = 30;
+
 /// The folders Scribe writes to.
 #[derive(Debug, Clone)]
 pub struct DataDirs {
@@ -50,6 +56,12 @@ pub struct DataDirs {
 impl DataDirs {
     pub fn clips(&self) -> PathBuf {
         self.data_dir.join("clips")
+    }
+
+    /// Clips no transcript points at, in a folder per day they were moved
+    /// ([`set_orphan_clips_aside`]).
+    pub fn clips_set_aside(&self) -> PathBuf {
+        self.data_dir.join("clips-set-aside")
     }
 
     pub fn failed_recordings(&self) -> PathBuf {
@@ -211,25 +223,131 @@ pub fn repair_rebrand_paths(
     Ok(())
 }
 
-/// Deletes WAV files in `clips_dir` whose file name no stored clip path
-/// uses, skipping files modified after `older_than` (a clip being saved right
-/// now is not an orphan yet).
-pub fn sweep_orphan_clips(
+/// The WAV files of `clips_dir` whose file name no stored clip path uses,
+/// with their modified time and size, skipping files modified after
+/// `older_than` (a clip being saved right now is not an orphan yet).
+fn orphan_clips(
     clips_dir: &Path,
     referenced: &[String],
     older_than: SystemTime,
-) -> SweepReport {
+) -> Vec<(PathBuf, SystemTime, u64)> {
     let names: HashSet<String> = referenced
         .iter()
         .filter_map(|path| file_name(path))
         .collect();
-    remove_files_where(clips_dir, false, |path, modified| {
-        modified < older_than
-            && path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".wav") && !names.contains(name))
-    })
+    let Ok(entries) = fs::read_dir(clips_dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let metadata = entry.metadata().ok().filter(|meta| meta.is_file())?;
+            let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            (name.ends_with(".wav") && !names.contains(&name) && modified < older_than)
+                .then(|| (entry.path(), modified, metadata.len()))
+        })
+        .collect()
+}
+
+/// Moves the clips no stored clip path uses (`referenced`) out of the clips
+/// folder into the set-aside folder of `today`, skipping files modified after
+/// `older_than`, and files from before the database was made (`database_made`,
+/// when it is known), which it never knew: these stay where they are. A clip
+/// that cannot be moved stays too. Returns what was moved.
+pub fn set_orphan_clips_aside(
+    dirs: &DataDirs,
+    referenced: &[String],
+    database_made: Option<SystemTime>,
+    older_than: SystemTime,
+    today: chrono::NaiveDate,
+) -> SweepReport {
+    let (orphans, unknown): (Vec<_>, Vec<_>) = orphan_clips(&dirs.clips(), referenced, older_than)
+        .into_iter()
+        .partition(|(_, modified, _)| database_made.is_none_or(|made| *modified >= made));
+    if !unknown.is_empty() {
+        log::info!(
+            "Left {} clips from before this database was made where they are",
+            unknown.len()
+        );
+    }
+    let mut report = SweepReport::default();
+    let folder = dirs.clips_set_aside().join(today.to_string());
+    for (path, _, bytes) in orphans {
+        let target = folder.join(path.file_name().unwrap_or_default());
+        let moved = match target.try_exists() {
+            Ok(false) => fs::create_dir_all(&folder).and_then(|()| fs::rename(&path, &target)),
+            Ok(true) => Err(std::io::ErrorKind::AlreadyExists.into()),
+            Err(error) => Err(error),
+        };
+        match moved {
+            Ok(()) => report.add(SweepReport { files: 1, bytes }),
+            Err(error) => log::warn!("Could not set {} aside: {}", path.display(), error),
+        }
+    }
+    report
+}
+
+/// Deletes the set-aside clips moved [`SET_ASIDE_FOR`] days ago or earlier,
+/// by the day in their folder's name (moving a clip keeps its own dates).
+fn remove_old_set_aside(dirs: &DataDirs, today: chrono::NaiveDate) -> SweepReport {
+    let mut report = SweepReport::default();
+    let Ok(entries) = fs::read_dir(dirs.clips_set_aside()) else {
+        return report;
+    };
+    for entry in entries.flatten() {
+        let day = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<chrono::NaiveDate>().ok());
+        if day.is_some_and(|day| (today - day).num_days() >= SET_ASIDE_FOR) {
+            report.add(clear_files(&entry.path()));
+            // Only when that left it empty.
+            let _ = fs::remove_dir(entry.path());
+        }
+    }
+    report
+}
+
+/// Deletes every clip no transcript points at, set aside or not: with "Clear
+/// history", which is to leave no dictation's audio on this computer. A clip
+/// that may be being saved right now stays.
+fn remove_unknown_clips(dirs: &DataDirs, referenced: &[String], older_than: SystemTime) {
+    for (path, _, _) in orphan_clips(&dirs.clips(), referenced, older_than) {
+        if let Err(error) = fs::remove_file(&path) {
+            log::warn!("Could not remove {}: {}", path.display(), error);
+        }
+    }
+    let Ok(entries) = fs::read_dir(dirs.clips_set_aside()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        clear_files(&entry.path());
+        let _ = fs::remove_dir(entry.path());
+    }
+    let _ = fs::remove_dir(dirs.clips_set_aside());
+}
+
+/// What a shorter "Keep dictations for" of `days` would delete: the older
+/// dictations and their recordings, and the failed recordings that old, which
+/// the next start deletes by the same window.
+pub fn dictations_past(
+    state: &BackendState,
+    days: u16,
+) -> Result<crate::db::PastWindow, CommandError> {
+    let mut past = state.db()?.dictations_past(days)?;
+    let cutoff = SystemTime::now() - Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+    let failed = fs::read_dir(state.dirs().failed_recordings())
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| entry.metadata().ok())
+                .filter(|meta| meta.is_file() && meta.modified().is_ok_and(|at| at < cutoff))
+                .count()
+        })
+        .unwrap_or(0);
+    past.recordings += u32::try_from(failed).unwrap_or(u32::MAX);
+    Ok(past)
 }
 
 /// Deletes every file under `dir` (recursively) last modified before
@@ -326,16 +444,30 @@ pub fn run_startup_maintenance_logged(
         Err(error) => log::warn!("Skipping failed-recording retention: {}", error.message),
     }
 
-    match state.db().and_then(|db| db.referenced_clip_paths()) {
-        Ok(referenced) => {
-            removed.add(sweep_orphan_clips(
-                &dirs.clips(),
+    let today = chrono::Local::now().date_naive();
+    let known = state
+        .db()
+        .and_then(|db| Ok((db.referenced_clip_paths()?, db.created_at()?)));
+    match known {
+        Ok((referenced, made)) => {
+            let aside = set_orphan_clips_aside(
+                &dirs,
                 &referenced,
+                made.map(SystemTime::from),
                 now - ORPHAN_GRACE,
-            ));
+                today,
+            );
+            if aside.files > 0 {
+                log::info!(
+                    "Set {} clips no transcript points at aside ({} MB); they are deleted in {SET_ASIDE_FOR} days",
+                    aside.files,
+                    aside.bytes / 1_000_000
+                );
+            }
         }
         Err(error) => log::warn!("Skipping the orphaned-clip sweep: {}", error.message),
     }
+    removed.add(remove_old_set_aside(&dirs, today));
 
     // A recording that was being made when Scribe crashed or was killed:
     // kept with the failed recordings (and pruned with them), before the
@@ -357,9 +489,15 @@ pub fn run_startup_maintenance_logged(
         );
         crate::dictation::forget_clips_never_moved(state);
     }
-    removed.add(remove_files_older_than(
+    // Never a recording still marked as waiting for its result, nor its
+    // marker: it is the only copy of what was said, and one that could not
+    // join the failed recordings just now is kept by a later start.
+    removed.add(remove_files_where(
         &dirs.temp_recordings(),
-        now - STALE_TEMP_AGE,
+        true,
+        |path, modified| {
+            modified < now - STALE_TEMP_AGE && !crate::recording_file::is_waiting(path)
+        },
     ));
     removed.add(clear_files(&dirs.editor_copies()));
 
@@ -397,6 +535,8 @@ pub fn clear_history(state: &BackendState) -> Result<(), CommandError> {
         db.clear_last_transcript()?;
     }
     clear_history_files(state.dirs());
+    let notes_clips = state.db()?.referenced_clip_paths()?;
+    remove_unknown_clips(state.dirs(), &notes_clips, SystemTime::now() - ORPHAN_GRACE);
     state.db()?.vacuum()
 }
 
@@ -413,6 +553,30 @@ pub fn clear_notes(state: &BackendState) -> Result<(), CommandError> {
     state.db()?.clear_notes()?;
     crate::nothing_heard::forget_note(state.dirs());
     state.db()?.vacuum()
+}
+
+/// Restores a backup's entries, doing with those older than their window as
+/// `older` says, and tells every window when a window became Forever for it.
+/// Blocks; call it off the main thread.
+pub fn restore_backup(
+    core: &Core,
+    transcripts: &[crate::transcript::Transcript],
+    replace_existing: bool,
+    older: crate::db::OlderEntries,
+) -> Result<crate::import::ImportReport, CommandError> {
+    let state = core.backend();
+    // The restore may store a setting.
+    let _guard = crate::settings_store::lock(state.settings_writes());
+    let (report, before, after) = {
+        let mut db = state.db()?;
+        let before = db.get_settings()?;
+        let report = db.restore_transcripts_with(transcripts, replace_existing, older)?;
+        (report, before, db.get_settings()?)
+    };
+    if before != after {
+        crate::settings_store::emit_changed(core.host().as_ref(), &after);
+    }
+    Ok(report)
 }
 
 /// Saves `text` as a new History entry and the Last Transcript Buffer, as a
@@ -850,16 +1014,102 @@ mod tests {
         write(&clips.join("notes.txt"), b"not a clip");
         let referenced = vec![r"C:\elsewhere\clips\kept.wav".to_string()];
 
+        let dirs = DataDirs {
+            data_dir: root.path().to_path_buf(),
+            cache_dir: root.path().join("cache"),
+        };
+        let day = |day| chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+
         // Everything is newer than the cutoff: nothing goes.
-        let none = sweep_orphan_clips(&clips, &referenced, SystemTime::UNIX_EPOCH);
+        let none = set_orphan_clips_aside(&dirs, &referenced, None, SystemTime::UNIX_EPOCH, day(1));
         assert_eq!(none, SweepReport::default());
 
+        // From before the database was made: not its to judge.
         let future = SystemTime::now() + Duration::from_secs(60);
-        let report = sweep_orphan_clips(&clips, &referenced, future);
+        let none = set_orphan_clips_aside(&dirs, &referenced, Some(future), future, day(1));
+        assert_eq!(none, SweepReport::default());
+
+        let made = Some(SystemTime::UNIX_EPOCH);
+        let report = set_orphan_clips_aside(&dirs, &referenced, made, future, day(1));
         assert_eq!(report, SweepReport { files: 1, bytes: 2 });
         assert!(clips.join("kept.wav").exists());
         assert!(!clips.join("orphan.wav").exists());
         assert!(clips.join("notes.txt").exists());
+        let aside = dirs.clips_set_aside().join("2026-12-01");
+        assert_eq!(fs::read(aside.join("orphan.wav")).unwrap(), b"22");
+
+        // One of the same name the same day is not written over.
+        write(&clips.join("orphan.wav"), b"other");
+        let none = set_orphan_clips_aside(&dirs, &referenced, made, future, day(1));
+        assert_eq!(none, SweepReport::default());
+        assert_eq!(fs::read(aside.join("orphan.wav")).unwrap(), b"22");
+        assert!(clips.join("orphan.wav").exists());
+
+        // Kept for 30 days from the day it was moved.
+        write(&dirs.clips_set_aside().join("mine/a.wav"), b"mine");
+        assert_eq!(remove_old_set_aside(&dirs, day(30)).files, 0);
+        assert!(aside.exists());
+        assert_eq!(remove_old_set_aside(&dirs, day(31)).files, 1);
+        assert!(!aside.exists());
+        assert!(dirs.clips_set_aside().join("mine/a.wav").exists());
+    }
+
+    /// "Clear history" leaves no dictation's audio behind, also not a clip
+    /// set aside or one an earlier database knew; the notes' clips stay.
+    #[test]
+    fn clearing_the_history_removes_the_clips_nothing_points_at() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let dirs = state.dirs().clone();
+        let unknown = dirs.clips().join("unknown.wav");
+        write_aged(&unknown, DAY * 2);
+        let aside = dirs.clips_set_aside().join("2026-12-01/a.wav");
+        write_aged(&aside, DAY * 2);
+        let saving = dirs.clips().join("saving.wav");
+        write(&saving, b"x");
+        let note_clip = dirs.clips().join("note.wav");
+        write_aged(&note_clip, DAY * 2);
+        let mut note =
+            crate::transcript::Transcript::new_last_buffer("note", None, None, None).unwrap();
+        note.is_note = true;
+        note.audio_path = Some(note_clip.to_string_lossy().into_owned());
+        state.db().unwrap().save_note_transcript(&note).unwrap();
+
+        clear_history(&state).unwrap();
+
+        assert!(!unknown.exists() && !dirs.clips_set_aside().exists());
+        assert!(note_clip.exists());
+        assert!(saving.exists(), "inside the grace period");
+    }
+
+    /// The number asked about before a shorter window: dictations, and every
+    /// recording it would take.
+    #[test]
+    fn what_a_shorter_window_deletes_is_counted() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        write_aged(&state.dirs().failed_recordings().join("f.wav"), DAY * 10);
+        write_aged(&state.dirs().failed_recordings().join("g.wav"), DAY * 2);
+        for (age, note, clip) in [
+            (10, false, true),
+            (10, false, false),
+            (10, true, true),
+            (2, false, true),
+        ] {
+            let mut entry =
+                crate::transcript::Transcript::new_last_buffer("x", None, None, None).unwrap();
+            entry.created_at -= chrono::Duration::days(age);
+            entry.is_note = note;
+            entry.audio_path = clip.then(|| "clip.wav".to_string());
+            state.db().unwrap().save_note_transcript(&entry).unwrap();
+        }
+        let past = |entries, recordings| crate::db::PastWindow {
+            entries,
+            recordings,
+        };
+        assert_eq!(dictations_past(&state, 7).unwrap(), past(2, 3));
+        assert_eq!(dictations_past(&state, 30).unwrap(), past(0, 0));
+        assert_eq!(state.db().unwrap().notes_past(7).unwrap(), past(1, 1));
     }
 
     #[test]
@@ -1316,7 +1566,35 @@ mod tests {
         assert!(new_failed.exists());
         assert!(referenced.exists());
         assert!(!orphan.exists());
+        let aside = fs::read_dir(dirs.clips_set_aside()).unwrap().flatten();
+        let aside: Vec<_> = aside.map(|day| day.path().join("orphan.wav")).collect();
+        assert!(
+            aside.len() == 1 && aside[0].exists(),
+            "set aside: {aside:?}"
+        );
         assert!(recent_orphan.exists(), "inside the grace period");
+    }
+
+    /// A new database (a damaged one was moved away) knows none of the clips
+    /// already there: they are not orphans, at this start or any later one,
+    /// while a clip lost since the database was made is.
+    #[test]
+    fn a_new_database_leaves_the_clips_it_never_knew() {
+        let root = tempfile::tempdir().unwrap();
+        let clips = root.path().join("data").join("clips");
+        for name in ["a.wav", "b.wav"] {
+            write_aged(&clips.join(name), DAY * 2);
+        }
+        let path = root.path().join("data").join("scribe.sqlite3");
+        for start in 1..=2 {
+            let state = state_with(Database::open(&path).unwrap(), root.path());
+            run_startup_maintenance(&state, None, false);
+            assert!(clips.join("a.wav").exists(), "start {start}");
+            assert!(clips.join("b.wav").exists(), "start {start}");
+            let new = clips.join("new.wav");
+            write_aged(&new, Duration::ZERO);
+            insert_with_audio(&state.db().unwrap(), "new", &new.to_string_lossy());
+        }
     }
 
     /// A data folder the user chose is theirs: the startup pass never

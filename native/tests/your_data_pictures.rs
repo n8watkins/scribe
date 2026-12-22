@@ -12,7 +12,9 @@
 //! could not be opened: the card's error line), `exported` (the export's
 //! result line), `restore` (the restore dialog, nothing already here),
 //! `restore-replace` (the same with two transcripts already here: the
-//! replace choice), `clear` (All history's danger dialog), `compact`
+//! replace choice), `restore-older` (with dictations older than they are
+//! kept: how many, and the choice to keep them; the native page's own, so
+//! never beside today's), `clear` (All history's danger dialog), `compact`
 //! (960 x 660) and `narrow` (860 x 660: one column, scrolled by the page).
 //!
 //! With `SCRIBE_YOUR_DATA_PICTURES=<folder>` it also writes each scene's
@@ -52,13 +54,14 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes and the window size each is drawn at.
-const SCENES: [(&str, (u32, u32)); 9] = [
+const SCENES: [(&str, (u32, u32)); 10] = [
     ("default", (1120, 760)),
     ("history-off", (1120, 760)),
     ("error", (1120, 760)),
     ("exported", (1120, 760)),
     ("restore", (1120, 760)),
     ("restore-replace", (1120, 760)),
+    ("restore-older", (1120, 760)),
     ("clear", (1120, 760)),
     ("compact", (960, 660)),
     ("narrow", (860, 660)),
@@ -162,6 +165,10 @@ fn stage(ui: &ScribeWindow, page: &YourDataController, engine: &FixtureYourData,
         "exported" => page.export(),
         "restore" | "restore-replace" => {
             engine.set_no_conflicts(scene == "restore");
+            page.choose_backup();
+        }
+        "restore-older" => {
+            engine.set_older(9);
             page.choose_backup();
         }
         "clear" => data.invoke_clear_history(),

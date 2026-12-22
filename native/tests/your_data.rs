@@ -464,6 +464,86 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
             .count(),
         restores
     );
+    // A backup with dictations older than they are kept: said, with the
+    // choice to keep them ticked and in the Tab order after the replace
+    // choice; unticked with Space, the restore says so.
+    engine.set_older(9);
+    click(&button(&ui, "Choose backup…"));
+    pump(&main);
+    let dialog = with_role(&ui, "Restore Scribe backup?", AccessibleRole::Groupbox).unwrap();
+    assert!(dialog.accessible_description().unwrap().ends_with(
+        "9 dictations are older than 30 days, which is how long Scribe keeps dictations."
+    ));
+    let keep = || with_role(&ui, "Keep dictations forever", AccessibleRole::Checkbox).unwrap();
+    assert_eq!(keep().accessible_checked(), Some(true));
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(keep().accessible_checked(), Some(false));
+    // Cancel, then the confirm button; back the other way too.
+    press(&ui, Key::Tab);
+    press(&ui, Key::Backtab);
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(keep().accessible_checked(), Some(true));
+    press(&ui, " ");
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(
+        heard(
+            &engine,
+            "restore C:\\Users\\you\\Documents\\scribe-export-2026-12-01.json replace=false fixture-fingerprint older=window"
+        ),
+        "{:?}",
+        engine.calls()
+    );
+    engine.set_older(0);
+
+    // ---- a shorter time to keep dictations: asked first ----
+    engine.set_past(10, 8);
+    let kept = engine.stored().keep_dictations;
+    let shown = || {
+        with_role(&ui, "Keep dictations for", AccessibleRole::Combobox)
+            .unwrap()
+            .accessible_value()
+            .unwrap()
+    };
+    let was = shown();
+    let pick = |i: i32| {
+        data.set_keep_dictations(i);
+        data.invoke_keep_dictations_changed(i);
+        pump(&main);
+        // The dialog is asked for on the first turn and drawn on the next.
+        pump(&main);
+    };
+    pick(0);
+    assert!(ui.get_dialog_open(), "the danger dialog");
+    assert!(ui.get_dialog().danger);
+    assert_eq!(
+        ui.get_dialog().title,
+        "Delete dictations older than 7 days?"
+    );
+    assert!(
+        ui.get_dialog()
+            .message
+            .contains("10 dictations and 8 recordings")
+    );
+    assert_eq!(shown(), was, "the drop-down shows what is stored");
+    press(&ui, Key::Escape);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert_eq!(engine.stored().keep_dictations, kept, "nothing changed");
+    pick(0);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert_eq!(engine.stored().keep_dictations, Some(7));
+    assert_eq!(shown(), "7 days");
+    engine.set_past(0, 0);
+
     // A refused export: its error line.
     engine.fail_next("Could not write the file.");
     click(&button(&ui, "Export…"));

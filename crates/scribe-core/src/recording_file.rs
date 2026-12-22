@@ -223,6 +223,19 @@ pub(crate) fn pending_marker(dir: &Path, session_id: &str) -> PathBuf {
     dir.join(format!("{session_id}{PENDING_SUFFIX}"))
 }
 
+/// Whether `path` is a finished recording still marked as waiting for its
+/// result, or the marker of one: the only copy of what was said.
+pub(crate) fn is_waiting(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return false;
+    };
+    if let Some(session) = name.strip_suffix(PENDING_SUFFIX) {
+        return dir.join(format!("{session}.wav")).exists();
+    }
+    name.strip_suffix(".wav")
+        .is_some_and(|session| pending_marker(dir, session).exists())
+}
+
 /// Removes the marker of the recording at `recording` (in the same
 /// folder), if any.
 pub(crate) fn clear_pending(recording: &Path, session_id: &str) {

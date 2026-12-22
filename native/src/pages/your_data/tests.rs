@@ -1,10 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use scribe_core::{
-    error::CommandError,
-    events::CoreEvent,
-    import::{ImportReport, TranscriptImportPreview},
-    settings::AppSettings,
+    error::CommandError, events::CoreEvent, import::ImportReport, settings::AppSettings,
 };
 
 use super::engine::{
@@ -12,8 +9,12 @@ use super::engine::{
     default_export_name,
 };
 use super::fixtures::{self, Dialogs, FixtureYourData};
-use super::model::{YourDataModel, count, import_message, report_text, retention_index};
+use super::model::{
+    YourDataModel, count, import_message, keep_older_label, older_message, report_text,
+    retention_index, shorter_confirm,
+};
 use super::{WeakYourData, YourDataController};
+use crate::pages::history::model::Confirm;
 use crate::pages::settings_sync::pause::{Pause, stopped};
 
 #[test]
@@ -69,7 +70,7 @@ fn the_models_folder_is_the_data_folders_with_its_separator() {
 
 #[test]
 fn restore_words_are_todays() {
-    let mut preview = fixtures::backup();
+    let mut preview = fixtures::backup().file;
     assert_eq!(
         import_message(&preview),
         "scribe-export-2026-12-01.json contains 12 transcripts. 2 existing transcripts will be skipped unless replacement is selected."
@@ -128,6 +129,122 @@ fn a_change_shows_at_once_waits_while_it_saves_and_goes_back_when_refused() {
     assert!(model.change(Change::KeepDictations(Some(30))).is_none());
     model.change(Change::KeepHistory(false)).unwrap();
     assert!(model.error.is_none());
+}
+
+/// A shorter window that would delete something is asked about first, with
+/// how much: until the user agrees nothing is stored and the setting shows
+/// what is. When it cannot be counted, nothing is stored either.
+#[test]
+fn a_shorter_window_asks_before_it_deletes() {
+    let engine = Arc::new(FixtureYourData::new(None));
+    let page = YourDataController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    let stores = || {
+        engine
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("set "))
+            .count()
+    };
+    engine.set_past(10, 8);
+
+    // Longer deletes nothing and asks nothing.
+    page.set(Change::KeepDictations(Some(90)));
+    page.wait_idle();
+    assert_eq!(engine.stored().keep_dictations, Some(90));
+    assert!(page.take_shorter().is_none());
+    let before = stores();
+
+    page.set(Change::KeepDictations(Some(7)));
+    page.wait_idle();
+    let model = page.model();
+    assert_eq!(model.settings.keep_dictations, Some(90), "shown as stored");
+    assert!(!model.saving && model.error.is_none());
+    assert_eq!(stores(), before, "nothing stored");
+    let shorter = page.take_shorter().expect("asked");
+    assert!(page.take_shorter().is_none(), "once");
+    assert_eq!(
+        shorter_confirm(&shorter),
+        Some(Confirm {
+            title: "Delete dictations older than 7 days?".into(),
+            message: "This permanently deletes 10 dictations and 8 recordings older than 7 days now. Saved notes are kept. Choosing a longer time later doesn't bring them back.".into(),
+            confirm: "Delete older dictations".into(),
+        })
+    );
+    let (done, closed) = std::sync::mpsc::channel();
+    page.set_confirmed(shorter.change, move || done.send(()).unwrap());
+    page.wait_idle();
+    closed.try_recv().expect("the dialog closes");
+    assert_eq!(engine.stored().keep_dictations, Some(7));
+    assert_eq!(page.model().settings.keep_dictations, Some(7));
+
+    // Notes, from Forever; one of a kind.
+    engine.set_past(1, 0);
+    page.set(Change::KeepNotes(Some(365)));
+    page.wait_idle();
+    let confirm = shorter_confirm(&page.take_shorter().unwrap()).unwrap();
+    assert_eq!(confirm.title, "Delete notes older than 365 days?");
+    assert_eq!(
+        confirm.message,
+        "This permanently deletes 1 note older than 365 days now. Choosing a longer time later doesn't bring them back."
+    );
+    assert_eq!(engine.stored().keep_notes, None);
+
+    // It cannot be counted: said, and nothing stored.
+    engine.fail_next("The database is locked.");
+    page.set(Change::KeepNotes(Some(30)));
+    page.wait_idle();
+    assert!(page.take_shorter().is_none());
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("The database is locked.")
+    );
+    assert_eq!(engine.stored().keep_notes, None);
+    assert_eq!(page.model().settings.keep_notes, None);
+}
+
+/// A backup with entries older than their window: said with the number, and
+/// kept unless the user unticks it.
+#[test]
+fn a_restore_says_what_is_older_than_the_window() {
+    let mut older = fixtures::backup().older;
+    assert_eq!(older_message(&older), "");
+    older.dictations = 9;
+    assert_eq!(
+        older_message(&older),
+        "9 dictations are older than 30 days, which is how long Scribe keeps dictations."
+    );
+    assert_eq!(keep_older_label(&older), "Keep dictations forever");
+    older.notes = 1;
+    older.keep_notes = Some(7);
+    assert_eq!(
+        older_message(&older),
+        "9 dictations are older than 30 days, which is how long Scribe keeps dictations. 1 note is older than 7 days, which is how long Scribe keeps notes."
+    );
+    assert_eq!(
+        keep_older_label(&older),
+        "Keep dictations and notes forever"
+    );
+
+    let engine = Arc::new(FixtureYourData::new(None));
+    engine.set_older(9);
+    let page = YourDataController::new(engine.clone());
+    for (keep, answer) in [(true, "older=keep"), (false, "older=window")] {
+        page.choose_backup();
+        page.wait_idle();
+        assert!(page.model().keep_older, "ticked each time");
+        if !keep {
+            page.set_keep_older(false);
+        }
+        page.restore();
+        page.wait_idle();
+        assert!(
+            engine.calls().iter().any(|c| c.ends_with(answer)),
+            "{:?}",
+            engine.calls()
+        );
+    }
 }
 
 #[test]
@@ -468,7 +585,7 @@ impl YourDataEngine for Announcing {
     ) -> Result<Option<String>, CommandError> {
         self.inner.export(scope, format)
     }
-    fn preview_import(&self) -> Result<Option<TranscriptImportPreview>, CommandError> {
+    fn preview_import(&self) -> Result<Option<super::engine::ChosenBackup>, CommandError> {
         self.inner.preview_import()
     }
     fn restore(
@@ -476,8 +593,10 @@ impl YourDataEngine for Announcing {
         path: &str,
         replace_existing: bool,
         fingerprint: &str,
+        older: super::engine::OlderEntries,
     ) -> Result<ImportReport, CommandError> {
-        self.inner.restore(path, replace_existing, fingerprint)
+        self.inner
+            .restore(path, replace_existing, fingerprint, older)
     }
 }
 

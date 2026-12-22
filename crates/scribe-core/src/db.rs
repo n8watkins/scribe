@@ -42,6 +42,32 @@ const WHATS_NEW_SEEN_KEY: &str = "whats_new_seen_version";
 /// closed (the Tauri app on those systems only). Its own key, like
 /// [`WHATS_NEW_SEEN_KEY`].
 const PLATFORM_PAUSED_SEEN_KEY: &str = "platform_paused_notice_seen_version";
+/// When this database file was made (RFC 3339), written only as a new one is
+/// made ([`Database::created_at`]).
+const DATABASE_CREATED_KEY: &str = "database_created_at";
+/// The settings' names for the two windows.
+const HISTORY_WINDOW: &str = "historyRetentionDays";
+const NOTES_WINDOW: &str = "notesRetentionDays";
+
+/// What a window of some days would delete, or what of a backup it does not
+/// hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PastWindow {
+    /// The dictations (or notes) older than the window.
+    pub entries: u32,
+    /// The recordings that go with it.
+    pub recordings: u32,
+}
+
+/// What a restore does with entries older than "Keep dictations for" or
+/// "Keep notes for", which the next dictation would delete again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OlderEntries {
+    /// A window that restored entries do not fit is set to Forever.
+    KeepForever,
+    /// The windows stay. Only for a caller that told the person.
+    FollowWindow,
+}
 
 pub struct Database {
     conn: Connection,
@@ -54,15 +80,36 @@ impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CommandError> {
         let path = path.as_ref();
         let conn = Connection::open(path).map_err(CommandError::database)?;
+        // Before the schema is made: a file with no tables is a new one.
+        let new: bool = conn
+            .query_row("SELECT COUNT(*) = 0 FROM sqlite_master", [], |row| {
+                row.get(0)
+            })
+            .map_err(CommandError::database)?;
         apply_migrations(&conn)?;
-        Ok(Self {
+        let database = Self {
             conn,
             // A bare name (`:memory:` among them) names no folder.
             data_dir: path
                 .parent()
                 .filter(|folder| !folder.as_os_str().is_empty())
                 .map(Path::to_path_buf),
-        })
+        };
+        if new {
+            database.upsert_setting(DATABASE_CREATED_KEY, &Utc::now().to_rfc3339())?;
+        }
+        Ok(database)
+    }
+
+    /// When this database was made, for one made by a version that records
+    /// it; `None` for an older one. What is in the data folder from before
+    /// then belonged to another database (a damaged one moved away), so this
+    /// one not knowing it says nothing.
+    pub fn created_at(&self) -> Result<Option<DateTime<Utc>>, CommandError> {
+        Ok(self
+            .get_setting_value(DATABASE_CREATED_KEY)?
+            .and_then(|date| DateTime::parse_from_rfc3339(&date).ok())
+            .map(|date| date.with_timezone(&Utc)))
     }
 
     #[cfg(test)]
@@ -112,27 +159,20 @@ impl Database {
             .map_err(CommandError::database)?;
 
         match value {
-            Some(value) => match serde_json::from_str::<AppSettings>(&value) {
+            Some(value) => match read_settings(&value) {
                 Ok(settings) => Ok(settings),
                 Err(error) => {
                     // A corrupt or partly unreadable settings value must never
                     // make the app unlaunchable, and one bad field (say an enum
                     // value from a newer build) must not cost the user every
-                    // other choice. Keep each field that still reads, fall back
-                    // to the default only for the ones that don't, back up the
+                    // other choice. Keep each field that still reads and holds,
+                    // fall back to the default only for the ones that don't
+                    // (for the two windows: to keeping everything), back up the
                     // raw value for diagnosis, and persist the repaired
                     // settings so later launches are clean.
                     let (settings, dropped) = lenient_settings(&value);
-                    // The repaired settings are saved below, which validates;
-                    // a combination that reads but doesn't validate must not
-                    // turn into a startup failure, so it falls back to defaults.
-                    let settings = if settings.validate().is_ok() {
-                        settings
-                    } else {
-                        AppSettings::default()
-                    };
                     log::error!(
-                        "Stored settings could not be read as a whole ({}); reset {} to defaults and kept the rest. Raw value: {}",
+                        "Stored settings could not be read as a whole ({}); reset {} to defaults (a window that was lost: to Forever) and kept the rest. Raw value: {}",
                         error,
                         if dropped.is_empty() {
                             "everything".to_string()
@@ -157,7 +197,20 @@ impl Database {
                 }
             },
             None => {
-                let settings = AppSettings::default();
+                let mut settings = AppSettings::default();
+                // The default window is for a new install. Entries with no
+                // settings mean the settings were lost, and with them what
+                // the person chose: nothing is deleted by age then.
+                let entries: bool = self
+                    .conn
+                    .query_row("SELECT EXISTS (SELECT 1 FROM transcripts)", [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(CommandError::database)?;
+                if entries {
+                    log::warn!("The settings are gone but the history is not; keeping all of it");
+                    settings.history_retention_days = None;
+                }
                 self.save_settings(&settings)?;
                 Ok(settings)
             }
@@ -607,12 +660,54 @@ impl Database {
         )?;
         if history_enabled {
             self.insert_transcript(transcript)?;
-            let settings = self.get_settings()?;
-            self.enforce_history_retention(settings.history_retention_days)?;
-            self.enforce_notes_retention(settings.notes_retention_days)?;
+            // The dictation is saved: deleting what is past its window can
+            // wait for the next one, so it failing fails nothing.
+            let trimmed = self.get_settings().and_then(|settings| {
+                self.enforce_history_retention(settings.history_retention_days)?;
+                self.enforce_notes_retention(settings.notes_retention_days)
+            });
+            if let Err(error) = trimmed {
+                log::warn!("Old entries could not be deleted. {}", error.message);
+            }
         }
         self.upsert_setting(LAST_TRANSCRIPT_ID_KEY, &transcript.id)?;
         Ok(())
+    }
+
+    /// What a "Keep dictations for" of `days` would delete now: the older
+    /// dictations, and the recordings of these and of notes that old (the
+    /// notes keep their text).
+    pub fn dictations_past(&self, days: u16) -> Result<PastWindow, CommandError> {
+        self.past(
+            days,
+            "COALESCE(is_note, 0) = 0",
+            // Every recording, whichever it belongs to.
+            "1 = 1",
+        )
+    }
+
+    /// What a "Keep notes for" of `days` would delete now.
+    pub fn notes_past(&self, days: u16) -> Result<PastWindow, CommandError> {
+        self.past(days, "is_note = 1", "is_note = 1")
+    }
+
+    fn past(&self, days: u16, entries: &str, recordings: &str) -> Result<PastWindow, CommandError> {
+        let cutoff = window_start(days).to_rfc3339();
+        let count = |condition: String| {
+            self.conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM transcripts WHERE created_at < ?1 AND {condition}"
+                    ),
+                    [&cutoff],
+                    |row| row.get::<_, u32>(0),
+                )
+                .map_err(CommandError::database)
+        };
+        Ok(PastWindow {
+            entries: count(entries.to_string())?,
+            recordings: count(format!("{recordings} AND audio_path IS NOT NULL"))?,
+        })
     }
 
     pub fn count_existing_transcripts(
@@ -638,11 +733,28 @@ impl Database {
     /// Restores prepared transcripts in one transaction. Existing ids are
     /// skipped by default. Explicit replacement updates transcript metadata
     /// while preserving any local audio path already attached to that row.
+    ///
+    /// Restored entries older than the person's window would go again at the
+    /// next dictation, so that window becomes Forever; a caller that asked
+    /// the person uses [`Self::restore_transcripts_with`].
     pub fn restore_transcripts(
         &mut self,
         transcripts: &[Transcript],
         replace_existing: bool,
     ) -> Result<ImportReport, CommandError> {
+        self.restore_transcripts_with(transcripts, replace_existing, OlderEntries::KeepForever)
+    }
+
+    /// [`Self::restore_transcripts`], doing with older entries as `older`
+    /// says.
+    pub fn restore_transcripts_with(
+        &mut self,
+        transcripts: &[Transcript],
+        replace_existing: bool,
+        older: OlderEntries,
+    ) -> Result<ImportReport, CommandError> {
+        let mut settings = self.get_settings()?;
+        let mut widened = false;
         let transaction = self.conn.transaction().map_err(CommandError::database)?;
         let mut imported = 0_u32;
         let mut skipped = 0_u32;
@@ -663,6 +775,15 @@ impl Database {
             if exists && !replace_existing {
                 skipped += 1;
                 continue;
+            }
+            let window = if transcript.is_note {
+                &mut settings.notes_retention_days
+            } else {
+                &mut settings.history_retention_days
+            };
+            if older == OlderEntries::KeepForever && past_window(transcript, *window) {
+                *window = None;
+                widened = true;
             }
 
             if exists {
@@ -694,7 +815,24 @@ impl Database {
             }
         }
 
+        // With the entries or not at all: there is no moment in which a
+        // dictation could delete them.
+        if widened {
+            transaction
+                .execute(
+                    "UPDATE settings SET value = ?2, updated_at = ?3 WHERE key = ?1",
+                    params![
+                        SETTINGS_KEY,
+                        serde_json::to_string(&settings)?,
+                        Utc::now().to_rfc3339()
+                    ],
+                )
+                .map_err(CommandError::database)?;
+        }
         transaction.commit().map_err(CommandError::database)?;
+        if widened {
+            log::info!("Restored entries older than their window; it is Forever now");
+        }
         // Replaced entries' old text must not stay in the backup.
         if !replaced_ids.is_empty() {
             self.history_rows_removed(crate::before_native::Rows::Ids(replaced_ids));
@@ -1026,7 +1164,7 @@ impl Database {
             return Ok(());
         };
 
-        let cutoff_time = Utc::now() - chrono::Duration::days(i64::from(retention_days));
+        let cutoff_time = window_start(retention_days);
         let cutoff = cutoff_time.to_rfc3339();
 
         // The Last Transcript Buffer holds a copy of the newest dictation, so
@@ -1089,7 +1227,7 @@ impl Database {
             return Ok(());
         };
 
-        let cutoff_time = Utc::now() - chrono::Duration::days(i64::from(retention_days));
+        let cutoff_time = window_start(retention_days);
         let cutoff = cutoff_time.to_rfc3339();
         let clips = self.clip_paths(
             "SELECT audio_path FROM transcripts \
@@ -1421,19 +1559,58 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<
     Ok(false)
 }
 
+/// The first moment inside a window of `days`: what is older is past it.
+fn window_start(days: u16) -> DateTime<Utc> {
+    Utc::now() - chrono::Duration::days(i64::from(days))
+}
+
+/// Whether `transcript` is older than `window` keeps entries for.
+pub fn past_window(transcript: &Transcript, window: Option<u16>) -> bool {
+    window.is_some_and(|days| transcript.created_at < window_start(days))
+}
+
+/// The stored settings, when they read as a whole, hold together
+/// (`AppSettings::validate`) and say how long dictations are kept. Else why
+/// not, for the log.
+fn read_settings(raw: &str) -> Result<AppSettings, String> {
+    let settings: AppSettings = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    settings.validate().map_err(|error| error.to_string())?;
+    // Every version saves it, so one that is missing was lost; reading it as
+    // the 30-day default would delete by a choice nobody made. (The value is
+    // written by serde, which puts a name in quotes and nothing before the
+    // colon.)
+    if !raw.contains(&format!("\"{HISTORY_WINDOW}\"")) {
+        return Err(format!("{HISTORY_WINDOW} is missing"));
+    }
+    Ok(settings)
+}
+
+/// The default settings where the stored ones cannot be read: with the
+/// windows set to keep everything, since what the person chose is not known.
+fn defaults_that_keep_everything() -> AppSettings {
+    AppSettings {
+        history_retention_days: None,
+        notes_retention_days: None,
+        ..AppSettings::default()
+    }
+}
+
 /// Reads stored settings field by field, keeping every field that deserializes
-/// and dropping the ones that don't. Returns the settings and the names of the
-/// dropped fields (`hotkeys.toggleDictation` for a nested one).
+/// and holds (`AppSettings::validate`), and dropping the ones that don't.
+/// Returns the settings, which always validate, and the names of the dropped
+/// fields (`hotkeys.toggleDictation` for a nested one).
 ///
 /// Fields absent from the stored value keep their serde defaults exactly as a
 /// normal read would (so `defaultsVersion` stays 0 when missing and the
 /// one-time defaults migrations still run). A value that is not a JSON object
-/// at all falls back to full defaults.
+/// at all falls back to full defaults. A window that is missing or was dropped
+/// keeps everything, never the 30-day default: an unreadable setting must not
+/// start deleting the history.
 fn lenient_settings(raw: &str) -> (AppSettings, Vec<String>) {
     use serde_json::{Map, Value};
 
     let Ok(Value::Object(stored)) = serde_json::from_str::<Value>(raw) else {
-        return (AppSettings::default(), Vec::new());
+        return (defaults_that_keep_everything(), Vec::new());
     };
     let reads = |object: &Map<String, Value>| {
         serde_json::from_value::<AppSettings>(Value::Object(object.clone())).is_ok()
@@ -1471,7 +1648,34 @@ fn lenient_settings(raw: &str) -> (AppSettings, Vec<String>) {
         }
         dropped.push(key);
     }
-    let settings = serde_json::from_value(Value::Object(kept)).unwrap_or_default();
+    // What reads may still not hold (a number only a newer version allows),
+    // on its own or with the others: each field is added back only while the
+    // whole does.
+    let whole = |object: &Map<String, Value>| {
+        serde_json::from_value::<AppSettings>(Value::Object(object.clone()))
+            .ok()
+            .filter(|settings| settings.validate().is_ok())
+    };
+    if whole(&kept).is_none() {
+        let mut holds = Map::new();
+        for (key, value) in kept {
+            holds.insert(key.clone(), value);
+            if whole(&holds).is_none() {
+                holds.remove(&key);
+                dropped.push(key);
+            }
+        }
+        kept = holds;
+    }
+    for window in [HISTORY_WINDOW, NOTES_WINDOW] {
+        if !kept.contains_key(window) {
+            kept.insert(window.to_string(), Value::Null);
+            if window == HISTORY_WINDOW && !dropped.iter().any(|name| name == window) {
+                dropped.push(window.to_string());
+            }
+        }
+    }
+    let settings = whole(&kept).unwrap_or_else(defaults_that_keep_everything);
     (settings, dropped)
 }
 
@@ -2471,7 +2675,7 @@ mod tests {
         // get_settings must NOT propagate an error (which at startup would
         // abort setup() and panic) — it self-heals to defaults instead.
         let recovered = db.get_settings().unwrap();
-        assert_eq!(recovered, AppSettings::default());
+        assert_eq!(recovered, defaults_that_keep_everything());
 
         // The corrupt value is preserved under a timestamped backup key.
         let backup_count: i64 = db
@@ -2486,7 +2690,7 @@ mod tests {
 
         // The main row now holds valid (default) settings, so a second load is
         // stable and never re-triggers recovery.
-        assert_eq!(db.get_settings().unwrap(), AppSettings::default());
+        assert_eq!(db.get_settings().unwrap(), defaults_that_keep_everything());
         let backup_count_after: i64 = db
             .conn
             .query_row(
@@ -2496,6 +2700,156 @@ mod tests {
             )
             .unwrap();
         assert_eq!(backup_count_after, 1);
+    }
+
+    /// A database with "Forever" and eleven dictations, ten of them old,
+    /// its settings then changed by `edit`: what the next start reads as the
+    /// window, and how many dictations it leaves.
+    fn window_after(edit: &str) -> (Option<u16>, u32) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        {
+            let db = Database::open(&path).unwrap();
+            db.save_settings(&AppSettings {
+                history_retention_days: None,
+                ..AppSettings::default()
+            })
+            .unwrap();
+            for age in 0..11 {
+                let mut old = transcript_with_text("words");
+                old.created_at = Utc::now() - Duration::days(age * 40);
+                db.save_last_transcript(&old).unwrap();
+            }
+            db.conn.execute_batch(edit).unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let days = db.get_settings().unwrap().history_retention_days;
+        db.enforce_history_retention(days).unwrap();
+        (days, db.search_dictation_transcripts(1, 0).unwrap().total)
+    }
+
+    /// Settings that cannot be read, in part or at all, never turn "Forever"
+    /// into the 30-day default, which would delete the history at the same
+    /// start.
+    #[test]
+    fn a_window_that_cannot_be_read_keeps_everything() {
+        for (what, edit) in [
+            ("nothing wrong", "SELECT 1"),
+            (
+                "one choice from a newer version",
+                "UPDATE settings SET value = json_set(value, '$.pillDisplayMode', 'later') WHERE key = 'app_settings'",
+            ),
+            (
+                "a choice and a number from a newer version",
+                "UPDATE settings SET value = json_set(value, '$.pillDisplayMode', 'later', '$.unloadModelAfterMinutes', 30) WHERE key = 'app_settings'",
+            ),
+            (
+                "a window from a newer version",
+                "UPDATE settings SET value = json_set(value, '$.historyRetentionDays', 3) WHERE key = 'app_settings'",
+            ),
+            (
+                "a window that is no number",
+                "UPDATE settings SET value = json_set(value, '$.historyRetentionDays', 'a while') WHERE key = 'app_settings'",
+            ),
+            (
+                "no window",
+                "UPDATE settings SET value = json_remove(value, '$.historyRetentionDays') WHERE key = 'app_settings'",
+            ),
+            (
+                "not settings at all",
+                "UPDATE settings SET value = '{ broken' WHERE key = 'app_settings'",
+            ),
+            ("no settings", "DELETE FROM settings WHERE key = 'app_settings'"),
+        ] {
+            assert_eq!(window_after(edit), (None, 11), "{what}");
+        }
+    }
+
+    /// A new install has the 30-day default: there is no history to lose.
+    #[test]
+    fn a_new_install_keeps_dictations_for_30_days() {
+        let db = Database::in_memory().unwrap();
+        assert_eq!(db.get_settings().unwrap().history_retention_days, Some(30));
+        assert_eq!(db.get_settings().unwrap().history_retention_days, Some(30));
+    }
+
+    /// Only the settings that do not hold are reset, and what is stored can
+    /// be saved again (a number only a newer version allows used to make
+    /// every later change fail).
+    #[test]
+    fn only_the_settings_that_do_not_hold_are_reset() {
+        let db = Database::in_memory().unwrap();
+        let mut stored = serde_json::to_value(AppSettings {
+            theme: "ocean".to_string(),
+            history_retention_days: Some(365),
+            ..AppSettings::default()
+        })
+        .unwrap();
+        stored["unloadModelAfterMinutes"] = serde_json::json!(30);
+        db.upsert_setting(SETTINGS_KEY, &stored.to_string())
+            .unwrap();
+
+        let mut settings = db.get_settings().unwrap();
+        assert_eq!(
+            settings.unload_model_after_minutes,
+            AppSettings::default().unload_model_after_minutes
+        );
+        assert_eq!(settings.theme, "ocean");
+        assert_eq!(settings.history_retention_days, Some(365));
+        settings.launch_at_startup = !settings.launch_at_startup;
+        db.save_settings(&settings).unwrap();
+        assert_eq!(db.get_settings().unwrap(), settings);
+    }
+
+    /// History older than the window, restored from a file, is still there
+    /// after the next dictation: the window it does not fit becomes Forever
+    /// (a caller that asked the user says otherwise), and only that window.
+    #[test]
+    fn restored_history_outlives_the_next_dictation() {
+        let mut db = Database::in_memory().unwrap();
+        let mut settings = db.get_settings().unwrap();
+        settings.notes_retention_days = Some(90);
+        db.save_settings(&settings).unwrap();
+        let old: Vec<Transcript> = (0..10)
+            .map(|day| {
+                let mut old = transcript_with_text("restored");
+                old.created_at = Utc::now() - Duration::days(40 + day);
+                old
+            })
+            .collect();
+        assert_eq!(db.restore_transcripts(&old, false).unwrap().imported, 10);
+        db.save_last_transcript(&transcript_with_text("the next one"))
+            .unwrap();
+        assert_eq!(db.search_dictation_transcripts(1, 0).unwrap().total, 11);
+        let settings = db.get_settings().unwrap();
+        assert_eq!(settings.history_retention_days, None);
+        assert_eq!(settings.notes_retention_days, Some(90));
+
+        // Nothing older than the window: it stays.
+        let mut db = Database::in_memory().unwrap();
+        let recent = transcript_with_text("recent");
+        db.restore_transcripts(&[recent], false).unwrap();
+        assert_eq!(db.get_settings().unwrap().history_retention_days, Some(30));
+    }
+
+    /// Deleting what is past the window is optional work: when it fails, the
+    /// dictation that was just saved still counts as saved.
+    #[test]
+    fn a_failed_trim_does_not_fail_the_save() {
+        let db = Database::in_memory().unwrap();
+        let mut old = transcript_with_text("old");
+        old.created_at = Utc::now() - Duration::days(45);
+        db.save_note_transcript(&old).unwrap();
+        db.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER full BEFORE DELETE ON transcripts
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+            )
+            .unwrap();
+        let new = transcript_with_text("new");
+        db.save_last_transcript(&new).unwrap();
+        assert_eq!(db.get_last_transcript().unwrap().unwrap().id, new.id);
+        assert_eq!(db.search_dictation_transcripts(1, 0).unwrap().total, 2);
     }
 
     #[test]
