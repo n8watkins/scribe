@@ -20,14 +20,14 @@ Nothing below changes what today's release produces.
 
 ## The installer
 
-- **Route A** (`spikes/bundle-bridge/RESULTS.md`): `tauri bundle --bundles nsis,msi` on the native exe, staged as `target/release/Scribe.exe` beside a stand-in `Cargo.toml`, with a config derived from the real `app/src-tauri/tauri.conf.json` (`native/installer/stage.ps1`).
+- **Route A** (`docs/BUNDLE-BRIDGE.md`): `tauri bundle --bundles nsis,msi` on the native exe, staged as `target/release/Scribe.exe` beside a stand-in `Cargo.toml`, with a config derived from the real `app/src-tauri/tauri.conf.json` (`native/installer/stage.ps1`).
   Everything that names the product is the real config's: `productName`, `mainBinaryName`, `identifier`, `publisher`, the NSIS install mode and Start menu folder, the WiX settings, the icons.
   WebView2 is not installed (`webviewInstallMode` skip).
 - **The speech engine still ships.**
   The native shell runs the same engine (`crates/scribe-core`), which finds `bin\windows\whisper-cli.exe`, `whisper-server.exe`, `whisper-vad-speech-segments.exe`, `scribe-parakeet.exe` and their DLLs beside the exe (`paths.rs`, `whisper.rs`, `voice.rs`, `parakeet.rs`), and `models\ggml-silero-v5.1.2.bin`.
   So the native setup ships the same ten engine files and the models folder, in today's layout; only `bin\windows\README.md`, a repository placeholder, is dropped.
 - **The old engine files go, by name only.**
-  The installer does not own `$INSTDIR\bin`, whatever the spike's rule says (`spikes/bundle-bridge/RESULTS.md`): the folder page and `/D=` take any folder (typing one does not add `\Scribe`), and `SCRIBE_ADOPT_OLD_INSTALL_DIR` can bring such a folder back, so Scribe can live in `D:\Apps` beside other tools that keep `D:\Apps\bin`.
+  The installer does not own `$INSTDIR\bin`, whatever the spike's rule says (`docs/BUNDLE-BRIDGE.md`): the folder page and `/D=` take any folder (typing one does not add `\Scribe`), and `SCRIBE_ADOPT_OLD_INSTALL_DIR` can bring such a folder back, so Scribe can live in `D:\Apps` beside other tools that keep `D:\Apps\bin`.
   So `native/installer/hooks.nsh` names every file a Scribe build has shipped under `bin\windows` (the ten engine files, and `README.md`, the only one retired), and never deletes or stops anything by folder:
   - PREINSTALL stops the app (the template's own check, run early) and every engine exe by its full path in `bin\windows`, and deletes nothing.
   - POSTINSTALL, once this build's files are written, deletes the retired files (`README.md`).
@@ -195,7 +195,7 @@ These stand at their defaults unless the owner says otherwise (2026-12-09).
 | `smoke-install` transcription | Add a `--self-test-transcribe` flag to the native shell. | One flag keeps the release's end-to-end check as it is today. |
 | The single-copy guard between a Tauri and a native copy | One guard (built, #299). | The installed native copy takes the Tauri app's guard (the bare identifier, `ThisCopy::single_copy_name`), so a Tauri copy and the installed native copy never run at once on one database and one set of hotkeys, and a launch goes to whichever runs. A test copy keeps a guard per data folder. |
 | Pin the MSI UpgradeCode | Pin `bundle.windows.wix.upgradeCode` to `ADADDFC5-2E78-5900-BB3A-8E41A1CFDD54`. | It derives from `productName` alone today; pinning keeps it if the name ever changes. |
-| An MSI copy updated through the feed | Unchanged (it gets a download link). | `spikes/bundle-bridge/RESULTS.md`, "Findings outside the bridge itself". |
+| An MSI copy updated through the feed | Unchanged (it gets a download link). | `docs/BUNDLE-BRIDGE.md`, "Findings outside the bridge itself". |
 
 ## What cannot be proved before the switch
 

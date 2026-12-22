@@ -2,6 +2,7 @@
 
 > **Superseded plan:** Vulkan acceleration shipped in version 0.6.0 and is built from pinned whisper.cpp source in the release workflow.
 > The design and spike notes below are retained as engineering history, not current work instructions.
+> The spike's workflow, `.github/workflows/gpu-spike.yml`, was deleted once it had done its job; commit fcf64fc is the last one that has it.
 
 > **Original status: design + spike in progress.** This outlines *how* a GPU-accelerated
 > whisper build would work in Scribe and what it would take. The §0 update below

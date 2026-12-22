@@ -2,9 +2,8 @@ name: Native installer
 
 # Phase 4 prep (docs/NATIVE-PHASE4.md): the native Windows exe packaged as
 # today's NSIS setup and MSI by route A of the bundle bridge spike
-# (`tauri bundle` on an exe Tauri did not build, spikes/bundle-bridge/
-# RESULTS.md), then installed over the newest published Tauri release on
-# this runner (native/installer/bridge.ps1): in place, the sign-in entry,
+# (`tauri bundle` on an exe Tauri did not build, docs/BUNDLE-BRIDGE.md),
+# then installed over the newest published Tauri release on this runner (native/installer/bridge.ps1): in place, the sign-in entry,
 # shortcuts and data kept, the old files the native build does not ship
 # gone, the leftover WebView2 data folder removed, the native app started
 # on the real data and answering, and an uninstall that leaves what today's
@@ -38,7 +37,6 @@ on:
       - "app/src-tauri/installer-hooks.nsh"
       - "app/src-tauri/tauri.conf.json"
       - ".github/workflows/release.yml"
-      - "spikes/bundle-bridge/scripts/common.ps1"
       - ".github/workflows/native-installer.yml"
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:

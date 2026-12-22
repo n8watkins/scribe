@@ -1,5 +1,11 @@
 # Bundle bridge spike: results
 
+> **Finished experiment.** Its answer is in use: `native/installer/` and "Native installer" (`.github/workflows/native-installer.yml`) carry it on with the real native exe.
+> The spike's own workflow and code were deleted after that, and this file was `spikes/bundle-bridge/RESULTS.md`.
+> To see them, check out commit fcf64fc, the last one that has `spikes/bundle-bridge/` and `.github/workflows/bundle-bridge-spike.yml`.
+> The paths below that start with `scripts/` or `verify/` are in that folder.
+> The helpers that are still used moved to `native/installer/common.ps1`.
+
 Workflow: `.github/workflows/bundle-bridge-spike.yml`, run on GitHub's `windows-latest` runners from pull request #140.
 Results below are from run https://github.com/n8watkins/scribe/actions/runs/45756842666 (commit f2b5bbc), which is green: 810 checks passed, none failed (NSIS 767, MSI 32, signature 11).
 The per-check log of every run is in the job summary and in the `bundle-bridge-results` artifact.
