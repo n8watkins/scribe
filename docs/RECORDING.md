@@ -34,7 +34,7 @@ A quiet stretch can be soft speech, and before this change Whisper got all of it
 `recording_file::tests::a_quiet_stretch_of_minutes_is_kept_whole` checks a 3-minute quiet stretch followed by speech, through the spool file, byte for byte against the old stop.
 
 The spool file holds 32-bit samples at the microphone's rate.
-No smaller form is exact: the resampler must be fed the exact samples, and microphones deliver arbitrary floats (Windows delivers floats, and two channels are averaged), so storing them at 16 kHz or 16-bit would change the file.
+No smaller form is exact: the resampler must be fed the exact samples, and microphones deliver arbitrary floats (Windows delivers floats, and the channels that carry sound are averaged), so storing them at 16 kHz or 16-bit would change the file.
 So the spool file can grow to the whole recording less the 5 s in memory.
 At the longest recording ceiling (60 minutes) that is 691 MB at 48 kHz, 1.4 GB at 96 kHz and 2.8 GB at 192 kHz.
 When speech releases a pause, the spool file is read back from its start, moved down as it is read, and emptied once read; it is deleted at the stop and at a cancel.
@@ -78,7 +78,7 @@ The audio is not dropped: a disk that answers late still gets all of it, and a S
 ## How long the stop can take
 
 The stop takes the recording out of the audio service under its lock, then lets the lock go before it waits: the device list, the test clip's audio, the data-hygiene sweep and the shutdown never wait for a slow finish.
-A start pressed meanwhile is refused as before, since the app is Transcribing until the stop is done (`dictation_worker::resolve` and `admits`), and the dictation worker runs one job at a time.
+A start pressed meanwhile records beside it; see "The next dictation" below.
 `audio::live_check_end_to_end::a_stop_waiting_for_the_disk_holds_nothing_else_up` checks this while the disk holds the stop.
 After the 400 ms grace that keeps the last word, the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
 From then on, the buffers the worker still has to queue (each waits at most 250 ms, as above) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
@@ -116,6 +116,28 @@ Inside one phrase, whisper-server is asked to wrap its lines only between words 
 A cancel, and a recording shorter than the minimum, wait up to 1 s more for the writer to stop after deleting the files.
 
 The rename at the stop is tried four times over 300 ms, in case another program has the file open for a moment; if it still fails, the recording is moved into `failed/` and the stop reports the error.
+
+## The next dictation
+
+A press to start while the last dictation is still being finished (its last word's grace, the transcription, the paste, the save) opens the microphone at once (`next_dictation`).
+The recording runs beside the job that finishes the last one, and when that is done the dictation worker takes it over: the app state goes to Recording, and it is an ordinary dictation.
+When the person already stopped it, it ended at that press (with its own 400 ms grace), its text goes to the app that was in front then, and it is transcribed next.
+So texts arrive in the order they were said.
+Until its turn the pill still shows the last dictation; the start and stop cues play at the presses.
+
+- During the grace, the first recording ends the moment the second one's microphone is open, so what is said across the press is in one or the other, never lost and never in both but for a buffer or two.
+- A discard while it waits discards that recording only.
+- One dictation can wait. A third one, or a Transform Selection, is refused with the error cue and "Scribe is still finishing your last dictation."
+- While the key of a waiting hold-to-talk dictation is down, the finished text is not pasted yet: a paste first lets go of every key that is held, which would end the recording under the person's finger.
+- Quitting keeps a waiting dictation that was already stopped: it stays with its marker, and the next start moves it to `failed/`.
+
+`audio::live_check_end_to_end::a_press_while_the_last_dictation_is_transcribed_starts_the_next_one`, `a_dictation_said_whole_while_the_last_one_is_transcribed_is_finished_after_it`, `a_press_in_the_grace_splits_the_audio_with_none_lost_or_doubled`, `a_waiting_dictation_can_be_discarded`, `a_press_that_cannot_start_says_so`, `quitting_keeps_a_dictation_that_waits_for_its_turn` and `a_paste_waits_while_the_next_dictation_is_held` check this.
+
+## From the press to the first sound
+
+The log says how long the microphone took: "N ms from the start request to the first audio", and, when it starts with exact zeros (a Bluetooth headset), "N ms from the start request to the first sound".
+The request is when the hotkey fired: a toggle fires when its key comes up, and Ctrl+Win hold-to-talk 150 to 210 ms after the keys go down, on purpose.
+What was said before the first sound is not in the recording.
 
 ## Who owns the files
 

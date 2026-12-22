@@ -574,6 +574,12 @@ fn transcribe_recording_inner(
             wav_path.as_path()
         });
 
+    // Before the state reads Ready: the pill would hide while the person
+    // still talks into the held one.
+    let output_follows = !transcript.is_note && !recording.disconnected && !recording.forced;
+    if output_follows {
+        state.next_dictation().wait_while_held();
+    }
     transition_after_success(parts);
 
     // Paste first, then save: the user is waiting at the cursor, and a failed
@@ -587,7 +593,7 @@ fn transcribe_recording_inner(
     // "Transcribe anyway" (`forced`) is not pasted either: the user is in
     // Scribe's own window, or long past where they meant to type it.
     let mut delivered = false;
-    if !transcript.is_note && !recording.disconnected && !recording.forced {
+    if output_follows {
         let outcome = output::handle_transcription_output(core, &transcript, &settings);
         if matches!(outcome, Ok(Some(_))) {
             log_stop_to_paste(&recording.session_id, stops);
@@ -780,6 +786,7 @@ fn finish_selection_transform(
     instruction: &str,
 ) -> Result<Option<DictationResult>, CommandError> {
     finish_selection_transform_in(Parts::of(core), settings, instruction, |text, captured| {
+        core.backend().next_dictation().wait_while_held();
         crate::selection_transform::apply_result(core, text, captured)
     })
 }
