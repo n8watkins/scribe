@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { appDependencies, classify, pagePatterns, touchesNative } from "./native-ci.mjs";
+import { appDependencies, classify, decide, isNightly, pagePatterns, touchesNative } from "./native-ci.mjs";
 
 const pages = ["history", "words"];
 const run = (files) => classify(files, { pages });
@@ -173,6 +173,38 @@ test("main runs every native check on native, engine and workflow changes", () =
   assert.equal(touchesNative(".github/workflows/native-proofs.yml"), true);
   assert.equal(touchesNative("app/src/App.tsx"), false);
   assert.equal(touchesNative("docs/NATIVE-PHASE3.md"), false);
+});
+
+test("the nightly run and a manual one do everything, with the long repeats", () => {
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    const r = decide(event, { files: null, pages });
+    assert.equal(r.full, true, event);
+    assert.equal(r.shared, true, event);
+    assert.equal(r.allThemes, true, event);
+    assert.deepEqual(r.pages, pages, event);
+    assert.equal(isNightly(event), true, event);
+  }
+  for (const event of ["pull_request", "push"]) assert.equal(isNightly(event), false, event);
+});
+
+test("a push to main runs every native check when it touches one, else none", () => {
+  const native = decide("push", { files: ["crates/scribe-core/src/lib.rs"], pages });
+  assert.equal(native.shared, true);
+  assert.deepEqual(native.pages, pages);
+  assert.equal(decide("push", { files: null, pages }).shared, true);
+  const other = decide("push", { files: ["README.md"], pages });
+  assert.equal(other.shared, false);
+  assert.deepEqual(other.pages, []);
+  assert.equal(other.app, true);
+});
+
+test("a draft pull request runs no proof, and a ready one what its files need", () => {
+  const files = ["native/ui/kit/buttons.slint"];
+  const draft = decide("pull_request", { files, pages, draft: true });
+  assert.equal(draft.shared, false);
+  assert.deepEqual(draft.pages, []);
+  assert.equal(decide("pull_request", { files, pages }).shared, true);
+  assert.deepEqual(decide("pull_request", { files: ["native/src/pages/words/model.rs"], pages }).pages, ["words"]);
 });
 
 test("page names are taken literally", () => {

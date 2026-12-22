@@ -153,7 +153,7 @@ Status: the list of messages is `docs/WEBVIEW-MESSAGES.md` (pull request #266); 
 
 Phase 4 then carries these jobs:
 
-- the installer, which must empty the `bin` folder (`spikes/bundle-bridge/RESULTS.md`);
+- the installer, which must empty the `bin` folder (`docs/BUNDLE-BRIDGE.md`);
 - the bridge job on the real app;
 - deleting the leftover WebView data folder (N8 Tray D47);
 - a release pipeline that builds the native app for Windows and the Tauri app for macOS and Linux;
@@ -227,6 +227,7 @@ All native checks are in `.github/workflows/native-proofs.yml`; `native/README.m
 The release exe is built once per run and shared by every proof but dictation's, which builds its own with the test audio input.
 A pull request runs the native shell's lint, tests, release build and smoke and the kit's golden pictures every time, a page's proof and look only when that page's own files change, and everything when shared code (the kit, the frame, the host, `native/src` outside one page, the Cargo files, shared scripts, the workflow) changes.
 Main runs everything after any change to `native/` or `crates/`, and its "Native checks" job fails the commit's check when anything failed.
+A nightly run on main runs everything plus two long repeats the others leave out: the memory trips with a UI Automation walk, and High Contrast on every page.
 A native-only pull request skips the app's jobs in `ci.yml`.
 Adding a page's checks is one line under `NATIVE_PAGES` in the workflow plus files named after the page (`native/scripts/<page>.ps1` and the others the README lists), so the 13 page pull requests touch the workflow by a line each.
 
@@ -899,6 +900,7 @@ The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGE
 
 - "Native proofs, Stage 6 keyboard, screen reader and High Contrast (Windows)" runs `native/scripts/stage6.ps1` on the release exe with `--frame-proof` (each page on its fixture engine) and uploads `native-proofs-stage6`.
   It runs for every page on a change to shared native code and on main, and on a pull request that changes only pages for those pages alone (`-Pages`, the names of `.github/scripts/native-ci.mjs`'s `pages`), so a page change is checked by Stage 6 too, not only by its own proof.
+  Since 2026-12-22 the High Contrast round runs on one page (History, which has the most kinds of controls) on pull requests and pushes to main, and on every page in the nightly run; the report names each page left to that run.
 - "Native proofs, end to end (Windows)" runs the Windows end-to-end test, `app/e2e/windows/run.py`, against the dictation job's exe (built with the test audio input) in a data folder of its own (`--native-data-dir`), and uploads `native-proofs-e2e`.
   It runs on a change to shared native code, to the runner or its fixtures, and on main.
 

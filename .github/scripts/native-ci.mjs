@@ -35,6 +35,10 @@
 //   those pages alone (stage6.ps1 -Pages) when nothing shared changed, for
 //   every page when it did.
 // - on main and on a manual run, everything runs.
+// - the nightly run (`schedule`) and a manual run also do the two long
+//   repeats the others leave out (`nightly`): the memory job's pass with a UI
+//   Automation walk each trip (round_trips.ps1 -Reader) and High Contrast on
+//   every page (stage6.ps1 -ContrastEveryPage).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -194,6 +198,38 @@ export function classify(files, { full = false, pages, pageList = null }) {
   };
 }
 
+/** Whether this event's run does the long repeats too: the nightly run, and a manual one. */
+export function isNightly(event) {
+  return event === "schedule" || event === "workflow_dispatch";
+}
+
+/**
+ * What an event's run does, from its changed files (null: not known, or not
+ * looked up, as for the nightly run and a manual one). `say` is why, for the
+ * log.
+ * @param {string} event  GITHUB_EVENT_NAME
+ * @param {{ files: string[] | null, pages: string[], pageList?: { added: string[], removed: string[] } | null, draft?: boolean }} options
+ */
+export function decide(event, { files, pages, pageList = null, draft = false }) {
+  if (event === "pull_request") {
+    const result = classify(files, { pages, pageList });
+    // A draft runs the quick checks only (the shell's jobs, which always
+    // run); the proofs run once it is marked ready for review.
+    if (draft) return { ...result, shared: false, pages: [], allThemes: false, say: "A draft pull request: the proofs wait until it is marked ready for review" };
+    if (result.full) return { ...result, say: "Every native check runs: the changed files are not known" };
+    if (result.shared) return { ...result, say: `Every native check runs, for:\n  ${result.sharedBy.join("\n  ")}` };
+    return { ...result, say: result.pages.length ? `Only these pages' checks run: ${result.pages.join(", ")}` : "No page's checks run" };
+  }
+  const everything = classify(null, { full: true, pages });
+  // A push to main that changes nothing the native checks build from: the
+  // native shell's own jobs and the app's run, the proofs do not (as
+  // before), and the look's baseline is refreshed for the next pull request.
+  if (event === "push" && files && !files.some(touchesNative)) {
+    return { ...everything, shared: false, pages: [], full: false, say: "Nothing native changed: the proofs do not run" };
+  }
+  return { ...everything, say: `Every native check runs${isNightly(event) ? ", with the nightly repeats" : ""} (${event})` };
+}
+
 /** On main, a change to any of these runs every native check. */
 export function touchesNative(file) {
   return file.startsWith("native/") || file.startsWith("crates/") || WORKFLOW_FILES.includes(file) || NATIVE_READS.some((re) => re.test(file));
@@ -261,25 +297,8 @@ function changes() {
   const files = event === "pull_request" || event === "push" ? changedFiles(event, payload, repo) : null;
   if (files) console.log(`${files.length} changed files:\n  ${files.slice(0, 200).join("\n  ")}`);
   const pageList = event === "pull_request" && files?.includes(WORKFLOW) ? workflowPageList(payload, repo) : null;
-  let result;
-  if (event === "pull_request" && payload.pull_request?.draft) {
-    // A draft runs the quick checks only (the shell's jobs, which always
-    // run); the proofs run once it is marked ready for review.
-    console.log("A draft pull request: the proofs wait until it is marked ready for review");
-    result = { ...classify(files, { pages, pageList }), shared: false, pages: [], allThemes: false };
-  } else if (event === "pull_request") {
-    result = classify(files, { pages, pageList });
-    if (result.full) console.log("Every native check runs: the changed files are not known");
-    else if (result.shared) console.log(`Every native check runs, for:\n  ${result.sharedBy.join("\n  ")}`);
-    else if (result.pages.length) console.log(`Only these pages' checks run: ${result.pages.join(", ")}`);
-  }
-  else if (event === "push" && files && !files.some(touchesNative)) {
-    // A push to main that changes nothing the native checks build from:
-    // the native shell's own jobs and the app's run, the proofs do not
-    // (as before), and the look's baseline is refreshed for the next pull
-    // request.
-    result = { ...classify(null, { full: true, pages }), shared: false, pages: [], full: false };
-  } else result = classify(null, { full: true, pages });
+  const result = decide(event, { files, pages, pageList, draft: Boolean(payload.pull_request?.draft) });
+  console.log(result.say);
   output({
     app: String(result.app),
     rust_audit: String(result.rustAudit),
@@ -289,6 +308,7 @@ function changes() {
     all_pages: pages,
     all_themes: String(result.allThemes),
     full: String(result.full),
+    nightly: String(isNightly(event)),
   });
 }
 
