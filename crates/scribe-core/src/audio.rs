@@ -28,6 +28,7 @@ use crate::{
     events::CoreEvent,
     host::Host,
     mic_check::{self, CaptureEndpoint, MicOff},
+    next_dictation::NextDictation,
     output::StopTarget,
     recording_file::{RecordingWriter, StopClock},
     settings::AppSettings,
@@ -42,15 +43,56 @@ const DEFAULT_TEST_CLIP_MS: u64 = 3_000;
 /// incremental segmenter only arm after at least one speech chunk, so a
 /// recording that never picks up any voice is not cut short or segmented.
 pub(crate) const AUTO_STOP_SPEECH_RMS: f32 = 0.03;
-/// RMS below this counts as silence, for the auto-stop countdown, the
-/// incremental segmenter, and trimming leading/trailing silence
-/// (`recording_file`). Sits below typical speech levels but above quiet
-/// room noise.
+/// RMS below this counts as silence, for the auto-stop countdown and the
+/// incremental segmenter. Sits below typical speech levels but above quiet
+/// room noise. Very quiet speech can stay under it, so the saved
+/// recording's trim listens closer ([`FaintSound`]).
 pub(crate) const SILENCE_RMS_THRESHOLD: f32 = 0.015;
+/// The quietest sound [`FaintSound`] hears, however still the room.
+const FAINT_SOUND_RMS: f32 = 0.003;
+
+/// Tells sound from the room's own noise, also below
+/// [`SILENCE_RMS_THRESHOLD`]: a window is sound when it is twice as loud as
+/// the quietest one of the last 5 to 10 s (speech has gaps in it all the
+/// time, so that is the room), but always from [`SILENCE_RMS_THRESHOLD`]
+/// up and never below [`FAINT_SOUND_RMS`].
+pub(crate) struct FaintSound {
+    /// The quietest window of the 5 s before `newest`, and of `newest`.
+    older: f32,
+    newest: f32,
+    /// Samples in `newest`, and how many make 5 s.
+    counted: usize,
+    half: usize,
+}
+
+impl FaintSound {
+    pub(crate) fn new(sample_rate: u32) -> Self {
+        Self {
+            older: f32::INFINITY,
+            newest: f32::INFINITY,
+            counted: 0,
+            half: sample_rate as usize * 5,
+        }
+    }
+
+    /// Whether the next window is sound.
+    pub(crate) fn hears(&mut self, window: &[f32]) -> bool {
+        if self.counted >= self.half {
+            self.older = std::mem::replace(&mut self.newest, f32::INFINITY);
+            self.counted = 0;
+        }
+        let rms = chunk_rms(window);
+        self.counted += window.len();
+        self.newest = self.newest.min(rms);
+        let room = self.older.min(self.newest);
+        rms >= (2.0 * room).clamp(FAINT_SOUND_RMS, SILENCE_RMS_THRESHOLD)
+    }
+}
+
 /// How long capture keeps running after a user-initiated stop. People press
 /// stop while the last word is still leaving their mouth (and in WASAPI
 /// buffers); cutting the stream at the keypress clips it.
-const STOP_GRACE_MS: u64 = 400;
+pub(crate) const STOP_GRACE: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,6 +271,9 @@ struct LiveSetup {
     device_id: String,
     /// Shared with the session: set when the held start cue plays.
     start_cue_played: Arc<AtomicBool>,
+    /// When the recording was asked for (the key press), to log how long the
+    /// first sound took to arrive.
+    requested: Option<Instant>,
 }
 
 /// Logged when the start cue waits for the microphone's first sound. The
@@ -237,7 +282,9 @@ pub const START_CUE_HELD_LOG: &str = "Start cue held until the microphone sends 
 
 struct RecordingSession {
     info: RecordingSessionInfo,
-    stream: CaptureStream,
+    /// `None` once the capture ended before the stop's job
+    /// ([`end_next_capture`]).
+    stream: Option<CaptureStream>,
     control_tx: Sender<WorkerControl>,
     worker: thread::JoinHandle<Result<RecordingResult, CommandError>>,
     /// Set once the start cue has played (at once, or at a watched
@@ -246,6 +293,28 @@ struct RecordingSession {
     /// Started by the stop: the recording's writer has
     /// `recording_file::FINISH_LIMIT` from then, in all.
     stop_clock: StopClock,
+    /// Set when it was stopped while the dictation before it was still being
+    /// finished (`next_dictation`).
+    stopped_early: Option<StoppedEarly>,
+}
+
+/// A stop that came before the dictation worker could act on it.
+#[derive(Debug, Clone, Copy)]
+struct StoppedEarly {
+    at: Instant,
+    /// The app in front then: where the text goes.
+    target: StopTarget,
+}
+
+/// How a recording starts.
+#[derive(Debug, Clone, Copy, Default)]
+struct Start {
+    /// When it was asked for.
+    requested: Option<Instant>,
+    /// It records beside the job that finishes the dictation before it: the
+    /// windows hear about it when it is taken over
+    /// ([`announce_next_recording`]).
+    next: bool,
 }
 
 #[derive(Debug)]
@@ -317,6 +386,7 @@ impl AudioService {
         request: StartRecordingRequest,
         is_test_clip: bool,
         allow_auto_stop: bool,
+        how: Start,
     ) -> Result<StartOutcome, CommandError> {
         if let Some(active) = &self.active {
             return Ok(StartOutcome {
@@ -365,6 +435,7 @@ impl AudioService {
             memory: input.live_check.then_some(mic_memory),
             device_id: input.info.id.clone(),
             start_cue_played: start_cue_played.clone(),
+            requested: how.requested,
         };
         let source_sample_rate = input.sample_rate;
         let source_channels = input.channels;
@@ -457,11 +528,12 @@ impl AudioService {
 
         let session = RecordingSession {
             info: info.clone(),
-            stream,
+            stream: Some(stream),
             control_tx,
             worker,
             start_cue_played,
             stop_clock,
+            stopped_early: None,
         };
         self.active = Some(session);
 
@@ -477,7 +549,13 @@ impl AudioService {
         if watched {
             log::info!("{START_CUE_HELD_LOG} for session {}", info.session_id);
         }
-        emit_recording_started(Parts::of(core), &info, !watched);
+        if how.next {
+            if !watched {
+                crate::sounds::play(core.backend(), crate::sounds::Cue::Start);
+            }
+        } else {
+            emit_recording_started(Parts::of(core), &info, !watched);
+        }
         Ok(StartOutcome {
             info,
             started: true,
@@ -496,6 +574,17 @@ impl AudioService {
             .as_ref()
             .map(|session| session.info.session_id.as_str())
     }
+
+    /// The active recording, when it is `session_id`.
+    fn active(&mut self, session_id: &str) -> Option<&mut RecordingSession> {
+        self.active
+            .as_mut()
+            .filter(|session| session.info.session_id == session_id)
+    }
+
+    fn stopped_early(&self) -> Option<StoppedEarly> {
+        self.active.as_ref()?.stopped_early
+    }
 }
 
 /// Stops the active recording, or only `session_id` when given. `None` when
@@ -506,9 +595,8 @@ impl AudioService {
 /// its lock, and the lock is let go before the grace, the writer's finish
 /// and the join: a slow disk at the stop (up to `FINISH_CAP`) never holds
 /// up the device list, a test clip's audio, the shutdown or anything else
-/// that takes the lock. A start meanwhile finds no active recording; the
-/// dictation worker runs one job at a time, so a dictation's start waits
-/// for its stop's job to end, and the app is Transcribing until then.
+/// that takes the lock. A start meanwhile finds no active recording, and
+/// records beside the rest of the stop's job (`next_dictation`).
 fn stop_audio(
     state: &BackendState,
     reason: StopReason,
@@ -518,30 +606,155 @@ fn stop_audio(
     let Some(session) = state.audio()?.take_for_stop(session_id) else {
         return Ok(None);
     };
-    finish_session(session, reason).map(Some)
+    finish_session(session, reason, state.next_dictation()).map(Some)
 }
 
 /// Ends a recording taken out of the audio service: the grace for the
 /// last word, the stream, then the worker's (and its writer's) finish.
 fn finish_session(
-    session: RecordingSession,
+    mut session: RecordingSession,
     reason: StopReason,
+    next: &NextDictation,
 ) -> Result<RecordingResult, CommandError> {
     // Completed means the user chose to stop (toggle press / hold
     // release): keep capturing briefly so the tail of the final word is
     // not cut off at the keypress. Cancel and timeout tear down at once,
-    // and test clips must stay exactly as long as requested.
+    // and test clips must stay exactly as long as requested. The next
+    // dictation, once it records, hears everything from there on.
     if reason == StopReason::Completed && !session.info.is_test_clip {
-        thread::sleep(Duration::from_millis(STOP_GRACE_MS));
+        match session.stopped_early {
+            Some(early) => {
+                thread::sleep((early.at + STOP_GRACE).saturating_duration_since(Instant::now()))
+            }
+            None => next.grace(STOP_GRACE),
+        }
     }
     // From here the recording's writer has `FINISH_LIMIT` in all, even
     // for a buffer the worker is still waiting to queue.
     session.stop_clock.start();
-    drop(session.stream);
+    drop(session.stream.take());
     let _ = session.control_tx.send(WorkerControl::Stop(reason));
     let mut result = finished_recording(session.worker.join())?;
-    result.start_cue_played = session.start_cue_played.load(Ordering::SeqCst);
+    // One stopped early played its stop cue then.
+    result.start_cue_played =
+        session.start_cue_played.load(Ordering::SeqCst) && session.stopped_early.is_none();
     Ok(result)
+}
+
+/// Starts the recording of a dictation while the one before it is still
+/// being finished (`next_dictation`), once that one's recording was taken
+/// out of the audio service. Returns its session.
+pub(crate) fn start_next_recording(
+    core: &Core,
+    request: StartRecordingRequest,
+    allow_auto_stop: bool,
+    requested: Instant,
+) -> Result<String, CommandError> {
+    /// The stop takes its recording out at once; this only covers a press
+    /// in the same moment.
+    const TAKEN_WITHIN: Duration = Duration::from_secs(1);
+    let state = core.backend();
+    let settings = state.db()?.get_settings()?;
+    let how = Start {
+        requested: Some(requested),
+        next: true,
+    };
+    let deadline = Instant::now() + TAKEN_WITHIN;
+    loop {
+        let started = state.audio()?.start(
+            core,
+            &settings,
+            request.clone(),
+            false,
+            allow_auto_stop,
+            how,
+        );
+        let outcome = announce_mic_off(Parts::of(core), started)?;
+        if outcome.started {
+            crate::session_model::global().pin(
+                &outcome.info.session_id,
+                settings.selected_model_id.as_deref(),
+            );
+            return Ok(outcome.info.session_id);
+        }
+        if Instant::now() >= deadline {
+            return Err(CommandError::new(
+                "recording_unavailable",
+                "The last recording has not ended yet. Try again.",
+            ));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The next dictation was stopped at `at` while it waits: pins the app in
+/// front as where its text goes, and plays the stop cue.
+pub(crate) fn stop_next_recording(core: &Core, session_id: &str, at: Instant) {
+    let state = core.backend();
+    let early = StoppedEarly {
+        at,
+        target: state.paste_target_at_stop(),
+    };
+    let Ok(mut audio) = state.audio() else {
+        return;
+    };
+    let Some(session) = audio.active(session_id) else {
+        return;
+    };
+    session.stopped_early = Some(early);
+    let cue = session.start_cue_played.load(Ordering::SeqCst);
+    drop(audio);
+    if cue {
+        crate::sounds::play(state, crate::sounds::Cue::Stop);
+    }
+}
+
+/// Closes the microphone of the next dictation, which was stopped while it
+/// waits. Its worker keeps the recording until the stop's job asks for it.
+pub(crate) fn end_next_capture(core: &Core, session_id: &str) {
+    let stream = core
+        .backend()
+        .audio()
+        .ok()
+        .and_then(|mut audio| audio.active(session_id)?.stream.take());
+    // Outside the lock: it waits for the capture thread.
+    drop(stream);
+}
+
+/// Discards the next dictation while it waits. The app state is still the
+/// dictation's before it, so it stays as it is.
+pub(crate) fn cancel_next_recording(core: &Core, session_id: &str) {
+    let state = core.backend();
+    match stop_audio(state, StopReason::Cancelled, Some(session_id)) {
+        Ok(Some(result)) => {
+            log::info!(
+                "Recording cancelled: session {session_id} after {} ms, before its turn",
+                result.duration_ms
+            );
+            if result.start_cue_played {
+                crate::sounds::play(state, crate::sounds::Cue::Stop);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => log::warn!("Could not discard session {session_id}: {}", error.message),
+    }
+    state.incremental().discard(session_id);
+}
+
+/// Tells the windows about the recording that waited, now that it is the
+/// current dictation. Its start cue played when it began.
+pub(crate) fn announce_next_recording(core: &Core) -> Result<(), CommandError> {
+    let info = core
+        .backend()
+        .audio()?
+        .active
+        .as_ref()
+        .map(|session| session.info.clone())
+        .ok_or_else(|| {
+            CommandError::new("recording_not_active", "The next recording is not running.")
+        })?;
+    emit_recording_started(Parts::of(core), &info, false);
+    Ok(())
 }
 
 /// The input devices, with the one chosen in Settings marked.
@@ -561,6 +774,20 @@ pub fn start_recording(
     request: Option<StartRecordingRequest>,
     allow_auto_stop: bool,
 ) -> Result<RecordingSessionInfo, CommandError> {
+    start_requested_recording(core, request, allow_auto_stop, None)
+}
+
+/// [`start_recording`], asked for at `requested` (the key press).
+pub(crate) fn start_requested_recording(
+    core: &Core,
+    request: Option<StartRecordingRequest>,
+    allow_auto_stop: bool,
+    requested: Option<Instant>,
+) -> Result<RecordingSessionInfo, CommandError> {
+    let how = Start {
+        requested,
+        next: false,
+    };
     let parts = Parts::of(core);
     let state = core.backend();
     let settings = state.db()?.get_settings()?;
@@ -581,6 +808,7 @@ pub fn start_recording(
             request.unwrap_or_default(),
             false,
             allow_auto_stop,
+            how,
         );
         let outcome = announce_mic_off(parts, started)?;
 
@@ -615,6 +843,7 @@ pub fn start_recording(
             request.unwrap_or_default(),
             false,
             allow_auto_stop,
+            how,
         );
         Ok(announce_mic_off(parts, started)?.info)
     } else {
@@ -651,6 +880,19 @@ enum Closing {
 
 fn cancel_recording_on(parts: Parts, closing: Closing) -> Result<(), CommandError> {
     let state = parts.backend;
+    // Closing with a dictation that was said and stopped, but never got its
+    // turn: its recording is finished and stays with its marker, so the next
+    // start keeps it with the failed recordings.
+    if closing == Closing::Yes && state.audio()?.stopped_early().is_some() {
+        if let Some(result) = stop_audio(state, StopReason::Completed, None)? {
+            log::info!(
+                "Session {} was not transcribed yet; its recording is kept for the next start",
+                result.session_id
+            );
+            state.incremental().discard(&result.session_id);
+        }
+        return Ok(());
+    }
     let stopping = state.audio()?.active_session_id().map(str::to_owned);
     let stopped = stop_audio(state, StopReason::Cancelled, None);
     let result = match stopped {
@@ -725,7 +967,9 @@ pub fn record_test_clip(
     };
     // Test clips are never silence auto-stopped: they run for a fixed
     // duration and must capture whatever the mic hears.
-    let started = state.audio()?.start(core, &settings, request, true, false);
+    let started = state
+        .audio()?
+        .start(core, &settings, request, true, false, Start::default());
     let outcome = announce_mic_off(Parts::of(core), started)?;
 
     if !outcome.started {
@@ -995,7 +1239,13 @@ fn stop_recording_with_reason(
     // press itself; that is the same moment, because the worker has nothing
     // else to do while a recording runs (start, stop and output run on it one
     // at a time, which is also what keeps the engine's one target slot safe).
-    let paste_target = state.paste_target_at_stop();
+    // A dictation stopped while the one before it was still being finished
+    // chose at its press (`next_dictation`).
+    let early = state.audio()?.stopped_early();
+    let paste_target = match early {
+        Some(early) => early.target,
+        None => state.paste_target_at_stop(),
+    };
     let should_transition = state.app_state()?.snapshot().status == AppStatus::Recording;
 
     if should_transition {
@@ -1049,7 +1299,7 @@ fn stop_recording_with_reason(
     // switch): read again now, after the last word's grace. Still none, and
     // the text is not pasted anywhere (`StopTarget::Unknown`).
     let paste_target = match paste_target {
-        StopTarget::Unknown => state.paste_target_at_stop(),
+        StopTarget::Unknown if early.is_none() => state.paste_target_at_stop(),
         known => known,
     };
     // Only the stop that ended the session pins its target.
@@ -1073,7 +1323,9 @@ fn stop_recording_with_reason(
             state.discard_pending_transform();
         }
     }
-    if reason == StopReason::Disconnected {
+    if reason == StopReason::Disconnected || state.next_dictation().waits() {
+        // The next dictation's start cue already played: a stop cue after
+        // it would sound as if that one had ended.
         emit_recording_lost(parts, &result);
     } else {
         emit_recording_stopped(parts, &result);
@@ -1143,6 +1395,7 @@ fn recording_worker(
     let mut stall_reported = false;
     let mut last_audio = Instant::now();
     let mut got_audio = false;
+    let mut first_sound = FirstSound::new(live.requested);
     // The ceiling by the clock, for a stream that stops delivering (or
     // delivers less than it should) without reporting an error;
     // [`StopPolicy`] stops at it by counting captured audio. Kept by this
@@ -1181,6 +1434,7 @@ fn recording_worker(
             recv(chunk_rx) -> message => {
                 match message {
                     Ok(chunk) => {
+                        first_sound.observe(&chunk, &info);
                         last_audio = Instant::now();
                         got_audio = true;
                         maybe_emit_level(core.host().as_ref(), &info.session_id, &chunk.samples, &mut last_level_emit);
@@ -1269,6 +1523,54 @@ fn recording_worker(
         source_sample_rate,
         min_recording_ms,
     )
+}
+
+/// Logs how long the microphone took to deliver after the recording was
+/// asked for: to its first sample, and, when it starts with exact zeros (a
+/// Bluetooth headset switching profiles), to its first sound. Speech before
+/// that is not in the recording.
+struct FirstSound {
+    requested: Option<Instant>,
+    delivered: bool,
+}
+
+impl FirstSound {
+    fn new(requested: Option<Instant>) -> Self {
+        Self {
+            requested,
+            delivered: false,
+        }
+    }
+
+    fn observe(&mut self, chunk: &AudioChunk, info: &RecordingSessionInfo) {
+        let Some(requested) = self.requested else {
+            return;
+        };
+        // The buffer arrives when its last sample was captured.
+        let length = Duration::from_millis(duration_ms(chunk.samples.len(), info.sample_rate));
+        let ms = chunk
+            .captured
+            .saturating_duration_since(requested)
+            .saturating_sub(length)
+            .as_millis();
+        let silent = mic_check::is_digital_silence(&chunk.samples);
+        if !self.delivered {
+            self.delivered = true;
+            log::info!(
+                "Session {}: {ms} ms from the start request to the first audio{}",
+                info.session_id,
+                if silent { ", which is all zeros" } else { "" }
+            );
+        } else if !silent {
+            log::info!(
+                "Session {}: {ms} ms from the start request to the first sound",
+                info.session_id
+            );
+        }
+        if !silent {
+            self.requested = None;
+        }
+    }
 }
 
 /// What the recording worker keeps of the audio: its length, whether it
@@ -1963,18 +2265,12 @@ where
     T: cpal::SizedSample + Copy,
     F: Fn(T) -> f32 + Send + Sync + 'static,
 {
+    let mut downmix = Downmix::new(channels);
     device
         .build_input_stream(
             config,
             move |data: &[T], _| {
-                let mut mono = Vec::with_capacity(data.len().saturating_div(channels.max(1)));
-                for frame in data.chunks(channels.max(1)) {
-                    let sum = frame.iter().fold(0.0_f32, |sum, sample| {
-                        sum + convert(*sample).clamp(-1.0, 1.0)
-                    });
-                    mono.push(sum / frame.len().max(1) as f32);
-                }
-
+                let mono = downmix.mix(data, |sample| convert(sample).clamp(-1.0, 1.0));
                 let _ = chunk_tx.send(AudioChunk::new(mono));
             },
             err_fn,
@@ -1986,6 +2282,60 @@ where
                 format!("Could not build microphone input stream. {}", error),
             )
         })
+}
+
+/// Turns a device's channels into one: the average of the channels that
+/// carry sound. A microphone on one input of an audio interface leaves the
+/// other inputs silent, and averaging those in would halve its level (or
+/// quarter it), under the levels that tell speech from silence.
+struct Downmix {
+    /// The loudest buffer (RMS) of each channel so far.
+    loudest: Vec<f32>,
+}
+
+/// A channel carries sound when its loudest buffer is at least this much of
+/// the loudest channel's (-20 dB). An input with nothing plugged in is far
+/// below; the two sides of a stereo microphone are close to each other.
+const CHANNEL_WITH_SOUND: f32 = 0.1;
+
+impl Downmix {
+    fn new(channels: usize) -> Self {
+        Self {
+            loudest: vec![0.0; channels.max(1)],
+        }
+    }
+
+    fn mix<T: Copy>(&mut self, data: &[T], convert: impl Fn(T) -> f32) -> Vec<f32> {
+        let channels = self.loudest.len();
+        if channels == 1 {
+            return data.iter().map(|sample| convert(*sample)).collect();
+        }
+        let frames = data.len().div_ceil(channels);
+        for (channel, loudest) in self.loudest.iter_mut().enumerate() {
+            let power: f32 = data
+                .iter()
+                .skip(channel)
+                .step_by(channels)
+                .map(|sample| convert(*sample).powi(2))
+                .sum();
+            *loudest = loudest.max((power / frames.max(1) as f32).sqrt());
+        }
+        let level = self.loudest.iter().fold(0.0_f32, |a, b| a.max(*b)) * CHANNEL_WITH_SOUND;
+        // All of them while there is only digital silence.
+        let carries: Vec<bool> = self.loudest.iter().map(|rms| *rms >= level).collect();
+        data.chunks(channels)
+            .map(|frame| {
+                let (sum, count) = frame
+                    .iter()
+                    .zip(&carries)
+                    .filter(|(_, carries)| **carries)
+                    .fold((0.0_f32, 0), |(sum, count), (sample, _)| {
+                        (sum + convert(*sample), count + 1)
+                    });
+                sum / count.max(1) as f32
+            })
+            .collect()
+    }
 }
 
 fn unsigned_to_f32(sample: f32, max: f32) -> f32 {
@@ -2214,10 +2564,10 @@ fn microphone_unavailable(name: &str, error: impl std::fmt::Display) -> CommandE
     )
 }
 
-/// Cuts leading and trailing silence (windowed RMS below
-/// `SILENCE_RMS_THRESHOLD`), keeping `TRIM_PADDING_MS` of padding on each
-/// side of the detected speech. When the whole recording is below the
-/// threshold the input is returned unchanged rather than trimmed to nothing.
+/// Cuts leading and trailing silence (windows [`FaintSound`] doesn't hear),
+/// keeping `TRIM_PADDING_MS` of padding on each side of the detected sound.
+/// When the whole recording is silence the input is returned unchanged
+/// rather than trimmed to nothing.
 ///
 /// How the stop trimmed the whole recording in memory. Recordings are now
 /// trimmed as they are written (`recording_file`); this stays as the
@@ -2233,9 +2583,10 @@ pub(crate) fn trim_silence(samples: Vec<f32>, sample_rate: u32, enabled: bool) -
     let window_len = ((sample_rate as usize * TRIM_WINDOW_MS as usize) / 1_000).max(1);
     let mut first_loud_sample = None;
     let mut loud_end_sample = 0usize;
+    let mut sound = FaintSound::new(sample_rate);
 
     for (index, window) in samples.chunks(window_len).enumerate() {
-        if chunk_rms(window) >= SILENCE_RMS_THRESHOLD {
+        if sound.hears(window) {
             let window_start = index * window_len;
             if first_loud_sample.is_none() {
                 first_loud_sample = Some(window_start);
@@ -2957,6 +3308,39 @@ mod tests {
         assert_eq!(clip.long_recording_ms, 4_000);
     }
 
+    /// One microphone on a two or four input interface keeps its level; a
+    /// stereo microphone is averaged as before, whichever side is louder.
+    #[test]
+    fn a_silent_channel_does_not_lower_the_level() {
+        let voice = |index: usize| 0.4 * (index as f32 * 0.05).sin();
+        // An unused input: its own faint noise.
+        let unused = |index: usize| if index.is_multiple_of(2) { 1e-4 } else { -1e-4 };
+        for channels in [2, 4] {
+            for used in 0..channels {
+                let mut downmix = Downmix::new(channels);
+                let data: Vec<f32> = (0..480 * channels)
+                    .map(|at| match at % channels {
+                        channel if channel == used => voice(at / channels),
+                        _ => unused(at / channels),
+                    })
+                    .collect();
+                let mono = downmix.mix(&data, |sample| sample);
+                assert_eq!(mono.len(), 480);
+                assert!((0..480).all(|index| mono[index] == voice(index)));
+            }
+        }
+        let mut downmix = Downmix::new(2);
+        let stereo: Vec<f32> = (0..480)
+            .flat_map(|index| [voice(index), 0.5 * voice(index)])
+            .collect();
+        let mono = downmix.mix(&stereo, |sample| sample);
+        assert!((0..480).all(|index| (mono[index] - 0.75 * voice(index)).abs() < 1e-6));
+        // Silence stays exact silence (a muted microphone is told by it).
+        let mut downmix = Downmix::new(2);
+        assert_eq!(downmix.mix(&[0.0_f32; 8], |sample| sample), [0.0; 4]);
+        assert_eq!(Downmix::new(1).mix(&[0.25_f32, -0.5], |s| s), [0.25, -0.5]);
+    }
+
     #[test]
     fn duration_uses_source_sample_rate() {
         assert_eq!(duration_ms(4_800, 48_000), 100);
@@ -3203,6 +3587,206 @@ mod tests {
     }
 }
 
+/// The stop's timing: every sample captured before the stop reaches both
+/// the saved recording and the live transcript's last segment.
+#[cfg(test)]
+mod stop_timing {
+    use super::*;
+    use crate::core::test_core::TestCore;
+
+    /// A common microphone rate, so the sinc resampler is in the path.
+    const RATE: u32 = 48_000;
+    /// 10 ms, a typical WASAPI buffer.
+    const CHUNK: usize = 480;
+
+    fn tone(from: usize, len: usize, amplitude: f32) -> Vec<f32> {
+        (from..from + len)
+            .map(|index| {
+                let t = index as f32 / RATE as f32;
+                amplitude * (2.0 * std::f32::consts::PI * 180.0 * t).sin()
+            })
+            .collect()
+    }
+
+    fn room(len: usize) -> Vec<f32> {
+        (0..len)
+            .map(|index| {
+                (((index.wrapping_mul(2_654_435_761) >> 7) % 2_001) as f32 / 1_000.0 - 1.0) * 1e-3
+            })
+            .collect()
+    }
+
+    /// The 16 kHz length of `len` samples at [`RATE`].
+    fn at_16k(len: usize) -> usize {
+        (len as f64 * TARGET_SAMPLE_RATE as f64 / RATE as f64).round() as usize
+    }
+
+    fn rms_i16(samples: &[i16]) -> f32 {
+        let floats: Vec<f32> = samples
+            .iter()
+            .map(|sample| *sample as f32 / i16::MAX as f32)
+            .collect();
+        chunk_rms(&floats)
+    }
+
+    /// Runs the recording worker as the audio service does, with a live
+    /// link: `audio` arrives in 10 ms buffers, then the stream goes and the
+    /// stop is sent. The saved WAV's samples and the live segments.
+    fn record(audio: &[f32], chunk: usize) -> (Vec<i16>, Vec<Vec<i16>>) {
+        let test = TestCore::new();
+        test.host.forget_level_events();
+        let temp_dir = test.dir.path().join("cache").join("recordings");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let info = RecordingSessionInfo {
+            session_id: format!("timing-{}", Uuid::new_v4()),
+            microphone_id: "probe".into(),
+            microphone_name: "Probe".into(),
+            sample_rate: RATE,
+            channels: 1,
+            started_at: Utc::now(),
+            max_duration_ms: 3_600_000,
+            is_test_clip: false,
+            is_note: false,
+            is_transform: false,
+            microphone_fallback: false,
+        };
+        let limits = StopLimits {
+            silence_ms: None,
+            silence_from_start: false,
+            long_recording_ms: 3_600_000,
+            ceiling_ms: 3_600_000,
+        };
+        let live = LiveSetup {
+            watched: false,
+            memory: None,
+            device_id: "probe".into(),
+            start_cue_played: Arc::new(AtomicBool::new(true)),
+            requested: None,
+        };
+        let (link, sent) =
+            crate::incremental::test_link(&temp_dir, &info.session_id, RATE, Some(3_000), 25_000);
+        let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
+        let (control_tx, control_rx) = unbounded::<WorkerControl>();
+        let core = test.core.clone();
+        let worker = thread::spawn(move || {
+            recording_worker(
+                core,
+                info,
+                chunk_rx,
+                control_rx,
+                temp_dir,
+                RATE,
+                300,
+                true,
+                limits,
+                Some(link),
+                live,
+                StopClock::default(),
+            )
+        });
+        for samples in audio.chunks(chunk) {
+            chunk_tx.send(AudioChunk::new(samples.to_vec())).unwrap();
+        }
+        // As `finish_session` does: the stream goes, then the reason.
+        drop(chunk_tx);
+        control_tx
+            .send(WorkerControl::Stop(StopReason::Completed))
+            .unwrap();
+        let result = worker.join().unwrap().unwrap();
+        let wav = result.wav_path.expect("a saved recording");
+        let saved = hound::WavReader::open(&wav)
+            .unwrap()
+            .into_samples::<i16>()
+            .map(Result::unwrap)
+            .collect();
+        let segments = sent();
+        test.core.shutdown();
+        (saved, segments)
+    }
+
+    /// The person is still talking at the stop: the last buffer before it
+    /// is speech. All of it is in the WAV, to its last sample, and in the
+    /// live transcript's last segment.
+    #[test]
+    fn every_sample_before_the_stop_reaches_the_wav_and_the_last_segment() {
+        for chunk in [CHUNK, 441, 1_000, 4_096 + 7] {
+            let quiet = RATE as usize / 2;
+            let talking = 2 * RATE as usize + 123;
+            let mut audio = room(quiet);
+            audio.extend(tone(quiet, talking, 0.3));
+            let (saved, segments) = record(&audio, chunk);
+
+            // The leading quiet is trimmed to the 300 ms padding (to the
+            // 20 ms window), the end is kept whole.
+            let window = RATE as usize / 50;
+            let start = (quiet / window) * window - RATE as usize * 3 / 10;
+            let kept = audio.len() - start;
+            let expected = at_16k(kept);
+            assert_eq!(saved.len(), expected, "chunk {chunk}: the WAV's length");
+            // Its last 10 ms is the speech, at its level: the reference is
+            // the same audio converted by straight interpolation, which has
+            // no filter delay.
+            let reference = resample_linear(&audio[start..], RATE, TARGET_SAMPLE_RATE);
+            let reference_rms = chunk_rms(&reference[reference.len() - 160..]);
+            let end_rms = rms_i16(&saved[saved.len() - 160..]);
+            assert!(
+                end_rms > reference_rms * 0.95,
+                "chunk {chunk}: the WAV's last 10 ms: {end_rms} against {reference_rms}"
+            );
+            let last_ms = rms_i16(&saved[saved.len() - 16..]);
+            let reference_last = chunk_rms(&reference[reference.len() - 16..]);
+            assert!(
+                last_ms > reference_last * 0.6,
+                "chunk {chunk}: the WAV's last 1 ms: {last_ms} against {reference_last}"
+            );
+
+            // The live transcript: one segment, the speech from its first
+            // buffer with sound to the stop, then the pad of silence.
+            assert_eq!(segments.len(), 1, "chunk {chunk}");
+            let segment = &segments[0];
+            let pad = TARGET_SAMPLE_RATE as usize * 300 / 1_000;
+            let speech = &segment[..segment.len() - pad];
+            assert!(segment[segment.len() - pad..].iter().all(|s| *s == 0));
+            let first_sound = (quiet / chunk) * chunk;
+            // And the lead-in before that buffer.
+            let lead = (RATE as usize * 3 / 10).min(first_sound);
+            let tail = audio.len() - first_sound + lead;
+            assert_eq!(
+                speech.len(),
+                at_16k(tail),
+                "chunk {chunk}: the last segment's length"
+            );
+            let end_rms = rms_i16(&speech[speech.len() - 160..]);
+            assert!(
+                end_rms > reference_rms * 0.95,
+                "chunk {chunk}: the last segment's last 10 ms: {end_rms} against {reference_rms}"
+            );
+        }
+    }
+
+    /// Where the sinc resampler puts an impulse: its output must be aligned
+    /// with its input, or the end of every recording is cut by the delay.
+    #[test]
+    fn the_resampler_does_not_delay_its_output() {
+        for at in [10_000usize, 47_999, 96_000 - 300] {
+            let mut audio = vec![0.0_f32; 96_000];
+            audio[at] = 1.0;
+            let out = normalize_to_whisper_wav_samples(audio, RATE);
+            let peak = out
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .unwrap()
+                .0;
+            let expected = at / 3;
+            assert!(
+                peak.abs_diff(expected) <= 1,
+                "impulse at {at} (16 kHz {expected}) came out at {peak}"
+            );
+        }
+    }
+}
+
 /// The owner's report: memory grew about 10 MB a minute while he talked (a
 /// 48 kHz microphone, 11 minutes). The recording worker is fed minutes of
 /// synthetic 48 kHz audio faster than real time, with no microphone, and
@@ -3302,6 +3886,7 @@ mod recording_memory {
             memory: None,
             device_id: "probe".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
+            requested: None,
         };
         let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
         let (control_tx, control_rx) = unbounded::<WorkerControl>();
@@ -3573,6 +4158,7 @@ mod ceiling_by_clock {
             memory: None,
             device_id: "ceiling".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
+            requested: None,
         };
         let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
         let (control_tx, control_rx) = unbounded::<WorkerControl>();
@@ -4074,6 +4660,301 @@ mod live_check_end_to_end {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(bench.cue_names(), [Cue::Error]);
         assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
+    }
+
+    /// Holds the first dictation in Transcribing until the sender is used
+    /// (its speech check waits; the clip must be under the speech level).
+    fn hold_the_first(bench: &Bench) -> std::sync::mpsc::Sender<()> {
+        voice_detector_answers(bench, Ok(Duration::ZERO));
+        let (release, released) = std::sync::mpsc::channel();
+        let (answered, _) = std::sync::mpsc::channel();
+        *bench
+            .test
+            .core
+            .backend()
+            .test_voice_detector_hold
+            .lock()
+            .unwrap() = Some(crate::dictation::DetectorHold {
+            release: released,
+            answered,
+        });
+        release
+    }
+
+    /// How long each recording was that ended, in order.
+    fn ended_ms(bench: &Bench) -> Vec<u64> {
+        use crate::events::CoreEvent::RecordingStopped;
+        bench
+            .test
+            .host
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                RecordingStopped(result) => Some(result.duration_ms),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn wait_status(bench: &Bench, status: AppStatus) {
+        bench.wait_until(&format!("{status:?}"), 3_000, || bench.status() == status);
+    }
+
+    /// The owner's "I stop, think of one more thing and press again": the
+    /// second dictation records from the press, while the first is still
+    /// being transcribed, and becomes the current one when that is done. The
+    /// press after that stops it.
+    #[test]
+    fn a_press_while_the_last_dictation_is_transcribed_starts_the_next_one() {
+        for start in [Intent::Toggle, Intent::StartHold, Intent::ToggleNote] {
+            let mut bench = Bench::new();
+            let release = hold_the_first(&bench);
+            bench.microphone(&room_noise(600), None);
+            bench.press(Intent::Toggle);
+            bench.wait_recording();
+            std::thread::sleep(Duration::from_millis(500));
+            bench.press(Intent::Toggle);
+            wait_status(&bench, AppStatus::Transcribing);
+
+            bench.mark();
+            bench.press(start);
+            bench.wait_until("the start cue", 2_000, || bench.cue_names() == [Cue::Start]);
+            assert_eq!(bench.status(), AppStatus::Transcribing);
+            std::thread::sleep(Duration::from_millis(600));
+            release.send(()).unwrap();
+            bench.wait_recording();
+            let second = bench.test.core.backend().audio().unwrap();
+            let note = second.active.as_ref().unwrap().info.is_note;
+            drop(second);
+            assert_eq!(note, start == Intent::ToggleNote);
+
+            bench.press(Intent::Stop);
+            bench.wait_settled(5_000);
+            let ended = ended_ms(&bench);
+            assert_eq!(ended.len(), 2, "{start:?}: {ended:?}");
+            // 600 ms beside the first, and the 400 ms grace.
+            assert!(ended[1] >= 950, "{start:?}: {ended:?}");
+            assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop]);
+            bench.test.core.shutdown();
+        }
+    }
+
+    /// Both presses of the second dictation come before the first is done:
+    /// it ends at its own stop, not when its turn comes, its text goes to
+    /// the app that was in front at that stop, and it is still finished.
+    #[test]
+    fn a_dictation_said_whole_while_the_last_one_is_transcribed_is_finished_after_it() {
+        let target = |process_id| {
+            StopTarget::App(PasteTarget {
+                window: 1,
+                process_id,
+            })
+        };
+        let mut bench = Bench::new();
+        let release = hold_the_first(&bench);
+        *bench.test.core.backend().test_foreground.lock().unwrap() =
+            vec![target(1), target(2), target(3)];
+        bench.microphone(&room_noise(600), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Toggle);
+        wait_status(&bench, AppStatus::Transcribing);
+
+        bench.mark();
+        bench.press(Intent::Toggle);
+        std::thread::sleep(Duration::from_millis(700));
+        bench.press(Intent::Toggle);
+        bench.wait_until("both cues", 2_000, || {
+            bench.cue_names() == [Cue::Start, Cue::Stop]
+        });
+        // Long enough that a recording still running would show it.
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert_eq!(ended_ms(&bench).len(), 1);
+        assert_eq!(bench.status(), AppStatus::Transcribing);
+        release.send(()).unwrap();
+        bench.wait_until("the second to end", 5_000, || ended_ms(&bench).len() == 2);
+        bench.wait_settled(5_000);
+
+        let second = ended_ms(&bench)[1];
+        assert!((900..2_300).contains(&second), "{second} ms");
+        assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop]);
+        assert_eq!(
+            bench.test.core.backend().take_paste_target(),
+            Some(target(2))
+        );
+        bench.test.core.shutdown();
+    }
+
+    /// A press during the last word's grace: the first recording ends where
+    /// the second begins. Together they hold everything that was said, with
+    /// no more than a buffer or two in both.
+    #[test]
+    fn a_press_in_the_grace_splits_the_audio_with_none_lost_or_doubled() {
+        let mut bench = Bench::new();
+        voice_detector_answers(&bench, Ok(Duration::ZERO));
+        bench.microphone(&room_noise(3_000), None);
+        bench.mark();
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(600));
+        bench.press(Intent::Toggle);
+        wait_status(&bench, AppStatus::Stopping);
+        bench.press(Intent::Toggle);
+        bench.wait_until("the first to end", 2_000, || ended_ms(&bench).len() == 1);
+        std::thread::sleep(Duration::from_millis(500));
+        bench.wait_recording();
+        bench.press(Intent::Toggle);
+        bench.wait_until("the second to end", 3_000, || ended_ms(&bench).len() == 2);
+        bench.wait_settled(5_000);
+        // From the first start cue the microphone was never closed. No stop
+        // cue after the second start cue, which would sound like its end.
+        let cues = bench.cues();
+        assert_eq!(bench.cue_names(), [Cue::Start, Cue::Start, Cue::Stop]);
+        let whole = (cues[2].1 - cues[0].1) as i64;
+        let recorded: u64 = ended_ms(&bench).iter().sum();
+        // The whole 400 ms grace of the first would be in both.
+        assert!(
+            (recorded as i64 - whole).abs() <= 200,
+            "{recorded} ms recorded in {whole} ms"
+        );
+        bench.test.core.shutdown();
+    }
+
+    /// The discard key while the second dictation waits discards that one
+    /// only; the next press starts a fresh one.
+    #[test]
+    fn a_waiting_dictation_can_be_discarded() {
+        let bench = Bench::new();
+        let release = hold_the_first(&bench);
+        bench.microphone(&room_noise(600), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Toggle);
+        wait_status(&bench, AppStatus::Transcribing);
+        bench.press(Intent::Toggle);
+        std::thread::sleep(Duration::from_millis(300));
+        bench.press(Intent::Cancel);
+        bench.wait_until("the microphone to close", 2_000, || {
+            bench
+                .test
+                .core
+                .backend()
+                .audio()
+                .unwrap()
+                .active_session_id()
+                .is_none()
+        });
+        assert_eq!(bench.status(), AppStatus::Transcribing);
+        release.send(()).unwrap();
+        bench.wait_settled(5_000);
+        assert_eq!(ended_ms(&bench).len(), 1);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        bench.press(Intent::Cancel);
+        bench.wait_idle(3_000);
+        bench.test.core.shutdown();
+    }
+
+    /// A third dictation, or a Transform Selection, on top: the press says
+    /// why nothing starts, and changes nothing for the ones under way.
+    #[test]
+    fn a_press_that_cannot_start_says_so() {
+        let mut bench = Bench::new();
+        let release = hold_the_first(&bench);
+        bench.microphone(&room_noise(600), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Toggle);
+        wait_status(&bench, AppStatus::Transcribing);
+        let refused = |bench: &Bench| {
+            bench
+                .test
+                .host
+                .events()
+                .iter()
+                .filter(|event| {
+                    matches!(event, CoreEvent::RecordingError(error) if error.code == "still_finishing")
+                })
+                .count()
+        };
+        bench.press(Intent::ToggleTransform);
+        assert_eq!(refused(&bench), 1);
+        bench.mark();
+        bench.press(Intent::Toggle);
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Toggle);
+        bench.wait_until("both cues", 2_000, || {
+            bench.cue_names() == [Cue::Start, Cue::Stop]
+        });
+        bench.press(Intent::Toggle);
+        assert_eq!(refused(&bench), 2);
+        assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop, Cue::Error]);
+        release.send(()).unwrap();
+        bench.wait_until("both to end", 5_000, || ended_ms(&bench).len() == 2);
+        bench.wait_settled(5_000);
+        bench.test.core.shutdown();
+    }
+
+    /// Quitting with a dictation that was said and stopped but not yet
+    /// transcribed: its recording stays, marked, for the next start to keep.
+    #[test]
+    fn quitting_keeps_a_dictation_that_waits_for_its_turn() {
+        let bench = Bench::new();
+        let release = hold_the_first(&bench);
+        bench.microphone(&room_noise(600), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Toggle);
+        wait_status(&bench, AppStatus::Transcribing);
+        bench.press(Intent::Toggle);
+        std::thread::sleep(Duration::from_millis(600));
+        let session = bench
+            .test
+            .core
+            .backend()
+            .audio()
+            .unwrap()
+            .active_session_id()
+            .unwrap()
+            .to_owned();
+        bench.press(Intent::Toggle);
+        std::thread::sleep(Duration::from_millis(600));
+        bench.test.core.shutdown();
+        let files = recording_files(&bench.test.dir.path().join("cache").join("recordings"));
+        assert!(files.contains(&format!("{session}.wav")), "{files:?}");
+        assert!(files.contains(&format!("{session}.pending")), "{files:?}");
+        let _ = release.send(());
+    }
+
+    /// The finished text waits for a held key: a paste lets go of every key
+    /// that is down, which would end the held recording.
+    #[test]
+    fn a_paste_waits_while_the_next_dictation_is_held() {
+        let bench = Bench::new();
+        let release = hold_the_first(&bench);
+        bench.microphone(&room_noise(600), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Toggle);
+        wait_status(&bench, AppStatus::Transcribing);
+        bench.press(Intent::StartHold);
+        let core = bench.test.core.clone();
+        let waiting = std::thread::spawn(move || {
+            core.backend().next_dictation().wait_while_held();
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!waiting.is_finished());
+        bench.press(Intent::Stop);
+        bench.wait_until("the wait to end", 2_000, || waiting.is_finished());
+        release.send(()).unwrap();
+        bench.wait_until("both to end", 5_000, || ended_ms(&bench).len() == 2);
+        bench.wait_settled(5_000);
+        bench.test.core.shutdown();
     }
 
     /// The key's click at the press, then the room, then the click of the
@@ -4628,12 +5509,9 @@ mod live_check_end_to_end {
 
     /// While a stop waits for a slow disk, the audio service is free: the
     /// device list and the test clip's audio answer at once. A start
-    /// pressed meanwhile is refused, as it always was: the app is
-    /// Transcribing, where a toggle does nothing
-    /// (`dictation_worker::resolve`), and a start already queued is skipped
-    /// by `dictation_worker::admits` until the app is idle again. Once the
-    /// stop is done, a press starts a new recording. Proved by order, not
-    /// by time: the checks run while the disk still holds the stop.
+    /// pressed meanwhile records beside it (`next_dictation`), and is the
+    /// current dictation once the stop is done. Proved by order, not by
+    /// time: the checks run while the disk still holds the stop.
     #[test]
     fn a_stop_waiting_for_the_disk_holds_nothing_else_up() {
         let mut bench = Bench::new();
@@ -4654,7 +5532,14 @@ mod live_check_end_to_end {
         )
         .unwrap()
         .is_none());
+        let active = |bench: &Bench| {
+            let audio = bench.test.core.backend().audio().unwrap();
+            audio.active_session_id().map(str::to_owned)
+        };
         bench.press(Intent::Toggle);
+        bench.wait_until("the next recording", 5_000, || active(&bench).is_some());
+        let next = active(&bench).unwrap();
+        assert_ne!(next, session);
         assert_ne!(bench.status(), AppStatus::Recording);
         assert!(
             still_stopping(&bench),
@@ -4663,36 +5548,19 @@ mod live_check_end_to_end {
         );
 
         std::fs::remove_file(&switch).unwrap();
-        bench.wait_settled(20_000);
-        assert_ne!(bench.status(), AppStatus::Recording, "the press started");
-        // Nor the finished recording's result once it is done: a late stop
-        // would transcribe it a second time.
+        bench.wait_until("the next one's turn", 20_000, || {
+            bench.status() == AppStatus::Recording
+        });
+        assert_eq!(active(&bench), Some(next));
+        // Never the finished recording's result once it is done: a late
+        // stop would transcribe it a second time.
         assert!(super::stop_audio(
             bench.test.core.backend(),
             super::StopReason::Completed,
-            None
+            Some(&session)
         )
         .unwrap()
         .is_none());
-        assert!(bench
-            .test
-            .core
-            .backend()
-            .audio()
-            .unwrap()
-            .active_session_id()
-            .is_none());
-        bench.press(Intent::Toggle);
-        bench.wait_recording();
-        let next = bench
-            .test
-            .core
-            .backend()
-            .audio()
-            .unwrap()
-            .active_session_id()
-            .map(str::to_owned);
-        assert!(next.is_some_and(|next| next != session));
         bench.press(Intent::Cancel);
         bench.wait_idle(10_000);
     }

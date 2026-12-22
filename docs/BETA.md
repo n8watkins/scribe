@@ -27,6 +27,54 @@ That switch is off for every new and existing copy.
   The beta release carries only that setup: an MSI copy would get a second copy from it, and macOS and Linux do not install their own updates.
   Those copies do not show the switch, and their checks never read the beta feed.
 
+### The native beta
+
+The beta of `0.22.0` is a new app: Scribe rebuilt to run natively on Windows, without a web view (`docs/NATIVE-PHASE4.md`).
+It installs over the Scribe you have, uses the same data folder, and keeps the shortcuts, the sign-in entry and the updates.
+
+- **What may differ.**
+  Every page, the floating pill and the tray menu are drawn anew, so small things can look or respond a little differently (`docs/PARITY.md` lists the known ones).
+  "Sync to GitHub" on the History page's Notes tab is not there yet; the GitHub backup page still backs notes up.
+  It has no backup updater: when a download fails, Scribe tries again at a later start.
+- **Reporting a problem.**
+  On the About page click **Copy diagnostics** and paste it into [a new issue](https://github.com/n8watkins/scribe/issues/new), with what you did and what happened.
+  Issues are public, so read it through first.
+- **Not wanting it.**
+  Follow "Going back to the release" below; installing the older version alone does not work.
+
+### Going back to the release
+
+These steps put the published release (`0.21.2`, or the newest on the [releases page](https://github.com/n8watkins/scribe/releases/latest)) in place of a beta.
+The order matters: a release that still has "Get beta versions" on finds the beta at its next start and installs it again.
+
+1. Download `Scribe_<version>_x64-setup.exe` from the [latest release](https://github.com/n8watkins/scribe/releases/latest).
+2. In Scribe, open General and find Updates.
+   Turn off **Get beta versions**, then turn off **Install updates automatically**.
+3. Quit Scribe from its tray icon.
+4. In Windows, open Settings, Apps, Installed apps, find Scribe and choose Uninstall.
+   Leave **Delete the application data** unticked: ticking it removes your settings, history, recordings and models for good.
+5. Run the setup you downloaded, and start Scribe.
+6. Check the version on the About page, then turn **Install updates automatically** on again.
+   Leave **Get beta versions** off until you want betas again.
+
+The uninstall is needed because the release's setup does not replace a newer version by itself.
+
+**If the beta does not open**, you cannot reach the switches in it.
+Try to start it three times first: after two failed starts in a row, the next one looks for a repaired version before Scribe opens, and installs it if there is one.
+If that does not help:
+
+1. Download the release's setup (step 1 above).
+2. Disconnect the PC from the network.
+3. Uninstall Scribe with the data box unticked, and install the release (steps 4 and 5).
+4. In the release, turn off **Get beta versions** (step 2).
+5. Connect again.
+
+**What happens to your data.**
+Both apps use the same folder and the same files, so nothing is converted and nothing is lost either way: settings, history, notes, words, recordings, models and the GitHub sign-in stay, including what you dictated and changed while on the beta.
+The first time the native app starts on your data it also copies the history database and your text replacements into `%APPDATA%\com.natkins.scribe\before-native`.
+You do not need that copy to go back.
+Scribe removes it after 30 days, and sooner when you clear your history.
+
 ## How it works
 
 | | Stable | Beta |
@@ -45,10 +93,12 @@ That switch is off for every new and existing copy.
 - The beta feed wins only with a version strictly newer than the stable feed's, so a beta feed left behind by a final release is ignored.
   It must also name a release candidate (`X.Y.Z-rc.N`): any other version on it is ignored and logged, however new.
 - A beta setup is checked like a stable one: signed by the updater key, for the version the feed announces, under a file name starting `Scribe_`.
-- If the native download fails, the backup updater (the plugin) reads the stable feed its config names, never the beta feed, so it can only install a stable release.
+- In the Tauri app, if the native download fails, the backup updater (the plugin) reads the stable feed its config names, never the beta feed, so it can only install a stable release.
+  The native app has no backup updater: a failed download is tried again at a later start.
 - Safe mode (after two failed starts) runs before the settings are read.
   A copy running a beta reads the beta feed as well, whether "Get beta versions" is on or off, so a beta that cannot start is repaired by the next beta or the final release; every other copy reads the stable feed alone.
 - `.github/workflows/updater.yml` proves it on real Windows installs: a copy that never opted in never asks for the beta feed; one that opted in installs `0.99.0-rc.1`, then the final `0.99.0`; one that turns the switch off on a beta stays on it rather than going back to an older stable release.
+- `.github/workflows/native-updater.yml` proves the native app's own part on real installs: a native `0.99.0-rc.1` updates itself to `0.99.0-rc.2` and to the final `0.99.0`, is repaired by the next beta after two failed starts, and gives way to the published release by the steps in "Going back to the release".
 
 ## Publishing a beta
 
@@ -76,6 +126,7 @@ The Beta workflow (`.github/workflows/beta.yml`) refuses:
 - a commit that is not on main, or on which any check main's ruleset requires has not passed (cancelled, failed, still running or missing);
 - an old commit: one that does not carry the beta channel itself (its `updates.rs` names no beta feed), or one that does not descend from the latest stable tag (`v0.17.0` and every release since are in main's history, so this applies to every beta; only a tag left on a release branch that was never merged back would be skipped, and the first rule still applies then);
 - a publishing run from any branch but main (a dry run may run from a branch, never from a tag);
+- a Tauri build once a native beta of that version, or of an older one, is out (see "Once a native beta is out"), so a forgotten `windows_shell=native` stops at the start;
 - a file the beta release already has with different bytes: a published beta is never replaced, so a new build needs a new number.
 
 It builds with the Release workflow's own Windows build and install test (`release.yml`, called with `flavor: beta`), setup only, with no key.
@@ -89,6 +140,56 @@ Never delete a beta's files while copies may be downloading them.
 
 A publish that fails partway is finished only with "Re-run failed jobs" on the same run: that run's files are reused, so they match what was already uploaded.
 A new run with the same version builds and signs again, gets different bytes, and is refused as soon as any of its files is already on the release; give it the next number instead.
+
+## Once a native beta is out
+
+`0.22.0` is newer than `0.22.0-rc.1`, so a Tauri `0.22.0` would put every copy on the native beta back on the Tauri app, and the version could not be used again.
+From the first published native beta on, `.github/scripts/beta/native-beta.mjs` refuses to build these as the Tauri app:
+
+- the beta's own version (`0.22.0`) and any other beta of it (`0.22.0-rc.2`);
+- every newer minor or major version (`0.23.0`), whatever has been released;
+- a patch of the beta's version (`0.22.1`) while `0.22.0` itself was never released.
+
+A version older than the beta (`0.21.3`) passes.
+So does a Tauri `0.22.1` after a native `0.22.0`: that is the planned way back from a native release (`docs/NATIVE-PHASE4.md`, "Rollback").
+
+It knows a native beta by its published SBOM, the only kind that lists the crates of `native/Cargo.lock`, and refuses when it cannot read one.
+It runs in three places:
+
+1. `npm run release`, before anything is written, committed or tagged (npm's `preversion` script, which gets the exact version, a forced `minor` included).
+2. The first job of the Release workflow on a tag, for a tag that was made another way.
+3. The first job of the Beta workflow.
+
+It does nothing until a native beta is published, and it does not choose the app: the switch of the default is a step of the native release itself.
+Until then cut only patches: `npm run release` picks a minor version by itself as soon as main has one `feat` commit.
+
+## Cutting a stable release
+
+`RELEASING.md` is release-kit's; these are Scribe's own steps around it.
+
+1. On an up-to-date `main`, run `npm ci` in the repository root, so the release-kit in `node_modules` is the version `package.json` pins.
+2. Run Release by hand from main ("Run workflow", or `gh workflow run release.yml -R n8watkins/scribe --ref main`).
+   It builds, installs and signs with a throwaway key and publishes nothing, so it finds what would otherwise fail after the tag: the Vulkan build, the macOS and Linux builds, both installers.
+3. Release through a pull request:
+
+   ```sh
+   npm run release -- patch --push --via-pr
+   ```
+
+   With `--via-pr` (which does nothing without `--push`), release-kit pushes the release commit to a `release/vX.Y.Z` branch, opens a pull request, waits for main's required checks, merges it, and only then tags the merged commit.
+   If a check fails it closes the pull request and undoes the commit, and nothing is tagged.
+   A plain `--push` from an admin's login sends the commit and the tag to main together, before any check has seen them, because main's rules let repository admins through; two versions were lost that way (v0.21.0 and v0.21.1).
+   The release commit changes the version in the lock files and `tauri.conf.json`, so its "Desktop backend (Windows)" check also builds the setup.
+   It waits 30 minutes at most; `--pr-timeout 60` waits longer when the runners are busy.
+
+Either way `npm run release:check` runs first and stops the release when:
+
+- a check main requires has not passed on the commit being released (`.github/scripts/required-checks.mjs`);
+- `npm audit` finds what the Release workflow would refuse (`npm run release:audit`, the same two commands).
+
+An update pull request that merges by itself starts no checks on main, because GitHub starts none for a merge made with a workflow's token.
+The Main checks workflow (`main-checks.yml`) starts them a moment later, so main's newest commit can be released or built as a beta.
+If it has not, run it by hand: `gh workflow run main-checks.yml -R n8watkins/scribe`.
 
 ## What repairs a broken beta
 

@@ -349,16 +349,18 @@ impl WordsController {
     }
 
     /// replacements.txt again (the window came to the front, as today's
-    /// page reads it again on `focus`). A failure keeps what is shown.
+    /// page reads it again on `focus`). A failure keeps the rows shown and
+    /// is said under them until a read works again.
     pub fn refresh_replacements(&self) {
         self.run(|this| this.read_replacements());
     }
 
     fn read_replacements(&self) {
-        match self.inner.engine.replacements() {
-            Ok(info) => self.change(|m| m.info = Some(info)),
-            Err(error) => log::warn!("Words could not read replacements.txt ({})", error.code),
+        let answer = self.inner.engine.replacements();
+        if let Err(error) = &answer {
+            log::warn!("Words could not read replacements.txt ({})", error.code);
         }
+        self.change(|m| m.replacements_answer(answer));
     }
 
     /// The engine's events while the page is open: the stored settings
@@ -372,7 +374,7 @@ impl WordsController {
             }
             CoreEvent::ReplacementsChanged(info) => {
                 let info = info.clone();
-                self.change(|m| m.info = Some(info));
+                self.change(|m| m.replacements_answer(Ok(info)));
             }
             _ => {}
         }

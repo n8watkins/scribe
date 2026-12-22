@@ -119,6 +119,7 @@ If a hotkey conflicts with another app, rebind it on the **Hotkeys** page, where
 Your audio is recorded and transcribed on your PC and is never uploaded.
 By default Scribe keeps each recording with its transcript so you can play it back, and deletes both automatically after 30 days.
 Notes keep their text until you delete them, but their recordings are deleted after the same 30 days.
+Recordings that no transcript points at any more move to the `clips-set-aside` folder in the data folder, and are deleted after 30 days or with **Clear history**.
 Recordings that fail to transcribe are kept (up to 20) so you can retry them, and are deleted on the same schedule.
 The **Your data** page sets how long history is kept, and turning off **Save audio clips** stops Scribe keeping new recordings once they are transcribed.
 Transcripts live in a local SQLite database under `%APPDATA%\com.natkins.scribe\`.

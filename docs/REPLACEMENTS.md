@@ -17,6 +17,9 @@ superbase -> Supabase
 - Lines starting with `#` are comments, and blank lines are ignored.
 - A line without `->` is skipped, and Scribe tells you its line number.
 - Scribe also reads `=>` and `→` as the arrow.
+- Save the file as UTF-8 when your editor asks; files saved as ANSI or Unicode (UTF-16) are read too.
+  The first time Scribe adds or removes an entry in such a file, it saves it as UTF-8 and keeps the file as it was beside it, as `replacements-before-utf8.txt`.
+- While the file cannot be read (another program holds it, or it is not text), Scribe keeps using the replacements it read last and changes nothing in the file.
 
 ## How they apply
 
@@ -47,3 +50,4 @@ superbase -> Supabase
 The first time Scribe 0.15.1 starts, it moves the replacements kept in its settings into `replacements.txt`, in the same order.
 It keeps a copy of that list next to the file, as `replacements-backup-from-settings.json`.
 With GitHub backup on, `replacements.txt` is backed up with your notes as `scribe/replacements.txt` whenever it changes.
+Replacements only the backup has stay in it, unless you deleted them on this computer after it had backed them up, and a list with no replacements is never uploaded.

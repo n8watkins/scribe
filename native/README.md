@@ -188,8 +188,9 @@ Switch checklist for this entry (not built yet, to do at the switch):
 - While the tray menu is open, the UI thread is in the menu's own loop, so a dictation started then (a hotkey, `toggle`) shows the pill only once the menu closes; the dictation itself runs.
   Today's app was not checked for the same.
 - The exe is still named `scribe-native.exe`; an installer must put it in place as `Scribe.exe` (today's `mainBinaryName`, which the sign-in entry, the shortcuts and an update's restart name).
-- The start guard, safe mode, the session watch, the launch update check and the setup hand-off are tested with fakes and on Linux only (`scribe-desktop`'s `start` tests, `src/shutdown.rs`, `tests/start_and_exit.rs`); no Windows run has started a real setup from this shell, survived a real Restart Manager close, or run safe mode against a feed.
-  The update test job (`.github/workflows/updater.yml`) runs the Tauri app only; `--features test-updates` builds this shell for such a job.
+- The session watch is tested with fakes and on Linux only (`scribe-desktop`'s `start` tests, `tests/start_and_exit.rs`): no run has survived a real Restart Manager close.
+  The start guard, safe mode, the launch update check and the setup hand-off run on a real Windows install in `.github/workflows/native-updater.yml` (`.github/scripts/updater/native.ps1`), which builds this shell with `--features test-updates`; `updater.yml` does the same for the Tauri app.
+  An update that arrives during a dictation is not run on a real install for this shell.
 - The start is healthy (the counter goes back to zero) once setup is done and the event loop has run once, where today's waits for the main window's page to ask the engine for the update state; a sign-in start with the window hidden counts in both.
 
 ## Showing an error on a page

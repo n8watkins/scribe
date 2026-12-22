@@ -9,10 +9,12 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use crate::backend::BackendState;
 use crate::core::{Core, CoreCell, CoreLookup};
+use crate::day_file::Removed;
 use crate::error::CommandError;
 use crate::github_backup::{GitHubBackup, SyncReport};
-use crate::replacements_file::ReplacementStore;
+use crate::replacements_file::{self, ReplacementStore};
 use crate::sync_history::{GitHubSyncActivity, SyncSource};
+use crate::text_replace::TextReplacement;
 
 /// Quiet period after the last note save before a sync fires, so rapid notes
 /// collapse into one upload.
@@ -38,7 +40,7 @@ fn collect_notes(
     replacements_store: &ReplacementStore,
     service: &str,
 ) -> Result<SyncReport, CommandError> {
-    let (repo, notes) = {
+    let (repo, notes, removed, uploaded) = {
         let db = state.db()?;
         let settings = db.get_settings()?;
         // Gate on the notes-sync setting, mirroring the all-transcripts gate in
@@ -74,13 +76,15 @@ fn collect_notes(
                 0,
             )?
             .transcripts;
-        (settings.github_repo, notes)
+        let removed = removed_of(&db, true)?;
+        let uploaded = db.github_replacements(&settings.github_repo)?;
+        (settings.github_repo, notes, removed, uploaded)
     };
 
     // replacements.txt goes along with the notes, when it changed since the
     // last upload in this session.
     let replacements = pending_replacements(replacements_store);
-    if notes.is_empty() && replacements.is_none() {
+    if notes.is_empty() && removed.is_empty() && replacements.is_none() {
         return Ok(SyncReport {
             synced_notes: 0,
             files_written: 0,
@@ -88,32 +92,52 @@ fn collect_notes(
     }
 
     let token = crate::github_oauth::access_token(service)?;
-    let result = sync_notes_and_replacements(token, &repo, &notes, replacements);
+    let result = GitHubBackup::new(token, &repo).and_then(|backup| {
+        let mut report = if notes.is_empty() && removed.is_empty() {
+            SyncReport {
+                synced_notes: 0,
+                files_written: 0,
+            }
+        } else {
+            let report = backup.sync_notes(&notes, &removed)?;
+            state.db()?.forget_github_removed(&removed)?;
+            report
+        };
+        if let Some((text, hash)) = replacements {
+            let written = sync_replacements(&backup, &text, &uploaded)?;
+            let (rows, _) = replacements_file::parse(&text);
+            state.db()?.save_github_replacements(&repo, &rows)?;
+            *lock_uploaded() = Some(hash);
+            report.files_written += u32::from(written);
+        }
+        Ok(report)
+    });
     clear_token_if_unauthorized(service, result)
 }
 
-/// Writes the notes' daily files, then replacements.txt when it changed.
-fn sync_notes_and_replacements(
-    token: String,
-    repo: &str,
-    notes: &[crate::transcript::Transcript],
-    replacements: Option<(String, u64)>,
-) -> Result<SyncReport, CommandError> {
-    let backup = GitHubBackup::new(token, repo)?;
-    let mut report = if notes.is_empty() {
-        SyncReport {
-            synced_notes: 0,
-            files_written: 0,
-        }
-    } else {
-        backup.sync_notes(notes)?
-    };
-    if let Some((text, hash)) = replacements {
-        backup.sync_file(REPLACEMENTS_PATH, &text)?;
-        *lock_uploaded() = Some(hash);
-        report.files_written += 1;
-    }
-    Ok(report)
+/// What was deleted or edited here among the notes, or the dictations.
+fn removed_of(db: &crate::db::Database, note: bool) -> Result<Vec<Removed>, CommandError> {
+    let mut removed = db.github_removed()?;
+    removed.retain(|entry| entry.note == note);
+    Ok(removed)
+}
+
+/// Writes `text`, this computer's replacements.txt, to the backup together
+/// with the replacements only the backup has, so a new computer adds to the
+/// saved list and never replaces it. One that is in the backup but not here
+/// was deleted here when this computer `uploaded` it before; then it goes.
+fn sync_replacements(
+    backup: &GitHubBackup,
+    text: &str,
+    uploaded: &[TextReplacement],
+) -> Result<bool, CommandError> {
+    let heard = |row: &TextReplacement| row.from.trim().to_lowercase();
+    backup.sync_file(REPLACEMENTS_PATH, |there| {
+        let (mut only_there, _) = replacements_file::parse(there.unwrap_or_default());
+        only_there.retain(|row| !uploaded.iter().any(|known| heard(known) == heard(row)));
+        let (merged, _, _) = replacements_file::append_rows(text, &only_there);
+        Some(merged)
+    })
 }
 
 /// Where replacements.txt is kept in the backup repository.
@@ -126,12 +150,13 @@ fn lock_uploaded() -> std::sync::MutexGuard<'static, Option<u64>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// replacements.txt and its hash, when it has content that this session
-/// hasn't uploaded yet.
+/// replacements.txt and its hash, when it holds replacements that this
+/// session hasn't uploaded yet. A list with none (a new install's, a file
+/// that was lost) is never uploaded: it would take the saved one's place.
 fn pending_replacements(store: &ReplacementStore) -> Option<(String, u64)> {
     use std::hash::{Hash, Hasher};
     let text = std::fs::read_to_string(store.path()).ok()?;
-    if text.trim().is_empty() {
+    if replacements_file::parse(&text).0.is_empty() {
         return None;
     }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -171,7 +196,7 @@ pub fn collect_and_sync_all_transcripts(core: &Core) -> Result<SyncReport, Comma
 }
 
 fn collect_transcripts(state: &BackendState, service: &str) -> Result<SyncReport, CommandError> {
-    let (repo, dictations) = {
+    let (repo, dictations, removed) = {
         let db = state.db()?;
         let settings = db.get_settings()?;
         if !settings.github_sync_all_transcripts {
@@ -193,10 +218,11 @@ fn collect_transcripts(state: &BackendState, service: &str) -> Result<SyncReport
             ));
         }
         let dictations = db.search_dictation_transcripts(100_000, 0)?.transcripts;
-        (settings.github_repo, dictations)
+        let removed = removed_of(&db, false)?;
+        (settings.github_repo, dictations, removed)
     };
 
-    if dictations.is_empty() {
+    if dictations.is_empty() && removed.is_empty() {
         return Ok(SyncReport {
             synced_notes: 0,
             files_written: 0,
@@ -204,7 +230,11 @@ fn collect_transcripts(state: &BackendState, service: &str) -> Result<SyncReport
     }
 
     let token = crate::github_oauth::access_token(service)?;
-    let result = GitHubBackup::new(token, &repo)?.sync_all_transcripts(&dictations);
+    let result = GitHubBackup::new(token, &repo)
+        .and_then(|backup| backup.sync_all_transcripts(&dictations, &removed));
+    if result.is_ok() {
+        state.db()?.forget_github_removed(&removed)?;
+    }
     clear_token_if_unauthorized(service, result)
 }
 
@@ -491,8 +521,73 @@ mod tests {
     fn a_blank_replacements_file_is_not_pending() {
         let dir = tempfile::tempdir().unwrap();
         let empty = ReplacementStore::open(dir.path().join("replacements.txt"), &[]);
+        // As a new install's file is: the header and nothing else.
+        assert!(pending_replacements(&empty).is_none());
         std::fs::write(empty.path(), "  \n").unwrap();
         assert!(pending_replacements(&empty).is_none());
+    }
+
+    /// One upload of `text` over a backup that holds `there`: the file it
+    /// writes.
+    fn uploaded_file(text: &str, there: &str, uploaded: &[TextReplacement]) -> String {
+        use base64::Engine as _;
+        let base64 = base64::engine::general_purpose::STANDARD;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let file = serde_json::json!({
+            "sha": "s1", "encoding": "base64", "content": base64.encode(there),
+        });
+        let answers = [r#"{"private":true}"#.to_string(), file.to_string()];
+        let github = thread::spawn(move || {
+            for answer in answers {
+                let request = server.recv().unwrap();
+                request
+                    .respond(tiny_http::Response::from_string(answer))
+                    .unwrap();
+            }
+            let mut put = server.recv().unwrap();
+            let body: serde_json::Value = serde_json::from_reader(put.as_reader()).unwrap();
+            put.respond(tiny_http::Response::from_string("{}")).unwrap();
+            body["content"].as_str().unwrap().to_string()
+        });
+        let backup = GitHubBackup::with_base("tok", "alice", "notes", &base);
+        assert!(sync_replacements(&backup, text, uploaded).unwrap());
+        String::from_utf8(base64.decode(github.join().unwrap()).unwrap()).unwrap()
+    }
+
+    /// A new computer with one replacement of its own adds it to the saved
+    /// list; one this computer uploaded and then deleted goes.
+    #[test]
+    fn a_new_computer_adds_to_the_saved_replacements() {
+        let there = "# saved\nclawed -> Claude\nversal -> Vercel\n";
+        let first = uploaded_file("teh -> the\n", there, &[]);
+        assert_eq!(
+            replacements_file::parse(&first)
+                .0
+                .iter()
+                .map(|row| row.from.as_str())
+                .collect::<Vec<_>>(),
+            ["teh", "clawed", "versal"]
+        );
+
+        let (uploaded, _) = replacements_file::parse("teh -> the\nadn -> and\n");
+        let there = "teh -> the\nadn -> and\nclawed -> Claude\n";
+        assert_eq!(
+            uploaded_file("adn -> And\n", there, &uploaded),
+            "adn -> And\nclawed -> Claude\n"
+        );
+    }
+
+    #[test]
+    fn what_was_uploaded_is_remembered_for_its_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let db = state.db().unwrap();
+        let (rows, _) = replacements_file::parse("teh -> the\n");
+        assert!(db.github_replacements("a/b").unwrap().is_empty());
+        db.save_github_replacements("a/b", &rows).unwrap();
+        assert_eq!(db.github_replacements("a/b").unwrap(), rows);
+        assert!(db.github_replacements("a/other").unwrap().is_empty());
     }
 
     #[test]

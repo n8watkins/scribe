@@ -66,6 +66,12 @@ export global YourDataData {
     in property <int> restore-dictations;
     in property <int> restore-conflicts;
     in-out property <bool> replace;
+    // "9 dictations are older than 30 days, …" when the backup holds
+    // entries older than the time they are kept, "" when it holds none; and
+    // the choice under it, "Keep dictations forever".
+    in property <string> older-message;
+    in property <string> keep-older-label;
+    in-out property <bool> keep-older;
 
     callback keep-history-changed(bool);
     callback keep-dictations-changed(int);
@@ -84,7 +90,12 @@ export global YourDataData {
     callback export-scope-changed(int);
     callback export();
     callback choose-backup();
+    // A shorter time to keep something was picked and would delete some of
+    // it: opens the frame's danger dialog (called by Rust, with nothing drawn
+    // here).
+    callback ask-shorter();
     callback replace-changed(bool);
+    callback keep-older-changed(bool);
     callback restore();
     callback cancel-restore();
 }
@@ -638,9 +649,14 @@ component Counts {
 
 // `.sync-replace-option`: an amber box with the check box and its two
 // lines; a click anywhere on it flips the choice, as on today's label.
-component ReplaceOption {
+// Also the choice to keep what is older than its window.
+component DialogOption {
+    in property <string> label;
+    in property <string> note;
+    in-out property <bool> checked;
     in property <bool> enabled;
     out property <bool> has-focus: box.has-focus;
+    callback toggled(bool);
     public function focus-box() {
         box.focus();
     }
@@ -653,8 +669,8 @@ component ReplaceOption {
     TouchArea {
         enabled: root.enabled;
         clicked => {
-            YourDataData.replace = !YourDataData.replace;
-            YourDataData.replace-changed(YourDataData.replace);
+            root.checked = !root.checked;
+            root.toggled(root.checked);
         }
     }
     HorizontalLayout {
@@ -665,11 +681,11 @@ component ReplaceOption {
             alignment: start;
             box := Checkbox {
                 size: 13px;
-                label: "Replace existing transcript data";
-                checked <=> YourDataData.replace;
+                label: root.label;
+                checked <=> root.checked;
                 enabled: root.enabled;
                 toggled(on) => {
-                    YourDataData.replace-changed(on);
+                    root.toggled(on);
                 }
             }
         }
@@ -677,13 +693,13 @@ component ReplaceOption {
             horizontal-stretch: 1;
             spacing: 2px;
             Label {
-                text: "Replace existing transcript data";
+                text: root.label;
                 font-size: 11.5px;
                 font-weight: Theme.weight-strong;
                 color: Theme.p.warning;
             }
             Label {
-                text: "Local audio attachments are preserved.";
+                text: root.note;
                 font-size: 10.5px;
                 color: Theme.p.text-faint;
             }
@@ -693,13 +709,16 @@ component ReplaceOption {
 
 // The restore dialog (today's `ConfirmDialog` "Restore Scribe backup?" with
 // the backup's counts and, when it holds transcripts already here, the
-// "Replace existing transcript data" choice). As the frame's dialogs: the
+// "Replace existing transcript data" choice; and, which today's lacks, how
+// many entries are older than the time Scribe keeps them, with the choice to
+// keep them, ticked). As the frame's dialogs: the
 // confirm button takes the focus as it opens, Tab and Shift+Tab stay
 // inside, Escape and a click beside it cancel, and it shows "Working…"
 // while the restore runs.
 export component RestoreDialog {
     property <bool> busy: YourDataData.importing;
     property <bool> conflicts: YourDataData.restore-conflicts > 0;
+    property <bool> older: YourDataData.older-message != "";
     init => {
         FocusReturn.remember(FocusReturn.overlay);
         confirm.focus();
@@ -729,7 +748,7 @@ export component RestoreDialog {
             height: layout.preferred-height;
             accessible-role: groupbox;
             accessible-label: "Restore Scribe backup?";
-            accessible-description: YourDataData.restore-message;
+            accessible-description: YourDataData.restore-message + (root.older ? " " + YourDataData.older-message : "");
             Rectangle {
                 border-radius: Theme.radius-dialog;
                 background: Theme.p.bg-elevated;
@@ -758,15 +777,18 @@ export component RestoreDialog {
                     }
                     if event.text == Key.Tab || event.text == Key.Backtab {
                         let back = event.text == Key.Backtab || event.modifiers.shift;
-                        let stops = root.conflicts ? 3 : 2;
-                        let at = cancel.has-focus ? 0 : confirm.has-focus ? 1 : 2;
+                        // Cancel, the confirm button, then the choices shown.
+                        let stops = 2 + (root.conflicts ? 1 : 0) + (root.older ? 1 : 0);
+                        let at = cancel.has-focus ? 0 : confirm.has-focus ? 1 : keep-older.has-focus ? stops - 1 : 2;
                         let to = back ? Math.mod(at + stops - 1, stops) : Math.mod(at + 1, stops);
                         if to == 0 {
                             cancel.focus();
                         } else if to == 1 {
                             confirm.focus();
-                        } else {
+                        } else if to == 2 && root.conflicts {
                             replace.focus-box();
+                        } else {
+                            keep-older.focus-box();
                         }
                         return accept;
                     }
@@ -810,14 +832,42 @@ export component RestoreDialog {
                     }
                     // The counts, and the replace choice when the backup
                     // holds transcripts already here.
+                    // Then what is older than the time it is kept, and the
+                    // choice to keep it. A choice not shown takes no height.
+                    VerticalLayout {
+                        spacing: root.older ? 12px : 0px;
                     VerticalLayout {
                         spacing: root.conflicts ? 12px : 0px;
                         Counts { }
-                        replace := ReplaceOption {
+                        replace := DialogOption {
                             visible: root.conflicts;
                             height: root.conflicts ? self.preferred-height : 0px;
                             enabled: root.conflicts && !root.busy;
+                            label: "Replace existing transcript data";
+                            note: "Local audio attachments are preserved.";
+                            checked <=> YourDataData.replace;
+                            toggled(on) => {
+                                YourDataData.replace-changed(on);
+                            }
                         }
+                    }
+                    if root.older: WrapLabel {
+                        text: YourDataData.older-message;
+                        font-size: Theme.text-small;
+                        line-height: 1.55;
+                        color: Theme.p.text-secondary;
+                    }
+                    keep-older := DialogOption {
+                        visible: root.older;
+                        height: root.older ? self.preferred-height : 0px;
+                        enabled: root.older && !root.busy;
+                        label: YourDataData.keep-older-label;
+                        note: "Without this, the older ones are deleted at your next dictation.";
+                        checked <=> YourDataData.keep-older;
+                        toggled(on) => {
+                            YourDataData.keep-older-changed(on);
+                        }
+                    }
                     }
                     HorizontalLayout {
                         alignment: end;

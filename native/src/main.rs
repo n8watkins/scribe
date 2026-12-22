@@ -27,6 +27,7 @@ use scribe_native::{
     pill_window,
     proof::ProofScreen,
     shutdown::{AfterStop, EngineShutdown, QuitWait, RunEnd, after_engine_stopped, quit_wait},
+    start_failure,
     state::ShellState,
     this_copy::{EnvDataDir, ThisCopy},
     window::{self, MainWindow},
@@ -142,7 +143,7 @@ fn main() {
     // anything; a later start removes that backup when its time has come.
     // Never stops the start (`scribe_core::before_native`).
     if copy.is_installed() {
-        before_native::at_start(paths.data_dir(), APP_VERSION, SystemTime::now());
+        before_native::at_start_with_retries(paths.data_dir(), APP_VERSION, SystemTime::now());
     }
 
     let after = run(&args, copy, &folders, paths);
@@ -263,6 +264,7 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     let self_test_run = args.self_test();
     if let Err(error) = window::select_backend() {
         log::error!("The window system could not start: {error}");
+        say_failed_start(args, folders, &format!("The window system: {error}"));
         return AfterStop::Exit(1);
     }
     let state = Arc::new(ShellState::new());
@@ -293,6 +295,7 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
         ),
         Err(error) => {
             log::error!("The host could not start: {error}");
+            say_failed_start(args, folders, &error.to_string());
             return AfterStop::Exit(1);
         }
     };
@@ -309,6 +312,7 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
         Ok(core) => core,
         Err(error) => {
             log::error!("The engine could not start. {error}");
+            say_failed_start(args, folders, &error.to_string());
             return AfterStop::Exit(1);
         }
     };
@@ -352,6 +356,7 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     } {
         log::error!("The window could not be shown: {error}");
         shutdown.run("the window could not be shown");
+        say_failed_start(args, folders, &format!("The window: {error}"));
         return AfterStop::Exit(1);
     }
 
@@ -502,6 +507,25 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     );
     // The setup is logged by file name only (no path, no parameters).
     after_engine_stopped(end, pending, updates_on, &START, launch_setup)
+}
+
+/// Says in a message box why Scribe did not start, what to do and where the
+/// data is (`start_failure`): a release build has no console, so the log
+/// alone would leave the person with nothing on screen. Never when nobody
+/// is there to close the box (`Args::may_show_dialog`), nor in a self-test
+/// run. Waits until it is closed.
+fn say_failed_start(args: &Args, folders: &Folders, error: &str) {
+    if !args.may_show_dialog(|name| std::env::var_os(name)) || args.self_test().is_some() {
+        return;
+    }
+    // The box can stay open for long: what is logged so far is on the disk.
+    log::logger().flush();
+    let paths = folders.paths();
+    let text = start_failure::message(error, paths.data_dir(), paths.log_dir());
+    #[cfg(windows)]
+    scribe_native::win::warn_box(built_flavor().display_name(), &text);
+    #[cfg(not(windows))]
+    eprintln!("{text}");
 }
 
 /// Starts an update's setup at exit (`updates::launch_pending`), its log

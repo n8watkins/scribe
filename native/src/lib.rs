@@ -25,6 +25,7 @@ pub mod placement;
 pub mod proof;
 pub mod settings_search;
 pub mod shutdown;
+pub mod start_failure;
 pub mod state;
 pub mod this_copy;
 pub mod toasts;

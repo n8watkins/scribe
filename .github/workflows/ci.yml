@@ -18,9 +18,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's new push cancels its older run. Every commit of main keeps
+# its own: a release and a beta need the required checks on that very commit.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -33,6 +35,7 @@ jobs:
     outputs:
       app: ${{ steps.changes.outputs.app }}
       rust_audit: ${{ steps.changes.outputs.rust_audit }}
+      app_dependencies: ${{ steps.changes.outputs.app_dependencies }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,6 +94,35 @@ jobs:
       - name: Test the e2e-audio feature
         run: cargo test --locked --workspace --features e2e-audio test_audio
 
+      # `tauri build` checks things nothing above does (that the npm and Rust
+      # halves of Tauri are the same version, the config, the bundler), and
+      # the release runs it only once the version is tagged. So a change to
+      # the app's dependencies builds the setup here too: a debug build, on
+      # the crates just compiled, that nobody installs. In this job because
+      # main requires it, so an automatic update cannot merge without it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.changes.outputs.app_dependencies != 'false'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Build the setup with tauri build (dependencies changed)
+        if: needs.changes.outputs.app_dependencies != 'false'
+        working-directory: app
+        shell: pwsh
+        env:
+          SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm rebuild esbuild
+          if ($LASTEXITCODE -ne 0) { throw "npm rebuild esbuild failed" }
+          npm run tauri -- build --debug --bundles nsis --config src-tauri/tauri.unsigned-build.conf.json
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
+          $setup = @(Get-ChildItem "../target/debug/bundle/nsis" -Filter "*-setup.exe")
+          if ($setup.Count -ne 1) { throw "Expected one setup, found $($setup.Count)" }
+
   desktop-frontend:
     name: Desktop frontend
     needs: changes
@@ -138,7 +170,7 @@ jobs:
       # and the check that only jobs in the environment `release` name the
       # updater key (release-key.mjs).
       - name: Test the beta channel's scripts
-        run: node --test .github/scripts/beta/*.test.mjs
+        run: node --test .github/scripts/beta/*.test.mjs .github/scripts/required-checks.test.mjs
 
   cli:
     name: CLI
@@ -211,6 +243,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test the SBOM check
+        shell: pwsh
+        run: ./.github/scripts/check-sbom.test.ps1
 
       - name: Stage the SBOM source
         shell: pwsh

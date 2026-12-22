@@ -84,10 +84,7 @@ use rubato::{
 };
 
 use crate::{
-    audio::{
-        chunk_rms, SILENCE_RMS_THRESHOLD, TARGET_BITS_PER_SAMPLE, TARGET_CHANNELS,
-        TARGET_SAMPLE_RATE,
-    },
+    audio::{FaintSound, TARGET_BITS_PER_SAMPLE, TARGET_CHANNELS, TARGET_SAMPLE_RATE},
     error::CommandError,
 };
 
@@ -224,6 +221,19 @@ impl RecordingPaths {
 /// without one is left to the sweep of old temp files.
 pub(crate) fn pending_marker(dir: &Path, session_id: &str) -> PathBuf {
     dir.join(format!("{session_id}{PENDING_SUFFIX}"))
+}
+
+/// Whether `path` is a finished recording still marked as waiting for its
+/// result, or the marker of one: the only copy of what was said.
+pub(crate) fn is_waiting(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return false;
+    };
+    if let Some(session) = name.strip_suffix(PENDING_SUFFIX) {
+        return dir.join(format!("{session}.wav")).exists();
+    }
+    name.strip_suffix(".wav")
+        .is_some_and(|session| pending_marker(dir, session).exists())
 }
 
 /// Removes the marker of the recording at `recording` (in the same
@@ -1041,6 +1051,9 @@ struct Trim {
     /// The window being filled, and where it starts in the recording.
     window: Vec<f32>,
     window_start: usize,
+    /// Which windows are loud: sound, down to very quiet speech, but not
+    /// the room's own noise.
+    sound: FaintSound,
     /// Whether a window was loud yet.
     heard: bool,
     /// Until then: the samples a first loud window would keep before it,
@@ -1057,6 +1070,7 @@ impl Trim {
             padding: (source_rate as usize * TRIM_PADDING_MS as usize) / 1_000,
             window: Vec::with_capacity(window_len),
             window_start: 0,
+            sound: FaintSound::new(source_rate),
             heard: false,
             recent: VecDeque::new(),
             recent_start: 0,
@@ -1194,7 +1208,7 @@ impl RecordingFile {
         let end = start + trim.window.len();
         let loud = if trim.window.is_empty() {
             None
-        } else if chunk_rms(&trim.window) >= SILENCE_RMS_THRESHOLD {
+        } else if trim.sound.hears(&trim.window) {
             let keep_until = end + trim.padding;
             Some(if trim.heard {
                 Loud::Again { keep_until }

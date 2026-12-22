@@ -17,6 +17,10 @@ Before, the whole recording was kept at the microphone's rate until the stop: ab
 The saved file is the same, byte for byte, as the one the stop used to write from memory.
 `recording_file::tests::streamed_recording_matches_the_whole_buffer_*` checks it at 192, 96, 48, 44.1, 22.05, 16 and 8 kHz, with the trim on and off, with pauses held in memory and on disk, over recordings that reach every case of the trim, cut into buffers of random sizes.
 
+- What counts as loud: a 20 ms window at twice the level of the quietest one of the last 5 to 10 s, which is the room, since speech has gaps (`audio::FaintSound`).
+  From 0.015 (RMS, full scale 1) up a window is always loud, and below 0.003 never.
+  So a very quiet first or last phrase stays in the file, while a room's own steady noise is still trimmed.
+  `recording_file::tests::a_very_quiet_phrase_at_either_end_is_not_trimmed` checks this.
 - Leading silence: until the first loud 20 ms window, the file holds the recording from its first sample, since a recording with no loud window is kept whole.
   At the first loud window the file starts over from the 300 ms of padding before it, which is kept in memory until then.
 - Trailing silence: audio more than 300 ms after the last loud window is held back from the resampler, because the stop would cut it there, and the resampler's last samples depend on where the recording ends.
@@ -30,7 +34,7 @@ A quiet stretch can be soft speech, and before this change Whisper got all of it
 `recording_file::tests::a_quiet_stretch_of_minutes_is_kept_whole` checks a 3-minute quiet stretch followed by speech, through the spool file, byte for byte against the old stop.
 
 The spool file holds 32-bit samples at the microphone's rate.
-No smaller form is exact: the resampler must be fed the exact samples, and microphones deliver arbitrary floats (Windows delivers floats, and two channels are averaged), so storing them at 16 kHz or 16-bit would change the file.
+No smaller form is exact: the resampler must be fed the exact samples, and microphones deliver arbitrary floats (Windows delivers floats, and the channels that carry sound are averaged), so storing them at 16 kHz or 16-bit would change the file.
 So the spool file can grow to the whole recording less the 5 s in memory.
 At the longest recording ceiling (60 minutes) that is 691 MB at 48 kHz, 1.4 GB at 96 kHz and 2.8 GB at 192 kHz.
 When speech releases a pause, the spool file is read back from its start, moved down as it is read, and emptied once read; it is deleted at the stop and at a cancel.
@@ -74,7 +78,7 @@ The audio is not dropped: a disk that answers late still gets all of it, and a S
 ## How long the stop can take
 
 The stop takes the recording out of the audio service under its lock, then lets the lock go before it waits: the device list, the test clip's audio, the data-hygiene sweep and the shutdown never wait for a slow finish.
-A start pressed meanwhile is refused as before, since the app is Transcribing until the stop is done (`dictation_worker::resolve` and `admits`), and the dictation worker runs one job at a time.
+A start pressed meanwhile records beside it; see "The next dictation" below.
 `audio::live_check_end_to_end::a_stop_waiting_for_the_disk_holds_nothing_else_up` checks this while the disk holds the stop.
 After the 400 ms grace that keeps the last word, the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
 From then on, the buffers the worker still has to queue (each waits at most 250 ms, as above) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
@@ -95,18 +99,45 @@ When that thread is 2 phrases behind as well (`SPILL_QUEUE`), the live transcrip
 A phrase file whose phrase was dropped before it was written (the session ended) is deleted once written.
 `incremental::tests::segments_past_the_memory_bound_go_to_files` and `a_frozen_disk_never_holds_the_recording_worker_up` check this.
 
+A phrase starts 300 ms before its first sound: a word often starts below the level that counts as sound, and without that start Whisper writes another word ("Voice the load" for "Hoist the load").
 A phrase ends at a pause, or at the length cap (25 s) when the speaker does not pause.
-At the cap it is cut in the longest silence of its last 3 s (at least 40 ms, so the gap between two words rather than the short closure before a "p" or "t"), or in a noisy room at its quietest 20 ms, never at the cap itself, which can fall inside a word and hand each phrase half of it; the audio after the cut starts the next phrase.
+At the cap it is sent also when all of it was soft (never at the speech level): it can be soft speech, and nothing goes back to the whole recording for it.
+`incremental::tests::a_segment_starts_with_the_audio_just_before_its_first_loud_chunk`, `soft_sound_at_the_hard_cap_is_sent_never_discarded` and `a_soft_remark_before_a_long_think_is_sent` check this.
+At the cap it is cut in the longest silence of its last 3 s (at least 40 ms, so the gap between two words rather than the short closure before a "p" or "t"), or in a noisy room at its quietest 20 ms, never at the cap itself, which can fall inside a word and hand each phrase half of it; the audio after the cut starts the next phrase, unless it is only silence.
 `incremental::tests::the_cap_cuts_in_the_gap_between_words_not_inside_one` and `the_cap_cut_prefers_a_word_gap_to_a_closure` check this.
 The phrases' texts are joined with a space, with these repairs, each checked by a test in `incremental::tests`:
 - a phrase's leading punctuation is dropped, except a "." that starts a number or name (".5", ".NET"); a leading "," or ";" followed by a lowercase word turns the period that closed the phrase before into that mark ("Monday, and then"), or after an abbreviation adds it ("etc., and so on"); a capital after it starts a new sentence and the period stays;
 - a contraction a phrase starts with ("'re", "n't") is attached to the word before, but not a quoted letter ("'S' is for snake");
-- a near-silent phrase (under 500 ms of sound above the silence level, so a quiet speaker's words count) transcribed by Whisper, which is prompted with the text so far, is dropped when it only repeats the 2 or more words the text ends with: Whisper echoes its prompt on near-silence. A phrase with real speech, a one-word reply ("OK."), and anything from Parakeet, which has no prompt, are always kept.
+- a near-silent phrase (under 500 ms of sound above the silence level, so a quiet speaker's words count) transcribed by Whisper, which is prompted with the text so far, is dropped when it only repeats the 2 or more words the text ends with: Whisper echoes its prompt on near-silence. A phrase with real speech, a one-word reply ("OK."), and anything from Parakeet, which has no prompt, are never taken for an echo.
+
+A phrase that is only a click or a breath is left out, and speech too quiet to start a phrase sends the whole recording to the speech model at the stop: see [VOICE-CHECK.md](VOICE-CHECK.md), "While the person is talking".
 Inside one phrase, whisper-server is asked to wrap its lines only between words (`split_on_word`): it wraps every 60 characters, and a wrap inside a word left "orche stration" in the text.
 
 A cancel, and a recording shorter than the minimum, wait up to 1 s more for the writer to stop after deleting the files.
 
 The rename at the stop is tried four times over 300 ms, in case another program has the file open for a moment; if it still fails, the recording is moved into `failed/` and the stop reports the error.
+
+## The next dictation
+
+A press to start while the last dictation is still being finished (its last word's grace, the transcription, the paste, the save) opens the microphone at once (`next_dictation`).
+The recording runs beside the job that finishes the last one, and when that is done the dictation worker takes it over: the app state goes to Recording, and it is an ordinary dictation.
+When the person already stopped it, it ended at that press (with its own 400 ms grace), its text goes to the app that was in front then, and it is transcribed next.
+So texts arrive in the order they were said.
+Until its turn the pill still shows the last dictation; the start and stop cues play at the presses.
+
+- During the grace, the first recording ends the moment the second one's microphone is open, so what is said across the press is in one or the other, never lost and never in both but for a buffer or two.
+- A discard while it waits discards that recording only.
+- One dictation can wait. A third one, or a Transform Selection, is refused with the error cue and "Scribe is still finishing your last dictation."
+- While the key of a waiting hold-to-talk dictation is down, the finished text is not pasted yet: a paste first lets go of every key that is held, which would end the recording under the person's finger.
+- Quitting keeps a waiting dictation that was already stopped: it stays with its marker, and the next start moves it to `failed/`.
+
+`audio::live_check_end_to_end::a_press_while_the_last_dictation_is_transcribed_starts_the_next_one`, `a_dictation_said_whole_while_the_last_one_is_transcribed_is_finished_after_it`, `a_press_in_the_grace_splits_the_audio_with_none_lost_or_doubled`, `a_waiting_dictation_can_be_discarded`, `a_press_that_cannot_start_says_so`, `quitting_keeps_a_dictation_that_waits_for_its_turn` and `a_paste_waits_while_the_next_dictation_is_held` check this.
+
+## From the press to the first sound
+
+The log says how long the microphone took: "N ms from the start request to the first audio", and, when it starts with exact zeros (a Bluetooth headset), "N ms from the start request to the first sound".
+The request is when the hotkey fired: a toggle fires when its key comes up, and Ctrl+Win hold-to-talk 150 to 210 ms after the keys go down, on purpose.
+What was said before the first sound is not in the recording.
 
 ## Who owns the files
 

@@ -14,7 +14,9 @@
 // The rules (native/README.md, "How the native checks run"):
 // - app jobs (ci.yml) run unless every changed file is native-only: under
 //   native/, or this workflow and its docs. The Rust audit runs on any change
-//   to a lock file it reads, native/Cargo.lock included.
+//   to a lock file it reads, native/Cargo.lock included. The app's own
+//   `tauri build` runs when its dependencies or Tauri config change
+//   (`appDependencies`), on a push to main too; a manual run builds it.
 // - a page's proof and look run when that page's own files change. A page's
 //   own files may come with REGISTRATION_FILES (where a page is wired in)
 //   and with new names under the workflow's NATIVE_PAGES and nothing else
@@ -72,6 +74,23 @@ export const NATIVE_READS = [/^app\/e2e\/windows\//, /^app\/src-tauri\/tests\/fi
 
 // The lock files the Rust audit reads.
 const AUDITED_LOCKS = ["Cargo.lock", "cli/Cargo.lock", "native/Cargo.lock", "native/web-demo/Cargo.lock"];
+
+// What decides whether `tauri build` still works, beyond the code the tests
+// compile: the app's packages and crates, its Tauri config, and the job
+// itself. Not the CLI's, the MCP server's, the native shell's or the release
+// tooling's packages.
+const APP_DEPENDENCIES = [
+  /^Cargo\.(toml|lock)$/,
+  /^crates\/[^/]+\/Cargo\.toml$/,
+  /^app\/package(-lock)?\.json$/,
+  /^app\/src-tauri\/(Cargo\.toml|tauri[^/]*\.conf\.json)$/,
+  /^\.github\/workflows\/ci\.yml$/,
+];
+
+/** Whether the app's `tauri build` must run: always when the files are not known. */
+export function appDependencies(files) {
+  return !files || files.length === 0 || files.some((f) => APP_DEPENDENCIES.some((re) => re.test(f)));
+}
 
 /** The files that belong to one page, by the layout every page follows. */
 export function pagePatterns(page) {
@@ -264,6 +283,7 @@ function changes() {
   output({
     app: String(result.app),
     rust_audit: String(result.rustAudit),
+    app_dependencies: String(appDependencies(files)),
     shared: String(result.shared),
     pages: result.pages,
     all_pages: pages,

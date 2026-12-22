@@ -112,6 +112,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
+          WINDOWS_SHELL: ${{ inputs.windows_shell || 'tauri' }}
         run: |
           if [ "$REF_TYPE" != "tag" ]; then
             echo "Not a release tag: this run publishes nothing to the stable channel."
@@ -121,6 +122,10 @@ jobs:
             echo "::error::'$TAG' is not a release tag like v0.18.0."
             exit 1
           fi
+          # Never the Tauri app over a native beta of this version
+          # (docs/BETA.md, "Once a native beta is out"). `npm run release`
+          # runs the same check before it tags.
+          node .github/scripts/beta/native-beta.mjs "${TAG#v}" "$WINDOWS_SHELL"
           bash .github/scripts/release-environment.sh
           echo "$TAG builds now and waits for $OWNER's approval before it is signed and published." | tee -a "$GITHUB_STEP_SUMMARY"
 

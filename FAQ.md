@@ -2,6 +2,19 @@
 
 Answers to questions that come up while using or building Scribe. Newest at the top.
 
+## What happens to my GitHub backup when I delete something in Scribe?
+
+The backup is there to outlive this computer, so most of what leaves Scribe stays in it:
+
+- **Old dictations and notes** that go because of "Keep dictations for" or "Keep notes for" stay in the backup.
+- **Clear history** clears this computer only; the backup keeps its copy.
+- **Delete one entry, or edit it,** and that entry's old text leaves the day's file at the next backup.
+  Git keeps earlier versions of every file, so to remove something for good, also remove it from the repository's history on GitHub.
+- **A new computer, or a second one,** on the same repository adds its entries to the files already there.
+  Replacements work the same way: a new computer adds its own to the saved list, and an empty list is never uploaded.
+
+Entries deleted before the backup was set up, or on another computer, are not taken out.
+
 ## How long can one recording be? Will Scribe cut me off mid-sentence?
 
 Scribe never cuts you off while you are talking at a normal length.

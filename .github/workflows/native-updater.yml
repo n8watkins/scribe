@@ -1,0 +1,237 @@
+name: Native updater
+
+# The native app's own updater and safe mode on real Windows installs. The
+# Updater workflow (updater.yml) proves the shared engine code in the Tauri
+# app; here the app that exits, stops its engine, starts the setup and is
+# started again is the native one. Builds the native Scribe as 0.99.0-rc.1,
+# 0.99.0-rc.2 and 0.99.0 with the test-only test-updates feature, packages
+# them as a release does, signs the setups with a key made in this job (never
+# the real one), serves the feeds from 127.0.0.1 and runs the scenarios in
+# .github/scripts/updater/native.ps1: beta to beta with a speech model
+# loaded, beta to final, a beta that fails to start twice and is repaired by
+# the next one, a changed download refused, and the steps docs/BETA.md gives
+# for going back to the published release.
+#
+# It never publishes anything and never reads the real signing key. It runs
+# on draft pull requests too, since only the files below start it.
+on:
+  pull_request:
+    paths:
+      - "crates/scribe-core/src/updates.rs"
+      - "crates/scribe-desktop/src/start.rs"
+      - "crates/scribe-desktop/src/session.rs"
+      - "crates/scribe-desktop/src/instance.rs"
+      - "crates/scribe-desktop/src/instance/**"
+      - "native/src/main.rs"
+      - "native/src/args.rs"
+      - "native/src/data_folder.rs"
+      - "native/src/engine.rs"
+      - "native/src/host.rs"
+      - "native/src/shutdown.rs"
+      - "native/src/this_copy.rs"
+      - "native/build.rs"
+      - "native/Cargo.toml"
+      - "native/Cargo.lock"
+      - "native/installer/hooks.nsh"
+      - "native/installer/stage.ps1"
+      - "app/src-tauri/installer-hooks.nsh"
+      - "app/src-tauri/tauri.conf.json"
+      - ".github/scripts/updater/**"
+      - ".github/workflows/native-updater.yml"
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths:
+      - "crates/scribe-core/src/updates.rs"
+      - "crates/scribe-desktop/src/start.rs"
+      - "native/src/main.rs"
+      - "native/src/shutdown.rs"
+      - "native/src/this_copy.rs"
+      - "native/Cargo.lock"
+      - "native/installer/hooks.nsh"
+      - ".github/scripts/updater/**"
+      - ".github/workflows/native-updater.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-updater-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FEED_PORT: "47971"
+  # The release profile without link-time optimization: the three versions
+  # differ by one string, and each would otherwise link for many minutes.
+  # What a release's exe is built like is native-installer.yml's to prove.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  updater:
+    name: Native app's updater (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      # A cache of its own: the profile above differs from the native jobs'.
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Only for the Tauri CLI the release uses, which bundles and signs.
+      - name: Install the Tauri CLI
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+
+      - name: Resolve the native lock for Scribe's own crates
+        run: cargo fetch --manifest-path native/Cargo.toml
+
+      - name: Download the newest published release's setup
+        id: old
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release view --repo ${{ github.repository }} --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw "Could not read the newest release" }
+          $dir = "$env:RUNNER_TEMP\old"
+          gh release download $tag --repo ${{ github.repository }} --pattern "*_x64-setup.exe" --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the $tag setup" }
+          $setup = @(Get-ChildItem $dir -Filter "*_x64-setup.exe")
+          if ($setup.Count -ne 1) { throw "Expected one setup for $tag" }
+          "version=$($tag.TrimStart('v'))" | Out-File $env:GITHUB_OUTPUT -Append
+          "setup=$($setup[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+
+      # The speech engines a release ships, taken from its own setup as
+      # native-installer.yml does; nothing runs here.
+      - name: Take the engine files from the release's setup
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\release-files"
+          7z x "${{ steps.old.outputs.setup }}" "-o$out" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip could not read the setup" }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\engine\bin\windows", "$env:RUNNER_TEMP\engine\models" | Out-Null
+          foreach ($file in Get-ChildItem $out -Recurse -File) {
+            $rel = $file.FullName.Substring($out.Length + 1)
+            if ($rel -match '(^|\\)bin\\windows\\([^\\]+)$') { Copy-Item $file.FullName "$env:RUNNER_TEMP\engine\bin\windows\$($Matches[2])" }
+            elseif ($rel -match '(^|\\)models\\([^\\]+)$') { Copy-Item $file.FullName "$env:RUNNER_TEMP\engine\models\$($Matches[2])" }
+          }
+
+      # The model the "beta to beta" scenario loads, from the end-to-end
+      # job's cache, checked against the catalog's SHA-256.
+      - name: Restore the Parakeet model
+        id: parakeet-model
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\parakeet-model
+          key: parakeet-tdt-0.6b-v3-q8_0-4d64e9e96c27
+
+      - name: Download the Parakeet model
+        if: steps.parakeet-model.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $dir = "$env:RUNNER_TEMP\parakeet-model"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $file = "$dir\ggml-parakeet-tdt-0.6b-v3-q8_0.bin"
+          Invoke-WebRequest "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/ggml-parakeet-tdt-0.6b-v3-q8_0.bin" -OutFile $file
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e") { throw "Parakeet model checksum $hash" }
+
+      # A key made for this run only; the test builds take its public half
+      # from the environment and hold no other.
+      - name: Make the test key
+        working-directory: app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\updater-keys" | Out-Null
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+          npx --no-install tauri signer generate --ci -w "$env:RUNNER_TEMP\updater-keys\test.key"
+          if ($LASTEXITCODE -ne 0) { throw "Making the test key failed" }
+
+      # As release.yml builds and packages a native beta (the stable flavor,
+      # setup only), with the test feature and one version each.
+      - name: Build, package and sign 0.99.0-rc.1, 0.99.0-rc.2 and 0.99.0
+        shell: pwsh
+        env:
+          SCRIBE_NATIVE_FLAVOR: stable
+          SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          $tauri = "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js"
+          $out = "$env:RUNNER_TEMP\updater-setups"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          foreach ($version in "0.99.0-rc.1", "0.99.0-rc.2", "0.99.0") {
+            $env:SCRIBE_NATIVE_VERSION = $version
+            cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --features test-updates
+            if ($LASTEXITCODE -ne 0) { throw "Building $version failed" }
+            $bundle = "$env:RUNNER_TEMP\native-bundle"
+            ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources "$env:RUNNER_TEMP\engine" -Version $version -Out $bundle
+            # The release check must see this test input in the native exe
+            # too, or it is blind.
+            $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("$bundle\target\release\Scribe.exe"))
+            foreach ($mark in "SCRIBE_TEST_UPDATE_", "n8-update: loopback-http test feature compiled in") {
+              if (-not $text.Contains($mark)) { throw "$version lacks '$mark', so release.yml's check is blind" }
+            }
+            Push-Location $bundle
+            try {
+              node $tauri bundle --bundles nsis --no-sign
+              if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed for $version" }
+            } finally { Pop-Location }
+            $name = "Scribe_$($version)_x64-setup.exe"
+            $setup = @(Get-ChildItem "$bundle\target\release\bundle\nsis" -Filter "*-setup.exe")
+            if ($setup.Count -ne 1 -or $setup[0].Name -ne $name) { throw "Expected $name, found $($setup.Name -join ', ')" }
+            Copy-Item $setup[0].FullName "$out\$name"
+            node $tauri signer sign -f "$env:RUNNER_TEMP\updater-keys\test.key" --app-version $version "$out\$name"
+            if ($LASTEXITCODE -ne 0) { throw "Signing $version failed" }
+          }
+
+      - name: Run the scenarios
+        timeout-minutes: 40
+        shell: pwsh
+        run: |
+          $setups = "$env:RUNNER_TEMP\updater-setups"
+          ./.github/scripts/updater/native.ps1 `
+            -Work "$env:RUNNER_TEMP\updater-feeds" `
+            -SetupRc "$setups\Scribe_0.99.0-rc.1_x64-setup.exe" `
+            -SetupRc2 "$setups\Scribe_0.99.0-rc.2_x64-setup.exe" `
+            -Setup99 "$setups\Scribe_0.99.0_x64-setup.exe" `
+            -OldSetup "${{ steps.old.outputs.setup }}" `
+            -OldVersion "${{ steps.old.outputs.version }}" `
+            -PubKey "$env:RUNNER_TEMP\updater-keys\test.key.pub" `
+            -ModelDir "$env:RUNNER_TEMP\parakeet-model" `
+            -Port $env:FEED_PORT
+
+      - name: Collect logs
+        if: always()
+        shell: pwsh
+        run: |
+          $dest = "$env:RUNNER_TEMP\updater-logs"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item "$env:LOCALAPPDATA\com.natkins.scribe\logs\*.log", "$env:LOCALAPPDATA\com.natkins.scribe\update-last-install.json" $dest -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\updater-server.log", "$env:RUNNER_TEMP\updater-feeds\requests.log" $dest -ErrorAction SilentlyContinue
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: native-updater-logs
+          path: ${{ runner.temp }}/updater-logs
+          if-no-files-found: ignore
+          retention-days: 14
