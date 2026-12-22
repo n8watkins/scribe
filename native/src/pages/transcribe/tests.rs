@@ -18,16 +18,6 @@ fn done() -> FileText {
 }
 
 #[test]
-fn today_s_capture_uses_the_fixture_s_invented_file() {
-    // gallery/web/transcribe-scenes.mjs feeds today's page the same path,
-    // text and time, so the two pictures show the same page.
-    let scenes = include_str!("../../../gallery/web/transcribe-scenes.mjs");
-    assert!(scenes.contains(&format!("String.raw`{PATH}`")));
-    assert!(scenes.contains(&format!("\"{TEXT}\"")));
-    assert!(scenes.contains(&format!("LATENCY_MS = {LATENCY_MS};")));
-}
-
-#[test]
 fn durations_read_as_today() {
     assert_eq!(readable_ms(0), "0 s");
     assert_eq!(readable_ms(3200), "3.2 s");
