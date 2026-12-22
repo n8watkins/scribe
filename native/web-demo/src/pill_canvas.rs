@@ -267,6 +267,8 @@ impl Pill {
         ui.set_label(view.label.as_str().into());
         ui.set_live_text(view.live_text.as_str().into());
         ui.set_confirm_text(view.confirm_text.as_str().into());
+        ui.set_confirm_label(view.confirm_label.into());
+        ui.set_undelivered(view.undelivered);
         ui.set_hint(view.hint.as_str().into());
         ui.set_bar_color(color(&view.color_normal, (0xfb, 0xbf, 0x24)));
         ui.set_bar_note_color(color(&view.color_note, (0x38, 0xbd, 0xf8)));

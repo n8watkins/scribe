@@ -25,9 +25,16 @@ Screenshots (dashboard, the floating pill while recording, any failure), app log
 - Each output mode: Save Only (saved to History, clipboard untouched), Copy to Clipboard, Copy + Paste, Auto Paste, and typed insertion (`direct_insert`, the clipboard sequence number never changes).
 - Switching apps mid-dictation: the text is pasted into the app in front when the dictation stops, and the app it started in gets nothing.
 - Switching apps after the stop, before the paste: the text is pasted into neither app and stays on the clipboard with the "didn't paste" notification.
+  The same for a second window of the same app; a dialog that belongs to the window the dictation stopped in takes the text.
+- An app that ignores the paste: the text stays on the clipboard, marked private, with the "didn't paste" notification.
+- Another program that reads every clipboard change, at once or a moment later: a slow app still pastes the dictation, never the old clipboard.
+- Another program holding the clipboard: the text is typed, and the clipboard keeps what it had.
+- With Scribe's window closed, a failed copy and a failed Transform each raise a Windows notification.
+- Paste last and Transform on their shipped keys, held past the keyboard's repeat delay: no stray letters, and the selection is kept.
 - A stop from the pill: the text is pasted into the app the user is in, never into Scribe's own windows, even with a picture-in-picture video (or another always-on-top window) open.
 - Paste the last transcript, and discard a dictation (nothing pasted, saved or copied).
 - Transform Selection against a stand-in OpenAI-compatible server on 127.0.0.1: the spoken instruction and the selection reach the server, the result replaces the selection, and the clipboard is restored.
+  Something the user copies while the server works stays on the clipboard.
 
 The scenarios above bind every action to Ctrl+Alt+F7 to F12, which the global-shortcut plugin handles.
 A second group drives the bindings Windows users get by default.

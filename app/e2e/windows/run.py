@@ -118,6 +118,10 @@ CLIPS = {
     "instruction": "Make this text uppercase, please.",
     "slow_app": "The busy spreadsheet finally opened after lunch.",
     "ignored_paste": "Nobody reads the clipboard in this window today.",
+    "watched_clipboard": "The orange bicycle leaned against the old barn.",
+    "held_clipboard": "My sister bought three yellow umbrellas yesterday.",
+    "second_window": "The museum closes early on public holidays.",
+    "owned_dialog": "Save the budget under a different name please.",
     # The default-style hotkey group.
     "dev_hold": "Bring a warm jacket because the evening gets cold.",
     "bare_toggle": "Please book a table for four people tonight.",
@@ -162,6 +166,9 @@ TOGGLE_PRESSED_LOG = "Toggle key pressed (trigger Press)"
 TOGGLE_RELEASED_LOG = "Toggle key released (note chord fired: {fired})"
 NOTE_CHORD_LOG = "Note chord (Q) pressed during toggle hold"
 NOTE_CHORD_UNAVAILABLE_LOG = "Note chord unavailable"
+# The title of the notification for a paste that did not happen
+# (crates/scribe-core/src/output.rs).
+NOT_PASTED_TITLE = "Scribe didn't paste"
 # The chord watcher's arming delay (windows_chord::ARMING_DELAY): a
 # modifier-only chord released sooner starts nothing.
 CHORD_ARMING_DELAY = 0.150
@@ -175,6 +182,16 @@ RELEASE_HOLD_OBSERVATION = 0.5
 # Ctrl+V (target.ps1 -PasteDelayMs); well past Scribe's old fixed 180 ms wait.
 SLOW_APP_PASTE_DELAY_MS = 1000
 TRANSFORM_SOURCE = "scribe turns this selection into capitals"
+# A held key repeats like this at Windows' default settings.
+KEY_REPEAT_DELAY = 0.5
+KEY_REPEAT_INTERVAL = 0.033
+# The formats that keep a clipboard item out of clipboard managers, Windows'
+# clipboard history and the cloud clipboard.
+PRIVATE_FORMATS = (
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "CanIncludeInClipboardHistory",
+    "CanUploadToCloudClipboard",
+)
 
 BUSY = {"Recording", "Stopping", "Transcribing", "Pasting"}
 # Logged each time the pill starts or stops letting clicks through, as a
@@ -308,6 +325,9 @@ user32.GetClipboardData.restype = wintypes.HANDLE
 user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
 user32.SetClipboardData.restype = wintypes.HANDLE
 user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
+user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
 user32.CreateWindowExW.argtypes = [
     wintypes.DWORD,
     wintypes.LPCWSTR,
@@ -527,6 +547,16 @@ class Keyboard:
             self.down(vk)
             time.sleep(0.03)
 
+    def repeat(self, vk: int, seconds: float) -> None:
+        """Keeps a key that is already down held for `seconds`, as a keyboard
+        does: nothing for the repeat delay, then a key-down about 30 times a
+        second until it is let go."""
+        deadline = time.monotonic() + seconds
+        time.sleep(min(KEY_REPEAT_DELAY, seconds))
+        while time.monotonic() < deadline:
+            self.down(vk)
+            time.sleep(KEY_REPEAT_INTERVAL)
+
     def release(self, chord: Chord) -> None:
         for vk in ([chord.key] if chord.key is not None else []) + chord.modifiers[::-1]:
             self.up(vk)
@@ -732,6 +762,31 @@ class Clipboard:
                 raise OSError(f"SetClipboardData failed: {ctypes.get_last_error()}")
         finally:
             user32.CloseClipboard()
+
+    def hold(self, release: threading.Event) -> threading.Thread:
+        """Keeps the clipboard open, as a program that is slow to let go of
+        it does, until `release` is set. Returns once it is held."""
+        held = threading.Event()
+
+        def body() -> None:
+            self._open()
+            held.set()
+            release.wait(60)
+            user32.CloseClipboard()
+
+        thread = threading.Thread(target=body, daemon=True)
+        thread.start()
+        if not held.wait(10):
+            raise OSError("Could not hold the clipboard")
+        return thread
+
+    @staticmethod
+    def private() -> bool:
+        """Whether what is on the clipboard is marked to stay out of the
+        clipboard history, the cloud clipboard and clipboard managers."""
+        return all(
+            user32.IsClipboardFormatAvailable(user32.RegisterClipboardFormatW(name)) for name in PRIVATE_FORMATS
+        )
 
     @staticmethod
     def sequence() -> int:
@@ -1027,6 +1082,12 @@ def notes() -> dict[str, str]:
     return dict(rows)
 
 
+def notification_log(title: str) -> str:
+    """What the log says once Windows has taken a notification
+    (`scribe_desktop::notify`)."""
+    return f'Showed the "{title}" notification'
+
+
 def log_lines(*markers: str) -> list[str]:
     return [line for line in log_text().splitlines() if any(marker in line for marker in markers)]
 
@@ -1048,6 +1109,7 @@ class Target:
         paste_delay_ms: int = 0,
         game: bool = False,
         topmost: bool = True,
+        more_windows: bool = False,
     ) -> None:
         self.name = name
         self.title = f"Scribe E2E target {name}"
@@ -1076,10 +1138,22 @@ class Target:
                 str(paste_delay_ms),
                 *(["-Game"] if game else []),
                 *([] if topmost else ["-NotTopMost"]),
+                *(["-MoreWindows"] if more_windows else []),
             ]
         )
         data = json.loads(wait_until(f"target window {name} to open", lambda: info.exists() and info.read_text(), 60))
         self.form, self.box = int(data["form"]), int(data["box"])
+        # The same app's other windows (more_windows), used like targets.
+        self.second = self._other_window("second", data)
+        self.dialog = self._other_window("dialog", data)
+
+    def _other_window(self, kind: str, data: dict) -> Target | None:
+        if kind not in data:
+            return None
+        other = Target.__new__(Target)
+        other.name, other.process = f"{self.name} {kind}", self.process
+        other.form, other.box = int(data[kind]["form"]), int(data[kind]["box"])
+        return other
 
     @property
     def text(self) -> str:
@@ -1319,6 +1393,27 @@ class FocusWatch:
             self._note("end: the app is minimized", fault=True)
 
 
+class ClipboardReader:
+    """A running program that reads every clipboard change
+    (clipboard_reader.py)."""
+
+    def __init__(self, work: Path, retries: int) -> None:
+        self.log = work / f"clipboard-reader-{retries}.jsonl"
+        self.log.unlink(missing_ok=True)
+        self.process = subprocess.Popen(
+            [sys.executable, str(HERE / "clipboard_reader.py"), "--log", str(self.log), "--retries", str(retries)]
+        )
+        wait_until("the clipboard reader to start", lambda: self.log.exists() and self.entries(), 30)
+
+    def entries(self) -> list[dict]:
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def close(self) -> None:
+        self.process.kill()
+        self.process.wait(10)
+        print(f"The clipboard reader's reads: {self.entries()[1:]}")
+
+
 class FakeLocalAi:
     """A stand-in OpenAI-compatible server for Transform Selection: it
     upper-cases the text after the prompt's `---\\nText:\\n` separator."""
@@ -1349,6 +1444,8 @@ class FakeLocalAi:
                 instruction = user.split("\n\n---\nText:\n", 1)[0]
                 selection = user.split("---\nText:\n", 1)[1]
                 outer.last = {"instruction": instruction, "selection": selection}
+                if outer.while_working:
+                    outer.while_working()
                 self._reply(
                     {
                         "model": body.get("model", "e2e-upper"),
@@ -1357,6 +1454,8 @@ class FakeLocalAi:
                 )
 
         self.last: dict | None = None
+        # Called while the model "works", before the answer goes out.
+        self.while_working = None
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.endpoint = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -2384,17 +2483,176 @@ class Run:
         check("Paste clipboard: Read" in log_text(), "Scribe did not see the slow app read the clipboard")
 
     def ignored_paste(self) -> None:
-        """An app that never reads the clipboard on Ctrl+V must still get the
-        user's clipboard back once Scribe stops waiting for the read."""
-        target = self.targets["Deaf"]
-        sentinel = "clipboard before an ignored paste"
+        """An app that never reads the clipboard on Ctrl+V took nothing, so
+        Scribe must not say it pasted: the text stays on the clipboard, still
+        marked private, and the user is told."""
+        self.prepare(self.targets["Deaf"], "clipboard before an ignored paste")
+        self.not_taken(self.targets["Deaf"], "ignored_paste")
+
+    def not_taken(self, target: Target, clip: str) -> None:
+        """Dictates into an app that ignores the paste."""
+        notified = notification_log(NOT_PASTED_TITLE)
+        before, mark = len(log_lines(notified)), log_mark()
+        transcript = self.toggle_dictation(clip)
+        check_words(transcript["text"], key_words(CLIPS[clip]), "The transcript")
+        check("Pasted transcript" not in log_since(mark), "Scribe said it pasted into an app that took nothing")
+        wait_until("the \"didn't paste\" notification", lambda: len(log_lines(notified)) > before, 15)
+        wait_until("the transcript on the clipboard", lambda: self.clipboard.read() == transcript["text"], 5)
+        check(Clipboard.private(), "The text left on the clipboard is not marked private")
+        stays("the text to stay on the clipboard", lambda: self.clipboard.read() == transcript["text"])
+        check(target.text == "", f"The app that ignores the paste holds {target.text!r}")
+
+    def clipboard_reader_running(self) -> None:
+        """Another program reads every clipboard change at once. Its read must
+        not count as the paste: a slow app still gets the dictation, never the
+        clipboard from before, and an app that ignores the paste is still told
+        apart."""
+        self.slow_paste_with_a_reader(0)
+        reader = ClipboardReader(self.work, 0)
+        try:
+            self.prepare(self.targets["Deaf"], "clipboard before an ignored paste with a reader")
+            self.not_taken(self.targets["Deaf"], "ignored_paste")
+        finally:
+            reader.close()
+
+    def persistent_clipboard_reader_running(self) -> None:
+        """The same program asking again until it gets the text, so its read
+        lands after the keystroke and before the slow app's."""
+        self.slow_paste_with_a_reader(20)
+
+    def slow_paste_with_a_reader(self, retries: int) -> None:
+        reader = ClipboardReader(self.work, retries)
+        try:
+            target = self.targets["Slow"]
+            sentinel = f"clipboard before a paste with a reader ({retries})"
+            self.prepare(target, sentinel)
+            transcript = self.toggle_dictation("watched_clipboard")
+            check_words(transcript["text"], key_words(CLIPS["watched_clipboard"]), "The transcript")
+            pasted = wait_until("the slow app to paste something", lambda: target.text.strip(), 15)
+            check(pasted != sentinel, "The slow app pasted the old clipboard instead of the dictation")
+            check(pasted == transcript["text"].strip(), f"The slow app pasted {pasted!r}")
+            wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 10)
+        finally:
+            reader.close()
+
+    def clipboard_held_by_another_program(self) -> None:
+        """Another program keeps the clipboard open while a dictation ends, so
+        Scribe cannot read what is on it: the text still arrives, and the
+        clipboard is left alone instead of being cleared and called restored."""
+        target = self.targets["A"]
+        sentinel = "clipboard another program holds"
         self.prepare(target, sentinel)
-        transcript = self.toggle_dictation("ignored_paste")
-        check_words(transcript["text"], key_words(CLIPS["ignored_paste"]), "The transcript")
-        # The dictation is saved after its paste and restore, so both are done.
-        check(self.clipboard.read() == sentinel, "The clipboard was not restored after the ignored paste")
-        check("restoring the clipboard anyway" in log_text(), "Scribe did not wait for the ignored paste to time out")
-        stays("nothing pasted", lambda: target.text == "")
+        transcript = self.dictate_with_the_clipboard_held()
+        check_words(transcript["text"], key_words(CLIPS["held_clipboard"]), "The transcript")
+        wait_until("the transcript in the focused box", lambda: target.text.strip() == transcript["text"].strip(), 5)
+        left = self.clipboard.read()
+        check(left == sentinel, f"The clipboard now holds {left!r}")
+
+    def dictate_with_the_clipboard_held(self) -> dict:
+        release = threading.Event()
+        holding: list[threading.Thread] = []
+        try:
+            return self.toggle_dictation("held_clipboard", lambda: holding.append(self.clipboard.hold(release)))
+        finally:
+            release.set()
+            for thread in holding:
+                thread.join(10)
+
+    def failures_are_told_with_the_window_closed(self) -> None:
+        """With Scribe's window closed its own notices cannot be seen, so a
+        dictation that could not be copied and a Transform with nothing
+        selected each raise a Windows notification."""
+        user32.PostMessageW(self.dashboard, WM_CLOSE, 0, 0)
+        wait_until("the dashboard to go", lambda: not user32.IsWindowVisible(self.dashboard), 10)
+        target = self.targets["A"]
+        copy_failed = notification_log("Scribe couldn't copy")
+        transform_failed = notification_log("Scribe couldn't transform the text")
+        copies, transforms = len(log_lines(copy_failed)), len(log_lines(transform_failed))
+        try:
+            self.patch_settings({"outputMode": "copy_clipboard"})
+            self.prepare(target, "clipboard before a copy that fails")
+            self.dictate_with_the_clipboard_held()
+            self.prepare(target, "clipboard before a transform of nothing")
+            press("transformSelection")
+            missing = []
+            for what, marker, before in [
+                ("the failed copy", copy_failed, copies),
+                ("the failed Transform", transform_failed, transforms),
+            ]:
+                try:
+                    wait_until(what, lambda: len(log_lines(marker)) > before, 10)
+                except CheckFailed:
+                    missing.append(what)
+            check(not missing, f"No Windows notification about {' and '.join(missing)}")
+        finally:
+            self.patch_settings({"outputMode": "auto_paste"})
+            press("openDashboard")
+            self.dashboard = wait_until("the dashboard window", self.app.main_window, 30)
+            wait_until("the dashboard to show", lambda: user32.IsWindowVisible(self.dashboard), 30)
+            target.focus()
+
+    def another_window_of_the_same_app(self) -> None:
+        """The user stops in one window and moves to a second window of the
+        same app before the paste: nothing is pasted there, the text is
+        copied and they are told."""
+        app = Target("Windows", self.work, 20, top=560, more_windows=True)
+        try:
+            notified = notification_log(NOT_PASTED_TITLE)
+            before = len(log_lines(notified))
+            self.prepare(app, "clipboard before a second window")
+            transcript = self.dictate_then_switch("second_window", app, app.second)
+            stays(
+                "nothing pasted into either window",
+                lambda: app.text == "" and app.second.text == "",
+                seen=lambda: (app.text, app.second.text),
+            )
+            wait_until("the transcript on the clipboard", lambda: self.clipboard.read() == transcript["text"], 5)
+            check(Clipboard.private(), "The text left on the clipboard is not marked private")
+            wait_until("the \"didn't paste\" notification", lambda: len(log_lines(notified)) > before, 15)
+        finally:
+            app.close()
+
+    def dialog_of_the_same_window(self) -> None:
+        """A dialog that belongs to the window the dictation stopped in still
+        takes the text."""
+        app = Target("Dialogs", self.work, 20, top=560, more_windows=True)
+        try:
+            sentinel = "clipboard before a dialog"
+            self.prepare(app, sentinel)
+            transcript = self.dictate_then_switch("owned_dialog", app, app.dialog)
+            wait_until(
+                "the transcript in the dialog", lambda: app.dialog.text.strip() == transcript["text"].strip(), 5
+            )
+            wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
+        finally:
+            app.close()
+
+    def dictate_then_switch(self, clip: str, stopped_in: Target, other: Target) -> dict:
+        """Stops a dictation in one window and moves to another before the
+        paste, which waits at its gate until the move is made."""
+        gated_before = len(log_lines(PASTE_GATE_LOG))
+        self.use_clip(clip)
+        previous, played = last_transcript(), clips_finished()
+        gate = Path(f"{self.clip_path}.paste-gate")
+        gate.write_text("", encoding="utf-8")
+        try:
+            press("toggleDictation")
+            wait_recording()
+            wait_clip_played(played)
+            press("toggleDictation")
+            wait_until(
+                "the paste to wait at its gate",
+                lambda: len(log_lines(PASTE_GATE_LOG)) > gated_before,
+                120,
+                0.1,
+            )
+            check(stopped_in.has_focus(), "The window the dictation stopped in lost the focus before the switch")
+            other.focus()
+        finally:
+            gate.unlink(missing_ok=True)
+        transcript = wait_new_transcript(previous)
+        check_words(transcript["text"], key_words(CLIPS[clip]), "The transcript")
+        return transcript
 
     def save_only(self) -> None:
         self.patch_settings({"outputMode": "save_only"})
@@ -2476,34 +2734,13 @@ class Run:
         # A paste Scribe holds back raises the "didn't paste" notification
         # (always, whatever the notifications setting says), shown by
         # `scribe_desktop::notify`, which logs it once Windows has taken it.
-        notified = 'Showed the "Scribe didn\'t paste" notification'
+        notified = notification_log(NOT_PASTED_TITLE)
         notified_before = len(log_lines(notified))
-        gated_before = len(log_lines(PASTE_GATE_LOG))
         stopped_in, other = self.targets["A"], self.targets["B"]
         other.focus()
         other.set_text("")
         self.prepare(stopped_in, "clipboard before switching after the stop")
-        self.use_clip("switch_after_stop")
-        previous, played = last_transcript(), clips_finished()
-        gate = Path(f"{self.clip_path}.paste-gate")
-        gate.write_text("", encoding="utf-8")
-        try:
-            press("toggleDictation")
-            wait_recording()
-            wait_clip_played(played)
-            press("toggleDictation")
-            wait_until(
-                "the paste to wait at its gate",
-                lambda: len(log_lines(PASTE_GATE_LOG)) > gated_before,
-                120,
-                0.1,
-            )
-            check(stopped_in.has_focus(), "The app the dictation stopped in lost the focus before the switch")
-            other.focus()
-        finally:
-            gate.unlink(missing_ok=True)
-        transcript = wait_new_transcript(previous)
-        check_words(transcript["text"], key_words(CLIPS["switch_after_stop"]), "The transcript")
+        transcript = self.dictate_then_switch("switch_after_stop", stopped_in, other)
         wait_until("the transcript on the clipboard", lambda: self.clipboard.read() == transcript["text"], 5)
         stays(
             "nothing pasted into either app",
@@ -3462,6 +3699,82 @@ class Run:
         check(request is not None, "The local AI server got no request")
         check(request["selection"] == TRANSFORM_SOURCE, f"The selection sent was {request['selection']!r}")
         check_words(request["instruction"], ["make", "text", "uppercase"], "The spoken instruction")
+        wait_idle()
+
+    def copy_during_a_transform(self) -> None:
+        """Something the user copies while the model works is theirs: the
+        transform puts its text in place and leaves that copy alone."""
+        target = self.targets["A"]
+        copied = "copied while the model was working"
+        self.ai.while_working = lambda: self.clipboard.write(copied)
+        try:
+            self.prepare(target, "clipboard before a transform with a copy", TRANSFORM_SOURCE)
+            target.select_all()
+            self.use_clip("instruction")
+            played = clips_finished()
+            press("transformSelection")
+            wait_recording()
+            wait_clip_played(played)
+            press("transformSelection")
+            wait_until("the transformed text", lambda: target.text == TRANSFORM_SOURCE.upper(), 120)
+            wait_idle()
+            stays(
+                "the user's own copy on the clipboard",
+                lambda: self.clipboard.read() == copied,
+                seen=self.clipboard.read,
+            )
+        finally:
+            self.ai.while_working = None
+
+    def held_paste_last(self) -> None:
+        """Paste last on its shipped key, held well past the keyboard's repeat
+        delay, then tapped again with Ctrl and Alt still down: two pastes and
+        not one stray letter."""
+        chord = self.chord("pasteLastTranscript")
+        check(chord.text == "Ctrl+Alt+V", f"The shipped Paste last is {chord}, not Ctrl+Alt+V")
+        target = self.targets["A"]
+        sentinel = "clipboard before a held paste last"
+        self.ready(target, sentinel)
+        text = last_transcript()["text"].strip()
+        self.keys.hold(chord)
+        self.keys.repeat(chord.key, 1.3)
+        self.keys.up(chord.key)
+        wait_until("the last transcript in the focused box", lambda: text in target.text, 10)
+        stays("only the transcript in the box", lambda: target.text.strip() == text, seen=lambda: target.text)
+        wait_idle()
+        self.keys.tap(chord.key)
+        wait_until("the second paste", lambda: target.text.count(text) == 2, 10)
+        self.keys.release(chord)
+        stays("no stray letters", lambda: target.text.replace(text, "").strip() == "", seen=lambda: target.text)
+        wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 5)
+
+    def held_transform(self) -> None:
+        """Transform on its shipped key, held well past the repeat delay: the
+        selection is still there, and is what gets transformed."""
+        chord = self.chord("transformSelection")
+        check(chord.text == "Ctrl+Alt+R", f"The shipped Transform is {chord}, not Ctrl+Alt+R")
+        target = self.targets["A"]
+        sentinel = "clipboard before a held transform"
+        self.ready(target, sentinel, TRANSFORM_SOURCE)
+        target.select_all()
+        self.use_clip("instruction")
+        self.ai.last = None
+        played = clips_finished()
+        self.keys.hold(chord)
+        self.keys.repeat(chord.key, 1.3)
+        self.keys.release(chord)
+        wait_recording()
+        try:
+            check(target.text == TRANSFORM_SOURCE, f"Holding {chord} changed the text to {target.text!r}")
+        except CheckFailed:
+            # The recording goes on otherwise, and no later scenario can start.
+            self.keys.press(self.chord("discardDictation"))
+            raise
+        wait_clip_played(played)
+        self.keys.press(chord)
+        wait_until("the transformed text", lambda: target.text == TRANSFORM_SOURCE.upper(), 120)
+        wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 10)
+        check(self.ai.last["selection"] == TRANSFORM_SOURCE, f"The selection sent was {self.ai.last['selection']!r}")
         wait_idle()
 
     def dashboard_shot(self, name: str) -> None:
@@ -4457,6 +4770,8 @@ class Run:
         for name, body in [
             ("Default hotkeys (this build's own): modifier-only hold to talk, toggle and discard", self.dev_default_hotkeys),
             ("Default hotkeys (shipped): load them, the toggle-key watcher starts", self.production_default_hotkeys),
+            ("Default hotkeys: Paste last held past the key repeat types no stray letters", self.held_paste_last),
+            ("Default hotkeys: Transform held past the key repeat keeps the selection", self.held_transform),
             ("Default hotkeys: bare toggle key on Release types nothing and pastes the dictation", self.bare_key_toggle),
             ("Default hotkeys: over a full-screen game, the bare toggle key never takes the foreground", self.bare_toggle_keeps_the_game_in_front),
             ("Default hotkeys: hold the toggle key and tap Q for a note", self.note_chord),
@@ -4486,13 +4801,19 @@ class Run:
                     ("Toggle dictation pastes and restores the clipboard", self.toggle_paste_restores_clipboard),
                     ("Hold to talk", self.hold_to_talk),
                     ("A slow app still pastes the dictation", self.slow_app_paste),
-                    ("An app that ignores the paste gets its clipboard back", self.ignored_paste),
+                    ("An app that ignores the paste: the text stays copied and the user is told", self.ignored_paste),
+                    ("A program that reads every clipboard change never ends a paste early", self.clipboard_reader_running),
+                    ("A program that keeps asking for the clipboard never ends a paste early", self.persistent_clipboard_reader_running),
+                    ("A clipboard another program holds: the text arrives, the clipboard is left alone", self.clipboard_held_by_another_program),
                     ("Output mode: Save Only", self.save_only),
                     ("Output mode: Copy to Clipboard", self.copy_clipboard),
                     ("Output mode: Copy + Paste", self.copy_and_paste),
                     ("Typed insertion leaves the clipboard untouched", self.direct_insert),
                     ("Switching apps mid-dictation pastes into the app in front at the stop", self.switch_apps),
                     ("Switching apps after the stop, before the paste, pastes nowhere", self.switch_after_stop),
+                    ("Another window of the same app, after the stop: copied, not pasted", self.another_window_of_the_same_app),
+                    ("A dialog of the window the dictation stopped in takes the text", self.dialog_of_the_same_window),
+                    ("With the window closed, a failed copy and a failed Transform raise a notification", self.failures_are_told_with_the_window_closed),
                     ("Paste last transcript", self.paste_last),
                     ("Discard a dictation", self.discard),
                     ("Muted microphone: toggle records nothing and says why; unmuted it works", self.muted_mic_toggle),
@@ -4510,6 +4831,7 @@ class Run:
                     ("Over a full-screen game: a click on the pill goes to the game", self.pill_click_over_a_game_goes_to_the_game),
                     ("Over a full-screen game: a drag on the pill goes to the game", self.pill_drag_over_a_game_goes_to_the_game),
                     ("Transform Selection with a local AI server", self.transform_selection),
+                    ("Transform Selection leaves something copied meanwhile alone", self.copy_during_a_transform),
                 ]:
                     self.scenario(name, body)
                 self.default_hotkey_group()

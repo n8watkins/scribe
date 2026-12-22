@@ -1637,18 +1637,23 @@ pub(crate) fn start_transform(core: &Core) -> Result<(), CommandError> {
     // is off.
     let settings = core.backend().db()?.get_settings()?;
     if let Err(error) = crate::selection_transform::ensure_enabled(&settings) {
-        core.emit(CoreEvent::SelectionTransformFailed(error.message));
+        crate::selection_transform::announce_failed(core.host().as_ref(), &error.message);
         return Ok(());
     }
 
-    // An empty or non-text selection drops `captured`, which restores the
-    // user's clipboard; a copy that changed nothing comes back as None.
-    let captured = crate::selection_transform::capture_selection()?
-        .filter(|captured| !captured.selection.trim().is_empty());
+    let captured = match crate::selection_transform::capture_selection() {
+        // A copy that changed nothing comes back as None.
+        Ok(captured) => captured.filter(|captured| !captured.selection.trim().is_empty()),
+        Err(error) => {
+            crate::selection_transform::announce_failed(core.host().as_ref(), &error.message);
+            return Ok(());
+        }
+    };
     let Some(captured) = captured else {
-        core.emit(CoreEvent::SelectionTransformFailed(
-            "Highlight some text first, then trigger Transform Selection.".to_string(),
-        ));
+        crate::selection_transform::announce_failed(
+            core.host().as_ref(),
+            "Highlight some text first, then trigger Transform Selection.",
+        );
         return Ok(());
     };
 
@@ -1656,8 +1661,6 @@ pub(crate) fn start_transform(core: &Core) -> Result<(), CommandError> {
         is_transform: true,
         ..Default::default()
     };
-    // If the recording can't start, `captured` drops here and the clipboard
-    // is put back.
     audio::start_recording(core, Some(request), true)?;
     core.backend().set_pending_transform(captured);
     Ok(())

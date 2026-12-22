@@ -6,15 +6,16 @@
 //! The flow has three pieces, kept deliberately separable so the LLM assembly
 //! is unit-testable without any OS input:
 //!   1. `capture_selection`: copy the current selection out of the focused app
-//!      (Ctrl+C, or Ctrl+Shift+C in a console), remembering what was on the
-//!      clipboard so it can be restored. The clipboard sequence number tells a
-//!      real copy apart from "nothing was selected".
+//!      (Ctrl+C, or Ctrl+Shift+C in a console) and put what was on the
+//!      clipboard straight back, so the clipboard is the user's own while they
+//!      speak and the model works. The clipboard sequence number tells a real
+//!      copy apart from "nothing was selected".
 //!   2. `transform`: send (selection, instruction) to the local LLM via the
 //!      reused `note_analysis::analyze_text` client and return the rewritten
 //!      text.
 //!   3. `apply_result`: paste the rewritten text back over the still-selected
-//!      original (Ctrl+V, via the proven `output` paste path), then restore the
-//!      pre-capture clipboard.
+//!      original (Ctrl+V, via the proven `output` paste path, which borrows the
+//!      clipboard and gives it back).
 //!
 //! Selection capture/apply go through the `platform` layer (the clipboard and
 //! synthetic keystrokes), which reports them as unsupported on systems that
@@ -25,8 +26,10 @@ use std::time::Duration;
 
 use crate::core::Core;
 use crate::error::CommandError;
+use crate::events::CoreEvent;
+use crate::host::Host;
 use crate::output::OutputResult;
-use crate::platform::{self, ClipboardSnapshot, WindowId};
+use crate::platform::{self, PasteTarget, WindowId};
 use crate::settings::AppSettings;
 
 /// A transform is an interactive edit, so a stalled local server must not hold
@@ -143,64 +146,52 @@ pub fn transform(
     Ok(outcome.analysis.trim().to_string())
 }
 
-/// The original selection plus the clipboard contents that were displaced to
-/// capture it. Dropping it without `settle` puts the user's clipboard back, so
-/// every path that abandons a transform (LLM failure, discard, a too-short
-/// instruction, an empty selection) restores the clipboard without having to
-/// remember to.
+/// Tells the user a transform failed: `scribe:selection-transform-failed` for
+/// Scribe's own window, then the system notification, because they are in
+/// another app and that window is usually closed.
+pub(crate) fn announce_failed(host: &dyn Host, message: &str) {
+    host.emit(CoreEvent::SelectionTransformFailed(message.to_string()));
+    crate::output::notify(host, "Scribe couldn't transform the text", message);
+}
+
+/// The original selection and where it came from. It holds nothing of the
+/// clipboard: `capture_selection` has already put the user's own back, so a
+/// transform can be abandoned anywhere without a trace, and what the user
+/// copies while it runs is never overwritten.
 pub struct CapturedSelection {
     pub selection: String,
-    /// Raw, full-fidelity snapshot of every clipboard format that was present
-    /// before we copied the selection (text, image, files, ...).
-    prev_clipboard: ClipboardSnapshot,
     /// The foreground window the selection was copied from.
     source_window: WindowId,
-    restore_on_drop: bool,
+    /// The same, as the paste's target.
+    source: Option<PasteTarget>,
 }
 
-impl CapturedSelection {
-    /// Drops the capture without touching the clipboard.
-    pub fn forget(mut self) {
-        self.restore_on_drop = false;
-    }
-
-    /// Puts the pre-capture clipboard back now and disarms the drop restore.
-    fn restore_now(&mut self) {
-        self.restore_on_drop = false;
-        if let Err(error) = platform::restore_clipboard_snapshot(&self.prev_clipboard) {
-            log::warn!(
-                "Could not restore the clipboard after a selection transform: {}",
-                error.message
-            );
-        }
-    }
-}
-
-impl Drop for CapturedSelection {
-    fn drop(&mut self) {
-        if self.restore_on_drop {
-            self.restore_now();
-        }
-    }
-}
-
-/// Copies the current selection out of the focused app and returns it together
-/// with a snapshot of the previous clipboard. Returns None when nothing was
-/// selected: the copy left the clipboard sequence number unchanged, so the
-/// clipboard was never touched and there is nothing to restore.
+/// Copies the current selection out of the focused app and puts the user's
+/// clipboard back. Returns None when nothing was selected: the copy left the
+/// clipboard sequence number unchanged, so the clipboard was never touched and
+/// there is nothing to restore.
 ///
 /// Sequence: snapshot the clipboard -> synthesize the copy shortcut (Ctrl+C,
 /// or Ctrl+Shift+C in a console) -> wait for the clipboard sequence number to
-/// change -> read the clipboard back as the selection.
+/// change -> read the clipboard back as the selection -> restore the snapshot.
+/// Fails before copying when what is on the clipboard could not be put back.
 pub fn capture_selection() -> Result<Option<CapturedSelection>, CommandError> {
     use std::thread;
 
     let source_window = platform::foreground_window();
+    let source = platform::foreground_target();
     let console = platform::is_console_window(source_window);
 
-    // Snapshot everything currently on the clipboard so the user's prior
-    // clipboard survives the round-trip.
-    let prev_clipboard = platform::save_clipboard_snapshot();
+    let prev_clipboard = platform::try_save_clipboard_snapshot().map_err(|error| {
+        log::warn!(
+            "Transform selection can't borrow the clipboard: {}",
+            error.message
+        );
+        CommandError::new(
+            error.code,
+            "Scribe couldn't use the clipboard, because it couldn't have put back what you copied.",
+        )
+    })?;
     let before = platform::clipboard_sequence_number();
 
     platform::send_copy_shortcut(console)?;
@@ -218,11 +209,21 @@ pub fn capture_selection() -> Result<Option<CapturedSelection>, CommandError> {
     }
     thread::sleep(COPY_SETTLE);
 
+    let selection = read_clipboard_text().unwrap_or_default();
+    // Read after the text: asking for it can itself count as a change, when
+    // the app only promised it.
+    let copied = platform::clipboard_sequence_number();
+    if let Err(error) = platform::restore_clipboard_if_unchanged(&prev_clipboard, copied) {
+        log::warn!(
+            "Could not restore the clipboard after copying the selection: {}",
+            error.message
+        );
+    }
+
     Ok(Some(CapturedSelection {
-        selection: read_clipboard_text().unwrap_or_default(),
-        prev_clipboard,
+        selection,
         source_window,
-        restore_on_drop: true,
+        source,
     }))
 }
 
@@ -232,8 +233,7 @@ pub fn focus_previous_app() -> Result<(), CommandError> {
     platform::ensure_foreign_focus()
 }
 
-/// Pastes `text` over the still-selected original and then puts the
-/// pre-capture clipboard back.
+/// Pastes `text` over the still-selected original.
 ///
 /// When the user has moved to another app while the model was working, the
 /// text is left on the clipboard instead (the error says so), because pasting
@@ -250,7 +250,7 @@ pub fn apply_result(
 fn apply_transformed(
     core: &Core,
     text: &str,
-    mut captured: CapturedSelection,
+    captured: CapturedSelection,
 ) -> Result<OutputResult, CommandError> {
     let foreground = platform::foreground_window();
     if !may_paste_into(
@@ -261,8 +261,6 @@ fn apply_transformed(
         // Private like every clipboard write Scribe makes on the user's
         // behalf: kept out of Clipboard History and the cloud clipboard.
         crate::output::set_private_clipboard_text(text)?;
-        // The rewritten text must stay on the clipboard for the user to paste.
-        captured.restore_on_drop = false;
         return Err(CommandError::new(
             "transform_target_changed",
             format!(
@@ -274,19 +272,14 @@ fn apply_transformed(
 
     // Paste the transformed text over the highlighted selection (capture only
     // sent a copy, so the selection is still active). `paste_text` handles the
-    // focus guard and modifier release. On failure, dropping `captured`
-    // restores the clipboard.
-    let result = crate::output::paste_text(core, text)?;
+    // focus guard and modifier release, pastes only into the window the
+    // selection came from, and gives the clipboard back.
+    let result = crate::output::paste_text(core, text, captured.source)?;
     if result.status == crate::output::OutputStatus::PasteSkipped {
-        // Windows would have blocked the paste (an administrator window), so
-        // the result was left on the clipboard. Keep it there and say so.
-        captured.restore_on_drop = false;
+        // Windows would have blocked the paste (an administrator window), or
+        // the app didn't take it: the result was left on the clipboard. Say so.
         return Err(CommandError::new("transform_paste_blocked", result.message));
     }
-
-    // `paste_text` restored whatever it borrowed; for the transform flow the
-    // meaningful thing to preserve is the clipboard from before the capture.
-    captured.restore_now();
 
     Ok(result)
 }
@@ -328,8 +321,7 @@ pub fn transform_selection_blocking(
     //    user was in, so the copy reads their selection and not Scribe's.
     selection_transform::focus_previous_app()?;
 
-    // 2. Copy the current selection out of that app, remembering the user's
-    //    prior clipboard so it can be restored.
+    // 2. Copy the current selection out of that app.
     let captured = selection_transform::capture_selection()?
         .filter(|captured| !captured.selection.trim().is_empty())
         .ok_or_else(|| {
@@ -339,13 +331,11 @@ pub fn transform_selection_blocking(
             )
         })?;
 
-    // 3. Rewrite it with the local LLM. On failure, dropping `captured`
-    //    restores the clipboard.
+    // 3. Rewrite it with the local LLM.
     let transformed =
         selection_transform::transform(&captured.selection, instruction, &endpoint, &model)?;
 
-    // 4. Paste the result back over the still-selected original, then restore
-    //    the pre-capture clipboard.
+    // 4. Paste the result back over the still-selected original.
     apply_transformed(core, &transformed, captured)
 }
 

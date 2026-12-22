@@ -13,6 +13,7 @@ use std::time::Duration;
 use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},
     events::CoreEvent,
+    output::{OutputAction, OutputStatus},
     settings::{AppSettings, PillDisplayMode},
 };
 
@@ -129,6 +130,11 @@ pub struct PillView {
     /// The live text, or "Listening..." before the first words.
     pub live_text: String,
     pub confirm_text: String,
+    /// What the confirmation says: "Transcribed", or why the text is not
+    /// where the user expects it.
+    pub confirm_label: &'static str,
+    /// The text did not reach the app: a warning takes the check's place.
+    pub undelivered: bool,
     /// Whether the waveform is mounted (recording with bars).
     pub bars: bool,
     /// Whether "Done" should hide itself after [`READY_HIDE_DELAY`].
@@ -163,6 +169,15 @@ pub struct PillModel {
     confirmation: Option<Confirmation>,
     copied: bool,
     note_session: bool,
+    /// The output that is running, or ran last, was a copy (not a paste).
+    copying: bool,
+    /// The last output did not deliver its text: which transcript's, and "Not
+    /// pasted" or "Not copied". Today's pill has no such state and says
+    /// "Done", then "Transcribed" (docs/PARITY.md, floating pill).
+    undelivered: Option<(String, &'static str)>,
+    /// The same for the dictation the confirmation shows, whatever its Copy
+    /// button does later.
+    confirm_undelivered: Option<&'static str>,
     /// "Done" hid itself; any change of the effect's values shows it again.
     ready_hidden: bool,
 }
@@ -270,7 +285,29 @@ impl PillModel {
             CoreEvent::AppState(snapshot) => self.app_state = Some(snapshot.clone()),
             CoreEvent::SettingsChanged(settings) => self.settings = Some(settings.into()),
             CoreEvent::PartialTranscript(partial) => self.partial = partial.text.clone(),
+            CoreEvent::OutputStarted(started) => {
+                self.copying = started.action == OutputAction::CopyClipboard;
+                self.undelivered = None;
+            }
+            CoreEvent::OutputCompleted(result) => {
+                self.undelivered = (result.status == OutputStatus::PasteSkipped)
+                    .then(|| (result.transcript_id.clone(), "Not pasted"));
+            }
+            CoreEvent::OutputFailed(failed) => {
+                let problem = if self.copying {
+                    "Not copied"
+                } else {
+                    "Not pasted"
+                };
+                self.undelivered = Some((failed.transcript_id.clone(), problem));
+            }
+            // Comes after its output, if it had one.
             CoreEvent::DictationTranscribed(result) => {
+                self.confirm_undelivered = self
+                    .undelivered
+                    .take()
+                    .filter(|(id, _)| *id == result.transcript.id)
+                    .map(|(_, problem)| problem);
                 self.confirmation = Some(Confirmation {
                     id: result.transcript.id.clone(),
                     text: result.transcript.text.clone(),
@@ -285,6 +322,7 @@ impl PillModel {
                 self.partial.clear();
                 self.confirmation = None;
                 self.copied = false;
+                self.undelivered = None;
                 self.note_session = info.is_note;
                 return Follow {
                     confirm_timer: false,
@@ -359,7 +397,19 @@ impl PillModel {
         if !visible {
             self.partial.clear();
         }
-        let label = self.app_state.as_ref().map(label_for).unwrap_or_default();
+        // "Done" is not true of a text that went nowhere.
+        let undelivered = if confirming {
+            self.confirm_undelivered
+        } else {
+            self.undelivered
+                .as_ref()
+                .filter(|_| status == Some(AppStatus::Ready))
+                .map(|(_, problem)| *problem)
+        };
+        let label = match undelivered {
+            Some(problem) if !confirming => problem.to_string(),
+            _ => self.app_state.as_ref().map(label_for).unwrap_or_default(),
+        };
         let note_tone = self.note_session && !confirming && (recording || pending(status.as_ref()));
         let live = self.partial.trim();
         let hint = if recording {
@@ -390,6 +440,8 @@ impl PillModel {
                 .as_ref()
                 .map(|confirmation| confirmation.text.clone())
                 .unwrap_or_default(),
+            confirm_label: undelivered.unwrap_or("Transcribed"),
+            undelivered: undelivered.is_some(),
             bars: visible && recording && !confirming && settings.mode != PillDisplayMode::Dot,
             ready_timer: visible && status == Some(AppStatus::Ready) && !confirming,
             color_normal: settings.color_normal,
@@ -584,6 +636,69 @@ mod tests {
         assert!(!model.view().visible);
     }
 
+    /// A dictation whose text did not reach the app is not "Transcribed" or
+    /// "Done": the pill says so, with the text and its Copy still there.
+    #[test]
+    fn a_text_that_was_not_delivered_is_not_confirmed_as_done() {
+        let started = |action| {
+            CoreEvent::OutputStarted(scribe_core::output::OutputStartedPayload {
+                transcript_id: "t1".into(),
+                action,
+                output_mode: scribe_core::settings::OutputMode::AutoPaste,
+                paste_method: None,
+            })
+        };
+        let failed = || {
+            CoreEvent::OutputFailed(scribe_core::output::OutputFailedPayload {
+                transcript_id: "t1".into(),
+                code: "paste_failed".into(),
+                message: "No.".into(),
+            })
+        };
+        for (action, outcome, says) in [
+            (
+                OutputAction::Paste,
+                output(OutputStatus::PasteSkipped),
+                "Not pasted",
+            ),
+            (OutputAction::Paste, failed(), "Not pasted"),
+            (OutputAction::CopyClipboard, failed(), "Not copied"),
+        ] {
+            let mut model = shown(PillDisplayMode::Visualizer);
+            model.event(&started(action.clone()));
+            state(&mut model, AppStatus::Ready);
+            model.event(&outcome);
+            let view = model.view();
+            assert_eq!((view.label.as_str(), view.undelivered), (says, true));
+
+            model.event(&transcribed("t1", "Ask not."));
+            let view = model.view();
+            assert_eq!((view.confirm_label, view.undelivered), (says, true));
+            assert_eq!(view.confirm_text, "Ask not.");
+
+            // Its Copy button changes nothing about the paste.
+            model.event(&started(OutputAction::CopyClipboard));
+            model.event(&output(OutputStatus::Completed));
+            assert_eq!(model.view().confirm_label, says);
+
+            // Nor does a Paste last that failed touch another dictation.
+            model.event(&failed());
+            model.event(&transcribed("other", "Ask."));
+            assert_eq!(model.view().confirm_label, "Transcribed");
+
+            // The next dictation starts clean.
+            model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+            model.event(&started(OutputAction::Paste));
+            model.event(&output(OutputStatus::Completed));
+            model.event(&transcribed("t2", "Ask."));
+            let view = model.view();
+            assert_eq!(
+                (view.confirm_label, view.undelivered),
+                ("Transcribed", false)
+            );
+        }
+    }
+
     #[test]
     fn done_hides_itself_until_the_effect_runs_again() {
         let mut model = shown(PillDisplayMode::Visualizer);
@@ -733,6 +848,23 @@ mod tests {
             duration_ms: 1_000,
             transcription_latency_ms: 100,
         })
+    }
+
+    fn output(status: OutputStatus) -> CoreEvent {
+        let result = serde_json::from_value(serde_json::json!({
+            "transcriptId": "t1",
+            "action": "paste",
+            "status": status,
+            "outputMode": "auto_paste",
+            "pasteMethod": "clipboard_paste",
+            "copied": false,
+            "pasted": false,
+            "clipboardRestored": null,
+            "clipboardPreservation": "untouched",
+            "clipboardRestoreError": null,
+            "message": "",
+        }));
+        CoreEvent::OutputCompleted(result.expect("an output result"))
     }
 
     fn chrono_later() -> chrono::DateTime<chrono::Utc> {

@@ -212,19 +212,15 @@ impl Backend {
     /// Stashes the selection captured at the start of a voice transform. Every
     /// way a transform recording ends takes it back out (`take_pending_transform`
     /// on transcription, `discard_pending_transform` on cancel or a too-short
-    /// recording). A leftover found here is stale: it is dropped without
-    /// restoring, because its snapshot is older than the clipboard the new
-    /// capture just saved.
+    /// recording). A leftover found here is stale and is dropped.
     pub fn set_pending_transform(&self, captured: crate::selection_transform::CapturedSelection) {
         if let Ok(mut slot) = self.pending_transform.lock() {
-            if let Some(stale) = slot.replace(captured) {
-                stale.forget();
-            }
+            *slot = Some(captured);
         }
     }
 
-    /// Drops the pending transform, which puts the user's pre-capture clipboard
-    /// back. Called when a transform recording ends without a transcription.
+    /// Drops the pending transform. Called when a transform recording ends
+    /// without a transcription.
     pub fn discard_pending_transform(&self) {
         drop(self.take_pending_transform());
     }
