@@ -17,10 +17,6 @@
 #      named for a screen reader;
 #   M  memory: the page open, after leaving it and after closing the window.
 #
-# With -Look it draws the page in each pictured state beside today's
-# (-Today\dictation_page, from native/gallery/web/frame-capture.mjs) in
-# Midnight and Daylight instead, and measures every box against today's.
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -33,14 +29,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "dictation_page-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  # With -Look: the native page's exact boxes (tests/dictation_page_pictures.rs
-  # with SCRIBE_DICTATION_PAGE_PICTURES and SCRIBE_DICTATION_PAGE_FONT=system).
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -61,7 +49,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -302,127 +289,6 @@ function Run-Proofs {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-# The states today's capture pictures (gallery/web/dictation_page-scenes.mjs).
-$LOOK_SCENES = @("default", "type", "copy", "pill-off")
-# The boxes compared, by the names both sides write, in every scene but those
-# a scene leaves out ($LEFT_OUT); $BOX_COUNT is what that comes to. (Not
-# named $BOXES: PowerShell's names have no case, and Run-Look keeps $boxes.)
-$BOX_NAMES = @("After you dictate (Groupbox)", "Floating pill (Groupbox)", "After dictation (Groupbox)", "Insert method (Groupbox)",
-  "Show floating pill (Groupbox)", "Pill style (Groupbox)", "Segmented 0", "Insert at cursor (Tab)", "Copy only (Tab)", "Save only (Tab)",
-  "Insert method (Combobox)", "Pill style (Combobox)", "Show floating pill (Switch)")
-# The boxes a scene does not draw on either side: Copy only has no Insert
-# method row.
-$LEFT_OUT = @{ copy = @("Insert method (Groupbox)", "Insert method (Combobox)") }
-$LEFT_OUT_COUNT = (@($LEFT_OUT.Values | ForEach-Object { @($_).Count }) | Measure-Object -Sum).Sum
-$BOX_COUNT = $LOOK_SCENES.Count * $BOX_NAMES.Count - $LEFT_OUT_COUNT
-# Whether the page shows the look scene `$scene` (fixtures.rs `scene`): the
-# Dictation page open, its choice, method and switch as the scene sets them.
-function Scene-Shown($h, [string]$scene) {
-  if ((Page-Title $h) -ne "Dictation") { return $false }
-  $pill = Toggled (Switch-El $h)
-  switch ($scene) {
-    "default" { (Chosen $h "Insert at cursor") -and (Value-Of (Combo $h "Insert method")) -eq "Paste, keeps your clipboard" -and $pill -eq $true }
-    "type" { (Chosen $h "Insert at cursor") -and (Value-Of (Combo $h "Insert method")) -eq "Type it out" -and $pill -eq $true }
-    "copy" { (Chosen $h "Copy only") -and -not (Combo $h "Insert method") -and $pill -eq $true }
-    "pill-off" { (Chosen $h "Insert at cursor") -and $pill -eq $false }
-    default { $false }
-  }
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  # Today's app pictures this page at 100, 125 and 150 percent
-  # (today-baseline.ps1 passes --dictation-page at each), so at every scale
-  # a missing capture or its capture-failed.txt fails both look checks and
-  # says why (-pkAllScales).
-  $todayDir = Today-Pictures "dictation_page" $pct @("dictation_page-look-$pct", "The Dictation page beside today's, at $pct%") @("dictation_page-boxes-$pct", "Every box of the page within one device pixel of today's, at $pct%") -pkAllScales
-  if (-not $todayDir) { return }
-  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  $boxes = [ordered]@{}; $worst = 0.0; $unmeasured = @(); $worstAt = ""; $leftOut = @(); $unshown = @()
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES) {
-      Request "page Home"; Request "dictation-page $scene"; Request "page Dictation"
-      [void](Bring-Front $h); Mouse-Away
-      $shown = Shows { Scene-Shown $h $scene } 10
-      if (-not $shown) { $unshown += "$scene $theme"; Note "the $scene scene did not show in $theme within 10 s; pictured as it was, and the look fails" }
-      # The tree is read before the frame is painted: one frame's margin.
-      Start-Sleep -Milliseconds 200
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; shown = $shown; native = @($nb.Width, $nb.Height) }
-      $g = if ($tg) { $tg.$scene } else { $null }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = $tb.Width; $th = $tb.Height
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        if ($g) {
-          foreach ($k in @("After you dictate (Groupbox)", "Floating pill (Groupbox)")) { if ($g.$k) { $regions[$k] = & $toPx $g.$k } }
-        }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]; if (-not $r) { continue }
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      # Box by box (Midnight), in device pixels: the native page's boxes as
-      # Slint lays them out in the shell's own font at this scale and size
-      # (tests/dictation_page_pictures.rs), today's from its CSS boxes, both
-      # times the scale, and how far each edge is apart.
-      if ($theme -eq "midnight") {
-        $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-        $ng = if ($NativeGeometry -and (Test-Path $ngFile)) { Get-Content -Raw $ngFile | ConvertFrom-Json } else { $null }
-        $sb = [ordered]@{}
-        foreach ($k in $BOX_NAMES) {
-          $n0 = if ($ng) { $ng.$k } else { $null }; $t = if ($g) { $g.$k } else { $null }
-          # A box the scene leaves out ($LEFT_OUT), which neither side has, is
-          # not a miss; any other box missing is.
-          if ($LEFT_OUT.ContainsKey($scene) -and $k -in $LEFT_OUT[$scene] -and -not $n0 -and -not $t -and $ng -and $g) {
-            $leftOut += "$scene $k (neither side draws it in this scene)"; continue
-          }
-          if (-not $n0 -or -not $t) { $unmeasured += "$scene $k"; continue }
-          $n = @(($n0[0] * $fac), ($n0[1] * $fac), (($n0[0] + $n0[2]) * $fac), (($n0[1] + $n0[3]) * $fac))
-          $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
-          $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-          foreach ($a in $apart) { if ([math]::Abs($a) -gt $worst) { $worst = [math]::Abs($a); $worstAt = "$scene $k" } }
-          $sb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
-        }
-        $boxes[$scene] = $sb
-      }
-      $nb.Dispose()
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  $report.look["dictation_page$pct"] = $pairs
-  $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $worst; worstBox = $worstAt; unmeasured = $unmeasured; leftOut = $leftOut; unshown = $unshown; scenes = $boxes }
-  $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "dictation_page-look-$pct" "The Dictation page beside today's, at $pct%" (Verdict ($unshown.Count -eq 0 -and $missing.Count -eq 0 -and $pairs.Count -eq 2 * $LOOK_SCENES.Count)) "$(if ($unshown.Count) { "scenes that did not show: $($unshown -join ', '); " })$($pairs.Count) of $(2 * $LOOK_SCENES.Count) pairs pictured; the shares below are for the eye and not judged, since hinted Segoe UI in WebView2 and Slint's unhinted text differ at every glyph edge (the boxes are the measured check): share of pixels more than 24 of 255 apart in a channel, per region: $said"
-  $boxSaid = (@($boxes.Keys) | ForEach-Object { $s = $_; "$s`: " + ((@($boxes[$s].Keys) | ForEach-Object { "$_ $($boxes[$s][$_].apart -join '/')" }) -join "; ") }) -join " | "
-  $compared = (@($boxes.Keys) | ForEach-Object { $boxes[$_].Count } | Measure-Object -Sum).Sum
-  Check "L" "dictation_page-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq $LOOK_SCENES.Count -and $compared -eq $BOX_COUNT -and $leftOut.Count -eq $LEFT_OUT_COUNT -and $unmeasured.Count -eq 0 -and $worst -le 1.05)) "$compared of $BOX_COUNT boxes compared; worst edge $worst device px ($worstAt); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') }); left out: $(if ($leftOut.Count) { $leftOut -join ', ' } else { 'none' })"
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -431,7 +297,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

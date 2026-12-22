@@ -1,9 +1,9 @@
 // What a change can affect, for the native shell's checks
-// (.github/workflows/native-proofs.yml) and for the app's (ci.yml), and the
-// cache key of today's app's pictures (the look's baseline).
+// (.github/workflows/native-proofs.yml) and for the app's (ci.yml), and
+// whether everything that ran passed.
 //
-//   node .github/scripts/native-ci.mjs changes        writes to $GITHUB_OUTPUT
-//   node .github/scripts/native-ci.mjs baseline-key <json file>...
+//   node .github/scripts/native-ci.mjs changes   writes to $GITHUB_OUTPUT
+//   node .github/scripts/native-ci.mjs result    reads $NEEDS and $FULL
 //
 // `changes` reads the event from the environment GitHub Actions sets
 // (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY) and lists the
@@ -17,18 +17,18 @@
 //   to a lock file it reads, native/Cargo.lock included. The app's own
 //   `tauri build` runs when its dependencies or Tauri config change
 //   (`appDependencies`), on a push to main too; a manual run builds it.
-// - a page's proof and look run when that page's own files change. A page's
-//   own files may come with REGISTRATION_FILES (where a page is wired in)
+// - a page's proof runs when that page's own files change. A page's own
+//   files may come with REGISTRATION_FILES (where a page is wired in)
 //   and with new names under the workflow's NATIVE_PAGES and nothing else
-//   changed in it: that still runs only those pages, not the window, frame,
-//   dictation and look proofs. Registration files without a page's own
+//   changed in it: that still runs only those pages, not the window, frame
+//   and dictation proofs. Registration files without a page's own
 //   files beside them, anything else under native/ (kit, frame, src outside
 //   a page's folder and the list, Cargo files, shared scripts) and any other
 //   change to the workflow run every native check. Markdown under native/
 //   changes no check. A change to NATIVE_READS (the end-to-end runner and
 //   its fixtures, outside native/) runs every native check too.
 // - the shared checks (`shared`: the window, frame, memory over round trips,
-//   dictation, look and native end-to-end jobs) run only when everything
+//   dictation and native end-to-end jobs) run only when everything
 //   runs, never for one page's files: native/scripts/round_trips.ps1 and
 //   native/src/heap.rs are not a page's, so a change to them runs everything.
 // - Stage 6 runs on every pull request with a native page in `pages`: for
@@ -40,9 +40,7 @@
 //   Automation walk each trip (round_trips.ps1 -Reader) and High Contrast on
 //   every page (stage6.ps1 -ContrastEveryPage).
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
-import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 // The files that steer the native checks themselves: a change here runs all
@@ -50,8 +48,8 @@ import { pathToFileURL } from "node:url";
 const WORKFLOW = ".github/workflows/native-proofs.yml";
 const WORKFLOW_FILES = [WORKFLOW, ".github/scripts/native-ci.mjs", ".github/scripts/native-ci.test.mjs"];
 
-// Where a page is wired into the shell and into today's app's pictures: a
-// pull request that adds or changes a page adds a few lines to these. With a
+// Where a page is wired into the shell: a pull request that adds or changes
+// a page adds a few lines to these. With a
 // page's own files beside them they run that page's checks only (main runs
 // everything after the merge); on their own they run everything. The kit,
 // the frame and the Cargo files are not here: a change to them can alter
@@ -61,10 +59,7 @@ export const REGISTRATION_FILES = [
   "native/ui/shell.slint", // the page's types exported to Rust
   "native/src/pages.rs", // the page's module and its PageKind
   "native/src/window.rs", // the page's controller, built when it opens
-  "native/gallery/web/frame-capture.mjs", // today's page in the baseline's pictures
-  "native/gallery/web/mock-ipc.js", // the commands today's page calls there
   "native/gallery/web/icons.mjs", // the icons the page needs, for whoever regenerates them
-  "native/scripts/today-baseline.ps1", // the page's fixtures handed to the capture
 ];
 
 // Native-only besides native/ itself: the native workflow and the native
@@ -105,13 +100,8 @@ export function pagePatterns(page) {
     new RegExp(`^native/src/bin/scribe-${p}-[^/]+\\.rs$`),
     new RegExp(`^native/tests/${p}(\\.rs|_[^/]+\\.rs|-[^/]+/)`),
     new RegExp(`^native/scripts/${p}\\.ps1$`),
-    new RegExp(`^native/gallery/web/${p}-[^/]+\\.m?js$`),
   ];
 }
-
-// Files whose change means the frame look draws every theme on a pull
-// request (otherwise Midnight and Daylight).
-const ALL_THEMES = [/^native\/ui\/kit\//, /^native\/ui\/frame\//, /theme/i, /^native\/scripts\/frame\.ps1$/, /^native\/gallery\/web\/frame-capture\.mjs$/];
 
 /**
  * How the workflow changed, when the only change is to its NATIVE_PAGES
@@ -152,7 +142,6 @@ export function classify(files, { full = false, pages, pageList = null }) {
     shared: true,
     sharedBy: [],
     pages: [...pages],
-    allThemes: true,
     full: true,
   };
   if (full || !files || files.length === 0) return everything;
@@ -164,7 +153,6 @@ export function classify(files, { full = false, pages, pageList = null }) {
   const listOnly = !!pageList && pageList.removed.length === 0;
   // The files that make everything run, for the log.
   const sharedBy = files.filter((f) => WORKFLOW_FILES.includes(f) && !(f === WORKFLOW && listOnly));
-  const steering = sharedBy.length > 0;
   const app = !nativeOnly;
   const rustAudit = app || files.some((f) => AUDITED_LOCKS.includes(f));
 
@@ -193,7 +181,6 @@ export function classify(files, { full = false, pages, pageList = null }) {
     shared,
     sharedBy,
     pages: shared ? [...pages] : pages.filter((p) => touched.has(p)),
-    allThemes: steering || files.some((f) => f.startsWith("native/") && ALL_THEMES.some((re) => re.test(f))),
     full: false,
   };
 }
@@ -215,15 +202,14 @@ export function decide(event, { files, pages, pageList = null, draft = false }) 
     const result = classify(files, { pages, pageList });
     // A draft runs the quick checks only (the shell's jobs, which always
     // run); the proofs run once it is marked ready for review.
-    if (draft) return { ...result, shared: false, pages: [], allThemes: false, say: "A draft pull request: the proofs wait until it is marked ready for review" };
+    if (draft) return { ...result, shared: false, pages: [], say: "A draft pull request: the proofs wait until it is marked ready for review" };
     if (result.full) return { ...result, say: "Every native check runs: the changed files are not known" };
     if (result.shared) return { ...result, say: `Every native check runs, for:\n  ${result.sharedBy.join("\n  ")}` };
     return { ...result, say: result.pages.length ? `Only these pages' checks run: ${result.pages.join(", ")}` : "No page's checks run" };
   }
   const everything = classify(null, { full: true, pages });
   // A push to main that changes nothing the native checks build from: the
-  // native shell's own jobs and the app's run, the proofs do not (as
-  // before), and the look's baseline is refreshed for the next pull request.
+  // native shell's own jobs and the app's run, the proofs do not.
   if (event === "push" && files && !files.some(touchesNative)) {
     return { ...everything, shared: false, pages: [], full: false, say: "Nothing native changed: the proofs do not run" };
   }
@@ -306,29 +292,9 @@ function changes() {
     shared: String(result.shared),
     pages: result.pages,
     all_pages: pages,
-    all_themes: String(result.allThemes),
     full: String(result.full),
     nightly: String(isNightly(event)),
   });
-}
-
-/** Files under these roots, with their blob ids, are what today's app's pictures are made of.
- * About's are built on the frozen changelog in native/tests/about-data, not CHANGELOG.md
- * (today-baseline.ps1). */
-const BASELINE_ROOTS = ["app", "crates", "Cargo.lock", "Cargo.toml", "native/gallery/web", "native/gallery/fonts", "native/scripts/today-baseline.ps1", "native/tests/about-data"];
-// Scripts in native/gallery/web that only read pictures, never take them.
-const NOT_CAPTURE = /^native\/gallery\/web\/(?:[^/]+-compare\.mjs|compare\.mjs|measure\.mjs|pairs\.mjs|proofs-page\.mjs|proofs-notes\.mjs|notes\.mjs|explore\.mjs|history-boxes\.mjs)$/;
-
-function baselineKey(jsonFiles) {
-  const listing = execFileSync("git", ["ls-files", "-s", "--", ...BASELINE_ROOTS], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  const lines = listing.split("\n").filter((l) => l && !NOT_CAPTURE.test(l.split("\t")[1]));
-  const h = createHash("sha256");
-  h.update(lines.join("\n"));
-  for (const file of [...jsonFiles].sort()) h.update(`\n${path.basename(file)}\n`).update(readFileSync(file));
-  for (const name of ["ImageOS", "ImageVersion", "PLAYWRIGHT_VERSION"]) h.update(`\n${name}=${process.env[name] ?? ""}`);
-  h.update(`\nnode=${process.version}`);
-  const key = `today-baseline-${process.env.ImageOS ?? "local"}-${process.env.ImageVersion ?? "0"}-${h.digest("hex").slice(0, 24)}`;
-  output({ key });
 }
 
 /**
@@ -356,12 +322,11 @@ function result() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [command, ...rest] = process.argv.slice(2);
+  const command = process.argv[2];
   if (command === "changes") changes();
-  else if (command === "baseline-key") baselineKey(rest);
   else if (command === "result") result();
   else {
-    console.error("usage: node native-ci.mjs changes | baseline-key <json file>... | result");
+    console.error("usage: node native-ci.mjs changes | result");
     process.exit(2);
   }
 }

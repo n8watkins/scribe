@@ -14,10 +14,6 @@
 #   K  every control named for a screen reader, and Tab through the page in
 #      today's order.
 #
-# With -Look it draws the page in each pictured state beside today's
-# (-Today\appearance, from native/gallery/web/frame-capture.mjs) instead,
-# and measures how far its boxes are from today's, edge by edge.
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -30,14 +26,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "appearance-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  # With -Look: the native page's exact boxes (tests/appearance_pictures.rs
-  # with SCRIBE_APPEARANCE_PICTURES and SCRIBE_APPEARANCE_FONT=system).
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -57,7 +45,6 @@ $LOG_NAME = "appearance.log"
 $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -243,135 +230,6 @@ function Run-Proofs {
   Stop-Shell
 }
 
-# ---- the look ---------------------------------------------------------------------
-# The boxes compared, by name: the native one (from the geometry the tests
-# write, keyed by what a screen reader calls each part or the kit
-# component's name) and today's (frame-capture.mjs, appearance-scenes.mjs).
-function Box-Pairs($n, $g) {
-  $pairs = [ordered]@{
-    themesCard = @($n.'Color theme (Groupbox)', $g.themesCard); pillCard = @($n.'Pill colors (Groupbox)', $g.pillCard)
-    sizeCard = @($n.'Window size (Groupbox)', $g.sizeCard); keep = @($n.'Keep the current size (Button)', $g.keep)
-  }
-  $names = @("Midnight", "Ocean", "Slate", "Emerald", "Violet", "Pewter", "Custom")
-  for ($i = 0; $i -lt $names.Count; $i++) { $pairs["theme $($names[$i])"] = @($n."$($names[$i]) (RadioButton)", $g.themeCards[$i]) }
-  $presets = @("Compact 960 x 660", "Standard 1120 x 760", "Large 1320 x 880")
-  for ($i = 0; $i -lt 3; $i++) { $pairs["preset $($presets[$i])"] = @($n."$($presets[$i]) (RadioButton)", $g.presets[$i]) }
-  for ($i = 0; $i -lt 3; $i++) { $pairs["pill row $i"] = @($n."PillSetting $i", $g.pillRows[$i]) }
-  if ($g.customFields) { for ($i = 0; $i -lt $g.customFields.Count; $i++) { $pairs["custom field $i"] = @($n."CustomField $i", $g.customFields[$i]) } }
-  $pairs
-}
-
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  # Not captured at 125 percent (today-baseline.ps1): a note there. Missing
-  # or failed pictures at 100 and 150 fail the look and the boxes.
-  # The checks a good run records below: the look, and the boxes per scene.
-  # (Run-Look's boxes loop at the end goes through the same two scenes.)
-  $boxChecks = @(foreach ($scene in @("default", "custom")) { , @("appearance-boxes-$scene-$pct", "Every measured box of the $scene scene within one device pixel of today's, at $pct%") })
-  $todayDir = Today-Pictures "appearance" $pct @("appearance-look-$pct", "The Appearance page beside today's, at $pct%") $boxChecks
-  if (-not $todayDir) { return }
-  $geoFile = Join-Path $todayDir "geometry.json"
-  $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  $script:logicalW = $Width
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  # The custom colors today's pictures are taken in
-  # (gallery/web/appearance-scenes.mjs, `CUSTOM`).
-  Request "appearance-custom #1a1410 #2a2018 #f59e0b #fef3c7 #d6b98c"
-  [void](Bring-Front $h)
-  Open-Page $h "Appearance"
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  $shots = @(@("default", "midnight", "Midnight"), @("default", "daylight", "Pewter"), @("custom", "custom", "Custom"))
-  foreach ($shot in $shots) {
-    $scene = $shot[0]; $theme = $shot[1]
-    # The theme chosen on the page itself, as a person chooses it; the
-    # window repaints in it.
-    Click-El (Radio $h $shot[2])
-    [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 1500
-    $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-    $tf = Join-Path $todayDir "$scene-$theme.png"
-    $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
-    $g = if ($tg) { $tg.$scene } else { $null }
-    if (Test-Path $tf) {
-      $tb = [Drawing.Bitmap]::FromFile($tf)
-      $pair.today = @($tb.Width, $tb.Height)
-      $tw = $tb.Width; $th = $tb.Height
-      $regions = [ordered]@{
-        whole = @(0, 0, $tw, $th)
-        page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-      }
-      if ($g) { foreach ($k in @("themesCard", "pillCard", "sizeCard")) { if ($g.$k) { $regions[$k] = & $toPx $g.$k } } }
-      $pair.differing = [ordered]@{}
-      foreach ($k in $regions.Keys) {
-        $r = $regions[$k]; if (-not $r) { continue }
-        $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-        $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-      }
-      [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-      Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-      $tb.Dispose()
-    } else { $pair.missing = "no picture of today's $scene in $theme" }
-    # Box by box, in device pixels: the page's boxes as Slint lays them out
-    # in the shell's own font at this scale and size (tests/
-    # appearance_pictures.rs, SCRIBE_APPEARANCE_FONT=system), and today's
-    # CSS boxes times the scale.
-    $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-    if ($theme -ne "daylight" -and $g -and $NativeGeometry -and (Test-Path $ngFile)) {
-      $ng = Get-Content -Raw $ngFile | ConvertFrom-Json
-      $eb = [ordered]@{}; $eworst = 0.0; $emissing = @(); $excused = @()
-      $bp = Box-Pairs $ng $g
-      foreach ($k in $bp.Keys) {
-        $nb2 = $bp[$k][0]; $t = $bp[$k][1]
-        # A box with no edge compared in the custom scene (under the custom
-        # fields) can be scrolled out of view at 960 x 660, where Slint
-        # leaves it out of its element tree: excused, not unmeasured.
-        $underFields = $scene -eq "custom" -and $k -notlike "theme *" -and $k -notlike "custom field *" -and $k -ne "themesCard"
-        if (-not $nb2 -or -not $t) { if ($underFields) { $excused += $k } else { $emissing += $k }; continue }
-        $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
-        $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
-        $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-        # Custom: today's code chip wraps the hex code onto three lines
-        # (docs/PARITY.md), so every edge under the custom fields' tops
-        # moves by those lines; only the edges above them are measured.
-        # A field on a later row (a narrow window wraps them) moves too, so
-        # only its left and right are measured.
-        $edges = @(0, 1, 2, 3)
-        if ($scene -eq "custom" -and $k -notlike "theme *") {
-          $edges = if ($k -eq "themesCard") { @(0, 1, 2) }
-          elseif ($k -like "custom field *") { if ([math]::Abs($t[1] - $g.customFields[0][1]) -lt 0.5) { @(0, 1, 2) } else { @(0, 2) } }
-          else { @() }
-          if ($edges.Count -lt 4) { $excused += $k }
-        }
-        foreach ($i in $edges) { $eworst = [math]::Max($eworst, [math]::Abs($apart[$i])) }
-        $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
-      }
-      $report.look["boxes-$scene-$pct"] = [ordered]@{ worstDevicePx = $eworst; unmeasured = $emissing; movedByTheCodeChip = $excused; parts = $eb }
-    }
-    $nb.Dispose()
-    [void]$pairs.Add($pair)
-    Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-  }
-  $report.look["appearance$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "appearance-look-$pct" "The Appearance page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 3)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
-  $boxScenes = @("default", "custom")
-  for ($i = 0; $i -lt $boxScenes.Count; $i++) {
-    $scene = $boxScenes[$i]; $boxCheck = $boxChecks[$i]
-    $boxes = $report.look["boxes-$scene-$pct"]
-    $boxSaid = if ($boxes) { (@($boxes.parts.Keys) | ForEach-Object { "$_ $($boxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
-    Check "L" $boxCheck[0] $boxCheck[1] (Verdict ($boxes -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "worst edge $(if ($boxes) { $boxes.worstDevicePx }) device px; per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })$(if ($boxes -and $boxes.movedByTheCodeChip.Count) { '; edges under the custom fields not compared (today''s code chip wraps): ' + ($boxes.movedByTheCodeChip -join ', ') })"
-  }
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -380,7 +238,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

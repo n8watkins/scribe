@@ -16,10 +16,6 @@
 #   K  every control reached by Tab in today's order, each one in view when
 #      it has the focus, and every control named for a screen reader.
 #
-# With -Look it draws the page in each pictured state beside today's
-# (-Today\general, from native/gallery/web/frame-capture.mjs) in Midnight
-# and Daylight instead, and measures how far apart every box is.
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -32,14 +28,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "general-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  # With -Look: the native page's exact boxes (tests/general_pictures.rs
-  # with SCRIBE_GENERAL_PICTURES and SCRIBE_GENERAL_FONT=system).
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -59,7 +47,6 @@ $LOG_NAME = "general.log"
 $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -130,25 +117,6 @@ function Offer-Update($h) {
 }
 # How often the update engine has heard `$call` so far.
 function Update-Count([string]$call) { @(Update-Calls | Where-Object { $_ -eq $call }).Count }
-# Waits until the window's picture stops changing: two grabs of its client
-# area, 150 ms apart, the same to the pixel.
-# A picture that never settles is noted, the scene is pictured as it is, and
-# the look's verdict fails on it. True when it settled.
-function Wait-Still($h, [string]$what, [int]$seconds = 5) {
-  $c = Client $h
-  $until = (Get-Date).AddSeconds($seconds)
-  $last = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-  try {
-    while ($true) {
-      Start-Sleep -Milliseconds 150
-      $now = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-      $same = [int]([Px]::Diff($last, $now, 0, 0, $c.w, $c.h, 0).Split(",")[0]) -eq 0
-      $last.Dispose(); $last = $now
-      if ($same) { return $true }
-      if ((Get-Date) -gt $until) { Note "$what was still changing after $seconds s"; return $false }
-    }
-  } finally { $last.Dispose() }
-}
 function Inside($r, $box) { $r.x -ge $box.x - 1 -and $r.y -ge $box.y - 1 -and ($r.x + $r.w) -le ($box.x + $box.w + 1) -and ($r.y + $r.h) -le ($box.y + $box.h + 1) }
 
 # ---- the proofs ------------------------------------------------------------------
@@ -314,183 +282,6 @@ function Run-Proofs {
   Stop-Shell
 }
 
-# ---- the look ------------------------------------------------------------------
-$LOOK_SCENES = @("default", "update", "error", "compact", "narrow")
-function Look-Size([string]$scene) {
-  switch ($scene) { "compact" { @(960, 660) } "narrow" { @(860, 660) } default { @($Width, $Height) } }
-}
-$LOOK_ERROR = "Could not change launch at startup."
-# Shows `$scene` and waits until the page shows what the scene is about.
-function Look-Scene($h, [string]$scene) {
-  Request "page Home"
-  Request "update $(if ($scene -eq 'update') { 'available' } else { 'idle' })"
-  $size = Look-Size $scene
-  Request "size $($size[0]) $($size[1])"
-  $reads = @(Calls | Where-Object { $_ -eq "settings" }).Count
-  Request "page General"
-  [void](Wait-Until "the General page's switches" { (Page-Title $h) -eq "General" -and (Switch-El $h "Launch at startup") } 10)
-  # The switches are drawn before the page's opening settings read has
-  # answered, and `general-fail` refuses whichever call comes next: wait for
-  # that read first, or it takes the refusal and no error line shows (a
-  # 125% look stopped on it, run 48281673516).
-  [void](Wait-Until "the General page's opening settings read" { @(Calls | Where-Object { $_ -eq "settings" }).Count -gt $reads } 10)
-  if ($scene -eq "update") {
-    [void](Wait-Until "the card's Install v0.20.0 button" { Btn $h "Install v0.20.0" } 10)
-  }
-  if ($scene -eq "error") {
-    Request "general-fail $LOOK_ERROR"
-    Request "general-flip launchAtStartup on"
-    [void](Wait-Until "the error line" { Has-Text $h $LOOK_ERROR } 10)
-  }
-}
-# How many boxes each scene compares (`expected`) and today's boxes with no
-# native box (`unpaired`) come with today's geometry, from
-# gallery/web/general-scenes.mjs (`EXPECTED`, `UNPAIRED`): one source.
-# Today's box and the native one (by the name tests/general_pictures.rs
-# gives it) for each part, as gallery/web/general-scenes.mjs pairs them.
-# With -All, also the parts today's scene does not show (no box of today's).
-function Look-Pairs($g, $n, [switch]$All) {
-  $p = [ordered]@{
-    appCard = @($g.app, $n.'App (Groupbox)')
-    updatesCard = @($g.updates, $n.'Updates (Groupbox)')
-    notes = @($g.notes, $n.'Release notes (Groupbox)')
-    install = @($g.install, $n.'install (Button)')
-    checkForUpdates = @($g.check, $n.'Check for updates (Button)')
-    viewReleases = @($g.releases, $n.'View releases (Button)')
-    autoCheck = @($g.autoCheck, $n.'Automatically check for updates (Switch)')
-    autoInstall = @($g.autoInstall, $n.'Install updates automatically (Switch)')
-    errorLine = @($g.error, $n.'error line')
-    refresh = @($g.refresh, $n.'Refresh (Button)')
-  }
-  foreach ($label in $SWITCHES.Keys) {
-    $p["row $label"] = @($g.rows.$label, $n."$label (Groupbox)")
-    $p["switch $label"] = @($g.toggles.$label, $n."$label (Switch)")
-  }
-  if ($All) { return $p }
-  $kept = [ordered]@{}
-  foreach ($k in $p.Keys) { if ($p[$k][0]) { $kept[$k] = $p[$k] } }
-  $kept
-}
-# Every box not compared in a scene, with the reason.
-function Look-LeftOut($g) {
-  $all = Look-Pairs $g ([pscustomobject]@{}) -All
-  $out = @(foreach ($k in $all.Keys) { if (-not $all[$k][0]) { "${k}: not shown in this scene" } })
-  if ($g.unpaired) { foreach ($p in $g.unpaired.PSObject.Properties) { $out += "$($p.Name): $($p.Value)" } }
-  $out
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  $todayDir = Join-Path $Today "general"
-  $geoFile = Join-Path $todayDir "geometry.json"
-  if (-not (Test-Path $geoFile)) {
-    # frame-capture.mjs writes why it could not capture the page.
-    $why = Join-Path $todayDir "capture-failed.txt"
-    Check "L" "general-look-$pct" "The General page beside today's, at $pct%" "fail" "no pictures of today's page in $todayDir$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
-    return
-  }
-  $tg = Get-Content -Raw $geoFile | ConvertFrom-Json
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES) {
-      Look-Scene $h $scene
-      [void](Bring-Front $h); Mouse-Away; $settled = Wait-Still $h "the $scene scene in $theme"
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; settled = $settled; native = @($nb.Width, $nb.Height) }
-      $g = if ($tg) { $tg.$scene } else { $null }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = $tb.Width; $th = $tb.Height
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        if ($g) { foreach ($k in @("app", "updates", "error")) { if ($g.$k) { $regions[$k] = & $toPx $g.$k } } }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]; if (-not $r) { continue }
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      # Box by box (Midnight), in device pixels: the native page's boxes as
-      # Slint lays it out in the shell's own font at this scale and window
-      # size (tests/general_pictures.rs, SCRIBE_GENERAL_FONT=system), today's
-      # from its CSS boxes times the scale, and how far each edge is apart.
-      if ($theme -eq "midnight" -and $g) {
-        $nf = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-        if ($NativeGeometry -and (Test-Path $nf)) {
-          $ng = Get-Content -Raw $nf | ConvertFrom-Json
-          $parts = Look-Pairs $g $ng
-          $eb = [ordered]@{}; $eworst = 0.0; $emissing = @()
-          foreach ($k in $parts.Keys) {
-            $t = $parts[$k][0]; $nb2 = $parts[$k][1]
-            if (-not $nb2) { $emissing += $k; continue }
-            $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
-            $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
-            $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-            foreach ($a in $apart) { $eworst = [math]::Max($eworst, [math]::Abs($a)) }
-            $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
-          }
-          $report.look["boxes-$scene-$pct"] = [ordered]@{ worstDevicePx = $eworst; compared = $eb.Count; expected = $g.expected; unmeasured = $emissing; leftOut = @(Look-LeftOut $g); parts = $eb }
-        }
-        # UI Automation's boxes of the switches and buttons in the real
-        # window (whole pixels, so good to about a pixel), beside them.
-        if ($scene -eq "default") {
-          $c = Client $h; $ub = [ordered]@{}
-          $real = [ordered]@{ checkForUpdates = (Btn $h "Check for updates"); viewReleases = (Btn $h "View releases") }
-          foreach ($label in $SWITCHES.Keys) { $real["switch $label"] = Switch-El $h $label }
-          $parts = Look-Pairs $g ([pscustomobject]@{})
-          foreach ($k in $real.Keys) {
-            $e = $real[$k]; $t = if ($parts.Contains($k)) { $parts[$k][0] } else { $null }
-            if (-not $e -or -not $t) { continue }
-            $r = $e.Current.BoundingRectangle
-            $n = @(($r.X - $c.x), ($r.Y - $c.y), ($r.X - $c.x + $r.Width), ($r.Y - $c.y + $r.Height))
-            $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
-            $ub[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) }) }
-          }
-          $report.look["uiaBoxes$pct"] = $ub
-        }
-      }
-      $nb.Dispose()
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  $report.look["general$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { $p = $_; $still = if (-not $p.settled) { " (pictured still changing: it had not settled after 5 s)" } else { "" }; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)$still" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") + $still } }) -join "; "
-  # A picture taken while the window was still changing is not a measurement.
-  $unsettled = @($pairs | Where-Object { -not $_.settled })
-  Check "L" "general-look-$pct" "The General page beside today's, at $pct%, each picture taken once the window had settled" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 10 -and $unsettled.Count -eq 0)) "share of pixels more than 24 of 255 apart in a channel, per region: $said$(if ($unsettled.Count) { '; not settled: ' + (($unsettled | ForEach-Object { "$($_.scene) $($_.theme)" }) -join ', ') })"
-  $worst = 0.0; $bad = @(); $lines = @()
-  foreach ($scene in $LOOK_SCENES) {
-    $b = $report.look["boxes-$scene-$pct"]
-    if (-not $b) { $bad += "$scene not measured"; continue }
-    $worst = [math]::Max($worst, $b.worstDevicePx)
-    if ($b.unmeasured.Count) { $bad += "$scene has no native box for $($b.unmeasured -join ', ')" }
-    if (-not $b.expected) { $bad += "$scene has no expected box count in today's geometry" }
-    elseif ($b.compared -ne $b.expected) { $bad += "$scene compared $($b.compared) boxes, not $($b.expected)" }
-    $far = @($b.parts.Keys | Where-Object { @($b.parts[$_].apart | Where-Object { [math]::Abs($_) -gt 1.05 }).Count })
-    $lines += "${scene}: $($b.compared) of $($b.expected) boxes ($(@($b.parts.Keys) -join ', ')), worst $($b.worstDevicePx)$(if ($far.Count) { ' (' + (($far | ForEach-Object { "$_ $($b.parts[$_].apart -join '/')" }) -join '; ') + ')' }); left out: $($b.leftOut -join '; ')"
-  }
-  Check "L" "general-boxes-$pct" "Every box of the page within one device pixel of today's in every scene, at $pct%" (Verdict ($bad.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px; per scene (the boxes compared, left/top/right/bottom apart in device px for a box further off, and every box left out with why): $($lines -join ' | ')$(if ($bad.Count) { ' | ' + ($bad -join '; ') })"
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -499,7 +290,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

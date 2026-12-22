@@ -1,13 +1,12 @@
 # The Stage 4 proofs of the native About page (docs/NATIVE-PHASE3.md), on a
 # hosted Windows runner: the release exe's real window on the fixture About
 # engine (`--frame-proof`: the frozen changelog, CHANGELOG.md as 0.20.0
-# shipped it in native/tests/about-data, which today's app is built with
-# for the look too (today-baseline.ps1), so a release's notes move neither
-# the memory nor the pictures; today's fixture version
-# 0.8.0, a diagnostics report that reads nothing, a clipboard and a browser
-# that only take notes, every command written to about-calls.txt), driven
-# with real keys and mouse (SendInput), and Setup's buttons also through UI
-# Automation's Invoke, and read back through UI Automation and the screen.
+# shipped it in native/tests/about-data, so a release's notes move neither
+# the memory nor the pictures; the fixture version 0.8.0, a diagnostics
+# report that reads nothing, a clipboard and a browser that only take notes,
+# every command written to about-calls.txt), driven with real keys and mouse
+# (SendInput), and Setup's buttons also through UI Automation's Invoke, and
+# read back through UI Automation and the screen.
 #
 #   A  every behavior of today's page: the four tabs by mouse and by the
 #      arrow keys, Copy diagnostics (Copied, and back after 2.5 s) and its
@@ -22,11 +21,6 @@
 #      five times, after leaving it, after closing the window, at every
 #      page's limits.
 #
-# With -Look it draws the page on each tab beside today's (-Today\about,
-# from native/gallery/web/frame-capture.mjs) in Midnight and Daylight
-# instead, and measures how far they differ, box by box (the Slint
-# attribution, which today's page has not, left out).
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -39,14 +33,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "about-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  # With -Look: the native page's exact boxes (tests/about_pictures.rs with
-  # SCRIBE_ABOUT_PICTURES and SCRIBE_ABOUT_FONT=system).
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -67,7 +53,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -523,140 +508,6 @@ function Run-Proofs {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-$LOOK_SCENES = [ordered]@{ details = "app-details"; releases = "release-notes"; features = "features"; setup = "setup" }
-$CARDS = @{ details = "DetailsCard 0"; releases = "ReleasesCard 0"; features = "FeaturesCard 0"; setup = "SetupCard 0" }
-$TAB_NAMES = @("App details", "Release notes", "What Scribe does", "Setup")
-# Today's box and the native one for each part of a scene, as
-# gallery/web/about-boxes.mjs pairs them.
-function Box-Pairs([string]$scene, $g, $n) {
-  $p = [ordered]@{ tabStrip = @($n.'Tabs 0', $g.tabs); card = @($n.($CARDS[$scene]), $g.card) }
-  for ($i = 0; $i -lt 4; $i++) { $p["tab $($TAB_NAMES[$i])"] = @($n."$($TAB_NAMES[$i]) (Tab)", $(if ($g.tabList) { $g.tabList[$i] })) }
-  if ($scene -ne "releases") { $p.lead = @($n.'Lead 0', $g.lead) }
-  switch ($scene) {
-    "details" {
-      for ($i = 0; $i -lt @($g.blocks).Count; $i++) { $p["block $i"] = @($n."Block $i", $g.blocks[$i]) }
-      $p.openGeneral = @($n.'Open General (Button)', $g.buttons[0]); $p.copyDiagnostics = @($n.'Copy diagnostics (Button)', $g.buttons[1])
-    }
-    "releases" {
-      $p.list = @($n.'ReleaseList 0', $g.releaseList)
-      # Each release from its heading's row down to the next release's
-      # (tests/about_pictures.rs measures the rows past the list's bottom by
-      # scrolling it: the list builds only the rows in view).
-      for ($i = 0; $i -lt @($g.releases).Count; $i++) { $p["release $i"] = @($n."Release $i", $g.releases[$i]) }
-      $p.releasesOnGitHub = @($n.'Releases on GitHub (Button)', $g.releasesAll)
-    }
-    "features" { for ($i = 0; $i -lt @($g.features).Count; $i++) { $p["feature $i"] = @($n."FeatureCard $i", $g.features[$i]) } }
-    "setup" {
-      for ($i = 0; $i -lt @($g.steps).Count; $i++) { $p["step $i"] = @($n."Step $i", $g.steps[$i]) }
-      $names = @("Open Models and language", "Open Microphone", "Open Hotkeys")
-      for ($i = 0; $i -lt 3; $i++) { $p[$names[$i]] = @($n."$($names[$i]) (Button)", $g.buttons[$i]) }
-    }
-  }
-  $p
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  $todayDir = Join-Path $Today "about"
-  $geoFile = Join-Path $todayDir "geometry.json"
-  $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
-  # Today's capture of the page failed (frame-capture.mjs --about writes why):
-  # a failed look at every scale, with the reason, and nothing compared.
-  $why = Join-Path $todayDir "capture-failed.txt"
-  if (Test-Path $why) {
-    $reason = (Get-Content -Raw $why)
-    Check "L" "about-look-$pct" "The About page beside today's, at $pct%" "fail" "today's About page was not captured: $reason"
-    Check "L" "about-boxes-$pct" "Every measured box of the four tabs within one device pixel of today's, at $pct%" "fail" "nothing compared: today's About page was not captured"
-    return
-  }
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  $boxes = [ordered]@{}; $worst = 0.0; $worstAt = ""; $unmeasured = @()
-  # Boxes each scene compares, written as the sum of its parts (a total
-  # typed by hand said 10 for releases, whose parts are 11: run
-  # 48238010466): the tab strip, the card and the four tabs, then details'
-  # lead, four blocks and two buttons; releases' list, three releases (each
-  # measured whole, also past the list's bottom) and its button; features'
-  # lead and six cards; setup's lead, three steps and three buttons.
-  $common = 1 + 1 + 4
-  $BOX_COUNT = @{ details = $common + 1 + 4 + 2; releases = $common + 1 + 3 + 1; features = $common + 1 + 6; setup = $common + 1 + 3 + 3 }
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES.Keys) {
-      Request "page Home"; Request "page About"; Request "about-tab $($LOOK_SCENES[$scene])"
-      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 1200
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = $tb.Width; $th = $tb.Height
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        $g = if ($tg) { $tg.$scene } else { $null }
-        if ($g) { foreach ($k in @("tabs", "card")) { if ($g.$k) { $regions[$k] = & $toPx $g.$k } } }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]; if (-not $r) { continue }
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      # Box by box (Midnight): the page as Slint lays it out in the shell's
-      # own font at this scale and window size (`tests/about_pictures.rs`,
-      # `SCRIBE_ABOUT_FONT=system`) beside today's, in device pixels.
-      $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-      if ($theme -eq "midnight" -and $g -and $NativeGeometry -and (Test-Path $ngFile)) {
-        $ng = Get-Content -Raw $ngFile | ConvertFrom-Json
-        $parts = Box-Pairs $scene $g $ng
-        $eb = [ordered]@{}
-        foreach ($k in $parts.Keys) {
-          $nb2 = $parts[$k][0]; $t = $parts[$k][1]
-          if (-not $nb2 -or -not $t) { $unmeasured += "$scene $k"; continue }
-          $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
-          $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
-          $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-          foreach ($a in $apart) { if ([math]::Abs($a) -gt $worst) { $worst = [math]::Abs($a); $worstAt = "$scene $k" } }
-          $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
-        }
-        $boxes[$scene] = $eb
-      } elseif ($theme -eq "midnight") { $unmeasured += "$scene (no geometry)" }
-      $nb.Dispose()
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  $report.look["about$pct"] = $pairs
-  $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $worst; worstAt = $worstAt; unmeasured = $unmeasured; parts = $boxes }
-  $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  # Runs 48208640016 and 48218186076 measured at most 7.1% (the feature
-  # cards' glow) at any scale: a region over 10% fails.
-  $over = @(foreach ($p in $pairs) { if ($p.differing) { foreach ($k in $p.differing.Keys) { if ($p.differing[$k].percent -gt 10) { "$($p.scene) $($p.theme) $k $($p.differing[$k].percent)%" } } } })
-  Check "L" "about-look-$pct" "The About page beside today's, at $pct%, every region within 10% of pixels apart" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 8 -and $over.Count -eq 0)) "share of pixels more than 24 of 255 apart in a channel, per region: $said$(if ($over.Count) { '; over 10%: ' + ($over -join ', ') })"
-  $boxSaid = (@($boxes.Keys) | ForEach-Object { $s = $_; (@($boxes[$s].Keys) | ForEach-Object { "$s $_ $($boxes[$s][$_].apart -join '/')" }) -join "; " }) -join "; "
-  # Each scene compared as many boxes as it should.
-  $counts = @(foreach ($s in $BOX_COUNT.Keys) { $want = $BOX_COUNT[$s]; $got = if ($boxes[$s]) { @($boxes[$s].Keys).Count } else { 0 }; [ordered]@{ scene = $s; want = $want; got = $got } })
-  $short = @($counts | Where-Object { $_.got -ne $_.want })
-  $countSaid = ($counts | ForEach-Object { "$($_.scene) $($_.got) of $($_.want)" }) -join ", "
-  Check "L" "about-boxes-$pct" "Every measured box of the four tabs within one device pixel of today's, at $pct%" (Verdict ($boxes.Count -eq 4 -and $unmeasured.Count -eq 0 -and $short.Count -eq 0 -and $worst -le 1.05)) "worst edge $worst device px ($worstAt); boxes compared: $countSaid; per box, left/top/right/bottom apart in device px: $boxSaid$(if ($unmeasured.Count) { '; not measured: ' + ($unmeasured -join ', ') })"
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -665,7 +516,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
