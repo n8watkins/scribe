@@ -17,6 +17,10 @@ Before, the whole recording was kept at the microphone's rate until the stop: ab
 The saved file is the same, byte for byte, as the one the stop used to write from memory.
 `recording_file::tests::streamed_recording_matches_the_whole_buffer_*` checks it at 192, 96, 48, 44.1, 22.05, 16 and 8 kHz, with the trim on and off, with pauses held in memory and on disk, over recordings that reach every case of the trim, cut into buffers of random sizes.
 
+- What counts as loud: a 20 ms window at twice the level of the quietest one of the last 5 to 10 s, which is the room, since speech has gaps (`audio::FaintSound`).
+  From 0.015 (RMS, full scale 1) up a window is always loud, and below 0.003 never.
+  So a very quiet first or last phrase stays in the file, while a room's own steady noise is still trimmed.
+  `recording_file::tests::a_very_quiet_phrase_at_either_end_is_not_trimmed` checks this.
 - Leading silence: until the first loud 20 ms window, the file holds the recording from its first sample, since a recording with no loud window is kept whole.
   At the first loud window the file starts over from the 300 ms of padding before it, which is kept in memory until then.
 - Trailing silence: audio more than 300 ms after the last loud window is held back from the resampler, because the stop would cut it there, and the resampler's last samples depend on where the recording ends.
@@ -95,13 +99,18 @@ When that thread is 2 phrases behind as well (`SPILL_QUEUE`), the live transcrip
 A phrase file whose phrase was dropped before it was written (the session ended) is deleted once written.
 `incremental::tests::segments_past_the_memory_bound_go_to_files` and `a_frozen_disk_never_holds_the_recording_worker_up` check this.
 
+A phrase starts 300 ms before its first sound: a word often starts below the level that counts as sound, and without that start Whisper writes another word ("Voice the load" for "Hoist the load").
 A phrase ends at a pause, or at the length cap (25 s) when the speaker does not pause.
-At the cap it is cut in the longest silence of its last 3 s (at least 40 ms, so the gap between two words rather than the short closure before a "p" or "t"), or in a noisy room at its quietest 20 ms, never at the cap itself, which can fall inside a word and hand each phrase half of it; the audio after the cut starts the next phrase.
+At the cap it is sent also when all of it was soft (never at the speech level): it can be soft speech, and nothing goes back to the whole recording for it.
+`incremental::tests::a_segment_starts_with_the_audio_just_before_its_first_loud_chunk`, `soft_sound_at_the_hard_cap_is_sent_never_discarded` and `a_soft_remark_before_a_long_think_is_sent` check this.
+At the cap it is cut in the longest silence of its last 3 s (at least 40 ms, so the gap between two words rather than the short closure before a "p" or "t"), or in a noisy room at its quietest 20 ms, never at the cap itself, which can fall inside a word and hand each phrase half of it; the audio after the cut starts the next phrase, unless it is only silence.
 `incremental::tests::the_cap_cuts_in_the_gap_between_words_not_inside_one` and `the_cap_cut_prefers_a_word_gap_to_a_closure` check this.
 The phrases' texts are joined with a space, with these repairs, each checked by a test in `incremental::tests`:
 - a phrase's leading punctuation is dropped, except a "." that starts a number or name (".5", ".NET"); a leading "," or ";" followed by a lowercase word turns the period that closed the phrase before into that mark ("Monday, and then"), or after an abbreviation adds it ("etc., and so on"); a capital after it starts a new sentence and the period stays;
 - a contraction a phrase starts with ("'re", "n't") is attached to the word before, but not a quoted letter ("'S' is for snake");
-- a near-silent phrase (under 500 ms of sound above the silence level, so a quiet speaker's words count) transcribed by Whisper, which is prompted with the text so far, is dropped when it only repeats the 2 or more words the text ends with: Whisper echoes its prompt on near-silence. A phrase with real speech, a one-word reply ("OK."), and anything from Parakeet, which has no prompt, are always kept.
+- a near-silent phrase (under 500 ms of sound above the silence level, so a quiet speaker's words count) transcribed by Whisper, which is prompted with the text so far, is dropped when it only repeats the 2 or more words the text ends with: Whisper echoes its prompt on near-silence. A phrase with real speech, a one-word reply ("OK."), and anything from Parakeet, which has no prompt, are never taken for an echo.
+
+A phrase that is only a click or a breath is left out, and speech too quiet to start a phrase sends the whole recording to the speech model at the stop: see [VOICE-CHECK.md](VOICE-CHECK.md), "While the person is talking".
 Inside one phrase, whisper-server is asked to wrap its lines only between words (`split_on_word`): it wraps every 60 characters, and a wrap inside a word left "orche stration" in the text.
 
 A cancel, and a recording shorter than the minimum, wait up to 1 s more for the writer to stop after deleting the files.

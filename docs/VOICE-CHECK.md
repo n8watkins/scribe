@@ -60,6 +60,30 @@ Nothing the old gate let through is skipped untranscribed, so the detector can o
 Without the detector (not bundled, failed, or slower than 10 s), the gate decides as before and only the classic silence phrases are held back: without the detector nothing says a short word was noise.
 The detector's output is read while it runs, so a long dictation (thousands of segment lines) never fills a pipe and stalls it into the time limit.
 
+## While the person is talking
+
+With live transcription (the default), the text is put together from phrases transcribed while the person talks (`incremental.rs`), and loudness decides what a phrase is.
+Loudness can't tell a breath from a soft "Thank you.", so the detector is asked there too, about parts of the dictation:
+
+| Part | Detector | What happens |
+| --- | --- | --- |
+| A phrase with under 500 ms of sound, or none at the speech level | voice | transcribed and added, "Thank you." included |
+| | no voice | left out, without running the speech model: a stop key, a mouse click, a breath |
+| | can't tell | transcribed and added; only when it never reached the speech level are the classic silence phrases left out |
+| Any other phrase | not asked, unless its text is only a silence phrase or a noise word; then "no voice" leaves it out | |
+| Audio in no phrase (all of it under the silence level) with a faint sound in it (`audio::FaintSound`) | voice, or can't tell | the live text is given up and the whole recording is transcribed at the stop, so no words are left out |
+| | no voice | nothing |
+
+What is left out here is left out of the text only: the recording is whole, and goes where every dictation's recording goes.
+The detector looks for a voice at a threshold of 0.35 here (0.5, the tool's default, for a whole recording), since a miss would leave words out without a notice.
+On short words cut as a live phrase is (30 words, 3 Piper voices, at three levels down to -38 dBFS) it heard 270 of 270, and none of 60 key clicks, 60 breaths and 60 bursts of typing, at 0.5, 0.35 and 0.25 alike; on the committed real clips (`app/src-tauri/tests/fixtures/voice/`) it is right on all 14 at each.
+It gets at most 3 s, and one failure ends the asking for that dictation.
+
+Ordinary speech never waits for it.
+A last phrase that is short or soft waits for one run of the tool before it is transcribed, and a click at the stop is done sooner than before, because the speech model no longer runs for it.
+Falling back to the whole recording costs one transcription of all of it after the stop: on a long dictation and a slow PC that is long, and it is the price of not losing the quiet words.
+`incremental::tests::a_click_after_a_pause_adds_no_words`, `a_soft_thank_you_after_a_pause_is_kept`, `without_the_detector_no_words_are_lost`, `ordinary_speech_is_not_checked`, `speech_too_quiet_for_a_segment_goes_to_the_whole_recording` and `silence_between_phrases_is_not_checked` check this.
+
 ## Cost
 
 Measured on Linux (WSL, 14 threads) with whisper.cpp v1.9.1, CPU only, 2 threads:

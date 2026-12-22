@@ -1,0 +1,243 @@
+# The native app's own updater and safe mode on a real install
+# (.github/workflows/native-updater.yml). The app that asks, exits, stops its
+# engine, starts the setup and is started again is the native one, installed
+# by its own setup and run plainly, so it is the installed copy
+# (native/src/this_copy.rs) on the user's folders. Runs on a throwaway
+# Windows runner: it installs and uninstalls Scribe, changes its settings and
+# the sign-in entry, and serves updates from 127.0.0.1, so it must never run
+# on a real PC.
+#
+#   refused          a changed byte: nothing installs and Scribe keeps running
+#                    (this app has no backup updater to ask);
+#   beta to beta     0.99.0-rc.1, started as sign-in does and with a speech
+#                    model loaded, installs 0.99.0-rc.2 from the beta feed;
+#   beta to final    0.99.0-rc.1 with its window open installs 0.99.0 from
+#                    the stable feed;
+#   repair           0.99.0-rc.1 crashes at two starts in a row; the third
+#                    installs 0.99.0-rc.2 before Scribe opens, with "Get beta
+#                    versions" and automatic installs both off;
+#   going back       the steps docs/BETA.md gives a user: the switches off,
+#                    the beta uninstalled, the newest published release
+#                    installed, which stays, with the data kept.
+#
+# Keep this file ASCII.
+param(
+  [Parameter(Mandatory)] [string] $Work,     # an empty folder for the feeds
+  # Each native setup has its signature next to it (<setup>.sig), made with
+  # the job's key for its own version, as beta.yml and release.yml sign.
+  [Parameter(Mandatory)] [string] $SetupRc,  # Scribe 0.99.0-rc.1, test-updates
+  [Parameter(Mandatory)] [string] $SetupRc2, # Scribe 0.99.0-rc.2, test-updates
+  [Parameter(Mandatory)] [string] $Setup99,  # Scribe 0.99.0, test-updates
+  [Parameter(Mandatory)] [string] $OldSetup, # the newest published release's own setup
+  [Parameter(Mandatory)] [string] $OldVersion,
+  [Parameter(Mandatory)] [string] $PubKey,   # the job key's public half (.pub file)
+  [Parameter(Mandatory)] [string] $ModelDir, # the Parakeet model, for SCRIBE_MODEL_DIR
+  [int] $Port = 47971
+)
+
+$ErrorActionPreference = "Stop"
+if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script installs and uninstalls Scribe and changes its settings and sign-in entry" }
+
+. (Join-Path $PSScriptRoot "common.ps1")
+$startedLine = 'Scribe \S+ started \(native shell'
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$marker = Join-Path $stable.Data "updater-test-marker.txt"
+$stablePath = "latest/download/latest.json"
+$betaPath = "download/beta/latest-beta.json"
+
+$sigRc = Signature $SetupRc
+$sigRc2 = Signature $SetupRc2
+$sig99 = Signature $Setup99
+
+New-Item -ItemType Directory -Force -Path (Join-Path $Work "files") | Out-Null
+Copy-Item $SetupRc (Join-Path $Work "files\rc.exe")
+Copy-Item $SetupRc2 (Join-Path $Work "files\rc2.exe")
+Copy-Item $Setup99 (Join-Path $Work "files\setup.exe")
+$tampered = [System.IO.File]::ReadAllBytes($SetupRc2)
+$tampered[[int]($tampered.Length / 2)] = $tampered[[int]($tampered.Length / 2)] -bxor 0x01
+[System.IO.File]::WriteAllBytes((Join-Path $Work "files\tampered.exe"), $tampered)
+
+# Each feed base is a pair: what the stable feed names and what the beta feed
+# names, as the two are on GitHub at that moment.
+function Set-Feeds([string] $scenario, $stableFeed, $betaFeed) {
+  Write-Json "$scenario/$stablePath" $stableFeed
+  Write-Json "$scenario/$betaPath" $betaFeed
+}
+$oldStable = Feed "0.98.0" "files/setup.exe" $sig99
+Set-Feeds "older" $oldStable (Feed "0.99.0-rc.1" "files/rc.exe" $sigRc)
+Set-Feeds "tampered" $oldStable (Feed "0.99.0-rc.2" "files/tampered.exe" $sigRc2)
+Set-Feeds "nextbeta" $oldStable (Feed "0.99.0-rc.2" "files/rc2.exe" $sigRc2)
+Set-Feeds "final" (Feed "0.99.0" "files/setup.exe" $sig99) (Feed "0.99.0-rc.1" "files/rc.exe" $sigRc)
+
+# A fresh 0.99.0-rc.1 (the setup refuses to go back a version, so whatever
+# is there is uninstalled first), with these settings.
+function Install-Rc1([hashtable] $settings) {
+  Uninstall-Nsis $stable
+  foreach ($file in "start-count", "safe-mode-tried.txt", "update-last-install.json") {
+    Remove-Item (Join-Path $stable.Cache $file) -ErrorAction SilentlyContinue
+  }
+  foreach ($folder in Update-Folders) { Remove-Item $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+  Install-Nsis $SetupRc "0.99.0-rc.1"
+  Set-Settings $stable $settings
+  Set-Content $marker "kept across the update" -Encoding utf8
+}
+
+function Installed-Entries {
+  @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq "Scribe" })
+}
+
+# Checks that rc.1 became $to by itself: the new copy logs the install, runs
+# alone and as the installed copy, and answers with its version.
+function Check-Updated([string] $name, [string] $to, [long] $offset, [string] $tail = "") {
+  $pattern = "Update installed \(native\): 0\.99\.0-rc\.1 to $([regex]::Escape($to))$tail`$"
+  $installed = Wait-Line $stable.Log $offset $pattern 300
+  $summary.Add("| $name | ``$installed`` |")
+  Check "$name`: $to started and logs the install" ($null -ne $installed)
+  $version = Wait-StatusVersion $to
+  Check "$name`: status.json reports $to" ($version -eq $to) "(was '$version')"
+  $log = Read-Log $stable.Log $offset
+  $at = $log.LastIndexOf("Scribe $to started (native shell")
+  Check "$name`: it is the installed copy, on the user's folders" ($at -ge 0 -and $log.IndexOf("This is the installed copy", $at) -ge 0)
+  Check "$name`: the start is healthy" ($null -ne (Wait-Line $stable.Log $offset 'Scribe started cleanly; the start counter is reset' 60))
+  $running = Scribe-Processes
+  Check "$name`: one Scribe runs, from the same folder" ($running.Count -eq 1 -and $running[0].ExecutablePath -ieq $stable.Exe) "($($running.ExecutablePath -join ', '))"
+  $installers = Installers
+  Check "$name`: the setup has ended" ($installers.Count -eq 0) "($($installers.Path -join ', '))"
+  $entries = Installed-Entries
+  Check "$name`: one Installed apps entry, at $to" ($entries.Count -eq 1 -and $entries[0].DisplayVersion -eq $to) "($($entries.DisplayVersion -join ', '))"
+  Check "$name`: the user's data is untouched" ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq "kept across the update"))
+  Check "$name`: nothing panicked" (-not $log.Contains("PANIC")) "($(($log -split "`n" | Where-Object { $_.Contains('PANIC') } | Select-Object -First 1)))"
+}
+
+$server = Start-Process python -ArgumentList @("$PSScriptRoot\server.py", $Work, $Port) -PassThru -NoNewWindow `
+  -RedirectStandardError (Join-Path $env:RUNNER_TEMP "updater-server.log")
+Start-Sleep -Seconds 2
+
+try {
+  $probe = Invoke-WebRequest "$base/older/$stablePath" -UseBasicParsing
+  Check "the feed server answers" ($probe.StatusCode -eq 200)
+
+  # ---- Refused ----------------------------------------------------------------
+  Write-Host "Scenario: a changed byte is refused"
+  Install-Rc1 @{ betaUpdates = $true; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true }
+  $versionBefore = Version-Of $stable.Exe
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/tampered"
+  $refused = Wait-Line $stable.Log $offset 'Update install \(native\): 0\.99\.0-rc\.2 refused: (.*); not installing it'
+  $summary.Add("| a changed byte | ``$refused`` |")
+  Check "refused: the signature does not match" ($refused -match 'the signature does not match') "(was '$refused')"
+  Check-Unchanged "refused" $process $stable.Exe $versionBefore
+  Stop-Scribe
+
+  # ---- Beta to beta, started at sign-in, with a model loaded --------------------
+  Write-Host "Scenario: 0.99.0-rc.1 installs 0.99.0-rc.2 with a speech model loaded"
+  Install-Rc1 @{ betaUpdates = $true; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true; selectedModelId = "parakeet-tdt-0.6b-v3"; keepParakeetLoaded = $true }
+  New-Item -Path $runKey -Force | Out-Null
+  $runBefore = "`"$($stable.Exe)`" --minimized"
+  Set-ItemProperty -LiteralPath $runKey -Name "Scribe" -Value $runBefore
+  $flag = Join-Path $Work "busy-go"
+  Remove-Item $flag, (Join-Path $Work "requests.log") -ErrorAction SilentlyContinue
+  $offset = Log-Length $stable.Log
+  # The feed waits for the flag, so the update arrives with the model loaded.
+  $process = Start-App $stable.Exe "$base/wait/busy-go/nextbeta" @{ SCRIBE_MODEL_DIR = $ModelDir; SCRIBE_TEST_UPDATE_STALL_SECS = "600" } @("--minimized")
+  $engine = Wait-Engine $process.Id 180
+  Check "beta to beta: Parakeet is loaded from the install folder" ($null -ne $engine -and $engine.ExecutablePath -like "$($stable.Folder)\*") "($(Describe-Engine $engine $process.Id 180))"
+  Check "beta to beta: the model finished loading" ($null -ne (Wait-Line $stable.Log $offset 'Loaded parakeet-tdt-0\.6b-v3 in' 180))
+  Set-Content $flag "go" -Encoding ascii
+  $starting = Wait-Line $stable.Log $offset 'Update install \(native\): starting the 0\.99\.0-rc\.2 setup: "[^"\\/]+"\s*$'
+  Check "beta to beta: the setup starts, named without a path" ($null -ne $starting)
+  $exited = $process.WaitForExit(60000)
+  Check "beta to beta: 0.99.0-rc.1 exits with 0" ($exited -and $process.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
+  Check-Updated "beta to beta" "0.99.0-rc.2" $offset
+  $log = Read-Log $stable.Log $offset
+  $stopped = $log.IndexOf("Stopped the speech engine process")
+  $setup = $log.IndexOf("Update install (native): starting the 0.99.0-rc.2 setup")
+  Check "beta to beta: the engine stopped before the setup started" ($stopped -ge 0 -and $setup -gt $stopped) "(stopped at $stopped, setup at $setup)"
+  if ($engine) { Check "beta to beta: 0.99.0-rc.1's engine is gone" ($null -eq (Get-Process -Id $engine.ProcessId -ErrorAction SilentlyContinue)) }
+  $relaunched = Scribe-Processes | Select-Object -First 1
+  Check "beta to beta: started again with the sign-in argument, out of sight" ($relaunched.CommandLine -like "*--minimized*" -and $log.LastIndexOf("the window stays hidden") -gt $setup) "(command line: $($relaunched.CommandLine))"
+  Check "beta to beta: the sign-in entry is unchanged" ((Get-ItemProperty -LiteralPath $runKey).Scribe -eq $runBefore) "(was '$((Get-ItemProperty -LiteralPath $runKey).Scribe)')"
+  $next = if ($relaunched) { Wait-Engine $relaunched.ProcessId 120 }
+  Check "beta to beta: 0.99.0-rc.2 loads its own engine" ($null -ne $next -and $next.ExecutablePath -like "$($stable.Folder)\*") "($(Describe-Engine $next $relaunched.ProcessId 120))"
+  Check "beta to beta: then it is up to date" ($null -ne (Wait-Line $stable.Log $offset 'Update check \(native\): up to date \(0\.99\.0-rc\.2; the feed names' 120))
+  Remove-ItemProperty -LiteralPath $runKey -Name "Scribe" -ErrorAction SilentlyContinue
+  Stop-Scribe
+
+  # ---- Beta to final, with the window open ----------------------------------------
+  Write-Host "Scenario: 0.99.0-rc.1 installs the final 0.99.0 with its window open"
+  Install-Rc1 @{ betaUpdates = $true; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true; selectedModelId = "base.en" }
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/final"
+  $exited = $process.WaitForExit(180000)
+  Check "beta to final: 0.99.0-rc.1 exits with 0" ($exited -and $process.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
+  Check-Updated "beta to final" "0.99.0" $offset
+  Stop-Scribe
+
+  # ---- Repair ------------------------------------------------------------------------
+  Write-Host "Scenario: 0.99.0-rc.1 fails to start twice and is repaired by 0.99.0-rc.2"
+  Install-Rc1 @{ betaUpdates = $false; autoUpdateCheckEnabled = $false; autoInstallUpdates = $false }
+  Remove-Item (Join-Path $stable.Cache "start-count") -ErrorAction SilentlyContinue
+  $offset = Log-Length $stable.Log
+  $crash = @{ SCRIBE_TEST_UPDATE_FAIL_STARTS = "2@0.99.0-rc.1" }
+  foreach ($attempt in 1, 2) {
+    $process = Start-App $stable.Exe "$base/nextbeta" $crash -KeepStartCount
+    $exited = $process.WaitForExit(120000)
+    Check "repair: start $attempt crashes" ($exited -and $process.ExitCode -eq 101) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
+  }
+  $third = Start-App $stable.Exe "$base/nextbeta" $crash -KeepStartCount
+  Check "repair: the third start runs safe mode" ($null -ne (Wait-Line $stable.Log $offset 'Safe mode: the last 2 starts of Scribe 0\.99\.0-rc\.1 failed' 60))
+  Check "repair: safe mode starts the 0.99.0-rc.2 setup, named without a path" ($null -ne (Wait-Line $stable.Log $offset 'Safe mode: starting the 0\.99\.0-rc\.2 setup: "[^"\\/]+"\s*$' 120))
+  Check "repair: the user is told (a notification)" ($null -ne (Wait-Line $stable.Log $offset 'Showed the "Scribe is updating to fix a problem" notification' 30))
+  $exited = $third.WaitForExit(120000)
+  Check "repair: the third start exits with 0 for the setup" ($exited -and $third.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $third.ExitCode }))"
+  Check-Updated "repair" "0.99.0-rc.2" $offset ", in safe mode"
+  Stop-Scribe
+
+  # ---- Going back by hand ----------------------------------------------------------------
+  # docs/BETA.md, "Going back to the release": the published release reads the
+  # real feeds here, as a user's copy does.
+  Write-Host "Scenario: going back to the published $OldVersion"
+  Install-Rc1 @{ betaUpdates = $true; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true; theme = "ocean" }
+  $offset = Log-Length $stable.Log
+  $null = Start-App $stable.Exe "$base/older"
+  Check "going back: the beta ran" ($null -ne (Wait-Line $stable.Log $offset 'Update check \(native\): up to date \(0\.99\.0-rc\.1' 120))
+  # Step 1: both switches off. Then quit.
+  Set-Settings $stable @{ betaUpdates = $false; autoInstallUpdates = $false }
+  Clear-TestVariables
+  # The release's setup does not go over a newer version by itself.
+  $process = Start-Process $OldSetup -ArgumentList "/S" -PassThru
+  if (-not $process.WaitForExit(120000)) { Stop-Process -Id $process.Id -Force }
+  Check "going back: the older setup alone leaves the beta in place" ((Installed-Entries).DisplayVersion -eq "0.99.0-rc.1") "(is $((Installed-Entries).DisplayVersion -join ', '))"
+  Uninstall-Nsis $stable
+  Check "going back: uninstalling keeps the data" ((Test-Path $marker) -and (Test-Path (Join-Path $stable.Data "scribe.sqlite3")))
+  Install-Nsis $OldSetup $OldVersion
+  foreach ($installsOn in $false, $true) {
+    # Once as left by step 1, then with automatic installs on again, which
+    # the steps end with: neither start may bring the beta back.
+    $name = "going back, automatic installs $(if ($installsOn) { 'on again' } else { 'off' })"
+    Set-Settings $stable @{ autoInstallUpdates = $installsOn }
+    $offset = Log-Length $stable.Log
+    $process = Start-Process $stable.Exe -PassThru
+    $line = Wait-Line $stable.Log $offset 'Update check \(native\): (\S+ available|up to date|check failed|skipped)' 120
+    $summary.Add("| $name | ``$line`` |")
+    Check "$name`: $OldVersion is up to date on the stable feed" ($line -match "up to date \($([regex]::Escape($OldVersion));") "(was '$line')"
+    Check-Unchanged $name $process $stable.Exe (Version-Of $stable.Exe)
+    Check "$name`: Installed apps has $OldVersion alone" ((Installed-Entries).DisplayVersion -eq $OldVersion) "(is $((Installed-Entries).DisplayVersion -join ', '))"
+    Check "$name`: the settings were read, none reset" (-not (Read-Log $stable.Log $offset).Contains("Stored settings could not be read"))
+    Stop-Scribe
+  }
+  $theme = python "$PSScriptRoot\settings.py" (Join-Path $stable.Data "scribe.sqlite3") theme
+  Check "going back: a setting changed under the beta is kept" ($theme -eq "ocean") "(was '$theme')"
+} finally {
+  Stop-Scribe
+  Clear-TestVariables
+  if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
+  if ($env:GITHUB_STEP_SUMMARY) {
+    @("## The native app's own updater", "", "| Scenario | Outcome |", "|---|---|") + $summary | Add-Content $env:GITHUB_STEP_SUMMARY
+  }
+}
+
+if ($failures.Count -gt 0) {
+  throw "$($failures.Count) check(s) failed: $($failures -join '; ')"
+}
+Write-Host "All checks of the native app's updater passed."

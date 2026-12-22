@@ -43,11 +43,52 @@ const DEFAULT_TEST_CLIP_MS: u64 = 3_000;
 /// incremental segmenter only arm after at least one speech chunk, so a
 /// recording that never picks up any voice is not cut short or segmented.
 pub(crate) const AUTO_STOP_SPEECH_RMS: f32 = 0.03;
-/// RMS below this counts as silence, for the auto-stop countdown, the
-/// incremental segmenter, and trimming leading/trailing silence
-/// (`recording_file`). Sits below typical speech levels but above quiet
-/// room noise.
+/// RMS below this counts as silence, for the auto-stop countdown and the
+/// incremental segmenter. Sits below typical speech levels but above quiet
+/// room noise. Very quiet speech can stay under it, so the saved
+/// recording's trim listens closer ([`FaintSound`]).
 pub(crate) const SILENCE_RMS_THRESHOLD: f32 = 0.015;
+/// The quietest sound [`FaintSound`] hears, however still the room.
+const FAINT_SOUND_RMS: f32 = 0.003;
+
+/// Tells sound from the room's own noise, also below
+/// [`SILENCE_RMS_THRESHOLD`]: a window is sound when it is twice as loud as
+/// the quietest one of the last 5 to 10 s (speech has gaps in it all the
+/// time, so that is the room), but always from [`SILENCE_RMS_THRESHOLD`]
+/// up and never below [`FAINT_SOUND_RMS`].
+pub(crate) struct FaintSound {
+    /// The quietest window of the 5 s before `newest`, and of `newest`.
+    older: f32,
+    newest: f32,
+    /// Samples in `newest`, and how many make 5 s.
+    counted: usize,
+    half: usize,
+}
+
+impl FaintSound {
+    pub(crate) fn new(sample_rate: u32) -> Self {
+        Self {
+            older: f32::INFINITY,
+            newest: f32::INFINITY,
+            counted: 0,
+            half: sample_rate as usize * 5,
+        }
+    }
+
+    /// Whether the next window is sound.
+    pub(crate) fn hears(&mut self, window: &[f32]) -> bool {
+        if self.counted >= self.half {
+            self.older = std::mem::replace(&mut self.newest, f32::INFINITY);
+            self.counted = 0;
+        }
+        let rms = chunk_rms(window);
+        self.counted += window.len();
+        self.newest = self.newest.min(rms);
+        let room = self.older.min(self.newest);
+        rms >= (2.0 * room).clamp(FAINT_SOUND_RMS, SILENCE_RMS_THRESHOLD)
+    }
+}
+
 /// How long capture keeps running after a user-initiated stop. People press
 /// stop while the last word is still leaving their mouth (and in WASAPI
 /// buffers); cutting the stream at the keypress clips it.
@@ -2523,10 +2564,10 @@ fn microphone_unavailable(name: &str, error: impl std::fmt::Display) -> CommandE
     )
 }
 
-/// Cuts leading and trailing silence (windowed RMS below
-/// `SILENCE_RMS_THRESHOLD`), keeping `TRIM_PADDING_MS` of padding on each
-/// side of the detected speech. When the whole recording is below the
-/// threshold the input is returned unchanged rather than trimmed to nothing.
+/// Cuts leading and trailing silence (windows [`FaintSound`] doesn't hear),
+/// keeping `TRIM_PADDING_MS` of padding on each side of the detected sound.
+/// When the whole recording is silence the input is returned unchanged
+/// rather than trimmed to nothing.
 ///
 /// How the stop trimmed the whole recording in memory. Recordings are now
 /// trimmed as they are written (`recording_file`); this stays as the
@@ -2542,9 +2583,10 @@ pub(crate) fn trim_silence(samples: Vec<f32>, sample_rate: u32, enabled: bool) -
     let window_len = ((sample_rate as usize * TRIM_WINDOW_MS as usize) / 1_000).max(1);
     let mut first_loud_sample = None;
     let mut loud_end_sample = 0usize;
+    let mut sound = FaintSound::new(sample_rate);
 
     for (index, window) in samples.chunks(window_len).enumerate() {
-        if chunk_rms(window) >= SILENCE_RMS_THRESHOLD {
+        if sound.hears(window) {
             let window_start = index * window_len;
             if first_loud_sample.is_none() {
                 first_loud_sample = Some(window_start);
@@ -3545,12 +3587,6 @@ mod tests {
     }
 }
 
-/// The owner's report: memory grew about 10 MB a minute while he talked (a
-/// 48 kHz microphone, 11 minutes). The recording worker is fed minutes of
-/// synthetic 48 kHz audio faster than real time, with no microphone, and
-/// the test binary's counting allocator (`test_heap`) says how much more the
-/// process held at its peak, start to stop included. Each length runs in a
-/// test process of its own, so no other test's allocations are counted.
 /// The stop's timing: every sample captured before the stop reaches both
 /// the saved recording and the live transcript's last segment.
 #[cfg(test)]
@@ -3712,7 +3748,9 @@ mod stop_timing {
             let speech = &segment[..segment.len() - pad];
             assert!(segment[segment.len() - pad..].iter().all(|s| *s == 0));
             let first_sound = (quiet / chunk) * chunk;
-            let tail = audio.len() - first_sound;
+            // And the lead-in before that buffer.
+            let lead = (RATE as usize * 3 / 10).min(first_sound);
+            let tail = audio.len() - first_sound + lead;
             assert_eq!(
                 speech.len(),
                 at_16k(tail),
@@ -3749,6 +3787,12 @@ mod stop_timing {
     }
 }
 
+/// The owner's report: memory grew about 10 MB a minute while he talked (a
+/// 48 kHz microphone, 11 minutes). The recording worker is fed minutes of
+/// synthetic 48 kHz audio faster than real time, with no microphone, and
+/// the test binary's counting allocator (`test_heap`) says how much more the
+/// process held at its peak, start to stop included. Each length runs in a
+/// test process of its own, so no other test's allocations are counted.
 #[cfg(test)]
 mod recording_memory {
     use super::*;

@@ -440,6 +440,48 @@ fn a_pause_of_exactly_the_memory_limit_stays_in_memory() {
     }
 }
 
+/// A first and a last phrase too quiet for the silence level, but clearly
+/// above the room: they stay in the saved recording, the only copy of those
+/// words. A room's own steady noise is still trimmed, also a loud room's.
+#[test]
+fn a_very_quiet_phrase_at_either_end_is_not_trimmed() {
+    let rate = 48_000;
+    let dir = tempfile::tempdir().unwrap();
+    // About 0.0085 loud, under SILENCE_RMS_THRESHOLD.
+    let phrase = || tone(rate, 1_200, 0.012);
+    let samples = joined(vec![
+        room(rate, 1_000, 70),
+        phrase(),
+        room(rate, 1_000, 71),
+        tone(rate, 1_000, 0.3),
+        room(rate, 3_600, 72),
+        phrase(),
+        room(rate, 1_500, 73),
+    ]);
+    let expected = whole_buffer(dir.path(), &samples, rate, true);
+    let bytes = streamed(dir.path(), &samples, rate, true, tiny(rate), || 480);
+    assert!(bytes == expected);
+    let ms = |bytes: &[u8]| (bytes.len() - WAV_HEADER_BYTES as usize) / 2 / 16;
+    // 300 ms on each side of the two phrases, give or take a window.
+    let kept: usize = 300 + 1_200 + 1_000 + 1_000 + 3_600 + 1_200 + 300;
+    assert!(ms(&bytes).abs_diff(kept) <= 40, "{} of {kept}", ms(&bytes));
+
+    // A room about as loud as that phrase, all the time: noise, trimmed.
+    let loud_room = |ms, seed| -> Vec<f32> {
+        room(rate, ms, seed)
+            .iter()
+            .map(|sample| sample * 14.0)
+            .collect()
+    };
+    let samples = joined(vec![
+        loud_room(2_000, 74),
+        tone(rate, 1_000, 0.3),
+        loud_room(3_000, 75),
+    ]);
+    let bytes = streamed(dir.path(), &samples, rate, true, tiny(rate), || 480);
+    assert!(ms(&bytes).abs_diff(1_600) <= 40, "{}", ms(&bytes));
+}
+
 /// A quiet stretch of several minutes that speech follows is kept whole
 /// (it could be soft speech, and before, Whisper got all of it): the file
 /// is the same, byte for byte, as the one the stop wrote from memory. The
