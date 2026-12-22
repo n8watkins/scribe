@@ -1069,9 +1069,10 @@ mod tests {
         // A client that never finishes its head is answered 400 (without
         // the deadline this read would wait for ever), after the deadline:
         // the bound (4 s, room for a busy runner) tells it from the 5 s of
-        // a deadline that is not the hub's.
-        let mut slow = TcpStream::connect(server.addr).unwrap();
+        // a deadline that is not the hub's. The clock starts before the
+        // connection, since the deadline starts when the server accepts it.
         let sent = std::time::Instant::now();
+        let mut slow = TcpStream::connect(server.addr).unwrap();
         slow.write_all(b"GET /v1/status HTTP/1.1\r\n").unwrap();
         let mut answer = String::new();
         slow.read_to_string(&mut answer).unwrap();

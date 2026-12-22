@@ -1129,6 +1129,10 @@ mod tests {
         // Notes go to a model only when asked, and then to this PC.
         assert!(!settings.notes_analysis_enabled);
         assert_eq!(settings.notes_analysis_endpoint, "http://127.0.0.1:1234/v1");
+        // Nothing goes to GitHub, and no beta is offered, until asked for.
+        assert!(!settings.github_sync_enabled);
+        assert!(!settings.github_sync_all_transcripts);
+        assert!(!settings.beta_updates);
     }
 
     #[test]
