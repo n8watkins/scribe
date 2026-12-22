@@ -333,7 +333,7 @@ pub const INDEX: &[Entry] = &[
     e(
         "Updates",
         General,
-        "automatically check for updates install get beta versions upgrade release",
+        "automatically check for updates install get beta versions version upgrade release",
     ),
     e(
         "Release notes",
@@ -564,6 +564,7 @@ mod tests {
             assert!(labels(query).contains(&"Toggle dictation"));
         }
         assert_eq!(labels("shortcut")[0], "Hotkeys");
+        assert_eq!(labels("version"), ["Updates", "Release notes"]);
         assert!(labels("retention zebra").is_empty());
         assert_eq!(labels("notes retention"), ["Keep notes for"]);
         assert!(labels("").is_empty());

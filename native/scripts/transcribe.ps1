@@ -133,6 +133,7 @@ function Run-Proofs {
 
   Try-Check "K" "names" "Every control and line is named for a screen reader" {
     Dump-Tree $h "default"
+    Shot-Client $h "transcribe-default" | ForEach-Object { $_.Dispose() }
     $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
     Check-All "names" "Every control and line is named for a screen reader" ([ordered]@{
       "the path field is an Edit named '$FIELD_NAME'" = [bool](Field $h)
@@ -176,6 +177,7 @@ function Run-Proofs {
 
   Try-Check "K" "result-names" "The result, Copy and Save are named for a screen reader" {
     Dump-Tree $h "done"
+    Shot-Client $h "transcribe-done" | ForEach-Object { $_.Dispose() }
     $box = Find-El $h $RESULT_NAME "Edit"
     Check-All "result-names" "The result, Copy and Save are named for a screen reader" ([ordered]@{
       "the result is an Edit named '$RESULT_NAME'" = [bool]$box

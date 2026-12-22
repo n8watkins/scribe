@@ -248,9 +248,10 @@ What guards the look now:
 What nothing checks any more:
 
 - The layout in Segoe UI, the font Windows draws: the golden pictures are drawn in the bundled Inter.
-  A text too long in Segoe UI alone shows only in the pictures the Windows proofs upload.
+  A text too long in Segoe UI alone shows only in the pictures the Windows proofs upload, which show the pages at 100 percent.
 - The frame in all seven themes on Windows.
 - A page's other scenes at 125 and 150 percent.
+- The kit's controls in every state at 150 percent.
 
 The native tests that read the Tauri app's source (the page list, the settings search, the error sentences, the prompt limit) check the native app on its own terms since the same day.
 
