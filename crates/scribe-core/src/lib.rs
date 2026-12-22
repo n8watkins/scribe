@@ -15,6 +15,7 @@ pub mod before_native;
 pub mod child_guard;
 pub mod core;
 pub mod data_hygiene;
+pub mod day_file;
 pub mod db;
 pub mod diagnostics;
 pub mod dictation;
