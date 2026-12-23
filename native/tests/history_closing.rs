@@ -363,6 +363,7 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         close(&main, &main.window().unwrap());
         show(&main);
         assert_eq!(main.history().unwrap().model().error, None);
+        close(&main, &main.window().unwrap());
     });
 
     // With the page open: a delete runs beside an analysis, whose row goes
