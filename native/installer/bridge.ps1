@@ -35,7 +35,8 @@
 #                  runs one (AUTOLAUNCHAPP, LAUNCHAPPARGS).
 #
 # The helpers (Check, Installed-Entries, Run-Value, Shortcut-Target, ...) are
-# the bundle bridge spike's (spikes/bundle-bridge/scripts/common.ps1).
+# in common.ps1 beside this file, from the bundle bridge spike
+# (docs/BUNDLE-BRIDGE.md).
 # Writes to HKCU, HKLM, Program Files and the user profile: CI only.
 # Keep this file ASCII.
 param(
@@ -60,7 +61,7 @@ param(
 if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script installs and uninstalls Scribe and deletes its data" }
 if ($NoMsi -and $Msi) { throw "-Msi and -NoMsi together: give one" }
 if (-not $NoMsi -and -not $Msi) { throw "No native MSI: give -Msi, or -NoMsi for a build that has none (a beta)" }
-. (Join-Path $PSScriptRoot "..\..\spikes\bundle-bridge\scripts\common.ps1")
+. (Join-Path $PSScriptRoot "common.ps1")
 
 $identifier = "com.natkins.scribe"
 $localData = Join-Path $env:LOCALAPPDATA $identifier

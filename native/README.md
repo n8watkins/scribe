@@ -40,7 +40,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `ui/pages/`, `src/pages.rs`, `src/pages/` | Stage 4, the pages. `ui/pages/host.slint` shows the open page in the frame's page area (`PageHost`, by `PageKind`) and a page's own pop-up over the window (`PageOverlays`). One page each: `ui/pages/<page>.slint` with its global (`HistoryData`), and `src/pages/<page>.rs` with `engine.rs` (what it asks of the engine: a trait, the real engine's answers, the Tauri command bodies they copy), `model.rs` (what it shows, no toolkit), `show.rs` (onto Slint, controls back), `fixtures.rs` (invented data, a fixture engine for the proofs) and `tests.rs`. History is the first (`docs/NATIVE-PHASE3.md`, "Stage 4, History"); its proofs are `tests/history.rs` (headless), `tests/history_engine.rs` (the real engine), `tests/history_pictures.rs` with `tests/history-goldens/` (golden pictures), `scripts/history.ps1` (Windows) and `gallery/web/history-compare.mjs` (beside today's in headless Chromium). |
 | `scripts/proof-kit.ps1` | What the main window's Windows proofs share (`frame.ps1`, `history.ps1`): the Windows calls, the report, keys and mouse, the shell, UI Automation, pictures and memory. |
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
-| `scripts/stage6.ps1` | CI's Stage 6 checks over every page (`$STAGE6_PAGES`, one line a page): the whole Tab round and back, the focus drawn, Escape and dialogs, names, live regions and their announcements, headings, High Contrast, and the lost-keys sequence. The end-to-end half is `app/e2e/windows/run.py --native-data-dir`. See `docs/NATIVE-PHASE3.md`, "Stage 6 results". |
+| `scripts/stage6.ps1` | CI's Stage 6 checks over every page (`$STAGE6_PAGES`, one line a page): the whole Tab round and back, the focus drawn, Escape and dialogs, names, live regions and their announcements, headings, High Contrast (on History, and with `-ContrastEveryPage` on every page), and the lost-keys sequence. The end-to-end half is `app/e2e/windows/run.py --native-data-dir`. See `docs/NATIVE-PHASE3.md`, "Stage 6 results". |
 
 ## The installed copy, and every other copy
 
@@ -260,7 +260,8 @@ The release exe is built once, by the "Native shell, release build and smoke (Wi
 
 - **Memory over round trips** ("Native proofs, memory over round trips (Windows)") runs `scripts/round_trips.ps1`: 40 round trips across every page on main, each page opened by proof request (`page <label>`) with no UI Automation client on the window, sampling the private working set, the commit and the Rust heap (the `heap` request, `src/heap.rs`) every 5 trips, then the window closed.
   It fails when the private working set, the commit or the Rust heap grows more than its measured limit from trip 10 to trip 40, or the closed window keeps more than 8 MB.
-  A second shell makes the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series is report only.
+  With `-Reader`, a second shell makes the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series' memory is report only.
+  Pull requests and pushes to main run the first pass alone; the nightly run and a manual one run both.
   Each sample also counts the font files mapped into the shell, one view per blob Slint's font cache keeps.
   The artifact is `native-proofs-round-trips`.
 
@@ -290,8 +291,15 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
   A kit change can alter every page, the frame and the pill, so it runs everything; put the kit changes a page needs in a pull request of their own, landed first, and the page's pull request then runs only its page.
   Markdown under `native/` runs no proof.
   The `changes` job's log says which files made everything run.
-- On main: everything, after any change to `native/` or `crates/`; the runs on main are never cancelled, and the "Native checks" job fails the commit's check when any job failed or did not run.
+- On main: everything, after any change to `native/` or `crates/`; a run on main that started is never cancelled, and the "Native checks" job fails the commit's check when any job failed or did not run.
   A push to main that touches neither runs the shell's jobs and refreshes today's app's pictures.
+- Every night at 08:41 UTC, on main: everything, and the two long repeats that pull requests and pushes leave out.
+  They are the memory job's second pass (`round_trips.ps1 -Reader`) and the High Contrast round on every page (`stage6.ps1 -ContrastEveryPage`).
+  On other runs the High Contrast round is on one page: History, which has the most kinds of controls, or, on a pull request for other pages only, the first of those.
+  Stage 6's report lists every page left out as "nightly", left to the nightly run, never as passed.
+  The nightly run waits for no other run and cancels none, and any failure in it fails the run.
+- A manual run (`workflow_dispatch`): the same as the nightly run, on the branch it is started on, drafts included.
+  Use it to try a fix for a nightly failure before the fix lands.
 - A draft pull request runs the shell's jobs only (lint, tests, release build and smoke, the kit's golden pictures); the proofs, the looks and the comparisons run once it is marked ready for review, and on every push after that.
   The other heavy workflows (Windows end-to-end, Updater, Installer upgrade, the Linux and macOS bundles) skip drafts the same way.
   Open a pull request as a draft while work is in progress, and mark it ready when you want the full checks.

@@ -1,6 +1,7 @@
-# Shared helpers for the bundle bridge scenarios. Dot-sourced by
-# nsis-bridge.ps1 and msi-bridge.ps1. These write to HKCU, HKLM, Program
-# Files and the user profile, so they are for a throwaway CI runner only.
+# Helpers of the installer scenarios (bridge.ps1 dot-sources this file). They
+# come from the finished bundle bridge spike (docs/BUNDLE-BRIDGE.md). These
+# write to HKCU, HKLM, Program Files and the user profile, so they are for a
+# throwaway CI runner only.
 
 $ErrorActionPreference = "Stop"
 $script:failures = New-Object System.Collections.Generic.List[string]
@@ -12,8 +13,6 @@ $oldKey = "HKCU:\Software\natkins\Scribe"
 $newKey = "HKCU:\Software\n8builds.dev\Scribe"
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $defaultDir = Join-Path $env:LOCALAPPDATA "Scribe"
-$markerDir = "C:\ScribeBridgeSpike"
-$markerLog = Join-Path $markerDir "launches.log"
 # Tauri's app data folders for the identifier com.natkins.scribe.
 $dataDirs = @(
   (Join-Path $env:APPDATA "com.natkins.scribe"),
@@ -101,29 +100,6 @@ function Shortcut-Target([string] $lnk) {
   return $shell.CreateShortcut($lnk).TargetPath
 }
 
-# What a real install has besides the installer's own files: the sign-in
-# entry the autostart plugin writes, and the user's data.
-function Seed-RealInstall([string] $exe) {
-  New-Item -Path $runKey -Force | Out-Null
-  Set-ItemProperty -LiteralPath $runKey -Name "Scribe" -Value "`"$exe`" --minimized"
-  foreach ($dir in $dataDirs) {
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    Set-Content -Path (Join-Path $dir "settings.json") -Value '{"spike":"bundle-bridge","keep":true}' -Encoding utf8
-    Set-Content -Path (Join-Path $dir "history.db") -Value ("x" * 4096) -Encoding ascii
-  }
-}
-
-function Data-Fingerprint {
-  $lines = foreach ($dir in $dataDirs) {
-    if (Test-Path $dir) {
-      Get-ChildItem $dir -Recurse -File | Sort-Object FullName | ForEach-Object {
-        "{0} {1}" -f $_.FullName, (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-      }
-    } else { "$dir missing" }
-  }
-  return ($lines -join "`n")
-}
-
 function Run-Value {
   $item = Get-ItemProperty -LiteralPath $runKey -ErrorAction SilentlyContinue
   if (-not $item) { return $null }
@@ -137,37 +113,13 @@ function Run-Value-Exe($value) {
   return ($value -split ' ')[0]
 }
 
-# Callers wrap this in @(): PowerShell unrolls a one-line log to a plain
-# string, and indexing a string gives its first character.
-function Marker-Lines {
-  if (Test-Path $markerLog) { Get-Content $markerLog }
-}
-
-# Waits for a new marker line (a launch of the stub) after $before lines.
-function Wait-Launch([int] $before, [int] $TimeoutSec = 30) {
-  $deadline = (Get-Date).AddSeconds($TimeoutSec)
-  while ((Get-Date) -lt $deadline) {
-    $lines = @(Marker-Lines)
-    if ($lines.Count -gt $before) { return $lines[$before] }
-    Start-Sleep -Milliseconds 500
-  }
-  return $null
-}
-
-function Field([string] $line, [string] $name) {
-  foreach ($part in $line -split "`t") {
-    if ($part.StartsWith("$name=")) { return $part.Substring($name.Length + 1) }
-  }
-  return $null
-}
-
 function Reset-Machine {
   Stop-Scribe
   foreach ($key in $oldKey, $newKey, $uninstallKey) {
     Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue
   }
   Remove-ItemProperty -LiteralPath $runKey -Name "Scribe" -ErrorAction SilentlyContinue
-  foreach ($dir in @($defaultDir, "C:\ScribeCustom", $markerDir) + $dataDirs) {
+  foreach ($dir in @($defaultDir, "C:\ScribeCustom") + $dataDirs) {
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
   }
   foreach ($lnk in @(

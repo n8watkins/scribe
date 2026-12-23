@@ -24,6 +24,7 @@ Use current source, tests, workflows, and release metadata as the final authorit
 The following documents are retained for decision history and should not be treated as current implementation instructions:
 
 - `AGENT_ORCHESTRATION.md`
+- `BUNDLE-BRIDGE.md`
 - `COMPETITIVE-ANALYSIS.md`
 - `EXPERIMENT_UIA_INSERT.md`
 - `FILLER_SUPPRESSION_PLAN.md`
