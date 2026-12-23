@@ -171,13 +171,7 @@ Write-Json "devscen/$stablePath" (Feed "0.99.5" "files/tampered.exe" $sig)
 Write-Json "devscen/$devPath" (Feed "0.99.0" "files/devname.exe" $sigDevNamed)
 Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
 
-$server = Start-Process python -ArgumentList @("$PSScriptRoot\server.py", $Work, $Port) -PassThru -NoNewWindow `
-  -RedirectStandardError (Join-Path $env:RUNNER_TEMP "updater-server.log")
-Start-Sleep -Seconds 2
-try {
-  $probe = Invoke-WebRequest "$base/ok/$stablePath" -UseBasicParsing
-  Check "the feed server answers" ($probe.StatusCode -eq 200)
-} catch { Check "the feed server answers" $false $_.Exception.Message }
+$server = Start-FeedServer "ok/$stablePath"
 
 try {
   # ---- MSI ------------------------------------------------------------------

@@ -290,6 +290,7 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
   They are the memory job's second pass (`round_trips.ps1 -Reader`) and the High Contrast round on every page (`stage6.ps1 -ContrastEveryPage`).
   On other runs the High Contrast round is on one page: History, which has the most kinds of controls, or, on a pull request for other pages only, the first of those.
   Stage 6's report lists every page left out as "nightly", left to the nightly run, never as passed.
+  Both jobs then read their own report, and the "Native checks" job fails the run when either report does not show that its repeat ran (`native-ci.mjs extra`, `NIGHTLY_EXTRAS`).
   The nightly run waits for no other run and cancels none, and any failure in it fails the run.
 - A manual run (`workflow_dispatch`): the same as the nightly run, on the branch it is started on, drafts included.
   Use it to try a fix for a nightly failure before the fix lands.
