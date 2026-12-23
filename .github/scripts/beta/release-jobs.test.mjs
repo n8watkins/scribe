@@ -12,16 +12,25 @@ import { test } from "node:test";
 
 const workflow = readFileSync(new URL("../../workflows/release.yml", import.meta.url), "utf8");
 
-/** Each job's text, `needs` and `if`, in the file's order (a job comes after those it needs). */
+/**
+ * Each job's text, `needs` and `if`, in the file's order (a job comes after
+ * those it needs). Every key at a job's indent starts one, whatever its name:
+ * GitHub allows letters, digits, "_" and "-". A form this cannot read stops
+ * the test instead of leaving a job, a need or a condition out.
+ */
 const jobs = workflow
   .slice(workflow.indexOf("\njobs:\n") + "\njobs:\n".length)
-  .split(/^(?=  [a-z-]+:$)/m)
-  .filter((block) => /^  [a-z-]+:\n/.test(block))
+  .split(/^(?=  [^\s#])/m)
+  .filter((block) => /^  [^\s#]/.test(block))
   .map((block) => {
+    const name = block.match(/^  (["']?)([A-Za-z_][A-Za-z0-9_-]*)\1:[ \t]*(?:#.*)?\n/)?.[2];
+    assert.ok(name, `not a job this test can read: ${block.split("\n")[0]}`);
     const needs = block.match(/^    needs: (.+)$/m)?.[1] ?? "";
-    const condition = block.match(/^    if: >-\n((?:      .+\n)+)/m)?.[1] ?? block.match(/^    if: (.+)$/m)?.[1] ?? "";
+    const condition = block.match(/^    if: >-\n((?:      .+\n)+)/m)?.[1] ?? block.match(/^    if: ([^>|].*)$/m)?.[1] ?? "";
+    assert.ok(needs || !/^    ["']?needs\b/m.test(block), `${name}: write needs on one line`);
+    assert.ok(condition || !/^    ["']?if\b/m.test(block), `${name}: write if on one line, or folded with >-`);
     return {
-      name: block.match(/^  ([a-z-]+):/)[1],
+      name,
       block,
       needs: needs.replace(/[[\]]/g, "").split(",").map((name) => name.trim()).filter(Boolean),
       condition: condition.trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1").trim(),
@@ -31,7 +40,8 @@ const job = (name) => jobs.find((entry) => entry.name === name);
 
 /**
  * The result of every job for one run. `broken` maps a job to the result it
- * ends with if it starts ("failure" or "cancelled").
+ * ends with if it starts ("failure", "cancelled", or "skipped" as if its own
+ * condition had been wrong).
  */
 function simulate({ event = "push", refType = "tag", ref = "refs/tags/v0.22.0", flavor = "", shell = "" }, broken = {}) {
   const results = {};
@@ -50,7 +60,7 @@ function simulate({ event = "push", refType = "tag", ref = "refs/tags/v0.22.0", 
     };
     // GitHub adds success() to a condition that names no status function.
     const full = /\b(always|cancelled|failure|success)\(\)/.test(condition) ? condition : `success() && (${condition || "true"})`;
-    const js = full.replace(/needs\.([a-z-]+)/g, 'needs["$1"]').replace(/([^=!])==([^=])/g, "$1===$2");
+    const js = full.replace(/needs\.([A-Za-z0-9_-]+)/g, 'needs["$1"]').replace(/([^=!])==([^=])/g, "$1===$2");
     const runs = Function(...Object.keys(context), `return Boolean(${js});`)(...Object.values(context));
     results[name] = runs ? (broken[name] ?? "success") : "skipped";
   }
@@ -102,6 +112,33 @@ test("a job that fails or is cancelled stops everything after it", () => {
       }
     }
   }
+});
+
+// A job or step with continue-on-error counts as a success when it fails, so
+// its failure would never reach the conditions above.
+test("no job or step may fail and count as a success", () => {
+  const lines = workflow.split("\n").filter((line) => /^[^#]*continue-on-error/.test(line));
+  assert.deepEqual(lines, [], "release.yml may not use continue-on-error");
+});
+
+test("publish runs for a stable tag, after the signature and the feed only", () => {
+  const { needs, condition } = job("publish");
+  assert.deepEqual(needs, ["sign-real", "feed"]);
+  assert.equal(
+    condition,
+    "!cancelled() && startsWith(github.ref, 'refs/tags/') && (inputs.flavor || 'stable') == 'stable' && needs.sign-real.result == 'success' && needs.feed.result == 'success'",
+  );
+});
+
+test("a skipped bridge passes for a Tauri build, never for a native one", () => {
+  const skipped = { bridge: "skipped" };
+  for (const run of [TAG, REHEARSAL, MANUAL_NATIVE]) {
+    assert.deepEqual(ran(simulate(run, skipped)), ["gate", "build-windows", "smoke-install"]);
+  }
+  // The gate refuses a Tauri build on a tag today (release-inputs.mjs); the
+  // conditions after it would let one through to publish.
+  assert.equal(simulate({ ...TAG, shell: "tauri" }, skipped).publish, "success");
+  assert.equal(simulate(MANUAL_TAURI, skipped).assemble, "success");
 });
 
 // The step itself, on a folder like the one the Windows build leaves.

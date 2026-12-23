@@ -377,7 +377,7 @@ jobs:
           # The feed names this version, this signature and this file on the
           # beta release, with the notes the app shows for it: on the General
           # page once it is found and on the update screen while it installs.
-          # A native beta's say that it is a new app and how to go back.
+          # A native beta's say what the native app is and how to go back.
           notes="Beta version $VERSION of Scribe, built from commit ${SHA::12}. It becomes the final release once it has been tried."
           if [ "$WINDOWS_SHELL" = "native" ]; then
             notes="$notes"$'\n\n'"$(cat .github/native-beta-note.md)"

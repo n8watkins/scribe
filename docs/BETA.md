@@ -184,11 +184,17 @@ This is for after a native `0.22.0` is out; `docs/NATIVE-PHASE4.md`, "Rollback",
 `RELEASING.md` is release-kit's; these are Scribe's own steps around it.
 
 1. On an up-to-date `main`, run `npm ci` in the repository root, so the release-kit in `node_modules` is the version `package.json` pins.
-2. Release through a pull request, naming the bump yourself (`minor` for `0.22.0`, the first native release; `patch` for a release of fixes after it):
+   Do not skip it: a checkout can still hold release-kit 2.7.0, which has no rehearsal.
+2. Release through a pull request, naming the bump yourself.
+   For `0.22.0`, the first native release, this is the whole command:
 
    ```sh
-   npm run release -- minor --push --via-pr --pr-timeout 120
+   npm run release -- minor --push --via-pr --pr-timeout 120 --summary "**This is a new Scribe.** It is the same app, rebuilt to run natively on Windows without a web view. Your settings, history, notes, words, models and GitHub sign-in stay where they are. Want the old one back? [Go back to 0.21.2](https://github.com/n8watkins/scribe/blob/main/docs/BETA.md#going-back-to-the-release)."
    ```
+
+   `--summary` is what tells people that `0.22.0` is a new app: it opens the release notes, which otherwise list only the commits since `0.21.2`, and nothing stops a release without it.
+   (`.github/native-beta-note.md` goes on betas only.)
+   A later release of fixes takes `patch` instead of `minor`, and its own `--summary` or none.
 
    release-kit first pushes the release commit to a `release/vX.Y.Z` branch, and the Release workflow runs there as a rehearsal.
    It builds the native app, as the tag will, installs it and signs it with a throwaway key and publishes nothing, so it finds what would otherwise fail after the tag: the Vulkan build, both installers, the install over the old releases.
