@@ -152,8 +152,10 @@ fn the_models_page_works_on_the_fixture_engine() {
 
     // ---- the keyboard through the top of the page, in today's order ----
     button(&ui, "Open models folder").mock_single_click(PointerEventButton::Left);
-    pump(&main);
-    assert_eq!(count(&engine, "open-folder"), 1);
+    // The folder opens on a thread of its own, which `pump` does not wait for.
+    pump_until(&main, "the models folder", || {
+        count(&engine, "open-folder") == 1
+    });
     // Shift+Tab: Refresh; Space reads the list again.
     let reads = count(&engine, "models");
     shift_tab(&ui);
@@ -163,12 +165,9 @@ fn the_models_page_works_on_the_fixture_engine() {
     // Tab: Open models folder.
     press(&ui, Key::Tab);
     press(&ui, " ");
-    pump(&main);
-    assert_eq!(
-        count(&engine, "open-folder"),
-        2,
-        "Tab reaches Open models folder"
-    );
+    pump_until(&main, "Tab to reach Open models folder", || {
+        count(&engine, "open-folder") == 2
+    });
     // Tab: the keep-loaded row's More, then its switch.
     let more_shown = || {
         ElementHandle::find_by_accessible_label(&ui, "Keep the speech model loaded")

@@ -794,7 +794,7 @@ try {
     $riff = [Text.Encoding]::ASCII.GetString($bytes, 0, 4); $rate = [BitConverter]::ToInt32($bytes, 24)
     $script:copied = [ordered]@{ path = $path; hash = $hash; effect = $files.effect; name = $name }
     $ok = $files.paths.Count -eq 1 -and $files.effect -eq "01 00 00 00" -and $name.EndsWith(".wav") -and (Words-In $name).Count -ge 2 -and $original.Count -ge 1 -and $riff -eq "RIFF" -and $rate -eq 16000 -and $said
-    Check "A" "copied" "Copy audio puts the recording on the clipboard as a file, to be copied and not moved" (Verdict $ok) "files on the clipboard: $($files.paths.Count), '$name' ($($bytes.Length) bytes, $riff at $rate Hz); Preferred DropEffect: $($files.effect); recordings with the same bytes: $($original.Count); the window said it was copied: $said (picture: copy-audio.png)"
+    Check "A" "copied" "Copy audio puts the recording on the clipboard as a file, to be copied and not moved" (Verdict $ok) "files on the clipboard: $($files.paths.Count), '$name' ($($bytes.Length) bytes, $riff at $rate Hz); Preferred DropEffect: $($files.effect); recordings with the same bytes: $($original.Count); the window said it was copied: $said (picture: screen-copy-audio.png)"
   }
   Try-Check "A" "pasted" "Explorer pastes it into a folder as a copy" {
     if (-not $script:copied) { Check "A" "pasted" "Explorer pastes it into a folder as a copy" "not-run" "nothing was copied"; return }
