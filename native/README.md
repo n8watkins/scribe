@@ -6,10 +6,9 @@ There is no Tauri and no web view in it.
 
 It has every page, the floating pill, the tray icon and the update screens, all on the real engine; what differs from the Tauri app is in `docs/PARITY.md`, and how it was built is in `docs/NATIVE-PHASE3.md`.
 
-**It ships as a beta.**
-`0.22.0-rc.1` is the first published native build, for copies with "Get beta versions" on (`docs/BETA.md`).
-The stable release (`v0.21.2`) is still the Tauri app, and `release.yml` and `beta.yml` build that one unless they are started with `windows_shell=native`.
-What making the native app the default takes is in `docs/NATIVE-PHASE4.md`.
+**It is what Scribe's stable release ships on Windows from `0.22.0` on.**
+`v0.21.2` is the last stable release with the Tauri app, and the first native beta was `0.22.0-rc.1` (`docs/BETA.md`).
+`release.yml` and `beta.yml` build the native app unless they are started by hand with `windows_shell=tauri`; the switch, and the way back from it, are in `docs/NATIVE-PHASE4.md`.
 
 It is for Windows only, and compiles on Linux so that its tests run there.
 The macOS and Linux versions are the Tauri app, and are paused.

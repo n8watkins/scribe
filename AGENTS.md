@@ -29,6 +29,6 @@
 
 ## Two user interfaces
 
-- Scribe has two UIs: the native Windows app (`native/`, Slint) and the Tauri app (`app/`), which is still what the published stable release ships. The native app leads on Windows, and the Tauri app may differ from it: a user-facing change is made in the native app, and nothing has to be copied to the other one or checked against it.
+- Scribe has two UIs: the native Windows app (`native/`, Slint), which a release builds from `0.22.0` on, and the Tauri app (`app/`), which the stable releases up to `v0.21.2` ship. The native app leads on Windows, and the Tauri app may differ from it: a user-facing change is made in the native app, and nothing has to be copied to the other one or checked against it.
 - The engine (`crates/scribe-core`, `crates/scribe-desktop`) and the data format stay common to both: a change there must keep both apps working on the same settings, history and files.
 - `docs/PARITY.md` is a feature inventory for anyone who picks the Tauri app up again, not a list the two must match. When a change adds, removes or alters a feature, update its row in the same pull request.

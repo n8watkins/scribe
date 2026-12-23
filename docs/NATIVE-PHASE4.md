@@ -1,4 +1,4 @@
-# Phase 4: the switch (in progress: native beta out, stable still Tauri)
+# Phase 4: the switch (native from `0.22.0` on)
 
 Phase 4 puts the native Slint shell (`native/`) in front of every Windows install in place of the Tauri app.
 This file is the plan for that switch, what is built for it, and how to go back from it.
@@ -7,8 +7,9 @@ It gives order and scope only, with no time or effort estimates, by the owner's 
 **Where it stands (2026-12-23).**
 The installer, the data rule, the one-time backup and the release pipeline below are built and merged.
 The first native beta, `0.22.0-rc.1`, is published (step 5 of "The order").
-The stable release is `v0.21.2`, the Tauri app, and a normal release still builds that app.
-The switch itself, making `native` the default and releasing `0.22.0`, waits for the owner.
+A normal release builds the native app: `native` is the default of `release.yml` and `beta.yml`.
+`v0.21.2` is the last release whose Windows app is the Tauri one, and `0.22.0` is the first stable native one.
+Releasing `0.22.0` (step 6) waits for the owner.
 
 ## What is prepared
 
@@ -138,9 +139,26 @@ The installed native app's first start on the Tauri app's data copies the databa
 
 ## The release pipeline at the switch
 
-`release.yml` and `beta.yml` take an input, `windows_shell`: `tauri` (the default, which a tag run takes) or `native`.
-With `native` the Windows build is as follows; macOS and Linux keep building the Tauri app exactly as today.
-The switch itself is making `native` the default.
+`release.yml` and `beta.yml` take an input, `windows_shell`: `native` (the default) or `tauri`.
+
+| Run | Windows app |
+| --- | --- |
+| A release tag | Native. A push has no inputs, so nothing on the tag can ask for the other app. |
+| Its rehearsal, on the `release/vX.Y.Z` branch release-kit pushes before the tag | Native, through the same gate as the tag. |
+| A manual run with no choice made | Native. |
+| A manual run on a branch with `windows_shell=tauri` | Tauri, signed with a throwaway key; it publishes nothing. |
+| A manual run on a tag with `windows_shell=tauri` | Refused at the start. |
+| A beta | The one chosen, native unless said otherwise; a Tauri one is refused once a native beta is out. |
+
+Any other value, or an empty one, is refused by the gate before anything is built.
+The gate also refuses the native app under a version before `0.22.0` (`docs/BETA.md`, "Once a native beta is out").
+
+**macOS and Linux:** a native tag still builds, tests and publishes their bundles, which are the Tauri app, exactly as the releases up to `v0.21.2` did.
+Both systems are paused and the feed names Windows only, so no macOS or Linux copy is offered them.
+A failure in one of those jobs still stops the release.
+Leaving them out of a release is a change of its own: the jobs, `assemble`'s list of required files, the rows in `.github/release-downloads.md`, and the README's and install guides' `releases/latest/download/` links, which would stop working.
+
+With `native` the Windows build is as follows.
 
 1. **`build-windows`**, after "Build reviewed whisper.cpp source with Vulkan" (unchanged; it already writes the ten engine files into `app/src-tauri/resources/bin/windows`):
    - Keep the frontend, Rust format, clippy and backend test steps: they cover the engine the native shell links.
@@ -186,7 +204,7 @@ What can be done when a native `0.22.0` turns out bad, in the order to consider 
    While `0.22.0` is "latest", that copy installs it again unless "Install updates automatically" stays off.
 4. **A Tauri `0.22.1` for everyone.**
    It is possible but not ready, and it is the last resort.
-   Once `native` is the default, a release tag builds the native app and nothing on the tag can ask for the other one, so it first needs a pull request that puts the default back to `tauri` in `release.yml`, `beta.yml` and `release-inputs.mjs`, with their tests.
+   A release tag builds the native app and nothing on the tag can ask for the other one, so it first needs a pull request that puts the default back to `tauri` in `release.yml`, `beta.yml` and `release-inputs.mjs`, with their tests.
    It must stay in `0.22.x`: `native-beta.mjs` passes a Tauri patch of a minor whose `X.Y.0` was released and refuses a Tauri `0.23.0`.
    `check-sbom.ps1` compares crate counts lock file by lock file, so the missing native crates do not look like a loss.
    **The updater putting a Tauri setup over a native install has never been tested**: the carry-over scenario uninstalls the native copy first, and the bridge job does not run for a Tauri build.
@@ -203,7 +221,7 @@ Until Phase 5 the Tauri Windows build stays buildable from the same commit (`npm
    A native beta may go out while stable builds are still Tauri, because a Tauri build of its version or of a newer minor is then refused (`docs/BETA.md`, "Once a native beta is out").
    Tauri patches of the older minor (`0.21.3`) stay possible and never reach a copy on the beta.
 5. A beta (`0.X.0-rc.1`) built by `beta.yml`, which the owner installs over his own copy through "Get beta versions" (`docs/BETA.md`); he checks Task Manager (no WebView2 process), the memory, dictation, and that his Run value, shortcuts, history and settings are kept.
-6. The stable release, behind his approval of the run in GitHub (`docs/BETA.md`, "The owner's approval").
+6. The switch of the default to `native`, then the stable release, `0.22.0`, behind his approval of the run in GitHub (`docs/BETA.md`, "Cutting a stable release" and "The owner's approval").
 
 ## Decisions
 
@@ -238,4 +256,3 @@ Not in #299, each its own change:
 - Users who still have only pre-rebrand data (`com.natkins.localdictate`): their first native start backs up nothing, since the migration runs after the backup step.
 - The stale `<identifier>.native` credential a test copy may have left in Credential Manager is not removed.
 - A "what's new" on the first native start.
-- `release.yml` still builds the Tauri app on Windows by default: making `native` the default is the switch itself.
