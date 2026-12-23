@@ -22,9 +22,10 @@ Download from the [latest release](https://github.com/n8watkins/scribe/releases/
 ## Update
 
 Scribe checks for a new version about five seconds after launch, every six hours and whenever you bring its window back.
-When it finds one it shows a notification and an **Update available** chip.
-With **Install updates automatically** on (About), the next launch downloads the signed update, installs it behind a Scribe screen and restarts.
-You can also use **About → Check for updates → Install**.
+When it finds one it shows a notification and an **Update v...** button in the title bar.
+With **Install updates automatically** on (**General**, under Updates), the next launch downloads the signed update, installs it behind a Scribe screen and restarts.
+You can also use **General → Check for updates**, then **Install v...**.
+After two starts in a row that failed, a copy installed with the setup looks for a newer version before it opens and installs it, even with automatic checks and installs off.
 If an in-app update ever fails, run the new installer from the latest release over the old version; your settings and history stay.
 
 ## Uninstall
