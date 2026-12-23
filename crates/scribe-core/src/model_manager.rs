@@ -682,7 +682,16 @@ fn download_catalog_model(
                 format!("Could not create model directory. {}", error),
             )
         })
-        .and_then(|()| stream_download(host, catalog_model, url, &part_path, cancel_flag, stall))
+        .and_then(|()| {
+            stream_download(host, catalog_model, url, &part_path, &cancel_flag, stall).map_err(
+                // Cancelled while the server was silent or gone: the user
+                // stopped it, whatever the connection said afterwards.
+                |error| match cancel_flag.load(Ordering::SeqCst) {
+                    true => download_cancelled(catalog_model),
+                    false => error,
+                },
+            )
+        })
         .and_then(|bytes| {
             record.size_bytes = Some(bytes);
             install_download(folders, host, state, catalog_model, &mut record, after)
@@ -753,6 +762,13 @@ fn install_download(
     Ok(settings)
 }
 
+fn download_cancelled(catalog_model: CatalogModel) -> CommandError {
+    CommandError::new(
+        "model_download_cancelled",
+        format!("Download for {} was cancelled.", catalog_model.name),
+    )
+}
+
 /// Downloads `url` into `part_path` and checks it is the reviewed file, byte
 /// for byte. Returns its size.
 fn stream_download(
@@ -760,7 +776,7 @@ fn stream_download(
     catalog_model: CatalogModel,
     url: &str,
     part_path: &PathBuf,
-    cancel_flag: Arc<AtomicBool>,
+    cancel_flag: &AtomicBool,
     stall: Duration,
 ) -> Result<u64, CommandError> {
     let client = reqwest::blocking::Client::builder()
@@ -822,10 +838,7 @@ fn stream_download(
 
     loop {
         if cancel_flag.load(Ordering::SeqCst) {
-            return Err(CommandError::new(
-                "model_download_cancelled",
-                format!("Download for {} was cancelled.", catalog_model.name),
-            ));
+            return Err(download_cancelled(catalog_model));
         }
 
         let bytes_read = response.read(&mut buffer).map_err(|error| {
@@ -2054,29 +2067,39 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// The user's own Cancel is told too: not downloaded, not failed.
+    /// The user's own Cancel is told too: not downloaded, not failed, also
+    /// when the server hangs up before the download sees the Cancel.
     #[test]
     fn a_cancelled_download_says_so() {
-        let (host, root) = temp_host("download-cancelled");
-        let state = backend_in(&root);
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/tiny-test.bin", listener.local_addr().unwrap());
-        let error = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let (mut stream, _) = listener.accept().unwrap();
-                state.model_downloads().cancel("tiny-test").unwrap();
-                let head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
-                stream.write_all(head).unwrap();
-                let _ = stream.write_all(TINY_CONTENT);
-                // Reads the request, so closing does not reset the answer.
-                let _ = stream.shutdown(std::net::Shutdown::Write);
-                let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        for (name, answers) in [("cancelled-answered", true), ("cancelled-hung-up", false)] {
+            let (host, root) = temp_host(name);
+            let state = backend_in(&root);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/tiny-test.bin", listener.local_addr().unwrap());
+            let error = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    // The whole request first: an answer before it is refused.
+                    let mut request = Vec::new();
+                    let mut byte = [0_u8; 1];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    state.model_downloads().cancel("tiny-test").unwrap();
+                    if answers {
+                        let head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(head);
+                        let _ = stream.write_all(TINY_CONTENT);
+                    }
+                });
+                download_from(&host, &state, &url, |_| ()).unwrap_err()
             });
-            download_from(&host, &state, &url, |_| ()).unwrap_err()
-        });
-        assert_eq!(error.code, "model_download_cancelled");
-        assert_eq!(last_progress(&host), Some(ModelStatus::NotDownloaded));
-        let _ = fs::remove_dir_all(&root);
+            assert_eq!(error.code, "model_download_cancelled", "{name}");
+            let last = last_progress(&host);
+            assert_eq!(last, Some(ModelStatus::NotDownloaded), "{name}");
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     fn file_names(folder: &Path) -> Vec<String> {
