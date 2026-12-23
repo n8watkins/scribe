@@ -15,7 +15,7 @@ The assessment comes first; changes come only after the owner has read the repor
 ## Read first
 
 1. This file.
-2. `README.md`, `SECURITY.md`, `docs/HANDOFF.md`, `docs/STATUS_AND_NEXT_STEPS.md`.
+2. `README.md`, `SECURITY.md`, [`docs/HANDOFF.md`](https://github.com/n8watkins/scribe/blob/6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6/docs/HANDOFF.md), [`docs/STATUS_AND_NEXT_STEPS.md`](https://github.com/n8watkins/scribe/blob/6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6/docs/STATUS_AND_NEXT_STEPS.md) (both removed since; the links are their last versions).
 3. Earlier UX thinking, so the assessment builds on it instead of repeating it: `docs/UX_REFINEMENT_BACKLOG.md` (2026-06-21: an Integrations view for GitHub and LM Studio, and more), `docs/FRONTEND_UX_REFINEMENT_PLAN.md`, `docs/COMPETITIVE-ANALYSIS.md`, `docs/PRD.md`.
 4. The landing page's own notes: `~/projects/desktop/scribe/scribe-web/docs/scribe-review-and-videos.md`.
 

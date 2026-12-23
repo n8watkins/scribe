@@ -7,7 +7,7 @@ Original status: PLANNED (owner reviewing; build nothing until approved)
 Created: 2026-06-13
 Author: deep-dive pass over the full codebase (frontend `App.tsx`, Rust backend, pill)
 Related docs: [PRD.md](./PRD.md), [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md),
-[FRONTEND_UX_REFINEMENT_PLAN.md](./FRONTEND_UX_REFINEMENT_PLAN.md), [HANDOFF.md](./HANDOFF.md)
+[FRONTEND_UX_REFINEMENT_PLAN.md](./FRONTEND_UX_REFINEMENT_PLAN.md), [HANDOFF.md](https://github.com/n8watkins/scribe/blob/6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6/docs/HANDOFF.md) (removed since)
 
 > This plan turns one long owner review (2026-06-13) into 8 workstreams. Every raw
 > complaint is mapped to a workstream in the **Coverage Map** at the bottom so
