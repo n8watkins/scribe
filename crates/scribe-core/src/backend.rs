@@ -195,6 +195,14 @@ impl Backend {
         }
     }
 
+    /// Forgets a dictation that could not be saved, unless it was made after
+    /// the user agreed to a clear at `confirmed`.
+    pub(crate) fn forget_unsaved_confirmed(&self, confirmed: chrono::DateTime<chrono::Utc>) {
+        if let Ok(mut slot) = self.unsaved_last_transcript.lock() {
+            slot.take_if(|unsaved| !crate::db::made_since(unsaved.created_at, confirmed));
+        }
+    }
+
     /// The Last Transcript Buffer: an unsaved dictation when the last save
     /// failed (it is newer than anything in the database), else the saved one.
     pub fn last_transcript(&self) -> Result<Option<Transcript>, CommandError> {

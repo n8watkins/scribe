@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use chrono::{DateTime, Utc};
 pub use scribe_core::before_native::BackupInfo;
 pub use scribe_core::db::{OlderEntries, PastWindow};
 use scribe_core::{
@@ -218,8 +219,9 @@ pub trait YourDataEngine: Send + Sync + 'static {
     /// `clear_last_transcript`.
     fn clear_last_transcript(&self) -> Result<(), CommandError>;
     /// `clear_transcript_history`: every dictation with its audio, the last
-    /// transcript, failed recordings and editor copies; notes are kept.
-    fn clear_history(&self) -> Result<(), CommandError>;
+    /// transcript, failed recordings and editor copies, as they were when
+    /// the user agreed to it at `confirmed`; notes are kept.
+    fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
     /// `export_transcripts`: the saved file's path, or `None` when the save
     /// dialog was cancelled.
     fn export(
@@ -324,8 +326,8 @@ impl YourDataEngine for CoreYourData {
         state.db()?.clear_last_transcript()
     }
 
-    fn clear_history(&self) -> Result<(), CommandError> {
-        data_hygiene::clear_history(self.0.backend())
+    fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        data_hygiene::clear_history_confirmed(self.0.backend(), confirmed)
     }
 
     fn export(

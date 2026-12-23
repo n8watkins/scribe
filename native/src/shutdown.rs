@@ -18,11 +18,11 @@ use scribe_desktop::start::StartRecord;
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a quit waits for the work the pages started (a GitHub backup,
-/// a disconnect, a settings save) to end before the engine stops. As long
-/// as the engine's own shutdown may take, so a quit never takes more than
-/// twice that, with nothing on screen meanwhile. Today's app waits for none
-/// of it: its tasks are cut off when the process ends, after
-/// `Core::shutdown`.
+/// a disconnect, a settings save, a confirmed delete) to end before the
+/// engine stops. As long as the engine's own shutdown may take, so a quit
+/// never takes more than twice that, with nothing on screen meanwhile.
+/// Today's app waits for none of it: its tasks are cut off when the process
+/// ends, after `Core::shutdown`.
 pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 
 /// How long this quit waits for the pages' work: [`QUIT_WAIT`], or none at
@@ -48,6 +48,22 @@ pub trait QuitWait {
     /// runs then, by kind ("a GitHub backup"), never by a path, a token or
     /// a repository.
     fn wait_until(&self, deadline: Instant) -> Vec<&'static str>;
+}
+
+/// Several pages' work, waited for together: each is told of the quit in
+/// turn, and all of them run on meanwhile.
+impl QuitWait for Vec<Arc<dyn QuitWait>> {
+    fn wait_until(&self, deadline: Instant) -> Vec<&'static str> {
+        self.iter()
+            .flat_map(|work| work.wait_until(deadline))
+            .collect()
+    }
+}
+
+impl QuitWait for crate::pages::history::outstanding::Outstanding {
+    fn wait_until(&self, deadline: Instant) -> Vec<&'static str> {
+        self.wait_until(deadline)
+    }
 }
 
 type Work = Box<dyn FnOnce() + Send>;

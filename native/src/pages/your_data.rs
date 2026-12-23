@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use chrono::Utc;
 use scribe_core::{error::CommandError, events::CoreEvent};
 
 use engine::{
@@ -37,6 +38,8 @@ use engine::{
     YourDataEngine,
 };
 use model::{Save, Shorter, YourDataModel, error_text, report_text};
+
+use crate::pages::history::outstanding::Outstanding;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
@@ -48,6 +51,8 @@ struct Inner {
     jobs: Mutex<mpsc::Sender<Job>>,
     /// The file dialogs' threads, each until it is waited for.
     dialogs: Mutex<Vec<JoinHandle<()>>>,
+    /// The deletes asked for and not done yet, which a quit waits for.
+    deletes: Outstanding,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -140,6 +145,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl YourDataController {
     pub fn new(engine: Arc<dyn YourDataEngine>) -> Self {
+        Self::keeping(engine, Outstanding::default())
+    }
+
+    /// The page with the window's `deletes`, which every opening shares.
+    pub fn keeping(engine: Arc<dyn YourDataEngine>, deletes: Outstanding) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
         // The page's job thread. It runs what is queued, also after the
         // page closed, and ends when nothing more can be asked.
@@ -160,6 +170,7 @@ impl YourDataController {
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
                 dialogs: Mutex::new(Vec::new()),
+                deletes,
             }),
         }
     }
@@ -201,6 +212,15 @@ impl YourDataController {
         if sent.is_err() {
             log::warn!("The Your data page's thread is gone; an action was dropped");
         }
+    }
+
+    /// [`Self::run`] for a delete the user asked for: a quit waits for it.
+    fn run_delete(&self, job: impl FnOnce(&Task) + Send + 'static) {
+        let running = self.inner.deletes.begin("a delete on Your data");
+        self.run(move |task| {
+            let _running = running;
+            job(task);
+        });
     }
 
     /// Runs `job`, which shows a file dialog, on a thread of its own.
@@ -285,7 +305,7 @@ impl YourDataController {
             done();
             return;
         }
-        self.run(move |task| {
+        self.run_delete(move |task| {
             let result = task.engine.remove_switch_backup();
             if let Err(error) = &result {
                 log::warn!(
@@ -355,7 +375,7 @@ impl YourDataController {
             done();
             return;
         };
-        self.run(move |task| {
+        self.run_delete(move |task| {
             task.save(save);
             done();
         });
@@ -408,7 +428,7 @@ impl YourDataController {
         if !started {
             return;
         }
-        self.run(|task| {
+        self.run_delete(|task| {
             let result = task.engine.clear_last_transcript();
             if let Err(error) = &result {
                 log::warn!("Could not clear the last transcript. {}", error.message);
@@ -425,14 +445,16 @@ impl YourDataController {
 
     /// "Clear history" in the dialog: `done` runs on the job thread with
     /// whether it worked, also when the page closed meanwhile; a failure
-    /// stays on the card's error line.
+    /// stays on the card's error line. It can wait behind the page's other
+    /// work; what is dictated meanwhile stays.
     pub fn clear_history(&self, done: impl FnOnce(bool) + Send + 'static) {
+        let confirmed = Utc::now();
         self.change(|m| {
             m.clearing_history = true;
             m.data_error = None;
         });
-        self.run(move |task| {
-            let result = task.engine.clear_history();
+        self.run_delete(move |task| {
+            let result = task.engine.clear_history(confirmed);
             if let Err(error) = &result {
                 log::warn!("Could not clear the history. {}", error.message);
             }

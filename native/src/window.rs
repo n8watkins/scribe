@@ -596,6 +596,9 @@ struct Inner {
     github_backup_source: RefCell<Option<Arc<dyn GitHubBackupEngine>>>,
     github_backup_fixture: RefCell<Option<Arc<FixtureGitHubBackup>>>,
     github_backup_network: Arc<Network>,
+    /// The deletes confirmed on History and Your data, which go on when the
+    /// page or the window closes and which the quit waits for.
+    deletes: pages::history::outstanding::Outstanding,
     github_backup_zone: Cell<Option<chrono::FixedOffset>>,
     /// The same four for the Models and language page (`pages::models`).
     models: RefCell<Option<ModelsController>>,
@@ -729,6 +732,7 @@ impl MainWindow {
             github_backup_source: RefCell::new(None),
             github_backup_fixture: RefCell::new(None),
             github_backup_network: Network::new(),
+            deletes: Default::default(),
             github_backup_zone: Cell::new(None),
             models: RefCell::new(None),
             models_events: Arc::default(),
@@ -1175,10 +1179,15 @@ impl MainWindow {
     /// nothing stays on screen, answering no messages, while the quit waits
     /// and the engine stops. Returns what the quit waits for before the
     /// engine stops (`EngineShutdown::run_after`): the GitHub backup page's
-    /// work, which outlives the page and the window.
+    /// work and the deletes confirmed on History and Your data, which
+    /// outlive the page and the window.
     pub fn close_for_quit(&self) -> Arc<dyn crate::shutdown::QuitWait> {
         self.inner.destroy();
-        self.inner.github_backup_network.clone()
+        let work: Vec<Arc<dyn crate::shutdown::QuitWait>> = vec![
+            self.inner.github_backup_network.clone(),
+            Arc::new(self.inner.deletes.clone()),
+        ];
+        Arc::new(work)
     }
 
     /// The Models and language page runs on `engine` from its next opening
@@ -1409,11 +1418,12 @@ impl Inner {
                 log::warn!("The History page has no engine yet");
                 return;
             };
-            let controller = HistoryController::with(
+            let controller = HistoryController::keeping(
                 engine,
                 player,
                 self.history_zone.get(),
                 pages::history::DEBOUNCE,
+                self.deletes.clone(),
             );
             pages::history::show::bind(ui, &controller, Rc::new(FramePageShell));
             *self
@@ -1773,7 +1783,7 @@ impl Inner {
                 log::warn!("The Your data page has no engine yet");
                 return;
             };
-            let controller = YourDataController::new(engine);
+            let controller = YourDataController::keeping(engine, self.deletes.clone());
             pages::your_data::show::bind(ui, &controller, Rc::new(FramePageShell));
             *self
                 .your_data_events

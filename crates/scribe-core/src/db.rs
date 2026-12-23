@@ -603,6 +603,18 @@ impl Database {
         Ok(())
     }
 
+    /// [`Self::clear_last_transcript`], unless the last transcript was made
+    /// after the user agreed to it at `confirmed`.
+    pub fn clear_last_transcript_confirmed(
+        &self,
+        confirmed: DateTime<Utc>,
+    ) -> Result<(), CommandError> {
+        match self.buffer_transcript()? {
+            Some(last) if made_since(last.created_at, confirmed) => Ok(()),
+            _ => self.clear_last_transcript(),
+        }
+    }
+
     /// The buffer's clip, text and id cleared, without touching the backup
     /// from before the native switch (the window's trim reaches it itself).
     fn clear_last_transcript_buffer(&self) -> Result<(), CommandError> {
@@ -1132,28 +1144,37 @@ impl Database {
     /// saves and are preserved — matching the confirmation copy and the
     /// separate Notes view; use `clear_notes` to delete those.
     pub fn clear_transcript_history(&self) -> Result<(), CommandError> {
-        let clips = self.clip_paths(
-            "SELECT audio_path FROM transcripts \
-             WHERE audio_path IS NOT NULL AND COALESCE(is_note, 0) = 0",
-            [],
-        )?;
-        self.conn
-            .execute("DELETE FROM transcripts WHERE COALESCE(is_note, 0) = 0", [])
-            .map_err(CommandError::database)?;
-        remove_clip_files(clips);
-        self.history_text_removed();
-        Ok(())
+        self.clear_confirmed(false, Utc::now())
     }
 
     /// Clears notes only (`is_note = 1`), leaving dictation transcripts intact.
     pub fn clear_notes(&self) -> Result<(), CommandError> {
+        self.clear_confirmed(true, Utc::now())
+    }
+
+    /// Clears the notes or the dictations as the user agreed to it at
+    /// `confirmed`: one made since then stays ([`made_since`]).
+    pub fn clear_confirmed(
+        &self,
+        notes: bool,
+        confirmed: DateTime<Utc>,
+    ) -> Result<(), CommandError> {
+        // `created_at` is RFC 3339 in UTC, so it compares as text.
+        const CLEARED: &str = "COALESCE(is_note, 0) = ?1 \
+             AND NOT (created_at > ?2 AND created_at <= ?3)";
+        let (confirmed, now) = (confirmed.to_rfc3339(), Utc::now().to_rfc3339());
         let clips = self.clip_paths(
-            "SELECT audio_path FROM transcripts \
-             WHERE audio_path IS NOT NULL AND is_note = 1",
-            [],
+            &format!(
+                "SELECT audio_path FROM transcripts \
+                 WHERE audio_path IS NOT NULL AND {CLEARED}"
+            ),
+            params![notes, confirmed, now],
         )?;
         self.conn
-            .execute("DELETE FROM transcripts WHERE is_note = 1", [])
+            .execute(
+                &format!("DELETE FROM transcripts WHERE {CLEARED}"),
+                params![notes, confirmed, now],
+            )
             .map_err(CommandError::database)?;
         remove_clip_files(clips);
         self.history_text_removed();
@@ -1819,6 +1840,14 @@ fn escape_like_query(query: &str) -> String {
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// Whether something dated `at` was made after the user agreed to a clear at
+/// `confirmed`, so the clear must leave it. A date still to come is a
+/// mistaken clock's or an imported entry's, not a new dictation's: a clear
+/// takes those too.
+pub(crate) fn made_since(at: DateTime<Utc>, confirmed: DateTime<Utc>) -> bool {
+    at > confirmed && at <= Utc::now()
 }
 
 fn transcript_not_found(id: &str) -> CommandError {

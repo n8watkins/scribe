@@ -15,6 +15,7 @@ use super::model::{
 };
 use super::{WeakYourData, YourDataController};
 use crate::pages::history::model::Confirm;
+use crate::pages::history::outstanding::Outstanding;
 use crate::pages::settings_sync::pause::{Pause, stopped};
 
 #[test]
@@ -495,6 +496,22 @@ fn what_was_asked_reaches_the_engine_after_the_page_closed() {
     );
 }
 
+#[test]
+fn a_quit_waits_for_a_confirmed_clear() {
+    let engine = Arc::new(FixtureYourData::new(None));
+    let deletes = Outstanding::default();
+    let page = YourDataController::keeping(engine.clone(), deletes.clone());
+    engine.hold_calls(true);
+    page.clear_history(|_| ());
+    drop(page);
+    let now = crate::clock::Instant::now;
+    assert_eq!(deletes.wait_until(now()), ["a delete on Your data"]);
+    engine.hold_calls(false);
+    let bound = now() + std::time::Duration::from_secs(5);
+    assert!(deletes.wait_until(bound).is_empty());
+    assert!(engine.calls().contains(&"clear-history".to_string()));
+}
+
 /// The fixture engine for everything but the settings, which it stores in
 /// memory and announces to the page on every save, as the real engine does
 /// (in the order of the saves); it can stop once after a read or a save,
@@ -575,8 +592,8 @@ impl YourDataEngine for Announcing {
     fn clear_last_transcript(&self) -> Result<(), CommandError> {
         self.inner.clear_last_transcript()
     }
-    fn clear_history(&self) -> Result<(), CommandError> {
-        self.inner.clear_history()
+    fn clear_history(&self, at: chrono::DateTime<chrono::Utc>) -> Result<(), CommandError> {
+        self.inner.clear_history(at)
     }
     fn export(
         &self,

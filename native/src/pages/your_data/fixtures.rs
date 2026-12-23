@@ -251,7 +251,7 @@ impl YourDataEngine for FixtureYourData {
         self.record("clear-last".into())
     }
 
-    fn clear_history(&self) -> Result<(), CommandError> {
+    fn clear_history(&self, _: chrono::DateTime<chrono::Utc>) -> Result<(), CommandError> {
         self.record("clear-history".into())
     }
 
