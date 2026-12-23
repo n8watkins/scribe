@@ -294,11 +294,11 @@ impl Logger {
     }
 }
 
-/// One log line, with its line end: `[2026-11-30][17:31:12][INFO][app_lib]
-/// Scribe setup complete\n`.
 /// A panic's message for the log. A fixed message is whole. A made-up one is
 /// cut where it starts to quote a value: a failed `unwrap` prints the error
-/// and a bad text index prints the text itself, which can be dictated.
+/// and a bad text index prints the text itself, which can be dictated. A
+/// list is a value too: a `FromUtf8Error` prints the text's bytes. (Text
+/// put in a panic without quotes would pass, so no panic may do that.)
 pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(fixed) = payload.downcast_ref::<&'static str>() {
         return (*fixed).to_string();
@@ -312,7 +312,7 @@ pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     } else {
         0
     };
-    let quote = ["\"", "`", " '"]
+    let quote = ["\"", "`", " '", "["]
         .iter()
         .filter_map(|quote| message[start..].find(quote))
         .min();
@@ -325,6 +325,8 @@ pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// One log line, with its line end: `[2026-11-30][17:31:12][INFO][app_lib]
+/// Scribe setup complete\n`.
 fn format_line(now: NaiveDateTime, record: &Record) -> String {
     format!(
         "{}[{}][{}] {}\n",
@@ -1243,5 +1245,10 @@ mod tests {
         });
         assert!(error.contains("`Err` value"), "{error}");
         assert!(!error.contains("dictated"), "{error}");
+        let bytes = of(|| {
+            String::from_utf8(std::hint::black_box(vec![100, 105, 255])).unwrap();
+        });
+        assert!(bytes.contains("FromUtf8Error"), "{bytes}");
+        assert!(!bytes.contains("105"), "{bytes}");
     }
 }

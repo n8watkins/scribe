@@ -40,13 +40,10 @@ pub fn place(address: &str) -> Place {
     }
 }
 
-/// `address` as an http or https URL with a host.
+/// `address` as an http or https URL with a host. The parser decides, extra
+/// slashes included ("http:///localhost" is localhost), as it does for the
+/// request.
 fn parse(address: &str) -> Option<Url> {
-    // The parser would read "http:///v1" as the host "v1".
-    let (_, rest) = address.split_once("://")?;
-    if rest.starts_with(['/', '\\']) {
-        return None;
-    }
     let url = Url::parse(address).ok()?;
     (matches!(url.scheme(), "http" | "https") && url.has_host()).then_some(url)
 }
@@ -98,6 +95,10 @@ mod tests {
             "http://[::ffff:127.0.0.1]",
             "http://dana:secret@127.0.0.1:1234",
             "http://ai.example.com@localhost",
+            "http:///127.0.0.1:1234/v1",
+            "http:////localhost",
+            "http://\\localhost",
+            "http:localhost:1234",
         ] {
             assert_eq!(place(address), Place::ThisPc, "{address}");
         }
@@ -117,6 +118,8 @@ mod tests {
             "http://desktop.local",
             "http://0.0.0.0:1234",
             "http://[fe80::1]",
+            // The host "v1".
+            "http:///v1",
         ] {
             let elsewhere = Place::Elsewhere { encrypted: false };
             assert_eq!(place(address), elsewhere, "{address}");
@@ -127,6 +130,8 @@ mod tests {
         );
     }
 
+    /// Nothing that worked is refused: the HTTP client cannot send to these
+    /// either.
     #[test]
     fn what_is_no_web_address_is_unusable() {
         assert_eq!(place("  "), Place::Empty);
@@ -135,11 +140,13 @@ mod tests {
             "127.0.0.1",
             "ftp://localhost",
             "http://",
-            "http:///v1",
+            "https:///",
             "http://bad host",
             "http://localhost:99999",
         ] {
             assert_eq!(place(address), Place::Unusable, "{address}");
+            let sent = reqwest::blocking::Client::new().get(address).send();
+            assert!(sent.unwrap_err().is_builder(), "{address}");
         }
     }
 

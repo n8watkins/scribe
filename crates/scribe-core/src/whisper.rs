@@ -639,8 +639,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_run_does_not_repeat_the_words() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let bin = root.path().join("bin").join(BUNDLED_BIN_DIR);
         fs::create_dir_all(&bin).unwrap();
@@ -659,11 +657,7 @@ mod tests {
             crate::host::Flavor::Stable,
         );
         let run = |script: &str| {
-            // Moved in whole: a file still open for writing cannot be run.
-            let draft = bin.join("draft");
-            fs::write(&draft, format!("#!/bin/sh\n{script}\nexit 3\n")).unwrap();
-            fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).unwrap();
-            fs::rename(&draft, &executable).unwrap();
+            crate::test_script::write(&executable, &format!("{script}\nexit 3"));
             let request = WhisperRequest {
                 engine: crate::models::EngineKind::Whisper,
                 model_id: "tiny.en".into(),

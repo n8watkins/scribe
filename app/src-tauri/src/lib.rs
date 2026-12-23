@@ -58,7 +58,7 @@ fn install_panic_logger() {
         let thread = std::thread::current();
         let thread_name = thread.name().unwrap_or("<unnamed>");
         log::error!(
-            "PANIC on thread '{}' at {}: {}",
+            "PANIC on the thread '{}' at {}: {}",
             thread_name,
             location,
             message

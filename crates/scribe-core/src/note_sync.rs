@@ -441,24 +441,26 @@ fn sync_automatically(core: &Core) {
     // clean. Both configured paths run even if one fails.
     let attempt = collect_sync_attempt(core);
     record_sync_attempt(core, SyncSource::Automatic, &attempt);
-    if let Some(error) = &attempt.error {
-        log::warn!("{}", automatic_failure(&attempt.report, error));
-    } else {
-        log::info!(
-            "Automatically backed up {} item(s) into {} GitHub file(s)",
-            attempt.report.synced_notes,
-            attempt.report.files_written
-        );
-    }
+    log_automatic_attempt(&attempt);
 }
 
-/// The log's line for a failed automatic backup. By the error's code only:
-/// its message can name the GitHub account and the repository.
-fn automatic_failure(report: &SyncReport, error: &CommandError) -> String {
-    format!(
-        "Automatic GitHub backup failed ({}) after syncing {} item(s) into {} file(s)",
-        error.code, report.synced_notes, report.files_written
-    )
+/// The log's line for an automatic backup. A failure is named by its code
+/// only: its message can name the GitHub account and the repository.
+fn log_automatic_attempt(attempt: &SyncAttempt) {
+    let SyncReport {
+        synced_notes,
+        files_written,
+    } = attempt.report;
+    if let Some(error) = &attempt.error {
+        log::warn!(
+            "Automatic GitHub backup failed ({}) after syncing {synced_notes} item(s) into {files_written} file(s)",
+            error.code
+        );
+    } else {
+        log::info!(
+            "Automatically backed up {synced_notes} item(s) into {files_written} GitHub file(s)"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -523,13 +525,17 @@ mod tests {
 
     #[test]
     fn a_failed_backups_log_line_names_no_repository() {
-        let error = CommandError::new(
+        crate::test_log::start();
+        let refused = Err(CommandError::new(
             "github_repo_public",
-            "The repository alice/diary is public.",
-        );
+            "The repository heron/heron-diary is public.",
+        ));
+        let attempt = combine_sync_results("heron/heron-diary".into(), report(2, 1), refused);
+        log_automatic_attempt(&attempt);
+        assert_eq!(crate::test_log::lines_with("heron"), Vec::<String>::new());
         assert_eq!(
-            automatic_failure(&report(2, 1).unwrap(), &error),
-            "Automatic GitHub backup failed (github_repo_public) after syncing 2 item(s) into 1 file(s)"
+            crate::test_log::lines_with("(github_repo_public)"),
+            ["[WARN] Automatic GitHub backup failed (github_repo_public) after syncing 2 item(s) into 1 file(s)"]
         );
     }
 

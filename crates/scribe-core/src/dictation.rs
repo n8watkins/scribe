@@ -2075,7 +2075,15 @@ mod engine_tests {
         assert!(shown.contains("422"), "{shown}");
         assert!(!shown.contains("zebra"), "{shown}");
         assert_eq!(crate::test_log::lines_with("zebra"), Vec::<String>::new());
-        assert!(!crate::test_log::lines_with("Selection transform failed").is_empty());
+        // Logged by its code alone, whatever the message says.
+        let logged = crate::test_log::lines_with("Selection transform failed");
+        assert!(!logged.is_empty());
+        for line in logged {
+            assert!(
+                line.ends_with("Selection transform failed (note_analysis_failed)"),
+                "{line}"
+            );
+        }
     }
 
     #[test]

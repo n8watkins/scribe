@@ -275,7 +275,17 @@ fn no_answer(endpoint: &str, error: &reqwest::Error) -> CommandError {
 fn refusal(status: reqwest::StatusCode, answer: &str) -> String {
     let answer = answer.to_lowercase();
     let says = |words: &[&str]| words.iter().any(|word| answer.contains(word));
-    let hint = if says(&["no model"]) || (says(&["model"]) && says(&["not found", "not loaded"])) {
+    let hint = if says(&["more system memory", "not enough memory", "out of memory"]) {
+        " The model may need more memory than the server has free. Try a smaller model."
+    } else if says(&[
+        "model unloaded",
+        "model was unloaded",
+        "model has been unloaded",
+    ]) {
+        " The server may have unloaded the model. Load it there and try again."
+    } else if says(&["no model"])
+        || (says(&["model"]) && says(&["not found", "not loaded", "does not exist"]))
+    {
         " Check that a model is loaded and that the Model field names one the server has."
     } else if says(&["context length", "context size", "context window"]) {
         " The text may be too long for the model."
@@ -604,7 +614,8 @@ mod tests {
             "0x7f.0.0.1",
             "2130706433",
             "me:secret@127.0.0.1",
-            "[::ffff:127.0.0.1]",
+            "/127.0.0.1",
+            "\\localhost",
         ] {
             let endpoint = format!("http://{host}:{port}/v1");
             assert!(check_status(&endpoint).reachable, "{endpoint}");
@@ -642,15 +653,37 @@ mod tests {
 
     /// "Load a model first" is worth saying, in Scribe's own words.
     #[test]
-    fn a_server_with_no_model_loaded_says_so_in_scribes_words() {
-        for body in [
-            r#"{"error":{"message":"No models loaded. Please load a model. my private words"}}"#,
-            r#"{"error":"model \"my private words\" not found, try pulling it first"}"#,
+    fn a_cause_the_user_can_fix_is_said_in_scribes_words() {
+        for (body, said) in [
+            (
+                r#"{"error":{"message":"No models loaded. Please load a model. my private words"}}"#,
+                "Check that a model is loaded",
+            ),
+            (
+                r#"{"error":"model \"my private words\" not found, try pulling it first"}"#,
+                "Check that a model is loaded",
+            ),
+            (
+                r#"{"error":{"message":"The model `my private words` does not exist"}}"#,
+                "Check that a model is loaded",
+            ),
+            (
+                r#"{"error":"Model unloaded. my private words"}"#,
+                "may have unloaded the model",
+            ),
+            (
+                r#"{"error":"model requires more system memory (9.1 GiB) than is available. my private words"}"#,
+                "Try a smaller model",
+            ),
+            (
+                r#"{"error":"exceeds the context length. my private words"}"#,
+                "too long for the model",
+            ),
         ] {
             let server = Server::start("404 Not Found", |_| body.to_string());
             let endpoint = format!("http://{}/v1", server.addr);
             let error = analyze_text(&endpoint, "m", "p", "n").unwrap_err();
-            assert!(error.message.contains("model"), "{error}");
+            assert!(error.message.contains(said), "{error}");
             assert!(!error.message.contains("private"), "{error}");
         }
     }

@@ -72,6 +72,8 @@ mod test_heap;
 mod test_http;
 #[cfg(test)]
 mod test_log;
+#[cfg(all(test, unix))]
+mod test_script;
 /// The test binary counts its allocations, for the recording memory proof.
 #[cfg(test)]
 #[global_allocator]

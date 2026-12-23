@@ -315,6 +315,33 @@ mod tests {
         assert_eq!(cpu.last().map(String::as_str), Some("--no-gpu"));
     }
 
+    /// An answer that does not fit can hold dictated words. The error, which
+    /// is logged, says where it went wrong without them.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_that_cannot_be_used_is_not_repeated() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("sidecar");
+        let launch = |body: &str| {
+            crate::test_script::write(&program, body);
+            ParakeetProcess::launch_executable(&program, &config(), 1, &|_| true)
+        };
+        let checked = |error: String| {
+            assert!(!error.contains("dictated"), "{error}");
+            assert!(error.contains("line 1"), "{error}");
+        };
+
+        checked(
+            launch(r#"echo '{"ready":"my dictated words"}'"#)
+                .err()
+                .unwrap(),
+        );
+        let mut sidecar =
+            launch(r#"echo '{"ready":true}'; read request; echo '{"ok":"my dictated words"}'"#)
+                .unwrap();
+        checked(sidecar.transcribe(Path::new("clip.wav")).unwrap_err());
+    }
+
     #[test]
     fn parses_a_reply_with_timed_words() {
         let reply: Reply = serde_json::from_str(

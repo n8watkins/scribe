@@ -342,7 +342,10 @@ fn without_old_leaks(log: &str) -> Vec<String> {
             .filter_map(|mark| line.find(mark).map(|at| at + mark.len()))
             .chain(line.find("-->"))
             .min();
-        if let Some(cut) = cut {
+        if let Some(place) = old_panic_place(line) {
+            leaving_out = true;
+            lines.push(format!("{place}[left out]"));
+        } else if let Some(cut) = cut {
             leaving_out = true;
             lines.push(format!("{}[left out]", &line[..cut]));
         } else {
@@ -350,6 +353,20 @@ fn without_old_leaks(log: &str) -> Vec<String> {
         }
     }
     lines
+}
+
+/// An older version's panic line up to its message, which could quote any
+/// text: the thread and the place in the code stay. Newer lines say "on the
+/// thread", and their message is cut before it is logged
+/// (`scribe_desktop::logging::panic_text`).
+fn old_panic_place(line: &str) -> Option<&str> {
+    const MARK: &str = "PANIC on thread '";
+    let thread = line.find(MARK)? + MARK.len();
+    let end = line[thread..].find("' at ").and_then(|at| {
+        let place = thread + at + "' at ".len();
+        line[place..].find(": ").map(|end| place + end + ": ".len())
+    });
+    Some(&line[..end.unwrap_or(thread)])
 }
 
 /// Whether the logger began a record with this line ("[2026-12-22][...").
@@ -459,25 +476,23 @@ impl Redactor {
     }
 }
 
-/// Masks the user name and password of every web address
-/// ("http://[redacted]@host").
+/// Masks the user name and password in web addresses
+/// ("http://[redacted]@host"). A password can hold anything, spaces and
+/// slashes included, so all from a line's first "://" to its last "@" goes,
+/// even when that takes harmless words with it.
 fn mask_logins(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(index) = rest.find("://") {
-        let (before, after) = rest.split_at(index + 3);
-        out.push_str(before);
-        let end = after
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '/'))
-            .unwrap_or(after.len());
-        rest = after;
-        if let Some(at) = after[..end].rfind('@') {
-            out.push_str("[redacted]");
-            rest = &after[at..];
-        }
-    }
-    out.push_str(rest);
-    out
+    text.split('\n')
+        .map(|line| {
+            let start = line.find("://").map(|at| at + 3);
+            match (start, line.rfind('@')) {
+                (Some(start), Some(at)) if at >= start => {
+                    format!("{}[redacted]{}", &line[..start], &line[at..])
+                }
+                _ => line.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn replace_ignore_ascii_case(text: &str, needle: &str, replacement: &str) -> String {
@@ -613,6 +628,10 @@ more secret words
 [2026-12-01][10:00:04][ERROR][scribe_core] Whisper transcription failed: device lost
 [2026-12-01][10:00:05][WARN][scribe_core] Selected microphone Some(\"secret\") is not connected; recording with secret
 [2026-12-01][10:00:06][INFO][scribe_core] Selection transform failed (note_analysis_failed)
+[2026-12-01][10:00:06][ERROR][scribe] PANIC on thread 'main' at native/src/a.rs:3:7: byte index 3 is inside 's' of `secret
+secret`
+[2026-12-01][10:00:06][ERROR][scribe] PANIC on thread 'main' at C:\\src\\a.rs:3:7: secret, not quoted
+[2026-12-01][10:00:06][ERROR][scribe] PANIC on the thread 'main' at native/src/a.rs:3:7: a new one
 [2026-12-01][10:00:07][INFO][scribe_core] all well";
         let lines = without_old_leaks(log);
         let text = lines.join("\n");
@@ -620,16 +639,30 @@ more secret words
         assert!(text.contains("Recording started: session 1 (mic '[left out]"));
         assert!(text.contains("Selection transform failed (note_analysis_failed)"));
         assert!(text.contains("device lost") && text.ends_with("all well"));
-        assert_eq!(lines.len(), 10, "{text}");
+        assert!(text.contains("PANIC on thread 'main' at native/src/a.rs:3:7: [left out]"));
+        assert!(text.contains("PANIC on thread 'main' at C:\\src\\a.rs:3:7: [left out]"));
+        assert!(text.contains("PANIC on the thread 'main' at native/src/a.rs:3:7: a new one"));
+        assert_eq!(lines.len(), 13, "{text}");
     }
 
     #[test]
     fn logins_in_addresses_are_masked() {
         let redactor = Redactor::new(None, None);
-        assert_eq!(
-            redactor.apply("asked http://dana:pw@host:1/v1 and https://host/a@b, dana@host"),
-            "asked http://[redacted]@host:1/v1 and https://host/a@b, dana@host"
-        );
+        for login in [
+            "dana:pw",
+            "dana",
+            "dana:my pass'word",
+            "dana:a/b\"c@d",
+            "d:x://y",
+        ] {
+            assert_eq!(
+                redactor.apply(&format!(
+                    "asked http://{login}@host:1/v1\nthen https://host/v1"
+                )),
+                "asked http://[redacted]@host:1/v1\nthen https://host/v1"
+            );
+        }
+        assert_eq!(redactor.apply("dana@host"), "dana@host");
     }
 
     #[test]
@@ -678,7 +711,9 @@ more secret words
         fs::write(
             logs.join("Scribe Dev.log"),
             format!(
-                "[INFO] started\n[WARN] Could not read {}\n",
+                "[INFO] started\n[WARN] Could not read {}\n\
+                 [2026-12-01][10:00:01][WARN][scribe_core] Selection transform failed: osprey-text\n\
+                 osprey-text\n",
                 home.join("clip.wav").display()
             ),
         )
@@ -716,6 +751,15 @@ more secret words
         assert!(report.contains("  [WARN] Could not read ~"), "{report}");
         assert!(report.contains("  [INFO] started"), "{report}");
         assert!(!report.contains("someone-home"), "{report}");
+        // What an older version logged is left out of both lists.
+        assert!(!report.contains("osprey"), "{report}");
+        assert_eq!(
+            report
+                .matches("Selection transform failed: [left out]")
+                .count(),
+            2,
+            "{report}"
+        );
         assert!(!report.contains("no log file found"), "{report}");
         assert!(!report.contains("Logging failed"), "{report}");
         assert!(report.contains("\nRecent problems:\n"), "{report}");
