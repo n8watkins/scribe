@@ -152,8 +152,8 @@ impl ParakeetProcess {
             model_load_ms: 0,
         };
         // On failure `process` is dropped, which stops the child.
-        let ready: Ready = serde_json::from_str(&process.next_line(LOAD_TIMEOUT)?)
-            .map_err(|error| format!("scribe-parakeet said something unexpected. {}", error))?;
+        let ready: Ready =
+            serde_json::from_str(&process.next_line(LOAD_TIMEOUT)?).map_err(unexpected_answer)?;
         if !ready.ready {
             return Err(ready
                 .error
@@ -185,8 +185,8 @@ impl ParakeetProcess {
         writeln!(stdin, "{request}")
             .and_then(|_| stdin.flush())
             .map_err(|error| format!("Could not send audio to scribe-parakeet. {}", error))?;
-        let reply: Reply = serde_json::from_str(&self.next_line(REQUEST_TIMEOUT)?)
-            .map_err(|error| format!("scribe-parakeet said something unexpected. {}", error))?;
+        let reply: Reply =
+            serde_json::from_str(&self.next_line(REQUEST_TIMEOUT)?).map_err(unexpected_answer)?;
         if !reply.ok {
             return Err(reply
                 .error
@@ -259,6 +259,14 @@ fn sidecar_args(config: &EngineConfig, threads: usize, parent_pid: u32) -> Vec<S
     args
 }
 
+/// The answer itself can hold dictated words, so it is not repeated.
+fn unexpected_answer(error: serde_json::Error) -> String {
+    format!(
+        "scribe-parakeet said something unexpected: {}.",
+        crate::error::CommandError::json_problem(&error)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +313,33 @@ mod tests {
             1,
         );
         assert_eq!(cpu.last().map(String::as_str), Some("--no-gpu"));
+    }
+
+    /// An answer that does not fit can hold dictated words. The error, which
+    /// is logged, says where it went wrong without them.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_that_cannot_be_used_is_not_repeated() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("sidecar");
+        let launch = |body: &str| {
+            crate::test_script::write(&program, body);
+            ParakeetProcess::launch_executable(&program, &config(), 1, &|_| true)
+        };
+        let checked = |error: String| {
+            assert!(!error.contains("dictated"), "{error}");
+            assert!(error.contains("line 1"), "{error}");
+        };
+
+        checked(
+            launch(r#"echo '{"ready":"my dictated words"}'"#)
+                .err()
+                .unwrap(),
+        );
+        let mut sidecar =
+            launch(r#"echo '{"ready":true}'; read request; echo '{"ok":"my dictated words"}'"#)
+                .unwrap();
+        checked(sidecar.transcribe(Path::new("clip.wav")).unwrap_err());
     }
 
     #[test]

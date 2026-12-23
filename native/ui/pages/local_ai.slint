@@ -45,6 +45,8 @@ export global LocalAiData {
     in-out property <string> endpoint;
     in-out property <string> model;
     in-out property <string> prompt;
+    // The saved address is not on this PC: what is sent there. Empty else.
+    in property <string> remote-warning;
     // A save is running: the switch waits (`savingSettings`).
     in property <bool> saving;
     // The last refused save (today's `saveError`), with Refresh.
@@ -212,6 +214,14 @@ component ServerCard inherits Card {
                     LocalAiData.left(LocalAiField.endpoint);
                 }
             }
+        }
+        // In the amber of the kit's `blocked` line, read out when it appears.
+        if LocalAiData.remote-warning != "": SpokenLabel {
+            text: LocalAiData.remote-warning;
+            font-size: Theme.text-button;
+            line-height: 1.35;
+            color: Theme.p.warning;
+            accessible-live-region: polite;
         }
     }
     SettingBlock {

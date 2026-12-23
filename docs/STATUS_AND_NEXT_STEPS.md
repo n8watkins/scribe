@@ -1,5 +1,7 @@
 # Scribe status and next steps
 
+> **History:** written for v0.8.0 (July 2026) and not kept up; the [documentation index](README.md) lists what is current.
+
 Status: Shipping as a public MIT-licensed project.
 
 Current release: **0.8.0**, published on 2026-07-14.

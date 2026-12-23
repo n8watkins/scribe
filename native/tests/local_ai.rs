@@ -398,6 +398,39 @@ fn the_local_ai_page_works_on_the_fixture_engine() {
     pump(&main);
     assert_eq!(count(&engine, "settings"), reads + 1);
 
+    // ---- a server that is not this PC: said once saved, never refused ----
+    let sent = "This server is not on this PC. Notes and selected text will be sent to it.";
+    let plain = "This server is not on this PC. Notes and selected text will be sent to it, \
+                 and an http address sends them without encryption.";
+    assert!(
+        !says(&ui, sent) && !says(&ui, plain),
+        "this PC needs no word"
+    );
+    for (address, words) in [
+        ("http://192.168.1.20:1234/v1", Some(plain)),
+        ("https://ai.example.com/v1", Some(sent)),
+        ("http://localhost.example.com/v1", Some(plain)),
+        ("http://127.1:1234/v1", None),
+        ("http://localhost:1234/v1", None),
+    ] {
+        retype(&ui, ADDRESS, address);
+        click(&field(&ui, MODEL));
+        pump(&main);
+        assert_eq!(engine.stored().endpoint, address, "it is saved");
+        for text in [sent, plain] {
+            assert_eq!(says(&ui, text), words == Some(text), "{address}");
+        }
+        if let Some(text) = words {
+            let line = ElementHandle::find_by_accessible_label(&ui, text)
+                .next()
+                .unwrap();
+            assert_eq!(
+                line.accessible_live_region(),
+                Some(AccessibleLiveness::Polite)
+            );
+        }
+    }
+
     // ---- leaving: the typed field is saved, the instruction goes ----
     retype(&ui, MODEL, "llama3");
     pump(&main);

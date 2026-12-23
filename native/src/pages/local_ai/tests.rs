@@ -933,3 +933,39 @@ fn the_fixture_answers_like_the_engine_for_an_empty_address() {
     let probe = engine.status("http://127.0.0.1:1234/v1/");
     assert_eq!(probe.endpoint, "http://127.0.0.1:1234/v1");
 }
+
+#[test]
+fn a_server_that_is_not_this_pc_is_said_with_what_is_sent_there() {
+    let warning = |address: &str| {
+        let mut model = LocalAiModel::default();
+        model.settings.endpoint = address.into();
+        model.remote_warning()
+    };
+    for address in [
+        "",
+        "http://127.0.0.1:1234/v1",
+        "http://LOCALHOST:1234",
+        "http://[::1]:1234",
+        "not an address",
+    ] {
+        assert_eq!(warning(address), "", "{address}");
+    }
+    let https = warning("https://ai.example.com/v1");
+    assert!(https.contains("not on this PC") && !https.contains("encryption"));
+    for address in [
+        "http://192.168.1.20:1234/v1",
+        "http://localhost.example.com",
+    ] {
+        let http = warning(address);
+        assert!(http.contains("not on this PC"), "{address}");
+        assert!(http.contains("without encryption"), "{address}");
+    }
+}
+
+/// The "Not running" card names the address, not the password in it.
+#[test]
+fn a_password_in_the_address_is_not_shown_when_nothing_answers() {
+    let mut model = LocalAiModel::default();
+    model.settings.endpoint = "http://dana:secret@127.0.0.1:1234/v1".into();
+    assert_eq!(model.down_endpoint(), "http://127.0.0.1:1234/v1");
+}

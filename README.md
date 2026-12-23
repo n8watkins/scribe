@@ -4,7 +4,7 @@ Private, local-first dictation for Windows.
 Scribe for macOS and Linux is paused (December 2026): Scribe continues on Windows, and the macOS and Linux versions may come back later.
 Hold a hotkey, talk, and release to transcribe on your own machine with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and insert the result wherever your cursor is.
 Your audio never leaves your PC, and no account is required.
-Optional GitHub backup is off by default and uploads text only to a private repository you control: notes by default and, if enabled, every transcript, but never audio.
+Optional GitHub backup is off by default and uploads text only to a private repository you control: notes and your replacements list (`replacements.txt`) by default and, if enabled, every transcript, but never audio.
 Scribe is free and open source under the MIT license.
 
 ## What it does
@@ -20,7 +20,7 @@ Scribe is free and open source under the MIT license.
 - **Instant clipboard paste with restore:** insertion borrows the clipboard for a single paste and then puts back what you had copied (text, images, and files).
   When Scribe can't put it back, such as files copied from inside a zip folder, it leaves the clipboard alone and types the text instead.
   When an app ignores the paste, the text stays on the clipboard and a notification says so.
-  For apps that block paste, choose **Type it out** in Settings and Scribe types the text as keystrokes instead.
+  For apps that block paste, choose **Type it out** on the **Dictation** page and Scribe types the text as keystrokes instead.
 - **Pastes where you stop:** the text goes into the window you're in when you stop dictating, even if you started somewhere else.
   If you switch to another window while it finishes, even one of the same app, Scribe doesn't paste; the text stays on the clipboard and a notification says so.
 
@@ -42,7 +42,7 @@ Scribe is free and open source under the MIT license.
 
 **Sync, back up, export**
 
-- **GitHub backup (optional, your account):** push dictated notes as dated Markdown to a private repository you control, and optionally back up every transcript.
+- **GitHub backup (optional, your account):** push dictated notes as dated Markdown, and your replacements list (`replacements.txt`), to a private repository you control, and optionally back up every transcript.
 - **Export:** export transcripts to **Markdown / CSV / JSON** locally, with no account needed.
 
 **Stays out of your way**
@@ -52,6 +52,7 @@ Scribe is free and open source under the MIT license.
 - **Parakeet v3:** a second speech engine next to Whisper, fast on a CPU, with punctuation and capitals built in. It understands 25 European languages and detects which one you speak; it has no context hint and no translate task, so Whisper (99 languages) stays the choice for those.
 - **Keep the speech model loaded:** on by default, so dictation starts instantly. Turn it off to give the model's memory back between dictations; the Models page shows how much that saves and how much longer the first dictation after a pause takes, measured on your machine. Home, the Models page and the tray show which model is active and whether it is loaded. Only one model is ever in memory, and a loaded model never outlives Scribe, even if Scribe crashes.
 - **Auto-updates (Windows):** Scribe checks GitHub for new releases shortly after launch, on refocus, and every six hours, fires an OS notification when one is found, and installs it in-app. The updater artifact is cryptographically signed. Automatic checks can be turned off.
+  One exception: after two starts in a row that failed, a copy installed with the setup looks for a newer version before it opens and installs it, even with automatic checks and installs off, so a version that cannot start can be repaired.
   The last macOS and Linux version keeps working as it is but gets no updates for now; it still checks, and offers a new version only when a release has a build for its system again.
 - **Beta versions (Windows, opt-in):** turn on "Get beta versions" in General, Updates to get release candidates of the next version before they are final; turn it off to go back to regular releases at the next one that is newer. See [docs/BETA.md](docs/BETA.md).
 - **Tray app:** closing the window minimizes to the tray; dictation hotkeys keep working. Quit from the tray icon.
@@ -123,7 +124,7 @@ Recordings that no transcript points at any more move to the `clips-set-aside` f
 Recordings that fail to transcribe are kept (up to 20) so you can retry them, and are deleted on the same schedule.
 The **Your data** page sets how long history is kept, and turning off **Save audio clips** stops Scribe keeping new recordings once they are transcribed.
 Transcripts live in a local SQLite database under `%APPDATA%\com.natkins.scribe\`.
-**Data & Privacy** can open the folder, turn history off, or clear history, which deletes every dictation with its audio, failed recordings and copies opened in an editor, and keeps your notes.
+**Your data** can also open the folder, turn history off, or clear history, which deletes every dictation with its audio, failed recordings and copies opened in an editor, and keeps your notes.
 
 Dictated text reaches the app you're typing in through the clipboard.
 Scribe restores what you had copied afterwards, and marks the text it borrows the clipboard for so Windows clipboard history and cloud clipboard sync skip it.

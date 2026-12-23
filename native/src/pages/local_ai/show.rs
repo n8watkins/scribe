@@ -31,6 +31,7 @@ pub fn show(ui: &ScribeWindow, model: &LocalAiModel) {
     data.set_endpoint(model.endpoint.as_str().into());
     data.set_model(model.model.as_str().into());
     data.set_prompt(model.prompt.as_str().into());
+    data.set_remote_warning(model.remote_warning().into());
     data.set_saving(model.saving > 0);
     data.set_error(model.error.as_deref().unwrap_or_default().into());
     data.set_more_enabled(model.more.contains(&More::Enabled));

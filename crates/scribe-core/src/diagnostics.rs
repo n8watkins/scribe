@@ -18,7 +18,12 @@ use chrono::Utc;
 use serde_json::Value;
 
 use crate::{
-    backend::BackendState, core::Core, error::CommandError, host::Host, settings::AppSettings,
+    ai_address::{self, Place},
+    backend::BackendState,
+    core::Core,
+    error::CommandError,
+    host::Host,
+    settings::AppSettings,
 };
 
 /// How much of the newest log file is read (its end).
@@ -180,10 +185,8 @@ fn collect_from(
     }
 
     let log = read_newest_log(host.paths().log_dir());
-    let lines: Vec<String> = log
-        .as_deref()
-        .unwrap_or("")
-        .lines()
+    let lines: Vec<String> = without_old_leaks(log.as_deref().unwrap_or(""))
+        .iter()
         .map(|text| redactor.apply(text))
         .collect();
 
@@ -293,21 +296,87 @@ fn compact(value: &Value) -> String {
     }
 }
 
-/// "empty", "local" (loopback) or "remote", never the address itself.
+/// "empty", "local" (this PC), "remote" or "not a web address", never the
+/// address itself. By the same rule as the requests (`ai_address`).
 fn endpoint_kind(endpoint: &str) -> &'static str {
-    let endpoint = endpoint.trim().to_ascii_lowercase();
-    if endpoint.is_empty() {
-        return "empty";
+    match ai_address::place(endpoint) {
+        Place::Empty => "empty",
+        Place::ThisPc => "local",
+        Place::Elsewhere { .. } => "remote",
+        Place::Unusable => "not a web address",
     }
-    let authority = endpoint.split("://").nth(1).unwrap_or(&endpoint);
-    let loopback = ["localhost", "127.", "[::1]"]
-        .iter()
-        .any(|prefix| authority.starts_with(prefix));
-    if loopback {
-        "local"
-    } else {
-        "remote"
+}
+
+/// What log lines of versions up to 0.21 could be followed by: dictated or
+/// selected text, settings, a microphone's name or a repository's. The log
+/// file outlives an update, so the report leaves the rest of those out.
+const OLD_LEAKS: &[&str] = &[
+    "Selection transform failed: ",
+    "Stored settings could not be read as a whole (",
+    "Ignoring corrupt GitHub sync activity: ",
+    "Whisper transcription failed. ",
+    "whisper-server returned HTTP ",
+    "Could not parse whisper-server response. ",
+    "scribe-parakeet said something unexpected. ",
+    "(mic '",
+    "Microphone '",
+    "Selected microphone ",
+    "still not connected; recording with ",
+    "Automatic GitHub backup failed after ",
+];
+
+/// The log's lines without what older versions put in them (see
+/// [`OLD_LEAKS`]), the lines such a text ran on to included.
+fn without_old_leaks(log: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut leaving_out = false;
+    for line in log.lines() {
+        if starts_a_record(line) {
+            leaving_out = false;
+        } else if leaving_out {
+            continue;
+        }
+        // whisper-cli's timed lines are the words it heard.
+        let cut = OLD_LEAKS
+            .iter()
+            .filter_map(|mark| line.find(mark).map(|at| at + mark.len()))
+            .chain(line.find("-->"))
+            .min();
+        if let Some(place) = old_panic_place(line) {
+            leaving_out = true;
+            lines.push(format!("{place}[left out]"));
+        } else if let Some(cut) = cut {
+            leaving_out = true;
+            lines.push(format!("{}[left out]", &line[..cut]));
+        } else {
+            lines.push(line.to_string());
+        }
     }
+    lines
+}
+
+/// An older version's panic line up to its message, which could quote any
+/// text: the thread and the place in the code stay. Newer lines say "on the
+/// thread", and their message is cut before it is logged
+/// (`scribe_desktop::logging::panic_text`).
+fn old_panic_place(line: &str) -> Option<&str> {
+    const MARK: &str = "PANIC on thread '";
+    let thread = line.find(MARK)? + MARK.len();
+    let end = line[thread..].find("' at ").and_then(|at| {
+        let place = thread + at + "' at ".len();
+        line[place..].find(": ").map(|end| place + end + ": ".len())
+    });
+    Some(&line[..end.unwrap_or(thread)])
+}
+
+/// Whether the logger began a record with this line ("[2026-12-22][...").
+fn starts_a_record(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    bytes.len() > 11
+        && bytes[0] == b'['
+        && bytes[1..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b'-'
+        && bytes[11] == b']'
 }
 
 /// The last `count` warning or error lines, oldest first.
@@ -356,7 +425,7 @@ fn newest_log_file(dir: &Path) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-/// Masks the user's home folder and name, and anything shaped like a token.
+/// Masks the user's home folder and name, logins in addresses and anything shaped like a token.
 pub struct Redactor {
     homes: Vec<String>,
     user: Option<String>,
@@ -403,8 +472,27 @@ impl Redactor {
         if let Some(user) = &self.user {
             text = replace_ignore_ascii_case(&text, user, "<user>");
         }
-        mask_tokens(&text)
+        mask_tokens(&mask_logins(&text))
     }
+}
+
+/// Masks the user name and password in web addresses
+/// ("http://[redacted]@host"). A password can hold anything, spaces and
+/// slashes included, so all from a line's first "://" to its last "@" goes,
+/// even when that takes harmless words with it.
+fn mask_logins(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            let start = line.find("://").map(|at| at + 3);
+            match (start, line.rfind('@')) {
+                (Some(start), Some(at)) if at >= start => {
+                    format!("{}[redacted]{}", &line[..start], &line[at..])
+                }
+                _ => line.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn replace_ignore_ascii_case(text: &str, needle: &str, replacement: &str) -> String {
@@ -515,6 +603,66 @@ mod tests {
         assert_eq!(endpoint_kind("http://127.0.0.1:11434"), "local");
         assert_eq!(endpoint_kind("http://[::1]:8080"), "local");
         assert_eq!(endpoint_kind("https://api.example.com/v1"), "remote");
+        // Names that only start like this PC, and a login that does.
+        assert_eq!(endpoint_kind("http://localhost.example.com"), "remote");
+        assert_eq!(endpoint_kind("http://127.example.com"), "remote");
+        assert_eq!(endpoint_kind("http://localhost@example.com"), "remote");
+        assert_eq!(endpoint_kind("http://dana:pw@localhost:1234"), "local");
+        assert_eq!(endpoint_kind("localhost:1234"), "not a web address");
+    }
+
+    /// A log written before an update still holds what older versions put
+    /// there; the report does not.
+    #[test]
+    fn what_older_versions_logged_is_left_out() {
+        let log = "\
+[2026-12-01][10:00:00][INFO][scribe_core] Recording started: session 1 (mic 'Dana secret headset', 48000 Hz)
+[2026-12-01][10:00:01][WARN][scribe_core] Selection transform failed: The LLM server returned HTTP 422. {\"input\":
+  \"secret selection\"
+[secret, too]
+[2026-12-01][10:00:02][ERROR][scribe_core] Stored settings could not be read as a whole (secret). Raw value: {secret}
+[2026-12-01][10:00:03][WARN][scribe_core] Automatic GitHub backup failed after syncing 0 item(s) into 0 file(s): secret/secret
+[2026-12-01][10:00:04][ERROR][scribe_core] Whisper transcription failed. secret words
+more secret words
+[2026-12-01][10:00:04][INFO][scribe_core] whisper: [00:00:00.000 --> 00:00:03.000]  secret words
+[2026-12-01][10:00:04][ERROR][scribe_core] Whisper transcription failed: device lost
+[2026-12-01][10:00:05][WARN][scribe_core] Selected microphone Some(\"secret\") is not connected; recording with secret
+[2026-12-01][10:00:06][INFO][scribe_core] Selection transform failed (note_analysis_failed)
+[2026-12-01][10:00:06][ERROR][scribe] PANIC on thread 'main' at native/src/a.rs:3:7: byte index 3 is inside 's' of `secret
+secret`
+[2026-12-01][10:00:06][ERROR][scribe] PANIC on thread 'main' at C:\\src\\a.rs:3:7: secret, not quoted
+[2026-12-01][10:00:06][ERROR][scribe] PANIC on the thread 'main' at native/src/a.rs:3:7: a new one
+[2026-12-01][10:00:07][INFO][scribe_core] all well";
+        let lines = without_old_leaks(log);
+        let text = lines.join("\n");
+        assert!(!text.contains("secret"), "{text}");
+        assert!(text.contains("Recording started: session 1 (mic '[left out]"));
+        assert!(text.contains("Selection transform failed (note_analysis_failed)"));
+        assert!(text.contains("device lost") && text.ends_with("all well"));
+        assert!(text.contains("PANIC on thread 'main' at native/src/a.rs:3:7: [left out]"));
+        assert!(text.contains("PANIC on thread 'main' at C:\\src\\a.rs:3:7: [left out]"));
+        assert!(text.contains("PANIC on the thread 'main' at native/src/a.rs:3:7: a new one"));
+        assert_eq!(lines.len(), 13, "{text}");
+    }
+
+    #[test]
+    fn logins_in_addresses_are_masked() {
+        let redactor = Redactor::new(None, None);
+        for login in [
+            "dana:pw",
+            "dana",
+            "dana:my pass'word",
+            "dana:a/b\"c@d",
+            "d:x://y",
+        ] {
+            assert_eq!(
+                redactor.apply(&format!(
+                    "asked http://{login}@host:1/v1\nthen https://host/v1"
+                )),
+                "asked http://[redacted]@host:1/v1\nthen https://host/v1"
+            );
+        }
+        assert_eq!(redactor.apply("dana@host"), "dana@host");
     }
 
     #[test]
@@ -563,7 +711,9 @@ mod tests {
         fs::write(
             logs.join("Scribe Dev.log"),
             format!(
-                "[INFO] started\n[WARN] Could not read {}\n",
+                "[INFO] started\n[WARN] Could not read {}\n\
+                 [2026-12-01][10:00:01][WARN][scribe_core] Selection transform failed: osprey-text\n\
+                 osprey-text\n",
                 home.join("clip.wav").display()
             ),
         )
@@ -601,6 +751,15 @@ mod tests {
         assert!(report.contains("  [WARN] Could not read ~"), "{report}");
         assert!(report.contains("  [INFO] started"), "{report}");
         assert!(!report.contains("someone-home"), "{report}");
+        // What an older version logged is left out of both lists.
+        assert!(!report.contains("osprey"), "{report}");
+        assert_eq!(
+            report
+                .matches("Selection transform failed: [left out]")
+                .count(),
+            2,
+            "{report}"
+        );
         assert!(!report.contains("no log file found"), "{report}");
         assert!(!report.contains("Logging failed"), "{report}");
         assert!(report.contains("\nRecent problems:\n"), "{report}");
