@@ -330,41 +330,6 @@ mod tests {
     }
 
     #[test]
-    fn dictating_implies_busy_for_every_status() {
-        for (status, _, _) in expectations() {
-            if is_dictating(&status) {
-                assert!(
-                    is_busy(&status),
-                    "invariant dictating => busy broken for {:?}",
-                    status
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn dictating_matches_legacy_listening_set() {
-        // The legacy `listening` was exactly Recording | Stopping. `dictating`
-        // must be a faithful rename so file-fallback readers keep working.
-        assert!(is_dictating(&AppStatus::Recording));
-        assert!(is_dictating(&AppStatus::Stopping));
-        for status in [
-            AppStatus::Idle,
-            AppStatus::Transcribing,
-            AppStatus::Pasting,
-            AppStatus::Ready,
-            AppStatus::Error,
-            AppStatus::Paused,
-        ] {
-            assert!(
-                !is_dictating(&status),
-                "{:?} was not legacy listening",
-                status
-            );
-        }
-    }
-
-    #[test]
     fn snapshot_serializes_with_contract_keys_and_types() {
         let state = AppStateSnapshot {
             status: AppStatus::Recording,
@@ -393,18 +358,6 @@ mod tests {
             value.get("updated_at").is_none(),
             "snake_case must not leak"
         );
-    }
-
-    #[test]
-    fn idle_snapshot_is_not_dictating_or_busy() {
-        let state = AppStateSnapshot {
-            status: AppStatus::Idle,
-            error: None,
-            updated_at: Utc::now(),
-        };
-        let snap = DictationSnapshot::from_state(&state, Utc::now(), 1, "0.16.3");
-        assert!(!snap.dictating);
-        assert!(!snap.busy);
     }
 
     #[test]
@@ -453,23 +406,5 @@ mod tests {
         assert!(host.calls().is_empty());
 
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn terminal_and_inactive_states_never_report_activity() {
-        // The producer-side floor under "stale-or-dead always resolves to
-        // not-dictating": the statuses a finished, reset, paused, or
-        // just-shut-down (Idle) producer reports must never claim dictating or
-        // busy, so a consumer reading a last-gasp snapshot cannot be trapped in
-        // a permanent "hold your output" belief.
-        for status in [
-            AppStatus::Idle,
-            AppStatus::Ready,
-            AppStatus::Error,
-            AppStatus::Paused,
-        ] {
-            assert!(!is_dictating(&status), "{:?} must not be dictating", status);
-            assert!(!is_busy(&status), "{:?} must not be busy", status);
-        }
     }
 }

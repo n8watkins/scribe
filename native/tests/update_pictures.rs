@@ -10,12 +10,14 @@
 //! its pixels do: a recolored part or a 1 px shift fails, anti-aliasing that
 //! differs between machines does not.
 //!
+//! The Updates card with the richest release notes is also drawn on a scaled
+//! screen, at 125 and 150 percent (`panel-notes-rich/midnight-125.png` and
+//! `-150.png`): the notes wrap word by word, which moves with the scale.
+//!
 //! Refresh with `SCRIBE_UPDATE_GOLDENS=1 cargo test --test update_pictures`
 //! (or `=<scene>`), then look at the pictures before committing them. A
 //! failure writes the picture and a difference image to
-//! `target/update-golden-diffs`. `SCRIBE_UPDATE_PICTURES=<folder>` writes
-//! every picture there, for the comparison with today's screens
-//! (`native/gallery/web/update-compare.mjs`).
+//! `target/update-golden-diffs`.
 
 use std::cell::{Cell as StdCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -30,13 +32,16 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
-/// The width of the Updates card in General at today's default window, in
-/// CSS pixels (measured by `update-compare.mjs`), and the window it draws in.
+/// The width of the Updates card in General at the default window size, in
+/// logical pixels, and the window it draws in.
 pub const PANEL_WIDTH: f32 = 445.0;
 const OVERLAY_SIZE: (u32, u32) = (1120, 760);
 /// How far into its loops the overlay is drawn: the logo's pulse and the
-/// bar's sweep are pinned to the same instant in both screens.
+/// bar's sweep are pinned to one instant.
 const OVERLAY_CLOCK: Duration = Duration::from_millis(625);
+/// The card drawn on a scaled screen, and the scales.
+const SCALED_SCENE: &str = "panel-notes-rich";
+const SCALES: [f32; 2] = [1.25, 1.5];
 
 const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
@@ -170,7 +175,8 @@ fn render(window: &MinimalSoftwareWindow, width: u32, height: u32) -> Vec<u8> {
     pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect()
 }
 
-fn draw(scene: &Scene, look: Look) -> Picture {
+fn draw(scene: &Scene, look: Look, scale: f32) -> Picture {
+    let physical = |logical: f32| (logical * scale).round() as u32;
     let windows = headless();
     let ui = UpdateProofWindow::new().unwrap();
     let window = windows
@@ -196,19 +202,26 @@ fn draw(scene: &Scene, look: Look) -> Picture {
     ui.set_show_panel(scene.kind == Kind::Panel);
     ui.set_show_banner(scene.kind == Kind::Banner);
     ui.set_show_overlay(scene.kind == Kind::Overlay);
-    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    window.dispatch_event(WindowEvent::ScaleFactorChanged {
+        scale_factor: scale,
+    });
     let width = match scene.kind {
-        Kind::Panel => PANEL_WIDTH as u32 + 20,
-        Kind::Overlay => OVERLAY_SIZE.0,
+        Kind::Panel => physical(PANEL_WIDTH + 20.0),
+        Kind::Overlay => physical(OVERLAY_SIZE.0 as f32),
         Kind::Banner => 16,
     };
     window.set_size(PhysicalSize::new(width, 16));
     ui.show().unwrap();
+    // Borders of whole device pixels, as the shell draws them.
+    theme.set_device_scale(scale);
     render(&window, width, 16);
     let (width, height) = match scene.kind {
-        Kind::Overlay => OVERLAY_SIZE,
-        Kind::Banner => (ui.get_content_width().ceil() as u32, 46),
-        Kind::Panel => (width, ui.get_content_height().ceil() as u32),
+        Kind::Overlay => (width, physical(OVERLAY_SIZE.1 as f32)),
+        Kind::Banner => (
+            (ui.get_content_width() * scale).ceil() as u32,
+            physical(46.0),
+        ),
+        Kind::Panel => (width, (ui.get_content_height() * scale).ceil() as u32),
     };
     window.set_size(PhysicalSize::new(width, height));
     render(&window, width, height);
@@ -260,16 +273,19 @@ fn compare(golden: &Picture, actual: &Picture) -> (usize, Picture) {
     )
 }
 
-fn check(scene: &Scene, look: Look, actual: &Picture) -> Option<String> {
-    let name = format!("{}-{}", scene.name, look.0);
-    if let Some(folder) = std::env::var_os("SCRIBE_UPDATE_PICTURES") {
-        actual.write(
-            &Path::new(&folder)
-                .join(scene.name)
-                .join(format!("{}.png", look.0)),
-        );
+/// The golden picture's file at a scale: `<theme>`, or `<theme>-<percent>`
+/// on a scaled screen.
+fn file_name(look: Look, scale: f32) -> String {
+    if scale == 1.0 {
+        look.0.to_string()
+    } else {
+        format!("{}-{}", look.0, (scale * 100.0).round() as u32)
     }
-    let path = goldens().join(scene.name).join(format!("{}.png", look.0));
+}
+
+fn check(scene: &Scene, file: &str, actual: &Picture) -> Option<String> {
+    let name = format!("{}-{file}", scene.name);
+    let path = goldens().join(scene.name).join(format!("{file}.png"));
     let update = std::env::var("SCRIBE_UPDATE_GOLDENS").ok();
     if update
         .as_deref()
@@ -310,9 +326,14 @@ fn every_state_matches_its_golden_pictures() {
     let mut failures = Vec::new();
     for scene in fixtures::scenes() {
         for look in LOOKS {
-            let picture = draw(&scene, look);
-            failures.extend(check(&scene, look, &picture));
+            let picture = draw(&scene, look, 1.0);
+            failures.extend(check(&scene, &file_name(look, 1.0), &picture));
         }
+    }
+    let scene = fixtures::scene_named(SCALED_SCENE).expect("the scene exists");
+    for scale in SCALES {
+        let picture = draw(&scene, LOOKS[0], scale);
+        failures.extend(check(&scene, &file_name(LOOKS[0], scale), &picture));
     }
     assert!(
         failures.is_empty(),
@@ -338,195 +359,15 @@ fn no_golden_picture_is_left_over() {
         }
         for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
             let file_name = file.file_name().to_string_lossy().to_string();
-            if !LOOKS.iter().any(|l| format!("{}.png", l.0) == file_name) {
+            let known = LOOKS.iter().any(|l| format!("{}.png", l.0) == file_name)
+                || (name == SCALED_SCENE
+                    && SCALES
+                        .iter()
+                        .any(|s| format!("{}.png", self::file_name(LOOKS[0], *s)) == file_name));
+            if !known {
                 stray.push(format!("{name}/{file_name}"));
             }
         }
     }
     assert!(stray.is_empty(), "left over: {stray:?}");
-}
-
-/// The scenes whose release notes are measured box by box beside today's
-/// (`native/gallery/web/notes-boxes.mjs`), and the scales they are drawn at.
-const NOTE_SCENES: [&str; 4] = [
-    "panel-available",
-    "panel-notes-rich",
-    "panel-notes-long",
-    "panel-notes-paragraph",
-];
-const NOTE_SCALES: [f32; 3] = [1.0, 1.25, 1.5];
-
-/// Writes where every piece of the notes is (`SCRIBE_NOTES_BOXES=<folder>`:
-/// `<scene>-<percent>.json`, logical pixels relative to the notes box):
-/// the box, each line's flow and each run with its text, for the
-/// comparison with today's at 100, 125 and 150 percent. Each scene is also
-/// drawn at that scale (`<scene>-<percent>.png`, midnight and daylight).
-///
-/// Not a check: it writes files for `notes-boxes.mjs`, which measures them.
-/// Ignored in an ordinary run; run it on its own with the folder set:
-/// `SCRIBE_NOTES_BOXES=<folder> cargo test --test update_pictures --
-/// --ignored the_notes_boxes`.
-#[test]
-#[ignore = "writes the notes' boxes for notes-boxes.mjs; run with SCRIBE_NOTES_BOXES set and --ignored"]
-fn the_notes_boxes_are_written_for_the_web_comparison() {
-    use i_slint_backend_testing::ElementHandle;
-    use scribe_native::update_view::{Note, parse_inline, words};
-    let folder = std::env::var_os("SCRIBE_NOTES_BOXES")
-        .expect("SCRIBE_NOTES_BOXES names the folder to write the boxes to");
-    let folder = PathBuf::from(folder);
-    for name in NOTE_SCENES {
-        let scene = fixtures::scene_named(name).expect("the scene exists");
-        for scale in NOTE_SCALES {
-            for look in [LOOKS[0], LOOKS[5]] {
-                let windows = headless();
-                let ui = UpdateProofWindow::new().unwrap();
-                let window = windows.borrow_mut().pop().expect("an adapter");
-                let theme = ui.global::<Theme>();
-                theme.set_name(look.1);
-                theme.set_font_family("Inter".into());
-                theme.set_ascent(1984.0 / 2048.0);
-                theme.set_descent(494.0 / 2048.0);
-                theme.set_static_weights(false);
-                theme.set_mono_family("DejaVu Sans Mono".into());
-                theme.set_mono_ascent(1901.0 / 2048.0);
-                theme.set_mono_descent(483.0 / 2048.0);
-                theme.set_under(theme.get_p().bg_elevated);
-                show(&ui, &scene.model);
-                ui.set_show_panel(true);
-                ui.set_show_banner(false);
-                ui.set_show_overlay(false);
-                window.dispatch_event(WindowEvent::ScaleFactorChanged {
-                    scale_factor: scale,
-                });
-                let logical_width = PANEL_WIDTH + 20.0;
-                let width = (logical_width * scale).round() as u32;
-                window.set_size(PhysicalSize::new(width, 16));
-                ui.show().unwrap();
-                theme.set_device_scale(scale);
-                render(&window, width, 16);
-                let height = (ui.get_content_height() * scale).ceil() as u32;
-                window.set_size(PhysicalSize::new(width, height));
-                render(&window, width, height);
-                advance(Duration::from_secs(2));
-                let rgb = render(&window, width, height);
-                let percent = (scale * 100.0).round() as u32;
-                Picture { width, height, rgb }
-                    .write(&folder.join(format!("{name}-{percent}-{}.png", look.0)));
-                if look.0 != "midnight" {
-                    ui.hide().unwrap();
-                    continue;
-                }
-                // Every line in view: the box holds all of the notes (a
-                // line scrolled out of the box is not found below).
-                ui.set_notes_limit(10000.0);
-                // Borders of one logical pixel, as headless Chromium draws
-                // them at every scale (WebView2 and the shell draw one device
-                // pixel, `Theme.hairline`): the boxes are compared like for
-                // like. The pictures above keep the shell's borders.
-                theme.set_device_scale(1.0);
-                advance(Duration::from_millis(100));
-                let height = (ui.get_content_height() * scale).ceil() as u32;
-                window.set_size(PhysicalSize::new(width, height));
-                render(&window, width, height);
-                advance(Duration::from_millis(100));
-                let at = |e: &ElementHandle| {
-                    let (p, s) = (e.absolute_position(), e.size());
-                    [p.x, p.y, s.width, s.height]
-                };
-                let boxes: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "NotesBox")
-                    .map(|e| at(&e))
-                    .collect();
-                let origin = boxes[0];
-                let rel = |b: [f32; 4]| {
-                    serde_json::json!([b[0] - origin[0], b[1] - origin[1], b[2], b[3]])
-                };
-                let flows: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "NoteFlow")
-                    .map(|e| rel(at(&e)))
-                    .collect();
-                let run_boxes: Vec<_> =
-                    ElementHandle::find_by_element_type_name(&ui, "NoteRunView")
-                        .map(|e| at(&e))
-                        .collect();
-                // The runs in the order they are laid out, with their text
-                // (the search finds shown elements only). A word wider than
-                // a line is drawn character by character (`NoteWordItem`'s
-                // `wrap`; its row of runs is hidden): it is listed one
-                // character at a time.
-                let notes = scene.model.panel().notes;
-                let mut runs = Vec::new();
-                let mut next_run = run_boxes.iter();
-                for note in &notes {
-                    let (text, heading) = match note {
-                        Note::Heading(t) => (t, true),
-                        Note::Paragraph(t) | Note::Bullet(t) => (t, false),
-                    };
-                    for word in words(&parse_inline(text), heading) {
-                        // The fixtures' only words wider than a line are the
-                        // checksums (64 characters) and a long setting's
-                        // name (51); every other word is under 30.
-                        if word.text().chars().count() > 40 {
-                            for run in word.characters() {
-                                let b = *next_run.next().expect("a box per character");
-                                runs.push(serde_json::json!({
-                                    "text": run.text,
-                                    "kind": format!("{:?}", run.kind),
-                                    "opens": run.opens,
-                                    "box": rel(b),
-                                }));
-                            }
-                            continue;
-                        }
-                        for run in &word.runs {
-                            let b = *next_run.next().expect("a box per run");
-                            runs.push(serde_json::json!({
-                                "text": run.text,
-                                "kind": format!("{:?}", run.kind),
-                                "opens": run.opens,
-                                "box": rel(b),
-                            }));
-                        }
-                    }
-                }
-                assert!(next_run.next().is_none(), "{name}: every box has its run");
-                let json = serde_json::json!({
-                    "scale": scale,
-                    "box": [0.0, 0.0, origin[2], origin[3]],
-                    "flows": flows,
-                    "runs": runs,
-                });
-                std::fs::create_dir_all(&folder).unwrap();
-                std::fs::write(
-                    folder.join(format!("{name}-{percent}.json")),
-                    serde_json::to_string_pretty(&json).unwrap(),
-                )
-                .unwrap();
-                ui.hide().unwrap();
-            }
-        }
-    }
-}
-
-/// Writes every scene as JSON (`SCRIBE_UPDATE_SCENES=<file>`), for the
-/// comparison with today's screens: the web view is fed the same engine
-/// state (`native/gallery/web/update-compare.mjs`).
-#[test]
-fn the_scenes_are_written_for_the_web_comparison() {
-    let Some(file) = std::env::var_os("SCRIBE_UPDATE_SCENES") else {
-        return;
-    };
-    let scenes: Vec<_> = fixtures::scenes()
-        .into_iter()
-        .map(|scene| {
-            serde_json::json!({
-                "name": scene.name,
-                "kind": match scene.kind {
-                    Kind::Panel => "panel",
-                    Kind::Overlay => "overlay",
-                    Kind::Banner => "banner",
-                },
-                "state": scene.model.describe(),
-            })
-        })
-        .collect();
-    std::fs::write(file, serde_json::to_string_pretty(&scenes).unwrap()).unwrap();
 }

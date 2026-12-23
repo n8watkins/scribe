@@ -23,7 +23,7 @@ On top of that, Phase 2 keeps every format another copy of Scribe, the installer
 - the single-copy guard's names and message format on each system, so a new copy and an old copy still recognize each other, and `Scribe toggle` reaches the running copy whichever version it is;
 - the sign-in entry's name and place on each system, so the entry an older release wrote is still found, kept and repaired;
 - the notification's sender (the app identifier on Windows), so notifications keep Scribe's name and icon and the user's notification settings for Scribe still apply;
-- the update feed (`latest.json`; `latest-dev.json` while Scribe Dev existed), its URLs, the signing key installed copies trust, and the exact installer arguments the plugin uses, which the bundle bridge spike proved (`spikes/bundle-bridge/RESULTS.md`).
+- the update feed (`latest.json`; `latest-dev.json` while Scribe Dev existed), its URLs, the signing key installed copies trust, and the exact installer arguments the plugin uses, which the bundle bridge spike proved (`docs/BUNDLE-BRIDGE.md`).
 
 The owner's standing decisions hold throughout: Windows first, with macOS and Linux built and tested on every change; "Minimize to tray" stays; the pill looks the same and never takes focus; Scribe keeps its custom title bar; existing installs update onto the Slint build with no manual step; the native build goes out on the beta channel first (`docs/BETA.md`); the publisher is `n8builds.dev`.
 The beta channel replaced Scribe Dev as the place a build goes first on 2026-12-07, the owner's decision ("we're dropping dev, so we can drop dev and move to beta in the same release"; `docs/DEV_BUILDS.md`): a beta installs over the owner's real copy, which a separate app could not.
@@ -75,7 +75,7 @@ Everything Scribe still takes from Tauri on main at b8fec33, and what happens to
 | `app.path()` resolver, `app.config().identifier`, `package_info()` | `tauri_host.rs:31`-`:46`, `:158`-`:218`, `lib.rs:363`-`:364` | Stays as the startup check that `Paths` agrees with Tauri, and as the source of `Host::app_version()`. The Slint shell takes the version from its build (Phase 3). |
 | `tauri::test` mock app | `app/src-tauri/tests` | Stays. |
 | `tauri-build` | `app/src-tauri/build.rs` | Stays. |
-| Tauri CLI: `tauri build`, `tauri bundle`, `tauri signer sign` | `release.yml`, `installer-upgrade.yml`, `bundle-bridge-spike.yml` | Stays through Phase 4: the bridge spike's route A packages the native exe with `tauri bundle`, and the signing step fits the native setup unchanged. |
+| Tauri CLI: `tauri build`, `tauri bundle`, `tauri signer sign` | `release.yml`, `installer-upgrade.yml`, `native-installer.yml` | Stays through Phase 4: the bridge spike's route A packages the native exe with `tauri bundle`, and the signing step fits the native setup unchanged. |
 
 ### The webview's packages (`app/package.json`)
 

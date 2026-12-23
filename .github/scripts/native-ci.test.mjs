@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { appDependencies, classify, pagePatterns, touchesNative } from "./native-ci.mjs";
+import { appDependencies, classify, decide, isNightly, pagePatterns, touchesNative } from "./native-ci.mjs";
 
 const pages = ["history", "words"];
 const run = (files) => classify(files, { pages });
@@ -68,15 +68,12 @@ test("a page's own files run that page only, and skip the app's jobs", () => {
     "native/tests/history_pictures.rs",
     "native/tests/history-goldens/filled/midnight.png",
     "native/scripts/history.ps1",
-    "native/gallery/web/history-compare.mjs",
-    "native/gallery/web/history-scenes.mjs",
   ]) {
     const r = run([f]);
     assert.equal(r.shared, false, f);
     assert.deepEqual(r.pages, ["history"], f);
     assert.equal(r.app, false, f);
     assert.equal(r.rustAudit, false, f);
-    assert.equal(r.allThemes, false, f);
   }
 });
 
@@ -97,7 +94,9 @@ test("shared native code runs every page and every shared check", () => {
     // The memory over round trips: a shared proof, not a page's.
     "native/scripts/round_trips.ps1",
     "native/src/heap.rs",
-    "native/gallery/web/frontend.mjs",
+    "native/gallery/src/lib.rs",
+    "native/ui/kit/buttons.slint",
+    "native/ui/frame/frame.slint",
     "native/tests/window.rs",
     // A name that only starts like a page's.
     "native/src/pages/historyx.rs",
@@ -107,13 +106,6 @@ test("shared native code runs every page and every shared check", () => {
     assert.deepEqual(r.pages, pages, f);
     assert.equal(r.app, false, f);
   }
-});
-
-test("kit, frame and theme files draw every theme", () => {
-  for (const f of ["native/ui/kit/buttons.slint", "native/ui/frame/frame.slint", "native/ui/kit/theme.slint", "native/scripts/frame.ps1"]) {
-    assert.equal(run([f]).allThemes, true, f);
-  }
-  assert.equal(run(["native/src/window.rs"]).allThemes, false);
 });
 
 test("the lock runs the Rust audit, not the app's other jobs", () => {
@@ -149,7 +141,6 @@ test("the workflow and this script run everything", () => {
   for (const f of [".github/workflows/native-proofs.yml", ".github/scripts/native-ci.mjs"]) {
     const r = run([f]);
     assert.equal(r.shared, true, f);
-    assert.equal(r.allThemes, true, f);
     assert.deepEqual(r.pages, pages, f);
   }
   assert.equal(run([".github/workflows/native-proofs.yml"]).app, false);
@@ -175,12 +166,44 @@ test("main runs every native check on native, engine and workflow changes", () =
   assert.equal(touchesNative("docs/NATIVE-PHASE3.md"), false);
 });
 
+test("the nightly run and a manual one do everything, with the long repeats", () => {
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    const r = decide(event, { files: null, pages });
+    assert.equal(r.full, true, event);
+    assert.equal(r.shared, true, event);
+    assert.deepEqual(r.pages, pages, event);
+    assert.equal(isNightly(event), true, event);
+  }
+  for (const event of ["pull_request", "push"]) assert.equal(isNightly(event), false, event);
+});
+
+test("a push to main runs every native check when it touches one, else none", () => {
+  const native = decide("push", { files: ["crates/scribe-core/src/lib.rs"], pages });
+  assert.equal(native.shared, true);
+  assert.deepEqual(native.pages, pages);
+  assert.equal(decide("push", { files: null, pages }).shared, true);
+  const other = decide("push", { files: ["README.md"], pages });
+  assert.equal(other.shared, false);
+  assert.deepEqual(other.pages, []);
+  assert.equal(other.app, true);
+});
+
+test("a draft pull request runs no proof, and a ready one what its files need", () => {
+  const files = ["native/ui/kit/buttons.slint"];
+  const draft = decide("pull_request", { files, pages, draft: true });
+  assert.equal(draft.shared, false);
+  assert.deepEqual(draft.pages, []);
+  assert.equal(decide("pull_request", { files, pages }).shared, true);
+  assert.deepEqual(decide("pull_request", { files: ["native/src/pages/words/model.rs"], pages }).pages, ["words"]);
+});
+
 test("page names are taken literally", () => {
   assert.equal(pagePatterns("a.b").some((re) => re.test("native/scripts/aXb.ps1")), false);
 });
 
-// The changed files of real pull requests (2026-12-08), and the pages their
-// workflow lists.
+// The changed files of real pull requests (2026-12-08), without the files of
+// the ended comparisons with the Tauri app, and the pages their workflow
+// lists.
 const realPages = ["history", "general", "appearance", "microphone", "about"];
 const goldens = (page, scenes) => scenes.flatMap((s) => [`native/tests/${page}-goldens/${s}-daylight.png`, `native/tests/${page}-goldens/${s}-midnight.png`]);
 const pageFiles = (page) => [
@@ -191,14 +214,9 @@ const pageFiles = (page) => [
   `native/ui/pages/${page}.slint`,
   `native/scripts/${page}.ps1`,
 ];
-// #235: the General page's proof on Windows, with its capture wired in.
+// #235: the General page's proof on Windows.
 const pr235 = [
-  "native/gallery/web/frame-capture.mjs",
-  "native/gallery/web/general-boxes.mjs",
-  "native/gallery/web/general-scenes.mjs",
-  "native/gallery/web/mock-ipc.js",
   "native/scripts/general.ps1",
-  "native/scripts/today-baseline.ps1",
   "native/src/window.rs",
   "native/tests/general.rs",
   "native/tests/general_pictures.rs",
@@ -207,9 +225,6 @@ const pr235 = [
 const pr236 = [
   ".github/workflows/native-proofs.yml",
   "docs/PARITY.md",
-  "native/gallery/web/about-boxes.mjs",
-  "native/gallery/web/about-scenes.mjs",
-  "native/gallery/web/frame-capture.mjs",
   "native/gallery/web/icons.mjs",
   "native/src/pages.rs",
   "native/src/window.rs",
@@ -229,11 +244,6 @@ const pr233 = [
   "docs/PARITY.md",
   "native/Cargo.lock",
   "native/Cargo.toml",
-  "native/gallery/web/frame-capture.mjs",
-  "native/gallery/web/microphone-compare.mjs",
-  "native/gallery/web/microphone-scenes.mjs",
-  "native/gallery/web/mock-ipc.js",
-  "native/scripts/today-baseline.ps1",
   "native/src/pages.rs",
   "native/src/window.rs",
   ...pageFiles("microphone"),
@@ -249,9 +259,6 @@ const pr233 = [
 const pr232 = [
   ".github/workflows/native-proofs.yml",
   "docs/PARITY.md",
-  "native/gallery/web/appearance-compare.mjs",
-  "native/gallery/web/appearance-scenes.mjs",
-  "native/gallery/web/frame-capture.mjs",
   "native/gallery/web/icons.mjs",
   "native/src/pages.rs",
   "native/src/window.rs",
@@ -306,7 +313,7 @@ test("a page that changes the kit, the frame or the Cargo files runs everything 
 });
 
 test("registration files without a page's own files run everything", () => {
-  const registration = ["native/ui/pages/host.slint", "native/ui/shell.slint", "native/src/pages.rs", "native/src/window.rs", "native/gallery/web/frame-capture.mjs", "native/gallery/web/mock-ipc.js", "native/gallery/web/icons.mjs", "native/scripts/today-baseline.ps1"];
+  const registration = ["native/ui/pages/host.slint", "native/ui/shell.slint", "native/src/pages.rs", "native/src/window.rs", "native/gallery/web/icons.mjs"];
   assert.equal(realRun(registration).shared, true);
   for (const f of registration) assert.equal(realRun([f]).shared, true, f);
   // ...and with Markdown or the native docs only beside them.
@@ -317,7 +324,6 @@ test("a name added to the page list runs that page; a removed one runs everythin
   const added = realRun([".github/workflows/native-proofs.yml"], { added: ["about"], removed: [] });
   assert.equal(added.shared, false);
   assert.deepEqual(added.pages, ["about"]);
-  assert.equal(added.allThemes, false);
   assert.equal(realRun([".github/workflows/native-proofs.yml", ...pageFiles("about")], { added: [], removed: ["words"] }).shared, true);
   // The script beside a list-only workflow change still steers everything.
   assert.equal(realRun([".github/workflows/native-proofs.yml", ".github/scripts/native-ci.mjs"], { added: ["about"], removed: [] }).shared, true);
@@ -339,7 +345,7 @@ test("the result check fails on a failed, cancelled or, on a full run, skipped j
   const ok = { shell: { result: "success" }, page: { result: "skipped" } };
   assert.deepEqual(problems(ok, { full: false }), []);
   assert.deepEqual(problems(ok, { full: true }), ["page did not run on a full run"]);
-  assert.deepEqual(problems({ look: { result: "failure" }, frame: { result: "cancelled" } }, { full: false }), ["look failure", "frame cancelled"]);
+  assert.deepEqual(problems({ window: { result: "failure" }, frame: { result: "cancelled" } }, { full: false }), ["window failure", "frame cancelled"]);
 });
 
 test("the app's tauri build runs when its dependencies change", () => {

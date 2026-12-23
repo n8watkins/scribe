@@ -24,12 +24,6 @@
 # compared exactly after it, so a call an earlier action made never passes
 # for this one (lesson 19).
 #
-# With -Look it draws the page in each pictured state beside today's
-# (-Today\models, from native/gallery/web/frame-capture.mjs --models) in
-# Midnight and Daylight instead, measures how far they differ, and compares
-# the page's boxes edge by edge with today's (-NativeGeometry, from
-# tests/models_pictures.rs with SCRIBE_MODELS_FONT=system).
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -42,12 +36,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "models-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 2400
 )
@@ -68,7 +56,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -447,210 +434,6 @@ function Run-Proofs {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-# The scenes of gallery/web/models-scenes.mjs (`SCENES`); `narrow` at its own
-# 860 x 660, the rest at the look's window size.
-$LOOK_SCENES = @("default", "catalog", "delete", "suggestion", "narrow")
-$NARROW = @(860, 660)
-function Wait-Still($h, [string]$what, [int]$seconds = 5) {
-  $c = Client $h
-  $until = (Get-Date).AddSeconds($seconds)
-  $last = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-  try {
-    while ($true) {
-      Start-Sleep -Milliseconds 150
-      $now = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-      $same = [int]([Px]::Diff($last, $now, 0, 0, $c.w, $c.h, 0).Split(",")[0]) -eq 0
-      $last.Dispose(); $last = $now
-      if ($same) { return $true }
-      if ((Get-Date) -gt $until) { Note "$what was still changing after $seconds s"; return $false }
-    }
-  } finally { $last.Dispose() }
-}
-function Look-Scene($h, [string]$scene) {
-  $w = if ($scene -eq "narrow") { $NARROW[0] } else { $Width }
-  $ht = if ($scene -eq "narrow") { $NARROW[1] } else { $Height }
-  Request "size $w $ht"
-  Request "page Home"
-  # The fixture's scene first: the page reads it when it opens.
-  $selected = if ($scene -eq "suggestion") { "base.en" } else { "small.en-q5_1" }
-  Request "models-scene models $selected"
-  Request "page $PAGE_NAME"
-  [void](Wait-Shown $h { param($x) [bool](Text-Like $h "Detected:*") } "the GPU probe's answer" 15)
-  switch ($scene) {
-    "catalog" { Open-Catalog $h }
-    "delete" {
-      Open-Catalog $h
-      Click-El (In-Row $h "Base English" $DELETE "Button")
-      [void](Wait-Shown $h { param($x) [bool](Find-El $h "Delete Base English?" "Group") } "the delete dialog" 10)
-    }
-    "suggestion" { [void](Wait-Shown $h { param($x) [bool](Find-El $h "Try Small English" "Group") } "the suggestion" 10) }
-  }
-}
-function Leave-Scene($h, [string]$scene) {
-  if ($scene -eq "delete") { Press "Escape"; [void](Wait-Shown $h { param($x) [bool](-not (Find-El $h "Delete Base English?" "Group")) } "the dialog closed" 5) }
-}
-
-# The boxes compared, per scene: a name, the native label and its index
-# among the elements of that label (tests/models_pictures.rs
-# `write_geometry`: `<label> (<Role>) <n>`), and today's box from
-# models-scenes.mjs `geometry`.
-$BOX_TABLE = @(
-  , @("card Models", "Models", 0, { param($g) $g.cards.models })
-  , @("card Browse models", "Browse models", 0, { param($g) $g.cards.catalog })
-  , @("card Language", "Language", 0, { param($g) $g.cards.language })
-  , @("card GPU acceleration", "GPU acceleration", 0, { param($g) $g.cards.gpu })
-  , @("button Refresh", "Refresh", 0, { param($g) $g.refresh })
-  , @("button Open models folder", "Open models folder", 0, { param($g) $g.openFolder })
-  , @("tile Active model", "Active model", 0, { param($g) $g.tiles[0] })
-  , @("tile Storage used", "Storage used", 0, { param($g) $g.tiles[1] })
-  , @("toggle Browse models", "Browse models", 1, { param($g) $g.toggle })
-  , @("row Keep the speech model loaded", "Keep the speech model loaded", 0, { param($g) $g.rows.'Keep the speech model loaded' })
-  , @("row Language", "Language", 1, { param($g) $g.rows.'Language' })
-  , @("row Translate to English", "Translate to English", 0, { param($g) $g.rows.'Translate to English' })
-  , @("row Use GPU acceleration", "Use GPU acceleration", 0, { param($g) $g.rows.'Use GPU acceleration' })
-  , @("select Language", "Language", "Combobox", { param($g) $g.languageSelect })
-  , @("select Graphics card", "Graphics card", "Combobox", { param($g) $g.gpuSelect })
-  , @("line Detected", "Detected: AMD Radeon RX 7800 XT, AMD Radeon(TM) Graphics", 0, { param($g) $g.detected })
-)
-# The open catalog's own parts, compared in the catalog scene only (the
-# default scene has the catalog closed). A fifth item names the scrolling
-# box the part must lie inside.
-$CATALOG_TABLE = @(
-  , @("line Downloads go to", "Downloads go to Scribe's models folder on this computer and work offline after that.", 0, { param($g) $g.hint })
-  , @("select Show", "Show", "Combobox", { param($g) $g.showSelect })
-  , @("badge Active", "Active", 0, { param($g) $g.activePill }, "scroll")
-)
-# The Active badge's top and bottom only: its left and right follow its
-# row's right edge (compared with the row), which ends at the scrollbar's
-# gutter, and Chromium rounds that gutter to whole device pixels (a 1 px
-# difference at 125%). Measured left / right offsets, device px: 100%
-# -0.11 / 0, 125% -1.16 / -1, 150% -0.15 / +0.01 (docs/PARITY.md, Models).
-$BOX_EDGES = @{ "catalog badge Active" = @(1, 3) }
-# The catalog's rows, by the models' names (the fixture's catalog, which is
-# the mock's), compared in the catalog scene.
-$CATALOG_NAMES = @("Tiny English", "Base English", "Small English", "Small English Q5_1", "Medium English", "Tiny (Multilingual)",
-  "Base (Multilingual)", "Small (Multilingual)", "Medium (Multilingual)", "Large v3 Turbo Q5_0 (Multilingual)")
-# The native box of `label`'s element: its `n`th whatever its role, or, when
-# `which` is a role's name, the one with that role (a model's row: the
-# active model's name is a text above it, with the same label).
-function Native-Box($ng, [string]$label, $which) {
-  $pattern = if ($which -is [string]) { "^" + [regex]::Escape($label) + " \(" + $which + "\) \d+$" } else { "^" + [regex]::Escape($label) + " \(.*\) $which$" }
-  foreach ($p in $ng.PSObject.Properties) { if ($p.Name -match $pattern) { return $p.Value } }
-  $null
-}
-# Whether today's box lies wholly in view: inside the window and, for a
-# catalog row, inside the catalog's own scrolling box.
-function In-View($t, $scroll, [double]$height) {
-  if (-not $t -or $t[2] -le 0 -or $t[3] -le 0) { return $false }
-  if (($t[1] + $t[3]) -gt $height + 0.01) { return $false }
-  if ($scroll -and ($t[1] -lt $scroll[1] - 0.01 -or ($t[1] + $t[3]) -gt ($scroll[1] + $scroll[3] + 0.01))) { return $false }
-  $true
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  $lookCheck = @("models-look-$pct", "The Models and language page beside today's, at $pct%")
-  $boxesCheck = @("models-boxes-$pct", "Every box of the page in view within one device pixel of today's, at $pct%")
-  # today-baseline.ps1 captures the page at every scale, 125 percent too.
-  $todayDir = Today-Pictures "models" $pct $lookCheck $boxesCheck -pkAllScales
-  if (-not $todayDir) { return }
-  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  $script:logicalW = $Width
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $pairs = New-Object System.Collections.ArrayList
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES) {
-      Look-Scene $h $scene
-      [void](Bring-Front $h); Mouse-Away; $settled = Wait-Still $h "the $scene scene in $theme"
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; settled = $settled; native = @($nb.Width, $nb.Height) }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = [math]::Min($tb.Width, $nb.Width); $th = [math]::Min($tb.Height, $nb.Height)
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      $nb.Dispose()
-      Leave-Scene $h $scene
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  $report.look["models$pct"] = $pairs
-
-  # Box by box (Midnight), in device pixels: the native boxes as Slint lays
-  # them out in the shell's own font at this scale and window size
-  # (tests/models_pictures.rs, SCRIBE_MODELS_FONT=system), today's from its
-  # CSS boxes. A box counts when today's lies wholly in view; the expected
-  # count is how many do, so a box the native page lacks there fails.
-  $nativeBoxes = [ordered]@{}; $todayBoxes = [ordered]@{}; $expected = 0; $readScenes = 0
-  foreach ($scene in @("default", "catalog")) {
-    $g = $tg.$scene
-    $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-    if (-not $g -or -not $NativeGeometry -or -not (Test-Path $ngFile)) { continue }
-    $readScenes++
-    $ng = Get-Content -Raw $ngFile | ConvertFrom-Json
-    $entries = New-Object System.Collections.ArrayList
-    $table = if ($scene -eq "catalog") { @($BOX_TABLE) + @($CATALOG_TABLE) } else { @($BOX_TABLE) }
-    foreach ($e in $table) { [void]$entries.Add(@($e[0], $e[1], $e[2], (& ($e[3]) $g), $(if ($e.Count -gt 4) { $g.($e[4]) }))) }
-    if ($scene -eq "catalog") {
-      foreach ($name in $CATALOG_NAMES) {
-        $t = @($g.modelRows | Where-Object { $_.name -eq $name }) | Select-Object -First 1
-        [void]$entries.Add(@("model $name", $name, "ListItem", $(if ($t) { $t.box }), $g.scroll))
-      }
-    }
-    foreach ($e in $entries) {
-      $key = "$scene $($e[0])"
-      $nativeBoxes[$key] = Native-Box $ng $e[1] $e[2]
-      $todayBoxes[$key] = $e[3]
-      $script:inView[$key] = In-View $e[3] $e[4] $Height
-      if ($script:inView[$key]) { $expected++ }
-    }
-  }
-  $excuse = { param($k, $n, $t) if (-not $script:inView[$k]) { "today's box is not wholly in view (below the window, or outside the catalog's scrolling box)" } }
-  if ($readScenes -eq 2) {
-    $report.look["boxes$pct"] = Compare-Boxes $nativeBoxes $todayBoxes $fac $Height $BOX_EDGES $excuse
-  }
-  $missing = @($pairs | Where-Object { $_.missing })
-  $unsettled = @($pairs | Where-Object { -not $_.settled })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check-All $lookCheck[0] $lookCheck[1] ([ordered]@{
-    "every picture of today's page is there" = @([bool]($missing.Count -eq 0), "$($missing.Count) missing")
-    "every scene in both themes" = @([bool]($pairs.Count -eq 2 * $LOOK_SCENES.Count), "$($pairs.Count) pairs")
-    "each picture was taken once the window had settled" = @([bool]($unsettled.Count -eq 0), $(if ($unsettled.Count) { 'not settled: ' + (($unsettled | ForEach-Object { "$($_.scene) $($_.theme)" }) -join ', ') } else { 'all settled' }))
-  }) "share of pixels more than 24 of 255 apart in a channel, per region (report-only: Chromium's and Slint's text antialiasing differ on every glyph): $said" "L"
-  if ($readScenes -ne 2) {
-    Check-All $boxesCheck[0] $boxesCheck[1] ([ordered]@{ "both scenes' boxes were read, today's and the native" = @($false, "$readScenes of 2 (native geometry in '$NativeGeometry')") }) "" "L"
-  } else {
-    # At least the default scene's cards and buttons are in view at every
-    # scale; fewer means today's geometry lost its boxes.
-    if ($expected -lt 8) { Check-All "models-boxes-floor-$pct" "Enough of today's boxes are in view to compare, at $pct%" ([ordered]@{ "at least 8 in view" = @($false, "$expected") }) "" "L" }
-    Box-Check $boxesCheck[0] $boxesCheck[1] $report.look["boxes$pct"] ([math]::Max(1, $expected))
-  }
-  Stop-Shell
-}
-$script:inView = @{}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -659,7 +442,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

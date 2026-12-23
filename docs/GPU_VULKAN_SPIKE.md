@@ -2,6 +2,7 @@
 
 > **Completed experiment:** The hardware gate passed and Vulkan acceleration shipped in version 0.6.0.
 > These steps are retained only to document the original validation method.
+> The workflow they download from, `.github/workflows/gpu-spike.yml`, was deleted once it had done its job; commit fcf64fc is the last one that has it.
 
 > **One question this answers:** does a Vulkan-built whisper.cpp **detect and
 > actually run on the discrete Radeon RX 7800 XT** on Windows, and is it

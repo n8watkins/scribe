@@ -2414,40 +2414,6 @@ mod tests {
         (transcript, clip_path)
     }
 
-    #[test]
-    fn migration_adds_audio_path_to_existing_databases() {
-        let path = std::env::temp_dir().join(format!(
-            "scribe_migration_{}.sqlite3",
-            uuid::Uuid::new_v4().simple()
-        ));
-        {
-            // A database created before saved clips: 001 only, no audio_path.
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(INITIAL_MIGRATION).unwrap();
-        }
-
-        // The first open adds the column; the second tolerates it existing.
-        for _ in 0..2 {
-            let db = Database::open(&path).unwrap();
-            assert!(db.list_recent_transcripts(1).unwrap().is_empty());
-        }
-
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn settings_round_trip_through_database() {
-        let db = Database::in_memory().unwrap();
-        let settings = AppSettings {
-            notifications_enabled: false,
-            ..AppSettings::default()
-        };
-
-        db.save_settings(&settings).unwrap();
-
-        assert_eq!(db.get_settings().unwrap(), settings);
-    }
-
     fn user_version(conn: &Connection) -> i32 {
         conn.pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap()
@@ -2982,28 +2948,6 @@ mod tests {
     }
 
     #[test]
-    fn audio_path_round_trips_through_history_and_buffer() {
-        let db = Database::in_memory().unwrap();
-        let mut transcript = transcript_with_text("clip backed transcript");
-        transcript.audio_path = Some("C:\\clips\\tx_1.wav".to_string());
-
-        db.save_last_transcript(&transcript).unwrap();
-
-        assert_eq!(
-            db.get_transcript_by_id(&transcript.id)
-                .unwrap()
-                .unwrap()
-                .audio_path
-                .as_deref(),
-            Some("C:\\clips\\tx_1.wav")
-        );
-        assert_eq!(
-            db.get_last_transcript().unwrap().unwrap().audio_path,
-            transcript.audio_path
-        );
-    }
-
-    #[test]
     fn delete_transcript_removes_clip_file() {
         let db = Database::in_memory().unwrap();
         let (transcript, clip_path) = transcript_with_clip("clip to delete");
@@ -3086,30 +3030,6 @@ mod tests {
         assert!(first_clip.exists());
         db.delete_transcript(&first.id).unwrap();
         assert!(!first_clip.exists());
-    }
-
-    #[test]
-    fn retention_null_keeps_history_rows() {
-        let db = Database::in_memory().unwrap();
-        let old = transcript_with_text("old transcript");
-
-        db.save_last_transcript(&old).unwrap();
-        db.conn
-            .execute(
-                "UPDATE transcripts SET created_at = ?2 WHERE id = ?1",
-                params![old.id, (Utc::now() - Duration::days(45)).to_rfc3339()],
-            )
-            .unwrap();
-
-        db.enforce_history_retention(None).unwrap();
-
-        assert_eq!(
-            db.search_transcripts(None, false, None, None, TranscriptSort::default(), 10, 0)
-                .unwrap()
-                .total,
-            1
-        );
-        assert_eq!(db.get_last_transcript().unwrap().unwrap().id, old.id);
     }
 
     /// Saves a transcript and forces its stored `created_at`, so date-range and

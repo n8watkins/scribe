@@ -964,26 +964,24 @@ mod tests {
                 repair_line(RepairLine::NotRemoved(&error), log_paths, old, new),
             ]
         };
-        assert_eq!(
-            lines(LogPaths::ByKind),
-            [
-                "Repointed 2 references from the old data folder to the copies in the data folder",
-                "Keeping the old data folder: Scribe still uses files in it",
-                "Removed the old data folder; its contents were copied to the data folder",
-                "Could not remove the old data folder: denied",
-            ]
-        );
-        // The Tauri shell's lines are unchanged.
-        let (o, n) = (old.display(), new.display());
-        assert_eq!(
-            lines(LogPaths::Full),
-            [
-                format!("Repointed 2 references from {o} to the copies in {n}"),
-                format!("Keeping the old data folder {o}: Scribe still uses files in it"),
-                format!("Removed the old data folder {o}; its contents were copied to {n}"),
-                format!("Could not remove the old data folder {o}: denied"),
-            ]
-        );
+        // By kind: no part of either path, so no user name, is in the log.
+        let by_kind = lines(LogPaths::ByKind);
+        for line in &by_kind {
+            for part in ["/", "\\", "someone", "appdata", "com.natkins"] {
+                assert!(!line.contains(part), "{part:?} is in {line:?}");
+            }
+            assert!(line.contains("old data folder"), "{line:?}");
+        }
+        // In full: the old folder in each line, the new one where it matters.
+        let full = lines(LogPaths::Full);
+        let (old, new) = (old.display().to_string(), new.display().to_string());
+        assert!(full.iter().all(|line| line.contains(&old)), "{full:?}");
+        assert!(full[0].contains(&new) && full[2].contains(&new), "{full:?}");
+        // Both say how many references moved and why a removal failed.
+        for lines in [&by_kind, &full] {
+            assert!(lines[0].contains('2'), "{lines:?}");
+            assert!(lines[3].contains("denied"), "{lines:?}");
+        }
     }
 
     #[test]

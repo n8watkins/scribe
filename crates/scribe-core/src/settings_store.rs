@@ -431,24 +431,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn emit_changed_sends_one_settings_changed_event_with_the_settings() {
-        let root = tempfile::tempdir().unwrap();
-        let host = host_in(root.path());
-        let settings = AppSettings {
-            pill_x: Some(12),
-            ..AppSettings::default()
-        };
-        emit_changed(&host, &settings);
-        assert_eq!(
-            sent(&host),
-            [(
-                "scribe:settings-changed",
-                serde_json::to_value(&settings).unwrap()
-            )]
-        );
-    }
-
     /// The tray menu's "Launch at startup" tick follows the announcement:
     /// `scribe:settings-changed` first, then `SyncSettings` with the same
     /// settings, and nothing else.

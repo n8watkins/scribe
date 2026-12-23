@@ -14,6 +14,10 @@
 //! tighter cards) and `narrow` (860 x 660: one column, scrolled by the
 //! page).
 //!
+//! `connected-midnight-125` and `-150` are the layout on a scaled screen:
+//! the `connected` scene at 125 percent (1120 x 760 logical px) and 150
+//! percent (960 x 660, the most a small laptop leaves).
+//!
 //! Refresh with `SCRIBE_GITHUB_BACKUP_GOLDENS=1 cargo test --test
 //! github_backup_pictures`, then look at the pictures before committing
 //! them. A failure writes the picture and a difference image to
@@ -169,8 +173,7 @@ fn draw_all() -> Vec<(String, Picture)> {
         ("daylight", ThemeName::Daylight),
     ] {
         for (scene, size) in SCENES {
-            let (main, window, page) =
-                open_scene(&windows, &advance, scene, theme, 1.0, size, false);
+            let (main, window, page) = open_scene(&windows, &advance, scene, theme, 1.0, size);
             render(&window, size);
             advance(Duration::from_secs(1));
             pictures.push((format!("{scene}-{theme_name}"), render(&window, size)));
@@ -181,61 +184,34 @@ fn draw_all() -> Vec<(String, Picture)> {
             advance(Duration::from_millis(50));
         }
     }
-    // The boxes of every scene today's page is pictured in, at each scale of
-    // the Windows look, at the window size the look uses there.
-    if let Some(folder) = std::env::var_os("SCRIBE_GITHUB_BACKUP_PICTURES") {
-        let system_font = std::env::var("SCRIBE_GITHUB_BACKUP_FONT").is_ok_and(|f| f == "system");
-        for (scale, size) in LOOK_SCALES {
-            for scene in LOOK_SCENES {
-                let (main, _window, page) = open_scene(
-                    &windows,
-                    &advance,
-                    scene,
-                    ThemeName::Midnight,
-                    scale,
-                    size,
-                    system_font,
-                );
-                write_geometry(
-                    &main.window().unwrap(),
-                    &Path::new(&folder).join(format!(
-                        "{scene}-geometry-{}.json",
-                        (scale * 100.0).round() as u32
-                    )),
-                );
-                page.cancel_sign_in();
-                page.wait_idle();
-                main.close();
-                advance(Duration::from_millis(50));
-            }
-        }
+    // The layout on a scaled screen.
+    for (scale, (w, h)) in SCALED {
+        let midnight = ThemeName::Midnight;
+        let (main, window, _page) =
+            open_scene(&windows, &advance, "connected", midnight, scale, (w, h));
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        render(&window, size);
+        advance(Duration::from_secs(1));
+        pictures.push((
+            format!("connected-midnight-{}", (scale * 100.0).round() as u32),
+            render(&window, size),
+        ));
+        main.close();
+        advance(Duration::from_millis(50));
     }
     pictures
 }
 
-/// The scenes today's page is pictured in
-/// (`gallery/web/github_backup-scenes.mjs`).
-const LOOK_SCENES: [&str; 7] = [
-    "connected",
-    "disconnected",
-    "unconfigured",
-    "signing-in",
-    "synced",
-    "failed",
-    "nothing-selected",
-];
-
-/// The scales of the Windows look and the window size at each, as
-/// `native-proofs.yml` runs `scripts/github_backup.ps1 -Look` (and
-/// `scripts/today-baseline.ps1` pictures today's page).
-const LOOK_SCALES: [(f32, (u32, u32)); 3] =
-    [(1.0, (1120, 760)), (1.25, (1120, 760)), (1.5, (960, 660))];
+/// The scaled screens drawn: the scale and the window's size (logical px).
+const SCALED: [(f32, (u32, u32)); 2] = [(1.25, (1120, 760)), (1.5, (960, 660))];
 
 type Windows = Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>;
 
 /// The window on GitHub backup in `scene` at `scale` and the logical `size`,
-/// the page settled: in the bundled Inter, or in the shell's own font with
-/// `system_font` (Segoe UI on Windows, beside today's real window).
+/// in the bundled Inter, the page settled.
 fn open_scene(
     windows: &Windows,
     advance: &dyn Fn(Duration),
@@ -243,7 +219,6 @@ fn open_scene(
     theme: ThemeName,
     scale: f32,
     size: (u32, u32),
-    system_font: bool,
 ) -> (
     MainWindow,
     Rc<MinimalSoftwareWindow>,
@@ -258,15 +233,13 @@ fn open_scene(
     let ui = main.window().unwrap();
     let t = ui.global::<Theme>();
     t.set_name(theme);
-    if !system_font {
-        t.set_font_family("Inter".into());
-        t.set_ascent(1984.0 / 2048.0);
-        t.set_descent(494.0 / 2048.0);
-        t.set_static_weights(false);
-        t.set_mono_family("DejaVu Sans Mono".into());
-        t.set_mono_ascent(1901.0 / 2048.0);
-        t.set_mono_descent(483.0 / 2048.0);
-    }
+    t.set_font_family("Inter".into());
+    t.set_ascent(1984.0 / 2048.0);
+    t.set_descent(494.0 / 2048.0);
+    t.set_static_weights(false);
+    t.set_mono_family("DejaVu Sans Mono".into());
+    t.set_mono_ascent(1901.0 / 2048.0);
+    t.set_mono_descent(483.0 / 2048.0);
     window.dispatch_event(WindowEvent::ScaleFactorChanged {
         scale_factor: scale,
     });
@@ -301,157 +274,6 @@ fn open_scene(
         advance(Duration::from_secs(1));
     }
     (main, window, page)
-}
-
-/// Where the page's parts are (logical px from the window's corner), under
-/// the names `gallery/web/github_backup-scenes.mjs` (`BOXES`) gives today's
-/// side of each: the look compares them by name and counts them from that
-/// table.
-fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
-    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-    use scribe_native::ui::GitHubBackupData;
-
-    let boxed = |e: &ElementHandle| {
-        let (p, s) = (e.absolute_position(), e.size());
-        [p.x, p.y, s.width, s.height]
-    };
-    // Every element of a type that has a size, top to bottom and left to
-    // right.
-    let all = |kind: &str| {
-        let mut found: Vec<[f32; 4]> = ElementHandle::find_by_element_type_name(ui, kind)
-            .map(|e| boxed(&e))
-            .filter(|b| b[2] > 0.0 && b[3] > 0.0)
-            .collect();
-        found.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
-        found
-    };
-    let named = |label: &str, role: AccessibleRole| {
-        ElementHandle::find_by_accessible_label(ui, label)
-            .find(|e| e.accessible_role() == Some(role))
-            .map(|e| boxed(&e))
-    };
-    let inside = |b: &[f32; 4], outer: &[f32; 4]| {
-        b[0] >= outer[0] - 0.01
-            && b[1] >= outer[1] - 0.01
-            && b[0] + b[2] <= outer[0] + outer[2] + 0.01
-            && b[1] + b[3] <= outer[1] + outer[3] + 0.01
-    };
-    let within = |kind: &str, outer: &[f32; 4]| -> Vec<[f32; 4]> {
-        all(kind).into_iter().filter(|b| inside(b, outer)).collect()
-    };
-    let data = ui.global::<GitHubBackupData>();
-    let connected = data.get_connected() && !data.get_unconfigured();
-    let mut found = serde_json::Map::new();
-    let mut put = |key: &str, b: Option<[f32; 4]>| {
-        if let Some(b) = b {
-            found.insert(key.into(), serde_json::json!(b));
-        }
-    };
-
-    let connection = all("ConnectionCard").into_iter().next();
-    put("connection", connection);
-    let what = connected
-        .then(|| all("WhatCard").into_iter().next())
-        .flatten();
-    put("what", what);
-    let status = connected
-        .then(|| all("StatusCard").into_iter().next())
-        .flatten();
-    put("status", status);
-    let head = all("DestinationHead").into_iter().next();
-    put("head", head);
-    if let Some(head) = head {
-        // The chip is the 34 px square before the name; the state is the
-        // badge (and, connected, the dot before it) at the head's right.
-        put(
-            "chip",
-            within("Rectangle", &head)
-                .into_iter()
-                .find(|b| (b[2] - 34.0).abs() < 0.01 && (b[3] - 34.0).abs() < 0.01),
-        );
-        put("state", within("Badge", &head).into_iter().next());
-        if connected {
-            put("dot", within("StatusDot", &head).into_iter().next());
-        }
-    }
-    if let Some(connection) = connection {
-        if !data.get_signing_in() && !data.get_connected() {
-            put("hint", within("Hint", &connection).into_iter().next());
-            if !data.get_unconfigured() {
-                put("connect", named("Connect GitHub", AccessibleRole::Button));
-            }
-        }
-        if data.get_signing_in() {
-            let flow = all("DeviceFlow").into_iter().next();
-            put("flow", flow);
-            if let Some(flow) = flow {
-                put("code", within("Badge", &flow).into_iter().next());
-            }
-            put("cancel", named("Cancel", AccessibleRole::Button));
-        }
-        if connected && !data.get_signing_in() {
-            put(
-                "account",
-                within("SettingRow", &connection).into_iter().next(),
-            );
-            put("disconnect", named("Disconnect", AccessibleRole::Button));
-        }
-    }
-    if let Some(what) = what {
-        put(
-            "repository",
-            within("SettingBlock", &what).into_iter().next(),
-        );
-        // The field's own box (the kit's `TextField`), not the text inside.
-        put("repo field", within("TextField", &what).into_iter().next());
-        let rows = within("SettingRow", &what);
-        put("notes row", rows.first().copied());
-        put("transcripts row", rows.get(1).copied());
-        put(
-            "notes switch",
-            named("Back up notes", AccessibleRole::Switch),
-        );
-        put(
-            "transcripts switch",
-            named("Back up all transcripts", AccessibleRole::Switch),
-        );
-        put(
-            "sync",
-            named("Sync now", AccessibleRole::Button)
-                .or_else(|| named("Syncing\u{2026}", AccessibleRole::Button)),
-        );
-        if !data.get_backup_selected() {
-            put("what hint", within("Hint", &what).last().copied());
-        }
-    }
-    if connected {
-        for (i, b) in all("HealthItem").into_iter().enumerate() {
-            put(&format!("health {i}"), Some(b));
-        }
-        if data.get_activity_error() != "" {
-            put("persisted error", all("PersistedError").into_iter().next());
-        }
-        if let Some(status) = status {
-            put("status hint", within("Hint", &status).last().copied());
-        }
-    }
-    let line = if data.get_notice() != "" {
-        data.get_notice()
-    } else {
-        data.get_error()
-    };
-    if !line.is_empty() {
-        // The result or error line under the cards (`StatusLine`), not the
-        // "Backup status" card's own message, which can say the same words.
-        put(
-            "line 0",
-            ElementHandle::find_by_element_type_name(ui, "StatusLine")
-                .find(|e| e.accessible_label().as_deref() == Some(line.as_str()))
-                .map(|e| boxed(&e)),
-        );
-    }
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {

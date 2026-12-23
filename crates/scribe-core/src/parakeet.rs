@@ -319,17 +319,16 @@ mod tests {
         assert_eq!((reply.words[1].s, reply.words[1].e), (560, 880));
     }
 
-    /// Runs the real sidecar when `SCRIBE_PARAKEET_BIN` and
-    /// `SCRIBE_PARAKEET_MODEL` point at a build and a model (CI's Linux job
-    /// sets them); otherwise skipped.
+    /// Runs the real sidecar on a real model. No CI job has either, so it is
+    /// run by hand, with `SCRIBE_PARAKEET_BIN` and `SCRIBE_PARAKEET_MODEL`
+    /// set to a build and a model file:
+    /// `cargo test -p scribe-core real_sidecar -- --ignored`.
     #[test]
+    #[ignore = "needs a scribe-parakeet build and model (SCRIBE_PARAKEET_BIN, SCRIBE_PARAKEET_MODEL)"]
     fn real_sidecar_transcribes_jfk_and_exits_when_stdin_closes() {
-        let (Some(bin), Some(model)) = (
-            std::env::var_os("SCRIBE_PARAKEET_BIN"),
-            std::env::var_os("SCRIBE_PARAKEET_MODEL"),
-        ) else {
-            return;
-        };
+        let bin = std::env::var_os("SCRIBE_PARAKEET_BIN").expect("SCRIBE_PARAKEET_BIN is set");
+        let model =
+            std::env::var_os("SCRIBE_PARAKEET_MODEL").expect("SCRIBE_PARAKEET_MODEL is set");
         let config = EngineConfig {
             model_path: PathBuf::from(model),
             gpu: GpuAcceleration::Off,

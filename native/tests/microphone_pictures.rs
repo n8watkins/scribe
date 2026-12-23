@@ -1,8 +1,8 @@
 //! The golden pictures of the Microphone page (Stage 4): the whole main
-//! window on Microphone in each state the proofs picture beside today's
-//! (`scripts/microphone.ps1 -Look`), in Midnight and Daylight, drawn headless
-//! by Slint's software renderer in the bundled Inter, on the fixture engine,
-//! against `native/tests/microphone-goldens/<scene>-<theme>.png`. The same
+//! window on Microphone in each state worth a picture, in Midnight and
+//! Daylight, drawn headless by Slint's software renderer in the bundled
+//! Inter, on the fixture engine, against
+//! `native/tests/microphone-goldens/<scene>-<theme>.png`. The same
 //! pattern and tolerance as History's (`tests/history_pictures.rs`): a pixel
 //! differs when a channel moves by more than 8 of 255, and a picture fails
 //! when more than 0.1% of its pixels do.
@@ -15,12 +15,9 @@
 //! level and the waveform moving), `compact` (960 x 660) and `narrow` (860 x
 //! 660: one column, the badge under the title).
 //!
-//! With `SCRIBE_MICROPHONE_PICTURES=<folder>` it also writes each picture
-//! there and the page's boxes (`<scene>-geometry.json`, Midnight), and the
-//! default and advanced scenes' boxes at 100, 125 and 150 percent at the
-//! Windows look's window sizes (`<scene>-geometry-<percent>.json`), in the
-//! shell's own font with `SCRIBE_MICROPHONE_FONT=system` (Segoe UI on
-//! Windows), for `scripts/microphone.ps1 -Look`.
+//! `advanced-midnight-125` and `-150` are the layout on a scaled screen: the
+//! scene with the most in it at 125 percent (1120 x 760 logical px) and 150
+//! percent (960 x 660, the most a small laptop leaves).
 //!
 //! Refresh with `SCRIBE_MICROPHONE_GOLDENS=1 cargo test --test
 //! microphone_pictures`, then look at the pictures before committing them. A
@@ -65,8 +62,7 @@ pub const SCENES: [(&str, (u32, u32)); 8] = [
 ];
 
 /// The levels the `testing` scene's recording sends, oldest first (the
-/// microphone's RMS; the meter shows the last one's level): the same ones
-/// today's page is sent (`native/gallery/web/microphone-scenes.mjs`).
+/// microphone's RMS; the meter shows the last one's level).
 pub const LEVELS: [f32; 15] = [
     0.010, 0.022, 0.035, 0.050, 0.065, 0.040, 0.028, 0.055, 0.070, 0.045, 0.030, 0.060, 0.048,
     0.025, 0.043,
@@ -226,7 +222,6 @@ fn draw_all() -> Vec<(String, Picture)> {
         clock.set(clock.get() + by);
         slint::platform::update_timers_and_animations();
     };
-    let folder = std::env::var_os("SCRIBE_MICROPHONE_PICTURES").map(PathBuf::from);
 
     let mut pictures = Vec::new();
     for (theme_name, theme) in [
@@ -256,113 +251,49 @@ fn draw_all() -> Vec<(String, Picture)> {
             render(&window, size);
             advance(Duration::from_secs(1));
             pictures.push((format!("{scene}-{theme_name}"), render(&window, size)));
-            if theme_name == "midnight"
-                && let Some(folder) = &folder
-            {
-                write_geometry(&ui, &folder.join(format!("{scene}-geometry.json")));
-            }
             engine.release();
             main.close();
             advance(Duration::from_millis(50));
         }
     }
 
-    // The default and advanced scenes' boxes at 100, 125 and 150 percent, at
-    // the window sizes the Windows look compares.
-    if let Some(folder) = &folder {
-        for scene in ["default", "advanced"] {
-            for (scale, w, h) in [
-                (1.0f32, 1120u32, 760u32),
-                (1.25, 1120, 760),
-                (1.5, 960, 660),
-            ] {
-                let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-                let engine = Arc::new(FixtureMicrophone::new(None));
-                main.use_microphone(engine.clone(), engine.player());
-                main.open_without_focus().unwrap();
-                let window = windows.borrow_mut().pop().expect("the window's adapter");
-                let ui = main.window().unwrap();
-                let t = ui.global::<Theme>();
-                if std::env::var("SCRIBE_MICROPHONE_FONT").map_or(true, |f| f != "system") {
-                    set_inter(&t);
-                }
-                window.dispatch_event(WindowEvent::ScaleFactorChanged {
-                    scale_factor: scale,
-                });
-                window.set_size(PhysicalSize::new(
-                    (w as f32 * scale).round() as u32,
-                    (h as f32 * scale).round() as u32,
-                ));
-                main.navigate(Page::Microphone);
-                let page = main.microphone().expect("the page opened");
-                settle("", &page, &ui, &advance);
-                stage(scene, &engine, &page, &ui);
-                settle(scene, &page, &ui, &advance);
-                // After the window took its size (which sets the scale).
-                t.set_device_scale(scale);
-                advance(Duration::from_secs(1));
-                write_geometry(
-                    &ui,
-                    &folder.join(format!(
-                        "{scene}-geometry-{}.json",
-                        (scale * 100.0).round() as u32
-                    )),
-                );
-                main.close();
-                advance(Duration::from_millis(50));
-            }
-        }
+    // The layout on a scaled screen.
+    for (scale, w, h) in [(1.25f32, 1120u32, 760u32), (1.5, 960, 660)] {
+        let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+        let engine = Arc::new(FixtureMicrophone::new(None));
+        main.use_microphone(engine.clone(), engine.player());
+        main.open_without_focus().unwrap();
+        let window = windows.borrow_mut().pop().expect("the window's adapter");
+        let ui = main.window().unwrap();
+        let t = ui.global::<Theme>();
+        t.set_name(ThemeName::Midnight);
+        set_inter(&t);
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        window.set_size(PhysicalSize::new(size.0, size.1));
+        main.navigate(Page::Microphone);
+        let page = main.microphone().expect("the page opened");
+        settle("", &page, &ui, &advance);
+        stage("advanced", &engine, &page, &ui);
+        settle("advanced", &page, &ui, &advance);
+        // After the window took its size (which sets the scale).
+        t.set_device_scale(scale);
+        advance(Duration::from_secs(1));
+        render(&window, size);
+        advance(Duration::from_secs(1));
+        pictures.push((
+            format!("advanced-midnight-{}", (scale * 100.0).round() as u32),
+            render(&window, size),
+        ));
+        main.close();
+        advance(Duration::from_millis(50));
     }
     pictures
-}
-
-/// Where the page's parts are (logical px), by what a screen reader calls
-/// them, for the comparison with today's geometry.
-fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
-    use i_slint_backend_testing::ElementHandle;
-    let mut found = serde_json::Map::new();
-    let mut put = |key: String, e: &ElementHandle| {
-        let (p, s) = (e.absolute_position(), e.size());
-        found.insert(key, serde_json::json!([p.x, p.y, s.width, s.height]));
-    };
-    for label in [
-        "Input",
-        "Recording",
-        "Microphone",
-        "Record test",
-        "Testing...",
-        "Play test",
-        "Refresh",
-        "Silence trim",
-        "Auto-stop on silence",
-        "Live transcription",
-        "Advanced timing",
-        "Split on pause",
-        "Auto-stop pause (ms)",
-        "Pause before splitting (ms)",
-        "Longest phrase (ms)",
-        "Shortest recording (ms)",
-        "Silence stops any recording after (ms)",
-        "Hard stop (ms)",
-        "Auto-stop pause length in milliseconds",
-        "Hard stop length in milliseconds",
-        "Microphone level",
-    ] {
-        for e in ElementHandle::find_by_accessible_label(ui, label) {
-            let role = e
-                .accessible_role()
-                .map(|r| format!("{r:?}"))
-                .unwrap_or_default();
-            put(format!("{label} ({role})"), &e);
-        }
-    }
-    for kind in ["InputBadge", "MsField", "TextField"] {
-        for (i, e) in ElementHandle::find_by_element_type_name(ui, kind).enumerate() {
-            put(format!("{kind} {i}"), &e);
-        }
-    }
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {
@@ -378,9 +309,6 @@ fn diffs() -> PathBuf {
 }
 
 fn check(name: &str, actual: &Picture) -> Option<String> {
-    if let Some(folder) = std::env::var_os("SCRIBE_MICROPHONE_PICTURES") {
-        actual.write(&Path::new(&folder).join(format!("{name}.png")));
-    }
     let path = goldens().join(format!("{name}.png"));
     if std::env::var("SCRIBE_MICROPHONE_GOLDENS").is_ok_and(|u| u == "1") {
         actual.write(&path);

@@ -406,6 +406,7 @@ impl WarmTranscriber {
             Some(backend),
             measurements_path,
             PROBE_GPU_BEFORE_LOAD,
+            WATCHDOG_INTERVAL,
         )
     }
 
@@ -414,6 +415,7 @@ impl WarmTranscriber {
         backend: Option<BackendState>,
         measurements_path: PathBuf,
         probe_gpu_before_load: bool,
+        watchdog_interval: Duration,
     ) -> Self {
         let inner = Arc::new(Mutex::new(Inner {
             slot: Slot::default(),
@@ -437,7 +439,7 @@ impl WarmTranscriber {
                 probe_gpu_before_load,
             }),
         };
-        transcriber.start_watchdog();
+        transcriber.start_watchdog(watchdog_interval);
         transcriber
     }
 
@@ -987,14 +989,15 @@ impl WarmTranscriber {
         Ok(whisper::normalize_transcript_text(&parsed.text))
     }
 
-    /// Checks idleness, crashes and memory every few seconds. Holds only weak
-    /// references so it never keeps the transcriber alive.
-    fn start_watchdog(&self) {
+    /// Checks idleness, crashes and memory every `interval`
+    /// ([`WATCHDOG_INTERVAL`]). Holds only weak references so it never keeps
+    /// the transcriber alive.
+    fn start_watchdog(&self, interval: Duration) {
         let weak_inner = Arc::downgrade(&self.inner);
         let weak_shared = Arc::downgrade(&self.shared);
         let mut card_reads = CardReads::default();
         spawn_named("speech-engine-watchdog", move || loop {
-            std::thread::sleep(WATCHDOG_INTERVAL);
+            std::thread::sleep(interval);
             let (Some(inner), Some(shared)) = (weak_inner.upgrade(), weak_shared.upgrade()) else {
                 return;
             };
@@ -2436,6 +2439,16 @@ mod tests {
     /// without ever running a process. The GPU probe runs before each load,
     /// as it does on Windows; with no Whisper model it can never succeed.
     fn parakeet_engine(root: &Path, host: Arc<dyn Host>, keep_loaded: bool) -> WarmTranscriber {
+        parakeet_engine_watched(root, host, keep_loaded, WATCHDOG_INTERVAL)
+    }
+
+    /// [`parakeet_engine`] with its watchdog looking every `interval`.
+    fn parakeet_engine_watched(
+        root: &Path,
+        host: Arc<dyn Host>,
+        keep_loaded: bool,
+        interval: Duration,
+    ) -> WarmTranscriber {
         let _ = fs::remove_dir_all(root);
         let parakeet = models::catalog_model(models::PARAKEET_V3_ID).unwrap();
         let model = root.join("data").join("models").join(parakeet.filename);
@@ -2459,6 +2472,7 @@ mod tests {
             Some(backend),
             root.join("data").join("engine-measurements.json"),
             true,
+            interval,
         )
     }
 
@@ -2521,6 +2535,29 @@ mod tests {
         loads_started(host)
     }
 
+    /// For a test that expects no load: how many loads `host` has seen once
+    /// no background work is left on `warm`'s engine, however late that
+    /// work gets to run.
+    ///
+    /// Everything that can start a load from the background
+    /// (`speech-engine-load`, the unload after a settings change) owns a
+    /// clone of `shared` from before its thread is spawned until the thread
+    /// ends, and the watchdog never loads. So once `warm` holds the only one,
+    /// a load that was asked for has announced itself, and none can follow.
+    /// The half second is for the thread that hands the status to the host.
+    fn loads_once_idle(warm: &WarmTranscriber, host: &crate::host::RecordingHost) -> usize {
+        let started = Instant::now();
+        while Arc::strong_count(&warm.shared) > 1 {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "the background work never ended"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        loads_started(host)
+    }
+
     /// The background load's GPU probe runs with the engine unloaded and
     /// asks for no further load; a one-off run from elsewhere (a file
     /// transcription) loads the kept model again afterwards, as before.
@@ -2552,7 +2589,7 @@ mod tests {
         warm.sync_with_settings(&current_settings(&warm.shared).unwrap());
         warm.prewarm();
         warm.load_if_kept();
-        assert_eq!(settled_loads(&host, 1), 0);
+        assert_eq!(loads_once_idle(&warm, &host), 0);
         // A transcription after quitting cannot start the sidecar either.
         let mut inner = lock(&warm.inner);
         let config = desired_config(&warm.shared, &current_settings(&warm.shared).unwrap())
@@ -2668,22 +2705,25 @@ mod tests {
             "the child was never registered for killing"
         );
 
-        // Something holds the engine lock for longer than quitting may take.
+        // Something holds the engine lock until quitting is over (or, for a
+        // shutdown that waits for it, for longer than quitting may take).
         let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (quit_tx, quit_rx) = std::sync::mpsc::channel::<()>();
         let busy = warm.clone();
         let holder = std::thread::spawn(move || {
             let _inner = lock(&busy.inner);
             held_tx.send(()).unwrap();
-            std::thread::sleep(Duration::from_secs(3));
+            let _ = quit_rx.recv_timeout(Duration::from_secs(5));
         });
         held_rx.recv().unwrap();
 
         let quitting = Instant::now();
         warm.shutdown();
+        let took = quitting.elapsed();
+        let _ = quit_tx.send(());
         assert!(
-            quitting.elapsed() < Duration::from_secs(2),
-            "shutdown waited {:?} for the engine lock",
-            quitting.elapsed()
+            took < Duration::from_secs(2),
+            "shutdown waited {took:?} for the engine lock"
         );
         // The child sleeps for ten minutes, so only the shutdown can end it.
         let status = process.wait_for_exit(Duration::from_secs(30));
@@ -2981,7 +3021,8 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("scribe-warm-pageprobe-{}", std::process::id()));
         let host = recording_host(&root);
-        let warm = parakeet_engine(&root, host.clone(), false);
+        let interval = Duration::from_secs(1);
+        let warm = parakeet_engine_watched(&root, host.clone(), false, interval);
         let fake = crate::gpu::fake::working_probe(&root.join("data"));
         let config = desired_config(&warm.shared, &current_settings(&warm.shared).unwrap())
             .expect("the Parakeet model is on disk");
@@ -3003,7 +3044,7 @@ mod tests {
         // Nothing probes later on the page's behalf, even once the model is
         // gone and the watchdog has ticked.
         drop(stand_in);
-        std::thread::sleep(WATCHDOG_INTERVAL + Duration::from_secs(1));
+        std::thread::sleep(interval + interval / 2);
         assert_eq!(fake.runs(), 0, "a probe ran once the model went away");
 
         // With nothing loaded the next page visit probes, starts no load,
@@ -3140,7 +3181,7 @@ mod tests {
 
         warm.prewarm();
         // Waits out the background load (it starts no new one).
-        assert_eq!(settled_loads(&host, 1), 0);
+        assert_eq!(loads_once_idle(&warm, &host), 0);
         assert_eq!(
             fake.runs(),
             0,

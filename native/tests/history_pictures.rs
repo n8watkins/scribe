@@ -1,8 +1,12 @@
 //! The golden pictures of the History page (Stage 4): the whole main
-//! window on History in each state the proofs picture beside today's
-//! (`scripts/history.ps1 -Look`), in Midnight and Pewter, drawn headless by
-//! Slint's software renderer in the bundled Inter, on the fixture engine,
-//! with dates in UTC, against `native/tests/history-goldens/<scene>-<theme>.png`.
+//! window on History in each state worth a picture, in Midnight and Pewter,
+//! drawn headless by Slint's software renderer in the bundled Inter, on the
+//! fixture engine, with dates in UTC, against
+//! `native/tests/history-goldens/<scene>-<theme>.png`.
+//!
+//! `filled-midnight-125` and `-150` are the layout on a scaled screen: the
+//! `filled` scene at 125 percent (1120 x 760 logical px) and 150 percent
+//! (960 x 660, the most a small laptop leaves).
 //!
 //! As the update screens' golden pictures: a pixel differs when a channel
 //! moves by more than 8 of 255, and a picture fails when more than 0.1% of
@@ -104,8 +108,7 @@ impl Picture {
     }
 }
 
-fn render(window: &MinimalSoftwareWindow) -> Picture {
-    let (width, height) = SIZE;
+fn render(window: &MinimalSoftwareWindow, (width, height): (u32, u32)) -> Picture {
     let mut pixels = vec![Rgb8Pixel::new(0, 0, 0); (width * height) as usize];
     window.request_redraw();
     window.draw_if_needed(|renderer| {
@@ -196,145 +199,60 @@ fn draw_all() -> Vec<(String, Picture)> {
             }
             settle();
             assert_eq!(page.model().tab, Tab::Dictations);
-            render(&window);
+            render(&window, SIZE);
             advance(Duration::from_secs(1));
-            pictures.push((format!("{scene}-{theme_name}"), render(&window)));
-            if theme_name == "midnight"
-                && let Some(folder) = std::env::var_os("SCRIBE_HISTORY_PICTURES")
-            {
-                write_geometry(
-                    &ui,
-                    &Path::new(&folder).join(format!("{scene}-geometry.json")),
-                );
-            }
+            pictures.push((format!("{scene}-{theme_name}"), render(&window, SIZE)));
             main.close();
             advance(Duration::from_millis(50));
         }
     }
-    // The filled page's boxes at 100, 125 and 150 percent, at the window
-    // sizes the Windows look compares (`scripts/history.ps1 -Look`), for the
-    // comparison with today's in headless Chromium.
-    if let Some(folder) = std::env::var_os("SCRIBE_HISTORY_PICTURES") {
-        for (scale, w, h) in [
-            (1.0f32, 1120u32, 760u32),
-            (1.25, 1120, 760),
-            (1.5, 960, 660),
-        ] {
-            let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-            main.use_history(
-                Arc::new(FixtureHistory::new(12, None)),
-                Arc::new(FixturePlayer::new(None, true)),
-            );
-            main.set_history_zone(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
-            main.open_without_focus().unwrap();
-            let window = windows.borrow_mut().pop().expect("the window's adapter");
-            let ui = main.window().unwrap();
-            let t = ui.global::<Theme>();
-            // `SCRIBE_HISTORY_FONT=system`: the shell's own font (Segoe UI
-            // on Windows), for the boxes beside today's real app
-            // (`scripts/history.ps1 -Look`); otherwise the bundled Inter,
-            // beside today's in headless Chromium.
-            if std::env::var("SCRIBE_HISTORY_FONT").map_or(true, |f| f != "system") {
-                t.set_font_family("Inter".into());
-                t.set_ascent(1984.0 / 2048.0);
-                t.set_descent(494.0 / 2048.0);
-                t.set_static_weights(false);
-            }
-            window.dispatch_event(WindowEvent::ScaleFactorChanged {
-                scale_factor: scale,
-            });
-            window.set_size(PhysicalSize::new(
-                (w as f32 * scale).round() as u32,
-                (h as f32 * scale).round() as u32,
-            ));
-            // `SCRIBE_HISTORY_WHOLE_PIXEL_BORDERS=0`: the borders as they
-            // were before Stage 4 (one logical pixel at every scale), for
-            // the before-and-after numbers.
-            let whole =
-                std::env::var("SCRIBE_HISTORY_WHOLE_PIXEL_BORDERS").map_or(true, |v| v != "0");
-            main.navigate(Page::History);
-            let page = main.history().expect("the page opened");
-            page.wait_idle();
-            show::show(&ui, &page.model().view());
-            advance(Duration::from_secs(1));
-            // After the window took its size (which sets the scale itself).
-            t.set_device_scale(if whole { scale } else { 1.0 });
-            advance(Duration::from_secs(1));
-            assert!((t.get_device_scale() - if whole { scale } else { 1.0 }).abs() < 1e-6);
-            write_geometry(
-                &ui,
-                &Path::new(&folder)
-                    .join(format!("filled-geometry-{}.json", (scale * 100.0) as u32)),
-            );
-            main.close();
-            advance(Duration::from_millis(50));
-        }
+    // The layout on a scaled screen.
+    for (scale, w, h) in [(1.25f32, 1120u32, 760u32), (1.5, 960, 660)] {
+        let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+        main.use_history(
+            Arc::new(FixtureHistory::new(12, None)),
+            Arc::new(FixturePlayer::new(None, true)),
+        );
+        main.set_history_zone(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
+        main.open_without_focus().unwrap();
+        let window = windows.borrow_mut().pop().expect("the window's adapter");
+        let ui = main.window().unwrap();
+        let t = ui.global::<Theme>();
+        t.set_name(ThemeName::Midnight);
+        t.set_font_family("Inter".into());
+        t.set_ascent(1984.0 / 2048.0);
+        t.set_descent(494.0 / 2048.0);
+        t.set_static_weights(false);
+        t.set_mono_family("DejaVu Sans Mono".into());
+        t.set_mono_ascent(1901.0 / 2048.0);
+        t.set_mono_descent(483.0 / 2048.0);
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        window.set_size(PhysicalSize::new(size.0, size.1));
+        main.navigate(Page::History);
+        let page = main.history().expect("the page opened");
+        page.wait_idle();
+        show::show(&ui, &page.model().view());
+        advance(Duration::from_secs(1));
+        // After the window took its size (which sets the scale itself): the
+        // borders as whole device pixels, as the shell draws them.
+        t.set_device_scale(scale);
+        advance(Duration::from_secs(1));
+        render(&window, size);
+        advance(Duration::from_secs(1));
+        pictures.push((
+            format!("filled-midnight-{}", (scale * 100.0).round() as u32),
+            render(&window, size),
+        ));
+        main.close();
+        advance(Duration::from_millis(50));
     }
     pictures
-}
-
-/// Where the page's controls and rows are (logical px), by what a screen
-/// reader calls them, for the comparison with today's geometry
-/// (`native/gallery/web/history-compare.mjs`).
-fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
-    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-    let mut found = serde_json::Map::new();
-    let mut put = |key: String, e: &ElementHandle| {
-        let (p, s) = (e.absolute_position(), e.size());
-        found.insert(key, serde_json::json!([p.x, p.y, s.width, s.height]));
-    };
-    for label in [
-        "History",
-        "Dictations",
-        "Search transcripts",
-        "Clear all",
-        "Settings",
-        "Filter from date",
-        "Filter to date",
-        "Sort transcripts",
-        "Select all",
-        "Transcript archive",
-        "Previous",
-        "Next",
-        "Combined transcript preview",
-        "Delete this transcript?",
-    ] {
-        for e in ElementHandle::find_by_accessible_label(ui, label) {
-            let role = e
-                .accessible_role()
-                .map(|r| format!("{r:?}"))
-                .unwrap_or_default();
-            put(format!("{label} ({role})"), &e);
-        }
-    }
-    for (i, e) in ElementHandle::find_by_element_type_name(ui, "HistoryItem").enumerate() {
-        put(format!("row {i}"), &e);
-    }
-    // The boxes that have no name of their own: the page's two cards, the
-    // tab strip, the fields.
-    for kind in [
-        "Panel",
-        "Tabs",
-        "SearchField",
-        "DateFilter",
-        "SortField",
-        "SelectAll",
-    ] {
-        for (i, e) in ElementHandle::find_by_element_type_name(ui, kind).enumerate() {
-            put(format!("{kind} {i}"), &e);
-        }
-    }
-    for e in ElementHandle::find_by_element_type_name(ui, "Button")
-        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-    {
-        if let Some(label) = e.accessible_label()
-            && label.starts_with("Combine")
-        {
-            put(format!("{label} (Button)"), &e);
-        }
-    }
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {
@@ -350,9 +268,6 @@ fn diffs() -> PathBuf {
 }
 
 fn check(name: &str, actual: &Picture) -> Option<String> {
-    if let Some(folder) = std::env::var_os("SCRIBE_HISTORY_PICTURES") {
-        actual.write(&Path::new(&folder).join(format!("{name}.png")));
-    }
     let path = goldens().join(format!("{name}.png"));
     if std::env::var("SCRIBE_HISTORY_GOLDENS").is_ok_and(|u| u == "1") {
         actual.write(&path);

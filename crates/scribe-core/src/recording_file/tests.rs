@@ -259,12 +259,22 @@ fn streamed_recording_matches_the_whole_buffer_at_192_khz() {
     assert_streamed_matches(192_000, false);
 }
 
-/// The header written here is the one hound writes.
+/// The header written here is the one hound writes, and it says what
+/// whisper.cpp needs: 16 kHz, one channel, 16-bit PCM.
 #[test]
 fn the_header_is_the_one_hound_writes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hound.wav");
     write_wav(&path, &tone(16_000, 100, 0.3)).unwrap();
+    assert_eq!(
+        hound::WavReader::open(&path).unwrap().spec(),
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        }
+    );
     let bytes = fs::read(path).unwrap();
     let data = (bytes.len() - WAV_HEADER_BYTES as usize) as u32;
     assert_eq!(bytes[..WAV_HEADER_BYTES as usize], wav_header(data));

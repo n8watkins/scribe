@@ -14,6 +14,10 @@
 //! (a refused save and the error line), `compact` (960 x 660, the catalog
 //! open) and `narrow` (860 x 660: Language and GPU one under the other).
 //!
+//! `catalog-midnight-125` and `-150` are the layout on a scaled screen: the
+//! scene with the most in it at 125 percent (1120 x 760 logical px) and 150
+//! percent (960 x 660, the most a small laptop leaves).
+//!
 //! Refresh with `SCRIBE_MODELS_GOLDENS=1 cargo test --test models_pictures`,
 //! then look at the pictures before committing them. A failure writes the
 //! picture and a difference image to `target/models-golden-diffs`.
@@ -230,133 +234,56 @@ fn draw_all() -> Vec<(String, Picture)> {
             advance(Duration::from_millis(50));
         }
     }
-    // The default and catalog scenes' boxes at 100, 125 and 150 percent, at
-    // the window sizes the Windows look compares, for
-    // `scripts/models.ps1 -Look`.
-    if let Some(folder) = std::env::var_os("SCRIBE_MODELS_PICTURES").map(PathBuf::from) {
-        for (scale, w, h) in [
-            (1.0f32, 1120u32, 760u32),
-            (1.25, 1120, 760),
-            (1.5, 960, 660),
-        ] {
-            for scene in GEOMETRY_SCENES {
-                let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-                main.use_models(engine(scene));
-                main.open_without_focus().unwrap();
-                let window = windows.borrow_mut().pop().expect("the window's adapter");
-                let ui = main.window().unwrap();
-                let t = ui.global::<Theme>();
-                t.set_name(ThemeName::Midnight);
-                // `SCRIBE_MODELS_FONT=system`: the shell's own font (Segoe
-                // UI on Windows), for the boxes beside today's real app;
-                // otherwise the bundled Inter.
-                if std::env::var("SCRIBE_MODELS_FONT").map_or(true, |f| f != "system") {
-                    t.set_font_family("Inter".into());
-                    t.set_ascent(1984.0 / 2048.0);
-                    t.set_descent(494.0 / 2048.0);
-                    t.set_static_weights(false);
-                    t.set_mono_family("DejaVu Sans Mono".into());
-                    t.set_mono_ascent(1901.0 / 2048.0);
-                    t.set_mono_descent(483.0 / 2048.0);
-                }
-                window.dispatch_event(WindowEvent::ScaleFactorChanged {
-                    scale_factor: scale,
-                });
-                let size = (
-                    (w as f32 * scale).round() as u32,
-                    (h as f32 * scale).round() as u32,
-                );
-                window.set_size(PhysicalSize::new(size.0, size.1));
-                main.navigate(Page::ModelsLanguage);
-                let page = main.models().expect("the page opened");
-                let settle = || {
-                    page.wait_idle();
-                    while page.model().gpu.probing {
-                        std::thread::yield_now();
-                    }
-                    show::show(&ui, &page.model().view());
-                    advance(Duration::from_secs(1));
-                };
-                settle();
-                if scene == "catalog" {
-                    page.toggle_catalog();
-                }
-                settle();
-                render(&window, size);
-                show::show(&ui, &page.model().view());
-                // After the window took its size (which sets the scale).
-                t.set_device_scale(scale);
-                advance(Duration::from_secs(1));
-                render(&window, size);
-                write_geometry(
-                    &ui,
-                    &folder.join(format!(
-                        "{scene}-geometry-{}.json",
-                        (scale * 100.0).round() as u32
-                    )),
-                );
-                main.close();
-                advance(Duration::from_millis(50));
+    // The layout on a scaled screen.
+    for (scale, w, h) in [(1.25f32, 1120u32, 760u32), (1.5, 960, 660)] {
+        let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+        main.use_models(engine("catalog"));
+        main.open_without_focus().unwrap();
+        let window = windows.borrow_mut().pop().expect("the window's adapter");
+        let ui = main.window().unwrap();
+        let t = ui.global::<Theme>();
+        t.set_name(ThemeName::Midnight);
+        t.set_font_family("Inter".into());
+        t.set_ascent(1984.0 / 2048.0);
+        t.set_descent(494.0 / 2048.0);
+        t.set_static_weights(false);
+        t.set_mono_family("DejaVu Sans Mono".into());
+        t.set_mono_ascent(1901.0 / 2048.0);
+        t.set_mono_descent(483.0 / 2048.0);
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        window.set_size(PhysicalSize::new(size.0, size.1));
+        main.navigate(Page::ModelsLanguage);
+        let page = main.models().expect("the page opened");
+        let settle = || {
+            page.wait_idle();
+            while page.model().gpu.probing {
+                std::thread::yield_now();
             }
-        }
+            show::show(&ui, &page.model().view());
+            advance(Duration::from_secs(1));
+        };
+        settle();
+        page.toggle_catalog();
+        settle();
+        render(&window, size);
+        show::show(&ui, &page.model().view());
+        // After the window took its size (which sets the scale).
+        t.set_device_scale(scale);
+        advance(Duration::from_secs(1));
+        pictures.push((
+            format!("catalog-midnight-{}", (scale * 100.0).round() as u32),
+            render(&window, size),
+        ));
+        main.close();
+        advance(Duration::from_millis(50));
     }
     pictures
-}
-
-/// The scenes whose boxes the Windows look compares with today's.
-const GEOMETRY_SCENES: [&str; 2] = ["default", "catalog"];
-
-/// Where the page's parts are (logical px), by what a screen reader calls
-/// them and the order they come in, for the comparison with today's
-/// geometry: `<label> (<Role>) <n>`. Only what is in view is found (the
-/// testing backend leaves clipped elements out, as Windows does).
-fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
-    use i_slint_backend_testing::ElementHandle;
-    let mut found = serde_json::Map::new();
-    let mut labels: Vec<String> = [
-        "Models",
-        "Browse models",
-        "Language",
-        "GPU acceleration",
-        "Refresh",
-        "Open models folder",
-        "Active model",
-        "Storage used",
-        "Keep the speech model loaded",
-        "Unload the model after",
-        "Translate to English",
-        "Use GPU acceleration",
-        "Graphics card",
-        "Show",
-        "Active",
-        "Downloads go to Scribe's models folder on this computer and work offline after that.",
-        "Detected: AMD Radeon RX 7800 XT, AMD Radeon(TM) Graphics",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    // The catalog's rows, by the models' names.
-    for e in ElementHandle::find_by_element_type_name(ui, "ModelRowItem") {
-        if let Some(name) = e.accessible_label()
-            && !labels.contains(&name.to_string())
-        {
-            labels.push(name.to_string());
-        }
-    }
-    for label in &labels {
-        for (n, e) in ElementHandle::find_by_accessible_label(ui, label).enumerate() {
-            let role = e
-                .accessible_role()
-                .map(|r| format!("{r:?}"))
-                .unwrap_or_default();
-            let (p, s) = (e.absolute_position(), e.size());
-            found.insert(
-                format!("{label} ({role}) {n}"),
-                serde_json::json!([p.x, p.y, s.width, s.height]),
-            );
-        }
-    }
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {

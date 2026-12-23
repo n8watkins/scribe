@@ -341,7 +341,16 @@ fn select_model_in(
     state: &BackendState,
     model_id: &str,
 ) -> Result<ModelInfo, CommandError> {
-    let catalog_model = catalog_model(model_id)?;
+    select_catalog_model_in(folders, state, catalog_model(model_id)?)
+}
+
+/// [`select_model_in`] for a catalog entry (a test gives a tiny one).
+fn select_catalog_model_in(
+    folders: &ModelFolders,
+    state: &BackendState,
+    catalog_model: CatalogModel,
+) -> Result<ModelInfo, CommandError> {
+    let model_id = catalog_model.id;
     let resolved = resolve_model_file(folders, catalog_model);
     let Some(resolved) = resolved else {
         return Err(CommandError::new(
@@ -473,6 +482,19 @@ fn download_model_inner(
     model_id: &str,
 ) -> Result<ModelInfo, CommandError> {
     let catalog_model = catalog_model(model_id)?;
+    let url = catalog_model.download_url();
+    download_catalog_model(host, state, cancel_flag, catalog_model, &url)
+}
+
+/// [`download_model_inner`] for a catalog entry and the address its file
+/// comes from (a test gives a tiny entry and a server of its own).
+fn download_catalog_model(
+    host: &dyn Host,
+    state: &BackendState,
+    cancel_flag: Arc<AtomicBool>,
+    catalog_model: CatalogModel,
+    url: &str,
+) -> Result<ModelInfo, CommandError> {
     let folders = ModelFolders::of(host);
     let model_dir = folders.app_data.clone();
     fs::create_dir_all(&model_dir).map_err(|error| {
@@ -498,7 +520,7 @@ fn download_model_inner(
     };
     state.db()?.upsert_model_record(&record)?;
 
-    let download_result = stream_download(host, catalog_model, &part_path, cancel_flag);
+    let download_result = stream_download(host, catalog_model, url, &part_path, cancel_flag);
     match download_result {
         Ok(downloaded) => {
             fs::rename(&part_path, &final_path).map_err(|error| {
@@ -552,6 +574,7 @@ struct DownloadedModel {
 fn stream_download(
     host: &dyn Host,
     catalog_model: CatalogModel,
+    url: &str,
     part_path: &PathBuf,
     cancel_flag: Arc<AtomicBool>,
 ) -> Result<DownloadedModel, CommandError> {
@@ -566,7 +589,7 @@ fn stream_download(
             )
         })?;
     let mut response = client
-        .get(catalog_model.download_url())
+        .get(url)
         .send()
         .map_err(|error| {
             CommandError::new(
@@ -1504,6 +1527,188 @@ mod tests {
         assert_eq!(error.code, "whisper_model_missing");
         assert_eq!(followed, 0);
         assert!(host.events().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    const TINY_CONTENT: &[u8] = b"a tiny speech model";
+
+    /// A catalog entry for a file of [`TINY_CONTENT`].
+    fn tiny_model() -> CatalogModel {
+        CatalogModel {
+            id: "tiny-test",
+            name: "Tiny Test",
+            filename: "tiny-test.bin",
+            expected_sha256: "275ce07f88e3211b43af2873cf765f7a838cf90f476d130b9cecbc2b8c63015f",
+            expected_size_bytes: TINY_CONTENT.len() as u64,
+            ..models::catalog_model("tiny.en").unwrap()
+        }
+    }
+
+    /// Answers one request on this PC with `body`, saying it is `length`
+    /// bytes long, or not saying (the body then ends with the connection).
+    fn serve_once(
+        body: &[u8],
+        length: Option<usize>,
+    ) -> (String, std::thread::JoinHandle<std::io::Result<()>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/tiny-test.bin", listener.local_addr().unwrap());
+        let length = length.map(|length| format!("Content-Length: {length}\r\n"));
+        let mut answer = format!(
+            "HTTP/1.1 200 OK\r\n{}Connection: close\r\n\r\n",
+            length.unwrap_or_default()
+        )
+        .into_bytes();
+        answer.extend_from_slice(body);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept()?;
+            let mut request = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte)?;
+                request.push(byte[0]);
+            }
+            // The download may hang up before it read everything.
+            let _ = stream.write_all(&answer);
+            Ok(())
+        });
+        (url, server)
+    }
+
+    /// Downloads [`tiny_model`] from a server that answers with `body`, and
+    /// returns the outcome with the host and the folder the model goes to.
+    fn download_tiny(
+        name: &str,
+        body: &[u8],
+        length: Option<usize>,
+    ) -> (Result<ModelInfo, CommandError>, BackendState, PathBuf) {
+        let (host, root) = temp_host(name);
+        let state = backend_in(&root);
+        let (url, server) = serve_once(body, length);
+        let result = download_catalog_model(&host, &state, Arc::default(), tiny_model(), &url);
+        server.join().unwrap().unwrap();
+        (result, state, root)
+    }
+
+    fn file_names(folder: &Path) -> Vec<String> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_download_that_matches_the_catalog_is_installed() {
+        for (name, length) in [
+            ("download-good", Some(TINY_CONTENT.len())),
+            ("download-good-unsized", None),
+        ] {
+            let (result, state, root) = download_tiny(name, TINY_CONTENT, length);
+
+            assert_eq!(result.unwrap().status, ModelStatus::Downloaded);
+            let models = root.join("data").join("models");
+            assert_eq!(file_names(&models), ["tiny-test.bin"]);
+            let installed = fs::read(models.join("tiny-test.bin")).unwrap();
+            assert_eq!(installed, TINY_CONTENT);
+            let record = state.db().unwrap().get_model_record("tiny-test").unwrap();
+            assert_eq!(record.unwrap().status, ModelStatus::Downloaded);
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A file that is not the reviewed one, byte for byte, is never
+    /// installed: whatever is wrong with it, nothing is left in the models
+    /// folder (no `.part` file either) and the model is marked as failed.
+    #[test]
+    fn a_download_that_differs_from_the_catalog_is_never_installed() {
+        let size = TINY_CONTENT.len();
+        let long = [TINY_CONTENT, b"!"].concat();
+        let short = &TINY_CONTENT[..size - 1];
+        let mut altered = TINY_CONTENT.to_vec();
+        altered[0] ^= 1;
+        for (name, body, length, code, said) in [
+            (
+                "said-long",
+                &long[..],
+                Some(size + 1),
+                "model_download_failed",
+                "Download size",
+            ),
+            (
+                "said-short",
+                short,
+                Some(size - 1),
+                "model_download_failed",
+                "Download size",
+            ),
+            ("long", &long, None, "model_download_failed", "exceeded"),
+            (
+                "short",
+                short,
+                None,
+                "model_download_failed",
+                "did not match the reviewed model",
+            ),
+            (
+                "cut-off",
+                short,
+                Some(size),
+                "model_download_failed",
+                "Could not read",
+            ),
+            (
+                "altered",
+                &altered,
+                Some(size),
+                "model_checksum_mismatch",
+                "checksum",
+            ),
+        ] {
+            let (result, state, root) = download_tiny(name, body, length);
+
+            let error = result.unwrap_err();
+            assert_eq!(error.code, code, "{name}: {}", error.message);
+            assert!(error.message.contains(said), "{name}: {}", error.message);
+            let left = file_names(&root.join("data").join("models"));
+            assert!(left.is_empty(), "{name} left {left:?}");
+            let record = state.db().unwrap().get_model_record("tiny-test").unwrap();
+            let record = record.unwrap();
+            assert_eq!(record.status, ModelStatus::Failed, "{name}");
+            assert_eq!(record.local_path, None, "{name}");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A model file that is damaged, or not the reviewed one, can't be
+    /// selected: the selection before it stays.
+    #[test]
+    fn a_corrupt_model_file_is_refused_on_selection() {
+        let (host, root) = temp_host("select-corrupt");
+        let state = backend_in(&root);
+        let folders = hosts_folders_only(&host);
+        let file = folders.model_path(tiny_model());
+        place(&file);
+        let selected = || {
+            let settings = state.db().unwrap().get_settings().unwrap();
+            settings.selected_model_id
+        };
+        let before = selected();
+        let mut altered = TINY_CONTENT.to_vec();
+        altered[0] ^= 1;
+
+        for (what, content, said) in [
+            ("cut off", &TINY_CONTENT[1..], "size"),
+            ("altered", &altered, "checksum"),
+        ] {
+            fs::write(&file, content).unwrap();
+            let error = select_catalog_model_in(&folders, &state, tiny_model()).unwrap_err();
+            assert_eq!(error.code, "model_checksum_mismatch", "{what}");
+            assert!(error.message.contains(said), "{what}: {}", error.message);
+            assert_eq!(selected(), before, "{what}");
+        }
+
+        fs::write(&file, TINY_CONTENT).unwrap();
+        select_catalog_model_in(&folders, &state, tiny_model()).unwrap();
+        assert_eq!(selected().as_deref(), Some("tiny-test"));
         let _ = fs::remove_dir_all(&root);
     }
 

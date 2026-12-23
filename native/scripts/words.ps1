@@ -17,14 +17,6 @@
 #      it has the focus, and every control named for a screen reader;
 #   M  memory: Words open, left, and the window closed.
 #
-# With -Look it draws the page in each pictured state beside today's
-# (-Today\words, from native/gallery/web/frame-capture.mjs --words) in
-# Midnight and Daylight instead, and measures how far they differ: the share
-# of differing pixels per region, and every box of the default scene against
-# today's (-NativeGeometry, from tests/words_pictures.rs with
-# SCRIBE_WORDS_PICTURES and SCRIBE_WORDS_FONT=system), which must be within
-# one device pixel.
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -37,12 +29,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "words-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -63,7 +49,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -400,132 +385,6 @@ function Run-Proofs {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-$LOOK_SCENES = @("default", "busy", "parakeet", "paste", "format")
-# The boxes compared: today's geometry names, which the native geometry
-# uses too (gallery/web/words-scenes.mjs, tests/words_pictures.rs).
-$BOX_NAMES = @("customCard", "fillerCard", "replacementsCard", "customHint", "customWords", "counter", "sentence",
-  "removeRow", "removeToggle", "fillerRow", "fillerWords", "advanced", "advancedSummary", "replacementsHint",
-  "summary", "openFile", "copyAll", "format", "heard", "written", "add", "search", "list", "pasteList", "importFile")
-# The scenes measured box by box, with their boxes: the default page, the
-# over-limit warning with Advanced open (busy), and the paste box with its
-# preview (paste).
-$MEASURED = [ordered]@{
-  default = $BOX_NAMES
-  busy = $BOX_NAMES + @("customWarning", "keepFits", "skipped", "pauseRow", "pauseInput")
-  paste = @($BOX_NAMES | Where-Object { $_ -notin @("pasteList", "importFile") }) + @("pasteBox", "preview")
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  # Today's pictures (proof-kit's Today-Pictures), taken at 100, 125 and
-  # 150 percent (today-baseline.ps1 passes --words at every scale): a
-  # missing folder or geometry, or a capture-failed.txt, fails the look
-  # check and every box check with the reason, at every scale.
-  $boxChecks = @(foreach ($scene in $MEASURED.Keys) { , @("words-boxes-$scene-$pct", "Every measured box of the $scene scene within one device pixel of today's, at $pct%") })
-  $todayDir = Today-Pictures "words" $pct @("words-look-$pct", "The Words page beside today's, at $pct%") $boxChecks -pkAllScales
-  if (-not $todayDir) { return }
-  $geoFile = Join-Path $todayDir "geometry.json"
-  $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  Request "page Words"
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  $boxResults = [ordered]@{}
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES) {
-      Request "words scene $scene"
-      [void](Bring-Front $h)
-      # Pictured once the scene is on screen (a scene not shown in time is
-      # a failed look), with the pointer away from everything.
-      $shown = Waited "the $scene scene" { Scene-Shown $h $scene } 10
-      Mouse-Away
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; shown = $shown; native = @($nb.Width, $nb.Height) }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = $tb.Width; $th = $tb.Height
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        $g = if ($tg) { $tg.$scene } else { $null }
-        if ($g) { foreach ($k in @("customCard", "fillerCard", "replacementsCard", "list", "preview", "dialog")) { if ($g.$k) { $regions[$k] = & $toPx $g.$k } } }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]; if (-not $r) { continue }
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      # Box by box (Midnight, the measured scenes): the native page's exact
-      # boxes as Slint lays them out in the shell's own font at this scale
-      # and size, beside today's CSS boxes, in device pixels.
-      if ($theme -eq "midnight" -and $MEASURED.Contains($scene) -and $g) {
-        $nf = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-        if ($NativeGeometry -and (Test-Path $nf)) {
-          $ng = Get-Content -Raw $nf | ConvertFrom-Json
-          $eb = [ordered]@{}; $eworst = 0.0; $ewhich = ""; $emissing = @()
-          $pairsOf = [ordered]@{}
-          foreach ($k in $MEASURED[$scene]) { $pairsOf[$k] = @($ng.$k, $g.$k) }
-          $pairsOf.firstRow = @($(if ($ng.rows) { $ng.rows[0] }), $(if ($g.rows) { $g.rows[0] }))
-          foreach ($k in $pairsOf.Keys) {
-            $n0 = $pairsOf[$k][0]; $t = $pairsOf[$k][1]
-            if (-not $n0 -or -not $t) { $emissing += $k; continue }
-            $n = @(($n0[0] * $fac), ($n0[1] * $fac), (($n0[0] + $n0[2]) * $fac), (($n0[1] + $n0[3]) * $fac))
-            $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
-            $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-            # The Advanced summary is as wide as its 650-weight text
-            # (`width: fit-content`), which today's draws narrower as the
-            # scale grows (75.2, 74.1, 73.5 CSS px at 100, 125, 150 percent;
-            # the native text keeps one width): its right edge is the text's
-            # measure, reported and not compared, as History's search input.
-            $edges = if ($k -eq "advancedSummary") { @(0, 1, 3) } else { @(0, 1, 2, 3) }
-            foreach ($i in $edges) { if ([math]::Abs($apart[$i]) -gt $eworst) { $eworst = [math]::Abs($apart[$i]); $ewhich = $k } }
-            $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
-          }
-          $boxResults[$scene] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhich; unmeasured = $emissing; parts = $eb }
-        } else { Note "no native geometry at $nf" }
-      }
-      $nb.Dispose()
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  $report.look["words$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $unshown = @($pairs | Where-Object { -not $_.shown } | ForEach-Object { "$($_.scene) $($_.theme)" })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  # The verdict is that all ten pairs were pictured, each native scene on
-  # screen; the shares of differing pixels are reported for review and not
-  # judged (fonts are hinted differently, so no share is a fault by itself:
-  # the box checks below judge the layout).
-  Check "L" "words-look-$pct" "The Words page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $unshown.Count -eq 0 -and $pairs.Count -eq 10)) "$($pairs.Count) of 10 pairs pictured; scenes not shown in time: $(if ($unshown.Count) { $unshown -join ', ' } else { 'none' }); report only, not judged: share of pixels more than 24 of 255 apart in a channel, per region: $said"
-  $report.look["boxes$pct"] = $boxResults
-  # One check per measured scene; a scene with no boxes fails.
-  foreach ($scene in $MEASURED.Keys) {
-    $sceneBoxes = $boxResults[$scene]
-    # The scene's named boxes and its first replacement row.
-    $expected = $MEASURED[$scene].Count + 1
-    $compared = if ($sceneBoxes) { @($sceneBoxes.parts.Keys).Count } else { 0 }
-    $boxSaid = if ($sceneBoxes) { (@($sceneBoxes.parts.Keys) | ForEach-Object { "$_ $($sceneBoxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
-    Check "L" "words-boxes-$scene-$pct" "Every measured box of the $scene scene within one device pixel of today's, at $pct%" (Verdict ($sceneBoxes -and $compared -eq $expected -and $sceneBoxes.unmeasured.Count -eq 0 -and $sceneBoxes.worstDevicePx -le 1.05)) "compared $compared of $expected boxes; worst edge $(if ($sceneBoxes) { "$($sceneBoxes.worstDevicePx) device px ($($sceneBoxes.worstBox))" }); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($sceneBoxes -and $sceneBoxes.unmeasured.Count) { '; not measured: ' + ($sceneBoxes.unmeasured -join ', ') })"
-  }
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -534,7 +393,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

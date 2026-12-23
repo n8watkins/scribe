@@ -230,20 +230,34 @@ pub fn reconcile_at_launch(host: &dyn Host, wanted: bool) -> Option<bool> {
     if let Some(folder) = &installed {
         remember_install_folder(host, folder);
     }
-    let registration = match read_registration(host) {
+    reconcile_entry(host, wanted, read_registration(host), installed.is_some())
+}
+
+/// [`reconcile_at_launch`] on Windows, once the entry was read and it is
+/// known whether this is the installed copy: carries out the [`plan`]
+/// through the host. Reads nothing itself, so a test on any system gives it
+/// a registration and a recording host, and never comes near the real entry.
+#[cfg(any(windows, test))]
+fn reconcile_entry(
+    host: &dyn Host,
+    wanted: bool,
+    registration: Result<Registration, String>,
+    installed: bool,
+) -> Option<bool> {
+    let registration = match registration {
         Ok(registration) => registration,
         Err(error) => {
             log::warn!("Could not read the launch-at-startup entry. {}", error);
             return None;
         }
     };
-    let plan = plan(wanted, registration, installed.is_some());
+    let plan = plan(wanted, registration, installed);
     if plan != Plan::default() {
         log::info!(
             "Launch at startup: {:?}, setting {}, installed copy {}; {:?}",
             registration,
             wanted,
-            installed.is_some(),
+            installed,
             plan
         );
     }
@@ -283,8 +297,13 @@ pub fn follow_windows_switch(host: &dyn Host, wanted: bool) -> Option<bool> {
     if cfg!(debug_assertions) || !cfg!(windows) {
         return None;
     }
-    let registration = read_registration(host).ok()?;
-    plan(wanted, registration, false).setting
+    setting_to_follow(wanted, read_registration(host))
+}
+
+/// [`follow_windows_switch`] once the entry was read: the setting only,
+/// whatever the plan would write.
+fn setting_to_follow(wanted: bool, registration: Result<Registration, String>) -> Option<bool> {
+    plan(wanted, registration.ok()?, false).setting
 }
 
 #[cfg(windows)]
@@ -787,6 +806,95 @@ mod tests {
                 Failing::LaunchAtLogin.message()
             )
         );
+    }
+
+    /// At launch: what the plan says is written goes through the host, once,
+    /// and what it says about the setting comes back. The host is a
+    /// recording one and the registration is given, so no real entry is read
+    /// or written.
+    #[test]
+    fn launch_carries_out_the_plan_through_the_host() {
+        use crate::host::HostCall;
+
+        for (what, wanted, registration, installed, written, setting) in [
+            (
+                "a new install writes its entry",
+                true,
+                reg(Kind::Missing, true),
+                true,
+                Some(true),
+                None,
+            ),
+            (
+                "a build folder writes nothing",
+                true,
+                reg(Kind::Missing, true),
+                false,
+                None,
+                None,
+            ),
+            (
+                "switched off in Windows: the setting follows, nothing is written",
+                true,
+                reg(Kind::Current, false),
+                true,
+                None,
+                Some(false),
+            ),
+            (
+                "an entry to a program that is gone, with the setting off, is removed",
+                false,
+                reg(Kind::Broken, true),
+                true,
+                Some(false),
+                None,
+            ),
+            (
+                "another copy's entry is left alone",
+                true,
+                reg(Kind::OtherCopy, true),
+                true,
+                None,
+                None,
+            ),
+        ] {
+            let host = recording_host();
+            let answer = reconcile_entry(&host, wanted, Ok(registration), installed);
+            assert_eq!(answer, setting, "{what}");
+            let calls: Vec<_> = written
+                .into_iter()
+                .map(HostCall::SetLaunchAtLogin)
+                .collect();
+            assert_eq!(host.calls(), calls, "{what}");
+        }
+    }
+
+    /// An entry that can't be read is not touched, and the setting stays; so
+    /// does the setting when the write fails.
+    #[test]
+    fn launch_changes_no_setting_when_the_entry_fails() {
+        use crate::host::{Failing, HostCall};
+
+        let host = recording_host();
+        let unread = Err("access denied".to_string());
+        assert_eq!(reconcile_entry(&host, true, unread, true), None);
+        assert!(host.calls().is_empty());
+
+        host.fail(Failing::LaunchAtLogin);
+        let outdated = Ok(reg(Kind::Outdated, true));
+        assert_eq!(reconcile_entry(&host, false, outdated, true), None);
+        assert_eq!(host.calls(), [HostCall::SetLaunchAtLogin(true)]);
+    }
+
+    /// On focus and before the tray menu opens: only the setting follows.
+    #[test]
+    fn the_setting_follows_windows_switch() {
+        let follow = |wanted, kind, on| setting_to_follow(wanted, Ok(reg(kind, on)));
+        assert_eq!(follow(true, Kind::Current, false), Some(false));
+        assert_eq!(follow(false, Kind::Current, true), Some(true));
+        assert_eq!(follow(true, Kind::Current, true), None);
+        assert_eq!(follow(true, Kind::Missing, true), None);
+        assert_eq!(setting_to_follow(true, Err("access denied".into())), None);
     }
 
     /// Outside Windows the host's answer is the whole registration: an entry

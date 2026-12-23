@@ -25,7 +25,7 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `src/engine.rs` | Starts the engine in the Tauri shell's order, with no window, so tests start it headless. |
 | `src/state.rs` | What the window shows, kept up to date from engine events. |
 | `src/window.rs`, `src/win.rs` | The main window: built when it opens and destroyed when it closes, where it goes on screen, its theme, its pages, search and dialogs, and what closing it does. The Windows calls that show and hide it (and the pill) without taking the focus, the monitors' work areas, the subclass that keeps the pill's tool window style when winit rewrites it, and the pill's click-through while a full-screen app is in front, as today's pill. |
-| `ui/frame/`, `src/nav.rs`, `src/settings_search.rs`, `src/placement.rs` | The main window's frame (`frame.slint`: the title bar, the sidebar, the search, the dialogs, and in `slots.slint` the update screens' places, filled with Stage 5's "What's new" line, an "Update v…" button and the full-window update screen, which keeps the keyboard inside it); its pages and routes, its settings search, and its size and place, each copied from today's window and tested against it. |
+| `ui/frame/`, `src/nav.rs`, `src/settings_search.rs`, `src/placement.rs` | The main window's frame (`frame.slint`: the title bar, the sidebar, the search, the dialogs, and in `slots.slint` the update screens' places, filled with Stage 5's "What's new" line, an "Update v…" button and the full-window update screen, which keeps the keyboard inside it); its pages and routes, its settings search, and its size and place. The tests hold every page reachable and every setting findable by search. |
 | `ui/pill.slint`, `src/pill.rs`, `src/pill_window.rs` | The floating pill: what it shows, decided from the engine's events as `app/src/PillApp.tsx` decides it (`pill.rs`, no toolkit), and its window, sized, placed, shown and hidden as the Tauri pill's (`pill_window.rs`). |
 | `src/wave.rs`, `src/place.rs` | The pill's waveform (fed the engine's microphone levels) and where it goes on screen, from the Slint trial. |
 | `src/tray_menu.rs`, `src/tray.rs` | The tray menu's items and what each does (`tray_menu.rs`, tested on every system), and the Windows tray icon (`tray.rs`, the `tray-icon` crate the Tauri tray uses). |
@@ -34,13 +34,13 @@ The native shell is for Windows only; it compiles on Linux so that its tests run
 | `ui/shell.slint` | Exports every window: a build script compiles one Slint file into the crate. |
 | `scripts/dictation.ps1` | CI's hands-off dictation through the pill and the tray, with the test-only audio input (`--features e2e-audio`). It refuses to run anywhere but a GitHub-hosted runner. See "The Windows proofs" below. |
 | `scripts/proofs.ps1` | CI's keyboard, text entry, scaling and memory proofs on the proof screen. It refuses to run anywhere but a GitHub-hosted runner. |
-| `scripts/frame.ps1` | CI's proofs of the main window's frame with real keys and mouse, and (`-Look`) its pictures beside today's. It refuses to run anywhere but a GitHub-hosted runner. |
-| `ui/kit/`, `gallery/` | The widget kit (`ui/kit/README.md`) and its gallery: every control drawn headless, the golden pictures, and the comparison with today's window. |
-| `ui/update/`, `src/update_view.rs` | Stage 5, the update screens: the Updates card of General, the full-window update screen and the "What's new" line (`ui/update/*.slint`, in `shell.slint`'s compile unit since the frame places them; `src/lib.rs` names their part `update_ui`). `update_view.rs` maps the engine's `UpdateSnapshot` to what they show, in today's words (`show_in_frame` for the main window), and sends the user's actions to the engine's commands through the `UpdateEngine` trait (`CoreUpdates` on the real `Core`; a proof run's `FixtureEngine`, which needs no network; fakes in the tests); `update_view/fixtures.rs` has every state. Golden pictures: `tests/update-goldens/` (`tests/update_pictures.rs`). Keyboard and accessibility: `tests/update_screens.rs`; the full-window screen's Tab walk in the main window: `tests/update_trap.rs`. Side by side with today's screens: `gallery/web/update-compare.mjs`. Release notes with **bold**, `code` and links are laid out word by word (`ui/update/flow.slint`; the words and where lines may break come from `update_view::words`), compared word by word with today's at 100, 125 and 150 percent by `gallery/web/notes-boxes.mjs` (see `docs/NATIVE-PHASE3.md`, "Rich release notes"). In real windows: `src/bin/scribe-update-proof.rs`. See `docs/NATIVE-PHASE3.md`, "Stage 5 results". |
-| `ui/pages/`, `src/pages.rs`, `src/pages/` | Stage 4, the pages. `ui/pages/host.slint` shows the open page in the frame's page area (`PageHost`, by `PageKind`) and a page's own pop-up over the window (`PageOverlays`). One page each: `ui/pages/<page>.slint` with its global (`HistoryData`), and `src/pages/<page>.rs` with `engine.rs` (what it asks of the engine: a trait, the real engine's answers, the Tauri command bodies they copy), `model.rs` (what it shows, no toolkit), `show.rs` (onto Slint, controls back), `fixtures.rs` (invented data, a fixture engine for the proofs) and `tests.rs`. History is the first (`docs/NATIVE-PHASE3.md`, "Stage 4, History"); its proofs are `tests/history.rs` (headless), `tests/history_engine.rs` (the real engine), `tests/history_pictures.rs` with `tests/history-goldens/` (golden pictures), `scripts/history.ps1` (Windows) and `gallery/web/history-compare.mjs` (beside today's in headless Chromium). |
+| `scripts/frame.ps1` | CI's proofs of the main window's frame with real keys and mouse. It refuses to run anywhere but a GitHub-hosted runner. |
+| `ui/kit/`, `gallery/` | The widget kit (`ui/kit/README.md`) and its gallery: every control drawn headless, and the golden pictures. `gallery/web/icons.mjs` writes the kit's icon files. |
+| `ui/update/`, `src/update_view.rs` | Stage 5, the update screens: the Updates card of General, the full-window update screen and the "What's new" line (`ui/update/*.slint`, in `shell.slint`'s compile unit since the frame places them; `src/lib.rs` names their part `update_ui`). `update_view.rs` maps the engine's `UpdateSnapshot` to what they show, in today's words (`show_in_frame` for the main window), and sends the user's actions to the engine's commands through the `UpdateEngine` trait (`CoreUpdates` on the real `Core`; a proof run's `FixtureEngine`, which needs no network; fakes in the tests); `update_view/fixtures.rs` has every state. Golden pictures: `tests/update-goldens/` (`tests/update_pictures.rs`). Keyboard and accessibility: `tests/update_screens.rs`; the full-window screen's Tab walk in the main window: `tests/update_trap.rs`. Release notes with **bold**, `code` and links are laid out word by word (`ui/update/flow.slint`; the words and where lines may break come from `update_view::words`; `docs/NATIVE-PHASE3.md`, "Rich release notes"), with golden pictures at 100, 125 and 150 percent. In real windows: `src/bin/scribe-update-proof.rs`. See `docs/NATIVE-PHASE3.md`, "Stage 5 results". |
+| `ui/pages/`, `src/pages.rs`, `src/pages/` | Stage 4, the pages. `ui/pages/host.slint` shows the open page in the frame's page area (`PageHost`, by `PageKind`) and a page's own pop-up over the window (`PageOverlays`). One page each: `ui/pages/<page>.slint` with its global (`HistoryData`), and `src/pages/<page>.rs` with `engine.rs` (what it asks of the engine: a trait, the real engine's answers, the Tauri command bodies they copy), `model.rs` (what it shows, no toolkit), `show.rs` (onto Slint, controls back), `fixtures.rs` (invented data, a fixture engine for the proofs) and `tests.rs`. History is the first (`docs/NATIVE-PHASE3.md`, "Stage 4, History"); its proofs are `tests/history.rs` (headless), `tests/history_engine.rs` (the real engine), `tests/history_pictures.rs` with `tests/history-goldens/` (golden pictures, one scene also at 125 and 150 percent) and `scripts/history.ps1` (Windows). |
 | `scripts/proof-kit.ps1` | What the main window's Windows proofs share (`frame.ps1`, `history.ps1`): the Windows calls, the report, keys and mouse, the shell, UI Automation, pictures and memory. |
 | `scripts/smoke.ps1` | CI's run of the built exe. Never run it on a PC someone is using: it shows a window. |
-| `scripts/stage6.ps1` | CI's Stage 6 checks over every page (`$STAGE6_PAGES`, one line a page): the whole Tab round and back, the focus drawn, Escape and dialogs, names, live regions and their announcements, headings, High Contrast, and the lost-keys sequence. The end-to-end half is `app/e2e/windows/run.py --native-data-dir`. See `docs/NATIVE-PHASE3.md`, "Stage 6 results". |
+| `scripts/stage6.ps1` | CI's Stage 6 checks over every page (`$STAGE6_PAGES`, one line a page): the whole Tab round and back, the focus drawn, Escape and dialogs, names, live regions and their announcements, headings, High Contrast (on History, and with `-ContrastEveryPage` on every page), and the lost-keys sequence. The end-to-end half is `app/e2e/windows/run.py --native-data-dir`. See `docs/NATIVE-PHASE3.md`, "Stage 6 results". |
 
 ## The installed copy, and every other copy
 
@@ -196,10 +196,10 @@ Switch checklist for this entry (not built yet, to do at the switch):
 ## Showing an error on a page
 
 Show every refused command (a `CommandError`) through `friendly_error::friendly_message` (`src/friendly_error.rs`), wherever today's page calls `commandErrorMessage`.
-It gives the friendly text of the error's code (the 21 codes `backend.ts` maps, in their Windows wording), else the engine's message, else the code.
+It gives the friendly text of the error's code (for the codes `FRIENDLY` lists), else the engine's message, else the code.
 Do not write a page-local version or show `error.message` yourself, and do not copy the texts: they live once in `FRIENDLY`.
-A test reads `app/src/backend.ts` and fails if its map and `FRIENDLY` differ.
-Where today's page shows a raw message on purpose (not through `commandErrorMessage`), keep it raw and say so in `docs/PARITY.md`.
+The tests fail when an engine error has neither a sentence there nor a message of its own, or when two codes share a sentence.
+Where a page shows a raw message on purpose, say so in `docs/PARITY.md`.
 Log the error's code, not its message.
 
 ## Build and test
@@ -243,10 +243,6 @@ The release exe is built once, by the "Native shell, release build and smoke (Wi
 - **Window** runs `scripts/proofs.ps1` on the proof screen with real synthesized keys and mouse (SendInput), reading the window back through UI Automation: keyboard reach of the list, text entry in the editor, the window at 100, 125, 150 and 200 percent, a change of scale while it is open, and memory with the window never opened, open and closed.
   It writes `report.json`, pictures and the accessibility tree as the `native-proofs-window` artifact, and fails when a check fails.
   It then draws every update screen in a real window (`scribe-update-proof`), the `native-proofs-update-windows` artifact.
-- **Look** draws the kit in the fonts today's app drew and measures every pair against today's app (`gallery/web/measure.mjs`); the artifact is `native-proofs-look`.
-  It is a comparison, not a gate: the fonts come from the runner's Windows image, so its pictures are not golden pictures.
-  The golden pictures stay the Linux ones, drawn in bundled fonts.
-  Today's app's pictures come from the baseline job (`scripts/today-baseline.ps1`), cached; see below.
 - **Dictation** builds the release exe with the test-only audio input (`--features e2e-audio`, as the Windows end-to-end job builds the Tauri app), puts the CPU build of whisper.cpp beside it and the default speech model in `SCRIBE_MODEL_DIR`, and runs `scripts/dictation.ps1`: the shell starts as at sign-in, the tray icon and its menu are read through Windows and UI Automation, dictations run from a second launch's `toggle` and from the tray menu with a WAV clip in place of the microphone, the pill is watched, clicked, copied from and dragged with real mouse input while a stand-in app (`app/e2e/windows/target.ps1`) keeps the focus and receives the pasted words, and the shell's memory is sampled at idle, while the pill animates, and idle again after.
   It writes `report.json`, pictures of the pill, the tray icon and its menu, the pill's accessibility tree and the logs as the `native-proofs-dictation` artifact, and fails when a check fails.
   The icon is found where a person finds it: on the taskbar, or under "Show Hidden Icons", which the run opens with a click (Windows puts a new app's icon there, and reports that arrow's place for it, so `Shell_NotifyIconGetRect` cannot be clicked on).
@@ -255,21 +251,19 @@ The release exe is built once, by the "Native shell, release build and smoke (Wi
 
 - **Frame** runs `scripts/frame.ps1` on the main window with real keys and mouse, read back through UI Automation and the screen: the title bar (drag, double click, minimize, maximize, the close button's hover, a resize from the edge), every sidebar entry by keyboard and by mouse, the settings search, the dialogs, closing to the tray with the memory before, open and after, reopening where and how it was, a window last on a monitor that is gone, a start that takes no focus, 100, 125 and 150 percent, and High Contrast.
   It writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-frame` artifact, and fails when a check fails.
-  The Look job also draws the frame at today's size, at 100 and 150 percent, beside today's window (`frame.ps1 -Look`), into `frame/` of its artifact: each pair side by side with the pixels that differ in red, the share that differs per region, and where the frame's parts are against today's.
-  It draws all seven themes on main and when a theme, kit or frame file changed, and Midnight and Daylight on other pull requests (`frame.ps1 -Themes`).
 
 - **Memory over round trips** ("Native proofs, memory over round trips (Windows)") runs `scripts/round_trips.ps1`: 40 round trips across every page on main, each page opened by proof request (`page <label>`) with no UI Automation client on the window, sampling the private working set, the commit and the Rust heap (the `heap` request, `src/heap.rs`) every 5 trips, then the window closed.
   It fails when the private working set, the commit or the Rust heap grows more than its measured limit from trip 10 to trip 40, or the closed window keeps more than 8 MB.
-  A second shell makes the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series is report only.
+  With `-Reader`, a second shell makes the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series' memory is report only.
+  Pull requests and pushes to main run the first pass alone; the nightly run and a manual one run both.
   Each sample also counts the font files mapped into the shell, one view per blob Slint's font cache keeps.
   The artifact is `native-proofs-round-trips`.
 
 - **Pages** (one job per page, "Native proofs, history page (Windows)" first) run `scripts/<page>.ps1` on the page with real keys and mouse on its fixture engine; for History: every behavior of today's page, every control reached by Tab and in view, 5,000 entries timed with the window answering Windows throughout, and memory with the page open, left and closed.
   The job writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-<page>` artifact, and fails when a check fails.
-  It then draws the page in each pictured state beside today's at 100, 125 and 150 percent (`<page>.ps1 -Look`) as the `native-proofs-look-<page>` artifact, and fails when a look check fails.
-- **Beside today's in Chromium** (Linux) draws today's frontend beside the update screens and beside each page's golden pictures (`gallery/web/update-compare.mjs`, `<page>-compare.mjs`): the `native-proofs-update-compare` and `native-proofs-page-compare` artifacts, comparisons rather than gates.
 
-`gallery/web/proofs-page.mjs` builds the owner's page from the look and window artifacts of a run (`gh run download <run id>`).
+How the app looks is checked by golden pictures alone, drawn headless in bundled fonts: each page's in the shell job (`tests/<page>_pictures.rs`, one scene also at 125 and 150 percent) and the kit's in the gallery job.
+No check compares the native app with the Tauri app; the ones that did are described in `docs/NATIVE-PHASE3.md`, "The comparisons ended".
 
 The proof screen's keyboard path is also tested headless on every platform (`tests/proof.rs`).
 `tests/proof_picture.rs` writes a picture of the screen from the real backend; it needs a display, so it is ignored unless asked for, and on Linux it runs on a virtual display (`xvfb-run`), never on a desktop someone is using.
@@ -281,43 +275,47 @@ To have the open proof window told its scale changed, as a move to another monit
 A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`) reads the pull request's files and decides what runs.
 
 - Every run: the native shell (lock, formatting, clippy, tests, the no-Tauri check), the release build and smoke, and the kit's golden pictures.
-- When a page's own files change: that page's job (proof and look) and its comparison in Chromium.
-  A page's own files are `ui/pages/<page>.slint` or `ui/pages/<page>/`, `src/pages/<page>.rs` or `src/pages/<page>/`, `src/bin/scribe-<page>-*.rs`, `tests/<page>.rs`, `tests/<page>_*.rs`, `tests/<page>-*/` (its golden pictures), `scripts/<page>.ps1` and `gallery/web/<page>-*.mjs`.
-- A page's own files may come with the lines that wire a page in, and still run only that page: the registration files (`REGISTRATION_FILES` in `native-ci.mjs`: `ui/pages/host.slint`, `ui/shell.slint`, `src/pages.rs`, `src/window.rs`, `gallery/web/frame-capture.mjs`, `gallery/web/mock-ipc.js`, `gallery/web/icons.mjs`, `scripts/today-baseline.ps1`), and new names under `NATIVE_PAGES` with nothing else in the workflow changed.
-  The window, frame, memory over round trips, dictation and look proofs and the other pages' jobs are skipped; main runs them all after the merge, and a failure there turns "Native checks" red on main.
+- When a page's own files change: that page's job.
+  A page's own files are `ui/pages/<page>.slint` or `ui/pages/<page>/`, `src/pages/<page>.rs` or `src/pages/<page>/`, `src/bin/scribe-<page>-*.rs`, `tests/<page>.rs`, `tests/<page>_*.rs`, `tests/<page>-*/` (its golden pictures) and `scripts/<page>.ps1`.
+- A page's own files may come with the lines that wire a page in, and still run only that page: the registration files (`REGISTRATION_FILES` in `native-ci.mjs`: `ui/pages/host.slint`, `ui/shell.slint`, `src/pages.rs`, `src/window.rs`, `gallery/web/icons.mjs`), and new names under `NATIVE_PAGES` with nothing else in the workflow changed.
+  The window, frame, memory over round trips and dictation proofs and the other pages' jobs are skipped; main runs them all after the merge, and a failure there turns "Native checks" red on main.
   The rule is by path, not by what the lines say: the registration files are trusted to hold only a page's wiring when a page's own files come with them.
 - When anything else under `native/` changes (the kit, its icons included, the frame, `src/` outside one page, the Cargo files, `scripts/proof-kit.ps1`, the rest of the gallery), the registration files without a page's own files beside them, a name removed from `NATIVE_PAGES`, any other change to the workflow, or `native-ci.mjs`: everything, every page included.
   A kit change can alter every page, the frame and the pill, so it runs everything; put the kit changes a page needs in a pull request of their own, landed first, and the page's pull request then runs only its page.
   Markdown under `native/` runs no proof.
   The `changes` job's log says which files made everything run.
-- On main: everything, after any change to `native/` or `crates/`; the runs on main are never cancelled, and the "Native checks" job fails the commit's check when any job failed or did not run.
-  A push to main that touches neither runs the shell's jobs and refreshes today's app's pictures.
-- A draft pull request runs the shell's jobs only (lint, tests, release build and smoke, the kit's golden pictures); the proofs, the looks and the comparisons run once it is marked ready for review, and on every push after that.
+- On main: everything, after any change to `native/` or `crates/`; a run on main that started is never cancelled, and the "Native checks" job fails the commit's check when any job failed or did not run.
+  A push to main that touches neither runs the shell's jobs.
+- Every night at 08:41 UTC, on main: everything, and the two long repeats that pull requests and pushes leave out.
+  They are the memory job's second pass (`round_trips.ps1 -Reader`) and the High Contrast round on every page (`stage6.ps1 -ContrastEveryPage`).
+  On other runs the High Contrast round is on one page: History, which has the most kinds of controls, or, on a pull request for other pages only, the first of those.
+  Stage 6's report lists every page left out as "nightly", left to the nightly run, never as passed.
+  The nightly run waits for no other run and cancels none, and any failure in it fails the run.
+- A manual run (`workflow_dispatch`): the same as the nightly run, on the branch it is started on, drafts included.
+  Use it to try a fix for a nightly failure before the fix lands.
+- A draft pull request runs the shell's jobs only (lint, tests, release build and smoke, the kit's golden pictures); the proofs run once it is marked ready for review, and on every push after that.
   The other heavy workflows (Windows end-to-end, Updater, Installer upgrade, the Linux and macOS bundles) skip drafts the same way.
   Open a pull request as a draft while work is in progress, and mark it ready when you want the full checks.
 - In CI (`ci.yml`), a pull request that changes only `native/`, the native workflow and the native documents skips the app's jobs (a skipped job passes its required check); the Rust audit still runs when `native/Cargo.lock` changes.
 
-Today's app's pictures (the baseline the looks compare with) depend only on `app/`, `crates/`, the root lock, the capture scripts in `gallery/web`, `scripts/today-baseline.ps1`, the fixtures the build writes and the runner image.
-The baseline job hashes exactly those into a cache key, captures on a miss (three builds of today's app), and otherwise builds nothing.
-On a miss it hands the pictures to that run's look jobs as an artifact, and caches them only when no page's capture failed twice, so a flaky capture is never kept.
 Rust caches are one per system, `shared-key: native`, saved from main only (by the shell job on Windows, which on main also builds the release profile into it, and by the kit job on Linux), so a new pull request starts warm.
 
 To add a page's checks (one page per pull request):
 
 1. Add the page's name on its own line under `NATIVE_PAGES` at the top of `native-proofs.yml`; that is the only change to the workflow (any other change to it runs everything).
 2. Name the page's files as above, so a change to them runs only this page; wire it in through the registration files only, and land any kit, frame or Cargo change it needs in an earlier pull request of its own.
-3. `scripts/<page>.ps1` takes `-Exe` and `-Out` for the proof, and `-Look -Today -Scale -Width -Height -Out -NativeGeometry -ReportOnly` for the look, as `history.ps1` does; it reads today's pictures from `<Today>\<page>\`.
-   Write it with the helpers in "Helpers every page proof uses" below (`Today-Pictures`, `Compare-Boxes`, `Box-Check`, `Check-All`, `Tab-To`, `Wait-Shown`), not copies of them.
-4. Optional: `tests/<page>_pictures.rs` writes the page's boxes to `SCRIBE_<PAGE>_PICTURES` laid out in the system font when `SCRIBE_<PAGE>_FONT=system`; `src/bin/scribe-<page>-fixtures.rs` writes the page's invented transcripts to the file it is given (`<page>-fixtures.json`); `gallery/web/<page>-compare.mjs --fixtures <file> --out <dir>` compares today's page in Chromium with the golden pictures.
-5. Today's pictures of the page come from `gallery/web/frame-capture.mjs`, which `scripts/today-baseline.ps1` runs; teaching it the page changes the baseline's key, so the next run captures again.
-   Add the page as one `capturePage("<page>", <its flag>, fn)` call whose scene loop reloads through `reload(scenario, extraMock)`, and pass the flag in `today-baseline.ps1`.
-6. Before writing `scripts/<page>.ps1` and the page's capture, read the next section, and before asking for review, its checklist.
+3. `scripts/<page>.ps1` takes `-Exe` and `-Out`, as `history.ps1` does.
+   Write it with the helpers in "Helpers every page proof uses" below (`Check-All`, `Tab-To`, `Wait-Shown`), not copies of them.
+4. `tests/<page>_pictures.rs` holds the page's golden pictures: its scenes at 100 percent, and one scene that shows most of the page at 125 percent (1120 x 760 logical px) and 150 percent (960 x 660), as `words_pictures.rs` does.
+5. Before writing `scripts/<page>.ps1`, read the next section, and before asking for review, its checklist.
 
 ## What Windows does differently (read before writing a page's proof)
 
 The first seven page lanes (#232 Appearance, #233 Microphone, #234 Dictation, #235 General, #236 About, #237 Your data, #238 Words) each failed their Windows proof at least once on something the headless tests cannot see.
 Each lesson below says what the CI log showed, why, and the fix to copy.
 A place is given as `file:line` on the lane's branch at the commit named; once a lane merges, the same code is on main a few lines away.
+Lessons 6 to 10, 20 to 24 and 27 came from comparing a page with the Tauri app (the "look"), which ended (`docs/NATIVE-PHASE3.md`, "The comparisons ended").
+They stay as history, with their numbers, because the scripts cite lessons by number; the helpers and files they name (`Compare-Boxes`, `Box-Check`, `Today-Pictures`, `Not-Compared`, `frame-capture.mjs`, `today-baseline.ps1`, `look-gate.ps1`) are gone.
 
 ### Helpers every page proof uses
 
@@ -328,23 +326,12 @@ The fixes below that every page needs are helpers now; call them instead of copy
 - `Tab-To $h <name>`, `ShiftTab-To $h <name>` and `Tab-Path $h <count>`: one key at a time with the focus read between; they give every stop, and `Tab-To` throws with the whole path when it never gets there (lesson 13).
 - `Wait-Shown $h { param($w) [bool](<test>) } <what> [seconds]`: `$true` once what a change shows is there, within 10 seconds by default, else `$false` (lesson 19).
   The test must give exactly one bool; an exception counts as not yet and the last one is logged, and when every attempt threw, it is thrown.
-- `Compare-Boxes $native $today $fac $Height [edges] [excuse]`: the boxes in device pixels; it counts what it compared and records the edges compared per box (lessons 9 and 10).
-  A box with a number that is missing or not finite is unmeasured.
-  A missing native box is excused when today's ends below the window or has no size, or when the page's excuse gives a reason (lessons 6 and 24); every excuse is listed with its reason.
-  Both script blocks are given (name, native box, today's box).
-- `Box-Check <id> <title> $result <expected count>`: fails when the count compared is not the expected one (at least 1), when a box is unmeasured, or when an edge is more than 1.05 device px off, and names the boxes (lesson 2).
 - `Check-All <id> <title> ([ordered]@{ <fact> = <bool or @(bool, string)> }) [context] [proof]`: the evidence and the verdict from the same facts, so nothing is shown and not counted (lesson 5).
-- `Today-Pictures <folder> $pct @(<look id>, <title>) @(<boxes id>, <title>) [-pkAllScales]`: today's folder, or `$null` after a note at 125% when the page is not captured there, or after failing the page's own look and boxes checks with the text of `capture-failed.txt` (lessons 22 and 23).
-  Use `-pkAllScales` when `today-baseline.ps1` passes your flag at 125%, so missing pictures fail there too.
-  A page with one boxes check per scene gives them all as `@(@(<id>, <title>), @(<id>, <title>))`, as `appearance.ps1` does.
-- `Not-Compared <why>`: this scale's look compares nothing, and why; without it, a look report with no check fails the gate (`scripts/look-gate.ps1`, lesson 27). `Today-Pictures` calls it for a page not captured at 125%.
-- In `gallery/web/frame-capture.mjs`: `capturePage(name, flag, fn)` (from `capture-page.mjs`) and `reload(scenario, extraMock)` (lessons 21 and 22).
 - `Request <line>` hands the shell one `--frame-proof` request through `Request-Write` (written beside `frame-request.txt` and moved in) and waits on `Request-Taken` (`File.Exists`, never `Test-Path`) until the shell has taken it (lesson 26).
 - `Live-Named $h <name>`, `Uia-Elements $h` and `Live-Heard $h { <action> }`: what a screen reader reads that the managed client cannot, through UI Automation's COM client: an element's live setting (off, polite, assertive), every element's heading level and FullDescription (where `accessible-description` lands, lesson 3), and the LiveRegionChanged events heard while the action ran, as Narrator hears them.
 - `Mouse-Away` parks the pointer where it hovers nothing, and `frame.ps1`'s `Steady-Edges` looks at an edge mismatch twice (lesson 25).
-  A capture that fails is tried once more; a second failure writes `capture-failed.txt`, and the baseline job then hands that run's pictures to the look jobs as an artifact and never caches them, so the next run captures again.
 
-Every parameter and local in these helpers starts with `pk`: PowerShell's names have no case and a script block runs in the scope of the helper that calls it, so a block reading `$Today` or `$h` gets the page's.
+Every parameter and local in these helpers starts with `pk`: PowerShell's names have no case and a script block runs in the scope of the helper that calls it, so a block reading `$Out` or `$h` gets the page's.
 Call the helpers by position.
 Do not define a function with one of these names in a page script: it replaces the helper for that page (General's branch has its own `Tab-To`, which first presses Ctrl+K and Escape and gives the focused element, not the path).
 
@@ -536,7 +523,7 @@ Two independent code reviews of the seven pages found these faults more than onc
 - Saves and other queued actions outlive the page: a job holding only a `Weak` to the controller drops them when the page closes (Appearance 9174414, About 4ed12ed, Words 724f61d, Your data af91a6e).
 - No file dialog and no clipboard write on the UI thread or on the page's single job thread: a dialog gets a thread of its own, as today's `on_dialog_thread` (Your data af91a6e, Words 724f61d).
 - Labels live once: no Rust label constant repeated as a Slint literal; pass it in, or keep it in one of the two.
-- Every fact in a check's evidence is in its verdict (lesson 5), and a box check counts what it compared (lesson 2).
+- Every fact in a check's evidence is in its verdict (lesson 5).
 - A pop-up that closes leaves no half-typed draft visible behind it (Appearance's palette, 9174414).
 - Every control is reached by keyboard and has a name a person would say; no generated or empty accessible name.
 - `Pressable` acts on a key's first press only: a held Space or Enter repeats, and a repeat reached the danger dialog the first press had opened (Your data af91a6e).

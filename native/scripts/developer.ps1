@@ -18,13 +18,6 @@
 #   M  memory: the window open on Home, the page open, left, and the window
 #      closed.
 #
-# With -Look it draws the page in each pictured state beside today's
-# (-Today\developer, from native/gallery/web/frame-capture.mjs --developer)
-# in Midnight and Daylight instead, and measures every box of the default
-# page against today's, edge by edge in device pixels (the native boxes from
-# -NativeGeometry: tests/developer_pictures.rs with
-# SCRIBE_DEVELOPER_PICTURES and SCRIBE_DEVELOPER_FONT=system).
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground, and one run registers global hotkeys. It refuses to run
 # anywhere else.
@@ -38,12 +31,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "developer-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -65,7 +52,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -432,178 +418,11 @@ function Run-Proofs {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-# Today's scenes (gallery/web/developer-scenes.mjs, LOOK_SCENES) and the
-# themes each is pictured in.
-$DV_LOOK_SCENES = @(
-  @("default", "midnight"), @("default", "daylight"),
-  @("loaded", "midnight"),
-  @("stable", "midnight")
-)
-# The boxes of the default page compared edge by edge, one table: each part
-# of today's geometry (developer-scenes.mjs, `geometry`) and how many boxes
-# it has. Both pages must have exactly these; a part with a count missing or
-# 0 on either side fails.
-$DV_BOX_TABLE = [ordered]@{ resolutionCard = 1; hotkeysCard = 1; rows = 3; values = 2; mores = 3; hint = 1; load = 1 }
-$DV_BOX_COUNT = 0; foreach ($k in $DV_BOX_TABLE.Keys) { $DV_BOX_COUNT += $DV_BOX_TABLE[$k] }
-# Edges compared where not all four can be (native/README.md, lesson 9):
-# a size's left edge and a "More" link's left and right are where the
-# words before them end, which today's hinted Segoe UI and Slint's text
-# measure differently; their other edges are compared.
-$DV_EDGES = @{ "values 0" = @(1, 2, 3); "values 1" = @(1, 2, 3); "mores 0" = @(1, 3); "mores 1" = @(1, 3); "mores 2" = @(1, 3) }
-$DV_EDGE_REASON = "values: left edge left out, the text's own width; mores: left and right left out, where the words before the link end (lesson 9)"
-# No box is excused. Two kit faults were, until the kit fixed them for every
-# page: the kit's SettingRow cut a name too long for its row with an
-# ellipsis where today's wraps (the hotkeys row in the Compact window, 18.83
-# CSS px shorter than today's at 150%, its More and button moved with it),
-# and the kit's FlowText drew a "More" link 1 CSS px below today's at 100,
-# 125 and 150 percent (run 48623948107). Both are now compared on every
-# edge above, so either coming back fails the boxes check.
 # The memory ceilings, in MB of private working set, as Your data's (run
 # 48217766817 measured 8.5 to 10.4 open there): the Developer page is
 # smaller.
 $DV_MEMORY_OPEN_MB = 16
 $DV_MEMORY_CLOSED_MB = 8
-
-function Wait-Still($h, [string]$what, [int]$seconds = 5) {
-  $c = Client $h
-  $until = (Get-Date).AddSeconds($seconds)
-  $last = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-  try {
-    while ($true) {
-      Start-Sleep -Milliseconds 150
-      $now = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-      $same = [int]([Px]::Diff($last, $now, 0, 0, $c.w, $c.h, 0).Split(",")[0]) -eq 0
-      $last.Dispose(); $last = $now
-      if ($same) { return $true }
-      if ((Get-Date) -gt $until) { Note "$what was still changing after $seconds s"; return $false }
-    }
-  } finally { $last.Dispose() }
-}
-function Look-Scene($h, [string]$scene) {
-  Request "page Home"
-  Request "developer-hotkeys on"
-  Request "developer-flavor $(if ($scene -eq 'stable') { 'stable' } else { 'dev' })"
-  Request "page Developer"
-  [void](Wait-Until "the Developer page" { Find-El $h "Window resolution" "Group" } 10)
-  if ($scene -eq "loaded") {
-    Request "developer-load"
-    [void](Shows $h $DV_LOADED "the success line")
-    foreach ($m in $DV_MORES) {
-      $e = Btn $h $m
-      if ($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
-      [void](Wait-Shown $h { param($w) [bool](-not (Btn $w $m)) } "$m to open")
-    }
-  }
-}
-# `{ cards: [x, y, w, h], rows: [[...], ...] }` as `{ "cards": [...],
-# "rows 0": [...] }`; nulls and the texts are left out.
-function Flat-Boxes($g) {
-  $into = [ordered]@{}
-  if ($null -eq $g) { return $into }
-  $isBox = { param($v) $v -is [array] -and $v.Count -eq 4 -and -not ($v[0] -is [array]) -and -not ($v[0] -is [string]) }
-  foreach ($p in $g.PSObject.Properties) {
-    $v = $p.Value
-    if ($null -eq $v) { continue }
-    if (& $isBox $v) { $into[$p.Name] = @($v | ForEach-Object { [double]$_ }) }
-    elseif ($v -is [array]) { for ($i = 0; $i -lt $v.Count; $i++) { if ($v[$i] -and (& $isBox $v[$i])) { $into["$($p.Name) $i"] = @($v[$i] | ForEach-Object { [double]$_ }) } } }
-  }
-  $into
-}
-# How many boxes of each part of the table a side has.
-function Table-Counts($flat) {
-  $c = [ordered]@{}
-  foreach ($k in $DV_BOX_TABLE.Keys) { $c[$k] = @($flat.Keys | Where-Object { $_ -eq $k -or $_ -like "$k *" }).Count }
-  $c
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  $lookCheck = @("developer-look-$pct", "The Developer page beside today's, at $pct%")
-  $boxesCheck = @("developer-boxes-$pct", "Every box of the page within one device pixel of today's, at $pct%")
-  $tableCheck = @("developer-box-table-$pct", "Each part of the box table counted on both sides, at $pct%")
-  $todayDir = Today-Pictures "developer" $pct $lookCheck @($boxesCheck, $tableCheck) -pkAllScales
-  if (-not $todayDir) { return }
-  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  Request "badge off"
-  Request "developer on"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  foreach ($st in $DV_LOOK_SCENES) {
-    $scene = $st[0]; $theme = $st[1]
-    Request "theme $theme"
-    Look-Scene $h $scene
-    [void](Bring-Front $h); Mouse-Away
-    $settled = Wait-Still $h "the $scene scene in $theme"
-    $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-    $tf = Join-Path $todayDir "$scene-$theme.png"
-    $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; settled = $settled; native = @($nb.Width, $nb.Height) }
-    $g = $tg.$scene
-    if (Test-Path $tf) {
-      $tb = [Drawing.Bitmap]::FromFile($tf)
-      $pair.today = @($tb.Width, $tb.Height)
-      $tw = $tb.Width; $th = $tb.Height
-      $regions = [ordered]@{
-        whole = @(0, 0, $tw, $th)
-        page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-      }
-      if ($g) { foreach ($k in @("resolutionCard", "hotkeysCard")) { if ($g.$k) { $regions[$k] = & $toPx $g.$k } } }
-      $pair.differing = [ordered]@{}
-      foreach ($k in $regions.Keys) {
-        $r = $regions[$k]; if (-not $r) { continue }
-        $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-        $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-      }
-      [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-      Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-      $tb.Dispose()
-    } else { $pair.missing = "no picture of today's $scene in $theme" }
-    $nb.Dispose()
-    [void]$pairs.Add($pair)
-    Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-  }
-  Stop-Shell
-  $report.look["developer$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $unsettled = @($pairs | Where-Object { -not $_.settled })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check-All $lookCheck[0] $lookCheck[1] ([ordered]@{
-    "every scene pictured on both sides ($($pairs.Count - $missing.Count) of $($DV_LOOK_SCENES.Count))" = @([bool]($missing.Count -eq 0 -and $pairs.Count -eq $DV_LOOK_SCENES.Count), "missing: $(if ($missing.Count) { ($missing | ForEach-Object { $_.missing }) -join ', ' } else { 'none' })")
-    "every native picture taken once the window was still" = @([bool]($unsettled.Count -eq 0), "still changing: $(if ($unsettled.Count) { ($unsettled | ForEach-Object { "$($_.scene) $($_.theme)" }) -join ', ' } else { 'none' })")
-  }) "side by side under look-$pct; the shares are report-only (Chromium's and Slint's text antialiasing differ on every glyph; the boxes check holds the layout to one device pixel), share of pixels more than 24 of 255 apart in a channel, per region: $said" "L"
-
-  # Box by box, the default page in Midnight: the native boxes as Slint lays
-  # them out in the shell's own font at this scale and size
-  # (tests/developer_pictures.rs), today's from its CSS boxes.
-  $ngFile = if ($NativeGeometry) { Join-Path $NativeGeometry "default-geometry-$pct.json" } else { "" }
-  if (-not $ngFile -or -not (Test-Path $ngFile)) {
-    Check "L" $boxesCheck[0] $boxesCheck[1] "fail" "no native boxes at $ngFile (tests/developer_pictures.rs with SCRIBE_DEVELOPER_PICTURES)"
-    Check "L" $tableCheck[0] $tableCheck[1] "fail" "no native boxes at $ngFile"
-    return
-  }
-  $n = Flat-Boxes (Get-Content -Raw $ngFile | ConvertFrom-Json)
-  $t = Flat-Boxes $tg.default
-  $nc = Table-Counts $n; $tc = Table-Counts $t
-  $facts = [ordered]@{}
-  foreach ($k in $DV_BOX_TABLE.Keys) {
-    $facts["$k`: $($DV_BOX_TABLE[$k]) in the table, today's $($tc[$k]), native $($nc[$k])"] = [bool]($DV_BOX_TABLE[$k] -gt 0 -and $tc[$k] -eq $DV_BOX_TABLE[$k] -and $nc[$k] -eq $DV_BOX_TABLE[$k])
-  }
-  $extra = @(@($t.Keys) + @($n.Keys) | Sort-Object -Unique | Where-Object { $k2 = $_; -not (@($DV_BOX_TABLE.Keys) | Where-Object { $k2 -eq $_ -or $k2 -like "$_ *" }) })
-  $facts["boxes in no part of the table: $(if ($extra.Count) { $extra -join ', ' } else { 'none' })"] = [bool]($extra.Count -eq 0)
-  Check-All $tableCheck[0] $tableCheck[1] $facts "the table: $(($DV_BOX_TABLE.Keys | ForEach-Object { "$_ $($DV_BOX_TABLE[$_])" }) -join ', '); $DV_BOX_COUNT boxes" "L"
-  $result = Compare-Boxes $n $t $fac $Height $DV_EDGES
-  $report.look["boxes$pct"] = $result
-  # Every box of the table is compared or excused with its reason (listed
-  # in the check's evidence).
-  Box-Check $boxesCheck[0] $boxesCheck[1] $result ($DV_BOX_COUNT - @($result.excused).Count)
-  Note "boxes at ${pct}%: edges left out, $DV_EDGE_REASON"
-}
 
 # ---- the run ---------------------------------------------------------------------
 try {
@@ -613,7 +432,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

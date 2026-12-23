@@ -3,7 +3,7 @@
 This list answers Stage 6 of `docs/NATIVE-PHASE3.md`: "A list of every error message the web view writes itself".
 It covers every user-facing error, warning, blocked-reason, empty-state and failure string that the frontend (`app/src/**`) composes, as opposed to text the engine sends in a `CommandError` or an event payload.
 Plain labels, help text, loading text, success notices and confirm-dialog bodies are not listed (see "Left out on purpose" at the end).
-It is the list the native shell (`native/`) has to match before the web view can be dropped, and it settles the "Error messages shown to the user" row of `docs/PARITY.md`.
+It was the list the native shell (`native/`) was built from (the two apps may differ since; `docs/PARITY.md`), and it settles the "Error messages shown to the user" row of `docs/PARITY.md`.
 
 How to read the tables:
 

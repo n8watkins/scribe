@@ -18,12 +18,6 @@
 #   M  memory: never opened, the page open, after a test, after leaving the
 #      page and after closing the window.
 #
-# With -Look it draws the page in each pictured state beside today's
-# (-Today\microphone, from native/gallery/web/frame-capture.mjs --microphone)
-# in Midnight and Daylight instead, measures how far they differ, and
-# compares the page's boxes edge by edge with today's (-NativeGeometry, from
-# tests/microphone_pictures.rs with SCRIBE_MICROPHONE_FONT=system).
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -36,12 +30,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "microphone-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 2400
 )
@@ -62,7 +50,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -373,173 +360,6 @@ function Run-Proofs {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-$LOOK_SCENES = @("default", "advanced", "blocked", "fallback", "error", "testing")
-# How many of Box-Pairs' 28 boxes each scene compares, at the look's window
-# size per scale (native-proofs.yml): the default scene builds no Advanced
-# rows (8 parts, 3 rows, 3 switches); the advanced scene all but what lies
-# below the window's bottom (Hard stop's row and field at 100 and 125%, and
-# Silence stops' too at 150%'s 960 x 660). Any other count fails the check.
-$BOXES_EXPECTED = @{ "default 100" = 14; "default 125" = 14; "default 150" = 14; "advanced 100" = 26; "advanced 125" = 26; "advanced 150" = 24 }
-# The levels of the testing scene (tests/microphone_pictures.rs `LEVELS`),
-# as the engine's level (RMS / 0.07).
-$LEVELS = @(0.010, 0.022, 0.035, 0.050, 0.065, 0.040, 0.028, 0.055, 0.070, 0.045, 0.030, 0.060, 0.048, 0.025, 0.043)
-function Look-Scene($h, [string]$scene) {
-  Request "page Home"
-  Request "microphone-hold off"
-  # The fixture's scene first: the page reads it when it opens.
-  $fixture = switch ($scene) { "fallback" { "fallback" } "error" { "failing" } default { "ready" } }
-  Request "microphone $fixture"
-  Request "page Microphone"
-  $badge = if ($scene -eq "error") { "Needs attention" } else { "Ready" }
-  [void](Wait-Until "'$badge'" { Has-Text $h $badge } 10)
-  switch ($scene) {
-    "advanced" { Click-El (Btn $h "Advanced timing") }
-    "blocked" {
-      Click-El (Control $h "Live transcription"); [void](Heard "set incrementalTranscriptionEnabled=false" ($script:liveOffs + 1)); $script:liveOffs++
-      Click-El (Control $h "Auto-stop on silence"); [void](Heard "set silenceAutoStopEnabled=false" ($script:autoOffs + 1)); $script:autoOffs++
-      Start-Sleep -Milliseconds 400
-      Click-El (Btn $h "Advanced timing")
-    }
-    "testing" {
-      Request "microphone-hold on"
-      Click-El (Btn $h "Record test")
-      foreach ($rms in $LEVELS) { Request ("microphone-level " + ($rms / 0.07).ToString([Globalization.CultureInfo]::InvariantCulture)) }
-      Start-Sleep -Milliseconds 1500
-    }
-  }
-}
-# Today's boxes beside the native ones (the same pairs as
-# gallery/web/microphone-scenes.mjs `pairs`).
-function Box-Pairs($g, $n) {
-  $p = [ordered]@{
-    input = @($n.'Input (Groupbox)', $g.input); recording = @($n.'Recording (Groupbox)', $g.recording); badge = @($n.'InputBadge 0', $g.badge)
-    meter = @($n.'Microphone level (ProgressIndicator)', $g.meter); select = @($n.'Microphone (Combobox)', $g.select)
-    record = @($n.'Record test (Button)', $g.record); play = @($n.'Play test (Button)', $g.play); summary = @($n.'Advanced timing (Button)', $g.summary)
-  }
-  foreach ($name in @("Silence trim", "Auto-stop on silence", "Live transcription", "Auto-stop pause (ms)", "Split on pause", "Pause before splitting (ms)", "Longest phrase (ms)", "Shortest recording (ms)", "Silence stops any recording after (ms)", "Hard stop (ms)")) {
-    $t = @($g.rows | Where-Object { $_.label -eq $name }) | Select-Object -First 1
-    $p["row $name"] = @($n."$name (Groupbox)", $(if ($t) { $t.box }))
-  }
-  $i = 0
-  foreach ($pair in @(@("Silence trim", 0), @("Auto-stop on silence", 1), @("Live transcription", 2), @("Split on pause", 4))) {
-    $p["switch $($pair[0])"] = @($n."$($pair[0]) (Switch)", $g.toggles[$pair[1]])
-  }
-  $fields = @($g.fields | Where-Object { $_ })
-  for ($i = 0; $i -lt $fields.Count; $i++) { $p["field $i"] = @($n."TextField $i", $fields[$i]) }
-  $p
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  $todayDir = Join-Path $Today "microphone"
-  $geoFile = Join-Path $todayDir "geometry.json"
-  $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
-  $script:liveOffs = 0; $script:autoOffs = 0
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  $boxReports = [ordered]@{}
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES) {
-      Look-Scene $h $scene
-      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 1200
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
-      $g = if ($tg) { $tg.$scene } else { $null }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = $tb.Width; $th = $tb.Height
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        if ($g) { foreach ($k in @("input", "recording")) { if ($g.$k) { $regions[$k] = & $toPx $g.$k } } }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]; if (-not $r) { continue }
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else {
-        # frame-capture.mjs writes why it could not capture the page.
-        $why = Join-Path $todayDir "capture-failed.txt"
-        $pair.missing = "no picture of today's $scene in $theme$(if (Test-Path $why) { ': ' + (Get-Content -Raw $why) })"
-      }
-      # The page's boxes as Slint lays them out in the shell's own font at
-      # this scale and size (tests/microphone_pictures.rs), edge by edge
-      # against today's, in device pixels.
-      if ($theme -eq "midnight" -and $g -and $scene -in @("default", "advanced")) {
-        $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-        if ($NativeGeometry -and (Test-Path $ngFile)) {
-          $ng = Get-Content -Raw $ngFile | ConvertFrom-Json
-          $exact = Box-Pairs $g $ng
-          $eb = [ordered]@{}; $eworst = 0.0; $ewhere = ""; $emissing = @(); $excused = @()
-          foreach ($k in $exact.Keys) {
-            $nb2 = $exact[$k][0]; $t = $exact[$k][1]
-            # A row below the window's bottom: Slint leaves what a scroll
-            # area hides out of the tree the boxes are read from.
-            if (-not $nb2 -and $t -and ($t[1] + $t[3]) -gt $Height) { $excused += "${k}: below the window's bottom (today's ends at $([math]::Round($t[1] + $t[3], 1)) of $Height)"; continue }
-            # Rows inside today's closed `details` (the default scene): the
-            # native page does not build them, and Chromium keeps a box for
-            # them under the summary.
-            if (-not $nb2 -and $t -and ($t[2] -eq 0 -or $t[3] -eq 0)) { $excused += "${k}: today's box has no size (inside the closed Advanced timing)"; continue }
-            if (-not $nb2 -and $t -and $scene -eq "default" -and $g.summary -and $t[1] -ge ($g.summary[1] + $g.summary[3] - 0.5)) { $excused += "${k}: under the closed Advanced timing (not built natively)"; continue }
-            if (-not $nb2 -or -not $t) { $emissing += $k; continue }
-            $n = @(($nb2[0] * $fac), ($nb2[1] * $fac), (($nb2[0] + $nb2[2]) * $fac), (($nb2[1] + $nb2[3]) * $fac))
-            $d = @(($t[0] * $fac), ($t[1] * $fac), (($t[0] + $t[2]) * $fac), (($t[1] + $t[3]) * $fac))
-            $apart = @(0..3 | ForEach-Object { [math]::Round($n[$_] - $d[$_], 2) })
-            # The summary is as wide as its words ("Advanced timing" in
-            # bold): its right edge is where the text ends, which the
-            # accepted unhinted text moves (today's hinted advances shrink
-            # as the scale grows: about 117.3, 116.3 and 115.7 px at 100,
-            # 125 and 150 percent, the native text 117.6 at each). Its left,
-            # top and bottom are compared; the right is reported.
-            $edges = if ($k -eq "summary") { @(0, 1, 3) } else { @(0, 1, 2, 3) }
-            foreach ($i in $edges) { if ([math]::Abs($apart[$i]) -gt $eworst) { $eworst = [math]::Abs($apart[$i]); $ewhere = $k } }
-            $eb[$k] = [ordered]@{ native = @($n | ForEach-Object { [math]::Round($_, 2) }); today = @($d | ForEach-Object { [math]::Round($_, 2) }); apart = $apart; compared = $edges }
-          }
-          $want = $BOXES_EXPECTED["$scene $pct"]
-          $boxReports[$scene] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhere; compared = $eb.Count; expected = $want; of = $exact.Count; excused = $excused; unmeasured = $emissing; parts = $eb }
-        }
-      }
-      $nb.Dispose()
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  Request "microphone-hold off"
-  $report.look["microphone$pct"] = $pairs
-  $report.look["boxes$pct"] = $boxReports
-  $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  # The verdict is that all 12 pictures exist; the pixel shares are
-  # report-only (glyph rasterizing differs everywhere text is; the boxes
-  # below are what is judged).
-  Check "L" "microphone-look-$pct" "The Microphone page beside today's, at $pct% (all 12 pictures; pixel shares report-only)" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 12)) "share of pixels more than 24 of 255 apart in a channel, per region (report-only): $said"
-  $ok = $boxReports.Count -eq 2
-  $boxSaid = @()
-  foreach ($scene in $boxReports.Keys) {
-    $b = $boxReports[$scene]
-    if ($b.unmeasured.Count -or $b.worstDevicePx -gt 1.05 -or $b.compared -ne $b.expected) { $ok = $false }
-    $boxSaid += "$scene $($b.compared) of $($b.of) boxes compared (expected $($b.expected)), worst $($b.worstDevicePx) device px ($($b.worstBox)); " + ((@($b.parts.Keys) | ForEach-Object { "$_ $($b.parts[$_].apart -join '/')" }) -join "; ") + $(if ($b.excused.Count) { "; excused: " + ($b.excused -join ", ") } else { "" }) + $(if ($b.unmeasured.Count) { "; not measured: " + ($b.unmeasured -join ", ") } else { "" })
-  }
-  Check "L" "microphone-boxes-$pct" "Every measured box of the page within one device pixel of today's, at $pct%" (Verdict $ok) "$(if ($boxSaid.Count) { $boxSaid -join ' | ' } else { 'no boxes measured' })"
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -548,7 +368,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

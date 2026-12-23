@@ -21,10 +21,11 @@
 #      the last trip the private working set, the commit and the Rust heap
 #      grow by at most their limits below, and closed it is at most
 #      $RT_CLOSED_MB.
-#   M  reader: $ReaderTrips of the same trips on a shell of its own with one
-#      UI Automation walk of the window each trip (a different page each
-#      time), the way a screen reader keeps the window's accessibility tree
-#      built; report only, beside the plain series.
+#   M  reader, with -Reader only (the nightly run and a manual one):
+#      $ReaderTrips of the same trips on a shell of its own with one UI
+#      Automation walk of the window each trip (a different page each time),
+#      the way a screen reader keeps the window's accessibility tree built;
+#      its memory is report only, beside the plain series.
 #
 # Each sample also counts the font files mapped into the shell (Maps,
 # below), which says whether Slint's font cache can grow with the trips.
@@ -32,15 +33,17 @@
 # For a throwaway CI runner only: it takes the screen.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\round_trips.ps1 `
-#     -Exe native\target\release\scribe-native.exe -Out round-trips-out
+#     -Exe native\target\release\scribe-native.exe -Out round-trips-out [-Reader]
 #
-# Writes to -Out: report.json (every check with its evidence, and both
+# Writes to -Out: report.json (every check with its evidence, and each
 # series), round_trips.log and the shells' logs. Exits 1 when a check
 # failed, unless -ReportOnly.
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "round-trips-out",
   [int]$Trips = 40,
+  # The reader pass too.
+  [switch]$Reader,
   # #285 measured 100; 40 keeps the shared job short, and its growth from
   # trip 10 to 40 is in the report.
   [int]$ReaderTrips = 40,
@@ -253,17 +256,21 @@ function Run-Proofs {
 
   # Report only: with a client walking the tree it climbs steadily (#285:
   # about 47 KB of commit and 5 KB of Rust heap a trip, to trip 100).
-  $title = "Memory over $ReaderTrips round trips with a UI Automation walk each trip (report only)"
-  Try-Check "M" "round-trips-reader" $title {
-    $got = Run-Trips "reader" $report.reader $ReaderTrips -rtReader
-    $series = $report.reader
-    $closed = $series[$series.Count - 1]
-    $readerWant = $ReaderTrips * $RT_TRIP.Count + 1
-    Check-All "round-trips-reader" $title ([ordered]@{
-      "every page request was taken" = @([bool]($got.pages.taken -ge $readerWant), "$($got.pages.taken) taken of $readerWant")
-      "one walk each trip" = @([bool]($got.walks -eq $ReaderTrips), "$($got.walks) walks")
-      "the window gone after closing" = [bool](-not $closed.windowExists)
-    }) ("from trip 10 to trip ${Trips}: $(Growth $series 10 $Trips 'privateWorkingSetMb') MB private working set, $(Growth $series 10 $Trips 'privateBytesMb') MB commit, $(Growth $series 10 $Trips 'heapMb') MB Rust heap; from trip $Trips to trip ${ReaderTrips}: $(Growth $series $Trips $ReaderTrips 'privateWorkingSetMb') MB private working set, $(Growth $series $Trips $ReaderTrips 'privateBytesMb') MB commit, $(Growth $series $Trips $ReaderTrips 'heapMb') MB Rust heap; " + (Series-Said $series)) "M"
+  if ($Reader) {
+    $title = "Memory over $ReaderTrips round trips with a UI Automation walk each trip (report only)"
+    Try-Check "M" "round-trips-reader" $title {
+      $got = Run-Trips "reader" $report.reader $ReaderTrips -rtReader
+      $series = $report.reader
+      $closed = $series[$series.Count - 1]
+      $readerWant = $ReaderTrips * $RT_TRIP.Count + 1
+      Check-All "round-trips-reader" $title ([ordered]@{
+        "every page request was taken" = @([bool]($got.pages.taken -ge $readerWant), "$($got.pages.taken) taken of $readerWant")
+        "one walk each trip" = @([bool]($got.walks -eq $ReaderTrips), "$($got.walks) walks")
+        "the window gone after closing" = [bool](-not $closed.windowExists)
+      }) ("from trip 10 to trip ${Trips}: $(Growth $series 10 $Trips 'privateWorkingSetMb') MB private working set, $(Growth $series 10 $Trips 'privateBytesMb') MB commit, $(Growth $series 10 $Trips 'heapMb') MB Rust heap; from trip $Trips to trip ${ReaderTrips}: $(Growth $series $Trips $ReaderTrips 'privateWorkingSetMb') MB private working set, $(Growth $series $Trips $ReaderTrips 'privateBytesMb') MB commit, $(Growth $series $Trips $ReaderTrips 'heapMb') MB Rust heap; " + (Series-Said $series)) "M"
+    }
+  } else {
+    Note "the reader pass (a UI Automation walk each trip, report only) did not run: it is left to the nightly run (-Reader)"
   }
 
   # Both series side by side in the log, for the pull request's table.

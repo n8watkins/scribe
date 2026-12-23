@@ -153,7 +153,7 @@ Status: the list of messages is `docs/WEBVIEW-MESSAGES.md` (pull request #266); 
 
 Phase 4 then carries these jobs:
 
-- the installer, which must empty the `bin` folder (`spikes/bundle-bridge/RESULTS.md`);
+- the installer, which must empty the `bin` folder (`docs/BUNDLE-BRIDGE.md`);
 - the bridge job on the real app;
 - deleting the leftover WebView data folder (N8 Tray D47);
 - a release pipeline that builds the native app for Windows and the Tauri app for macOS and Linux;
@@ -211,9 +211,10 @@ No decision is needed for rich text, an audio waveform or a markdown library, si
 
 ## The upkeep rule
 
-From the day the Slint shell exists, a user-facing change goes into both interfaces, or is recorded as a gap in `docs/PARITY.md`, in the same pull request.
-Editing the row (or adding one) is how a gap is recorded.
-Until then, a change keeps Windows, macOS and Linux behaving alike or records the difference there.
+The native app leads on Windows, and the Tauri app may differ from it.
+A user-facing change goes into the native app, and its row in `docs/PARITY.md`, the feature inventory, is updated in the same pull request.
+The engine and the data format stay common to both.
+Until 2026-12-22 the rule was that every change went into both interfaces or was recorded as a gap.
 
 What keeping two interfaces costs afterwards:
 
@@ -225,10 +226,34 @@ What keeping two interfaces costs afterwards:
 
 All native checks are in `.github/workflows/native-proofs.yml`; `native/README.md`, "How the native checks run, and how to add a page's checks", has the rules in full.
 The release exe is built once per run and shared by every proof but dictation's, which builds its own with the test audio input.
-A pull request runs the native shell's lint, tests, release build and smoke and the kit's golden pictures every time, a page's proof and look only when that page's own files change, and everything when shared code (the kit, the frame, the host, `native/src` outside one page, the Cargo files, shared scripts, the workflow) changes.
+A pull request runs the native shell's lint, tests, release build and smoke and the kit's golden pictures every time, a page's proof only when that page's own files change, and everything when shared code (the kit, the frame, the host, `native/src` outside one page, the Cargo files, shared scripts, the workflow) changes.
 Main runs everything after any change to `native/` or `crates/`, and its "Native checks" job fails the commit's check when anything failed.
+A nightly run on main runs everything plus two long repeats the others leave out: the memory trips with a UI Automation walk, and High Contrast on every page.
 A native-only pull request skips the app's jobs in `ci.yml`.
 Adding a page's checks is one line under `NATIVE_PAGES` in the workflow plus files named after the page (`native/scripts/<page>.ps1` and the others the README lists), so the 13 page pull requests touch the workflow by a line each.
+
+## The comparisons ended
+
+While the native app was being built, CI set it beside the Tauri app: every page, the kit, the frame and the update screens, as pictures and as measured boxes, on Windows at 100, 125 and 150 percent and in Chromium on Linux.
+They ended on 2026-12-22.
+The port is done, the native app leads on Windows, and the owner does not want the two apps held identical if he returns to the Tauri app.
+The results sections below keep what the comparisons found; the scripts they name (`native/gallery/web/*.mjs` but `icons.mjs`, `native/scripts/today-baseline.ps1`, `look-gate.ps1` and each script's `-Look`) are in the history before that date.
+
+What guards the look now:
+
+- Each page's golden pictures, at 100 percent in every scene and, new with this change, one scene at 125 percent (1120 x 760) and at 150 percent (960 x 660), where only the comparisons had checked the layout (`native/tests/*_pictures.rs`).
+- The update screens' rich notes at the same two scales, and the kit's golden pictures in every theme (`native/gallery`).
+- The Windows proofs, which still press every key, read every name and take their pictures as artifacts.
+
+What nothing checks any more:
+
+- The layout in Segoe UI, the font Windows draws: the golden pictures are drawn in the bundled Inter.
+  A text too long in Segoe UI alone shows only in the pictures the Windows proofs upload, which show the pages at 100 percent.
+- The frame in all seven themes on Windows.
+- A page's other scenes at 125 and 150 percent.
+- The kit's controls in every state at 150 percent.
+
+The native tests that read the Tauri app's source (the page list, the settings search, the error sentences, the prompt limit) check the native app on its own terms since the same day.
 
 ## What is not known
 
@@ -244,7 +269,7 @@ Adding a page's checks is one line under `NATIVE_PAGES` in the workflow plus fil
 
 The three proofs the trial left open, and a look comparison, were run on a GitHub-hosted Windows runner (Windows Server 2025, build 26100), never on the owner's PC.
 The workflow is "Native proofs (Windows)" (`.github/workflows/native-proofs.yml`); `native/README.md`, "The Windows proofs", says how it works.
-Each run uploads two artifacts, `native-proofs-window` and `native-proofs-look`, and `native/gallery/web/proofs-page.mjs` builds the owner's page from them.
+Each run uploaded two artifacts, `native-proofs-window` and `native-proofs-look` (gone since "The comparisons ended"), and `native/gallery/web/proofs-page.mjs` built the owner's page from them.
 The figures below are from the runs of pull request #214; the page has every check with its evidence.
 
 ### B. Keyboard: pass (11 of 11 checks)
@@ -899,6 +924,7 @@ The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGE
 
 - "Native proofs, Stage 6 keyboard, screen reader and High Contrast (Windows)" runs `native/scripts/stage6.ps1` on the release exe with `--frame-proof` (each page on its fixture engine) and uploads `native-proofs-stage6`.
   It runs for every page on a change to shared native code and on main, and on a pull request that changes only pages for those pages alone (`-Pages`, the names of `.github/scripts/native-ci.mjs`'s `pages`), so a page change is checked by Stage 6 too, not only by its own proof.
+  Since 2026-12-22 the High Contrast round runs on one page (History, which has the most kinds of controls) on pull requests and pushes to main, and on every page in the nightly run; the report names each page left to that run.
 - "Native proofs, end to end (Windows)" runs the Windows end-to-end test, `app/e2e/windows/run.py`, against the dictation job's exe (built with the test audio input) in a data folder of its own (`--native-data-dir`), and uploads `native-proofs-e2e`.
   It runs on a change to shared native code, to the runner or its fixtures, and on main.
 

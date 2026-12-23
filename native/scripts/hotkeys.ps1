@@ -30,13 +30,6 @@
 # never sees it pressed; the refusal and its words are proved on the fixture
 # (`refused`), and the engine's own refusal in crates/scribe-core.
 #
-# With -Look it draws the page beside today's (-Today\hotkeys, from
-# native/gallery/web/frame-capture.mjs --hotkeys) in Midnight and Daylight
-# instead, and measures every box of the table below against today's, edge
-# by edge in device pixels (the native boxes from -NativeGeometry:
-# tests/hotkeys_pictures.rs with SCRIBE_HOTKEYS_PICTURES and
-# SCRIBE_HOTKEYS_FONT=system).
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -49,12 +42,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "hotkeys-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -75,7 +62,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -643,157 +629,6 @@ function Run-Real {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-# The boxes compared, from ONE table: each entry is the box's name, the
-# native box's name (tests/hotkeys_pictures.rs) and where today's box is in
-# gallery/web/hotkeys-scenes.mjs's geometry. The expected count is the
-# table's own length, so a box cannot be dropped from one side only, and a
-# box that is missing on either side is unmeasured and fails.
-function Hk-Table {
-  $t = New-Object System.Collections.ArrayList
-  [void]$t.Add(@("toolbar Reset to defaults", "Reset to defaults (Button) 0", { param($g) $g.toolbarButtons[0] }))
-  [void]$t.Add(@("toolbar Refresh", "Refresh (Button) 0", { param($g) $g.toolbarButtons[1] }))
-  for ($i = 0; $i -lt $HK_ROWS.Count; $i++) {
-    $name = $HK_ROWS[$i][0]; $index = $i
-    [void]$t.Add(@("row $name", "$name (Groupbox) 0", { param($g) $g.rows[$index].box }.GetNewClosure()))
-    [void]$t.Add(@("shortcut $name", "$name (shortcut)", { param($g) $g.rows[$index].bind }.GetNewClosure()))
-    if ($i -ge 1) {
-      $slot = $i - 1
-      [void]$t.Add(@("choice $name", "Act on key press or release (TabList) $slot", { param($g) $g.rows[$index].triggers }.GetNewClosure()))
-    }
-  }
-  , $t
-}
-$HK_TABLE = Hk-Table
-$HK_BOX_COUNT = $HK_TABLE.Count
-# Every box of today's page that is not in the table, with why.
-$HK_LEFT_OUT = @(
-  "row names and lines: text boxes the width of their words, which Chromium's hinted text and Slint's differ in by design; the row box above them and the shortcut beside them are compared",
-  "the 'Global shortcuts' label and the hold note: text boxes of the same kind",
-  "the card: the page's own padding is the rows' and toolbar's edges"
-)
-function Wait-Still($h, [string]$what, [int]$seconds = 5) {
-  $c = Client $h
-  $until = (Get-Date).AddSeconds($seconds)
-  $last = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-  try {
-    while ($true) {
-      Start-Sleep -Milliseconds 150
-      $now = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-      $same = [int]([Px]::Diff($last, $now, 0, 0, $c.w, $c.h, 0).Split(",")[0]) -eq 0
-      $last.Dispose(); $last = $now
-      if ($same) { return $true }
-      if ((Get-Date) -gt $until) { Note "$what was still changing after $seconds s"; return $false }
-    }
-  } finally { $last.Dispose() }
-}
-function Look-Scene($h) {
-  Request "page Home"
-  # Local AI on: today's capture shows Transform selection's own hint (its
-  # mock has Local AI on), not the "Off while Local AI is off" line.
-  Request "hotkeys-local-ai on"
-  Request "page Hotkeys"
-  [void](Wait-Shown $h { param($w) [bool]((Page-Title $h) -eq "Hotkeys" -and (Bind-El $h "Open Scribe")) } "the Hotkeys page's rows" 15)
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  $lookCheck = @("hotkeys-look-$pct", "The Hotkeys page beside today's, at $pct%")
-  $boxesCheck = @("hotkeys-boxes-$pct", "Every box of the page within one device pixel of today's, at $pct%")
-  # today-baseline.ps1 captures the page at every scale, 125 percent too.
-  $todayDir = Today-Pictures "hotkeys" $pct $lookCheck $boxesCheck -pkAllScales
-  if (-not $todayDir) { return }
-  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  $script:logicalW = $Width
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  $scene = "default"
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    Look-Scene $h
-    [void](Bring-Front $h); Mouse-Away; $settled = Wait-Still $h "the $scene scene in $theme"
-    $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-    $tf = Join-Path $todayDir "$scene-$theme.png"
-    $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; settled = $settled; native = @($nb.Width, $nb.Height) }
-    $g = $tg.$scene
-    if (Test-Path $tf) {
-      $tb = [Drawing.Bitmap]::FromFile($tf)
-      $pair.today = @($tb.Width, $tb.Height)
-      $tw = $tb.Width; $th = $tb.Height
-      $regions = [ordered]@{
-        whole = @(0, 0, $tw, $th)
-        page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-      }
-      if ($g) {
-        if ($g.toolbar) { $regions.toolbar = & $toPx $g.toolbar }
-        if ($g.rows -and $g.rows.Count) { $regions.firstRow = & $toPx $g.rows[0].box; $regions.lastRow = & $toPx $g.rows[$g.rows.Count - 1].box }
-      }
-      $pair.differing = [ordered]@{}
-      foreach ($k in $regions.Keys) {
-        $r = $regions[$k]; if (-not $r) { continue }
-        $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-        $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-      }
-      [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-      Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-      $tb.Dispose()
-    } else { $pair.missing = "no picture of today's $scene in $theme" }
-    # Box by box (Midnight), in device pixels: the native boxes as Slint lays
-    # them out in the shell's own font at this scale and window size
-    # (tests/hotkeys_pictures.rs, SCRIBE_HOTKEYS_FONT=system), today's from
-    # its CSS boxes, both through the one table.
-    if ($theme -eq "midnight") {
-      $ngFile = Join-Path $NativeGeometry "default-geometry-$pct.json"
-      if ($g -and $NativeGeometry -and (Test-Path $ngFile)) {
-        $ng = Get-Content -Raw $ngFile | ConvertFrom-Json
-        $nativeBoxes = [ordered]@{}; $todayBoxes = [ordered]@{}
-        foreach ($entry in $HK_TABLE) {
-          $nativeBoxes[$entry[0]] = $ng.($entry[1])
-          $todayBoxes[$entry[0]] = & ($entry[2]) $g
-        }
-        # Every box on all four edges, at every scale: the button's
-        # 32 px floor (today's .hotkeys-bind min-height) makes the rows as
-        # tall as Chromium's at 150% too.
-        $report.look["boxes$pct"] = Compare-Boxes $nativeBoxes $todayBoxes $fac $Height
-        $heights = [ordered]@{}
-        foreach ($row in $HK_ROWS) {
-          $nbx = ProofKit-Box $nativeBoxes["row $($row[0])"]; $tbx = ProofKit-Box $todayBoxes["row $($row[0])"]
-          if ($nbx -is [double[]] -and $tbx -is [double[]]) { $heights[$row[0]] = [math]::Round(($nbx[3] - $tbx[3]) * $fac, 2) } else { $heights[$row[0]] = $null }
-        }
-        $report.look["rowHeights$pct"] = $heights
-      }
-    }
-    $nb.Dispose()
-    [void]$pairs.Add($pair)
-    Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-  }
-  $report.look["hotkeys$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $unsettled = @($pairs | Where-Object { -not $_.settled })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check-All $lookCheck[0] $lookCheck[1] ([ordered]@{
-    "every picture of today's page is there" = @([bool]($missing.Count -eq 0), "$($missing.Count) missing")
-    "both themes pictured" = @([bool]($pairs.Count -eq 2), "$($pairs.Count) pairs")
-    "each picture was taken once the window had settled" = @([bool]($unsettled.Count -eq 0), $(if ($unsettled.Count) { 'not settled: ' + (($unsettled | ForEach-Object { "$($_.scene) $($_.theme)" }) -join ', ') } else { 'all settled' }))
-  }) "share of pixels more than 24 of 255 apart in a channel, per region (report-only, no pass line: Chromium's and Slint's text antialiasing differ on every glyph): $said" "L"
-  Box-Check $boxesCheck[0] $boxesCheck[1] $report.look["boxes$pct"] $HK_BOX_COUNT
-  $rh = $report.look["rowHeights$pct"]
-  $rhFacts = [ordered]@{}
-  if ($rh) {
-    foreach ($k in $rh.Keys) { $rhFacts["row '$k' is $($rh[$k]) device px taller than today's, at most 1.05"] = [bool]($null -ne $rh[$k] -and [math]::Abs([double]$rh[$k]) -le 1.05) }
-  } else { $rhFacts["row heights were measured"] = $false }
-  Check-All "hotkeys-row-heights-$pct" "Every row's own height within one device pixel of today's, at $pct%" $rhFacts "every box is compared on all four edges at $pct%, with no excuse" "L"
-  Note "boxes of today's page not compared at $pct%: $($HK_LEFT_OUT -join '; ')"
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -802,7 +637,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

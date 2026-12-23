@@ -23,10 +23,12 @@
 ## CI: the native checks
 
 - `.github/workflows/native-proofs.yml` runs on a pull request only what its native changes can affect; `.github/scripts/native-ci.mjs` decides, and `native/README.md`, "How the native checks run", has the rules.
-- A pull request that adds or changes one page runs the shell, the release build, the kit's golden pictures and that page's own proof, look and comparison, and skips the rest, when its other native changes are only the registration files (`REGISTRATION_FILES` in `native-ci.mjs`) and its page's line under `NATIVE_PAGES`.
+- A pull request that adds or changes one page runs the shell, the release build, the kit's golden pictures and that page's own proof, and skips the rest, when its other native changes are only the registration files (`REGISTRATION_FILES` in `native-ci.mjs`) and its page's line under `NATIVE_PAGES`.
 - A change to the kit (icons included), the frame, the Cargo files or any other shared file runs every native check, so land the kit changes a page needs in a pull request of their own first, then the page.
 - Main always runs every native check after a change to `native/` or `crates/`, and the "Native checks" job is the alarm when anything there fails.
 
 ## Two user interfaces
 
-- Scribe has one UI today (Tauri, on Windows, macOS and Linux) and a Slint shell for Windows is planned (Phase 3); see `docs/PARITY.md`. A user-facing change behaves the same on all three systems and, once the Slint shell exists, is made in both shells; otherwise record the difference or gap in `docs/PARITY.md` in the same pull request.
+- Scribe has two UIs: the native Windows app (`native/`, Slint) and the Tauri app (`app/`), which is still what the published stable release ships. The native app leads on Windows, and the Tauri app may differ from it: a user-facing change is made in the native app, and nothing has to be copied to the other one or checked against it.
+- The engine (`crates/scribe-core`, `crates/scribe-desktop`) and the data format stay common to both: a change there must keep both apps working on the same settings, history and files.
+- `docs/PARITY.md` is a feature inventory for anyone who picks the Tauri app up again, not a list the two must match. When a change adds, removes or alters a feature, update its row in the same pull request.

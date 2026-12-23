@@ -1,9 +1,9 @@
-//! The main window's pages and the sidebar that lists them, as today's
-//! window has them (`app/src/lib/navigation.ts`): four groups and fourteen
-//! pages, plus the opt-in Developer page just before About. Also the routes
-//! the engine asks for (the tray's "Open History", the hotkeys), mapped to
-//! pages. Plain data with no toolkit in it, tested on every system; a test
-//! reads `navigation.ts` so the two cannot drift apart unseen.
+//! The main window's pages and the sidebar that lists them: four groups and
+//! fourteen pages, plus the opt-in Developer page just before About. Also
+//! the routes the engine asks for (the tray's "Open History", the hotkeys),
+//! mapped to pages. Plain data with no toolkit in it, tested on every
+//! system: every page is in the sidebar and has a route. It began as a copy
+//! of the Tauri app's `app/src/lib/navigation.ts`, which may differ.
 #![forbid(unsafe_code)]
 
 /// A page of the main window, in the sidebar's order.
@@ -187,45 +187,57 @@ pub const DEFAULT_ROUTE: &str = "dashboard";
 mod tests {
     use super::*;
 
-    /// `navigation.ts`, as the sidebar of today's window reads it.
-    const NAVIGATION_TS: &str = include_str!("../../app/src/lib/navigation.ts");
+    /// Every route something asks by, older names included, and its page. A
+    /// route taken away here is one the tray, a hotkey or an older shortcut
+    /// may still ask for.
+    const ROUTES: [(&str, Page); 22] = [
+        ("home", Page::Home),
+        ("dashboard", Page::Home),
+        ("stats", Page::Home),
+        ("history", Page::History),
+        ("notes", Page::History),
+        ("transcribe", Page::TranscribeFile),
+        ("dictation", Page::Dictation),
+        ("settings", Page::Dictation),
+        ("words", Page::Words),
+        ("dictionary", Page::Words),
+        ("microphone", Page::Microphone),
+        ("audio", Page::Microphone),
+        ("models", Page::ModelsLanguage),
+        ("hotkeys", Page::Hotkeys),
+        ("ai", Page::LocalAi),
+        ("sync", Page::GitHubBackup),
+        ("data", Page::YourData),
+        ("privacy", Page::YourData),
+        ("appearance", Page::Appearance),
+        ("themes", Page::Appearance),
+        ("general", Page::General),
+        ("about", Page::About),
+    ];
 
-    /// The quoted value after `key: ` on a line, if the line has one.
-    fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-        let start = line.find(&format!("{key}: \""))? + key.len() + 3;
-        let end = start + line[start..].find('"')?;
-        Some(&line[start..end])
-    }
-
+    /// The sidebar lists every page once, in the order of [`Page::ALL`], so
+    /// a page added there and to no group cannot go unreached. That each
+    /// entry opens its page is `tests/window.rs`.
     #[test]
-    fn the_sidebar_is_todays() {
-        // The group titles and the page labels in `NAV_GROUPS`, in order.
-        let groups_ts = &NAVIGATION_TS[NAVIGATION_TS.find("export const NAV_GROUPS").unwrap()
-            ..NAVIGATION_TS
-                .find("export function visibleNavGroups")
-                .unwrap()];
-        let mut today: Vec<(String, Vec<String>)> = Vec::new();
-        for line in groups_ts.lines() {
-            if let Some(title) = field(line, "title") {
-                today.push((title.to_string(), Vec::new()));
-            } else if let Some(label) = field(line, "label") {
-                today.last_mut().unwrap().1.push(label.to_string());
+    fn every_page_is_in_the_sidebar() {
+        let listed: Vec<Page> = groups(true).into_iter().flat_map(|g| g.pages).collect();
+        assert_eq!(listed, Page::ALL);
+        for developer in [false, true] {
+            for page in Page::ALL {
+                let entries = groups(developer)
+                    .iter()
+                    .flat_map(|g| g.pages.clone())
+                    .filter(|p| *p == page)
+                    .count();
+                assert_eq!(
+                    entries,
+                    usize::from(shown(page, developer)),
+                    "{}",
+                    page.label()
+                );
             }
         }
-        let ours: Vec<(String, Vec<String>)> = groups(false)
-            .into_iter()
-            .map(|group| {
-                (
-                    group.title.to_string(),
-                    group.pages.iter().map(|p| p.label().to_string()).collect(),
-                )
-            })
-            .collect();
-        assert_eq!(ours, today);
-        assert_eq!(today.len(), 4);
-        assert_eq!(today.iter().map(|g| g.1.len()).sum::<usize>(), 14);
-        // Developer is an icon of its own there too.
-        assert!(NAVIGATION_TS.contains("{ label: \"Developer\", Icon: MonitorCog }"));
+        assert!(groups(true).iter().all(|g| !g.title.is_empty()));
     }
 
     #[test]
@@ -255,23 +267,20 @@ mod tests {
     }
 
     #[test]
-    fn every_route_of_today_lands_on_its_page() {
-        let routes_ts = &NAVIGATION_TS[NAVIGATION_TS.find("const ROUTES").unwrap()
-            ..NAVIGATION_TS.find("export function routeToView").unwrap()];
-        let mut count = 0;
-        for line in routes_ts.lines() {
-            let Some((route, page)) = line.trim().trim_end_matches(',').split_once(": \"") else {
-                continue;
-            };
-            let page = page.trim_end_matches('"');
-            assert_eq!(
-                route_to_page(route).map(Page::label),
-                Some(page),
-                "route {route}"
-            );
-            count += 1;
+    fn every_route_lands_on_its_page() {
+        for (route, page) in ROUTES {
+            assert_eq!(route_to_page(route), Some(page), "route {route}");
         }
-        assert_eq!(count, 22);
+        // Every page has a route but Developer, which is only shown while
+        // developer settings are on.
+        for page in Page::ALL {
+            assert_eq!(
+                ROUTES.iter().any(|(_, to)| *to == page),
+                page != Page::Developer,
+                "{}",
+                page.label()
+            );
+        }
         assert_eq!(route_to_page("  History "), Some(Page::History));
         assert_eq!(route_to_page(DEFAULT_ROUTE), Some(Page::Home));
         assert_eq!(route_to_page("nowhere"), None);

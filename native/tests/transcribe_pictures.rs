@@ -12,14 +12,9 @@
 //! `error` (a file that needs ffmpeg), `compact` (`done` at 960 x 660, the
 //! Compact window's tighter card).
 //!
-//! With `SCRIBE_TRANSCRIBE_PICTURES=<folder>` it also writes each scene's
-//! boxes there (`<scene>-geometry.json`, Midnight, logical px), named as
-//! `gallery/web/transcribe-scenes.mjs` names today's, for
-//! `gallery/web/transcribe-compare.mjs --native <folder>`; and today's
-//! scenes' boxes at 100, 125 and 150 percent at the window sizes the
-//! Windows look compares (`scripts/transcribe.ps1 -Look`), in the shell's
-//! own font with `SCRIBE_TRANSCRIBE_FONT=system`
-//! (`<scene>-geometry-<percent>.json`).
+//! `done-midnight-125` and `-150` are the layout on a scaled screen: the
+//! `done` scene at 125 percent (1120 x 760 logical px) and 150 percent (960
+//! x 660, the most a small laptop leaves).
 //!
 //! Refresh with `SCRIBE_TRANSCRIBE_GOLDENS=1 cargo test --test
 //! transcribe_pictures`, then look at the pictures before committing them.
@@ -59,15 +54,8 @@ const SCENES: [(&str, (u32, u32)); 6] = [
     ("compact", (960, 660)),
 ];
 
-/// The scales and window sizes (logical px) of the Windows look
-/// (`.github/workflows/native-proofs.yml`, "The page beside today's").
-/// What a drawn scene is given to: the window, its interface and the size
-/// it was drawn at in physical px.
-type Then<'a> =
-    dyn FnMut(&MinimalSoftwareWindow, &scribe_native::ui::ScribeWindow, (u32, u32)) + 'a;
-
-const LOOK_SIZES: [(f32, (u32, u32)); 3] =
-    [(1.0, (1120, 760)), (1.25, (1120, 760)), (1.5, (960, 660))];
+/// The scaled screens drawn: the scale and the window's size (logical px).
+const SCALED: [(f32, (u32, u32)); 2] = [(1.25, (1120, 760)), (1.5, (960, 660))];
 
 /// The message `error` shows: the engine's own, for a format that needs
 /// ffmpeg when ffmpeg is not installed.
@@ -155,20 +143,9 @@ fn draw_all() -> Vec<(String, Picture)> {
         slint::platform::update_timers_and_animations();
     };
 
-    let folder = std::env::var_os("SCRIBE_TRANSCRIBE_PICTURES").map(PathBuf::from);
-    // `SCRIBE_TRANSCRIBE_FONT=system`: the shell's own font (Segoe UI on
-    // Windows) for the boxes at each scale; the pictures are always Inter.
-    let system_font = std::env::var("SCRIBE_TRANSCRIBE_FONT").is_ok_and(|f| f == "system");
-
     // One scene drawn: the window opened at `size` logical px and `scale`,
-    // the page brought to `scene` on a fresh fixture, and `then` given the
-    // window, its interface and the drawn size before it closes.
-    let scene_at = |theme: ThemeName,
-                    scene: &str,
-                    size: (u32, u32),
-                    scale: f32,
-                    inter_font: bool,
-                    then: &mut Then| {
+    // and the page brought to `scene` on a fresh fixture.
+    let draw = |theme: ThemeName, scene: &str, size: (u32, u32), scale: f32| {
         let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
         let engine = Arc::new(FixtureTranscribe::new(None));
         main.use_transcribe(engine.clone());
@@ -177,15 +154,13 @@ fn draw_all() -> Vec<(String, Picture)> {
         let ui = main.window().unwrap();
         let t = ui.global::<Theme>();
         t.set_name(theme);
-        if inter_font {
-            t.set_font_family("Inter".into());
-            t.set_ascent(1984.0 / 2048.0);
-            t.set_descent(494.0 / 2048.0);
-            t.set_static_weights(false);
-            t.set_mono_family("DejaVu Sans Mono".into());
-            t.set_mono_ascent(1901.0 / 2048.0);
-            t.set_mono_descent(483.0 / 2048.0);
-        }
+        t.set_font_family("Inter".into());
+        t.set_ascent(1984.0 / 2048.0);
+        t.set_descent(494.0 / 2048.0);
+        t.set_static_weights(false);
+        t.set_mono_family("DejaVu Sans Mono".into());
+        t.set_mono_ascent(1901.0 / 2048.0);
+        t.set_mono_descent(483.0 / 2048.0);
         let drawn = (
             (size.0 as f32 * scale).round() as u32,
             (size.1 as f32 * scale).round() as u32,
@@ -225,11 +200,12 @@ fn draw_all() -> Vec<(String, Picture)> {
         }
         render(&window, drawn);
         advance(Duration::from_secs(1));
-        then(&window, &ui, drawn);
+        let picture = render(&window, drawn);
         engine.release();
         assert!(page.wait_idle(WAIT));
         main.close();
         advance(Duration::from_millis(50));
+        picture
     };
 
     let mut pictures = Vec::new();
@@ -238,96 +214,21 @@ fn draw_all() -> Vec<(String, Picture)> {
         ("daylight", ThemeName::Daylight),
     ] {
         for (scene, size) in SCENES {
-            scene_at(theme, scene, size, 1.0, true, &mut |window, ui, drawn| {
-                pictures.push((format!("{scene}-{theme_name}"), render(window, drawn)));
-                if let Some(folder) = &folder
-                    && theme_name == "midnight"
-                {
-                    write_geometry(ui, scene, &folder.join(format!("{scene}-geometry.json")));
-                }
-            });
+            pictures.push((
+                format!("{scene}-{theme_name}"),
+                draw(theme, scene, size, 1.0),
+            ));
         }
     }
 
-    // The boxes of today's scenes (all but `compact`, which is `done` in the
-    // Compact window) at 100, 125 and 150 percent, at the window sizes the
-    // Windows look compares (`scripts/transcribe.ps1 -Look`), in Midnight:
-    // `<scene>-geometry-<percent>.json`.
-    if let Some(folder) = &folder {
-        for (scene, _) in SCENES.iter().filter(|(scene, _)| *scene != "compact") {
-            for (scale, size) in LOOK_SIZES {
-                scene_at(
-                    ThemeName::Midnight,
-                    scene,
-                    size,
-                    scale,
-                    !system_font,
-                    &mut |_, ui, _| {
-                        write_geometry(
-                            ui,
-                            scene,
-                            &folder.join(format!(
-                                "{scene}-geometry-{}.json",
-                                (scale * 100.0).round() as u32
-                            )),
-                        );
-                    },
-                );
-            }
-        }
+    // The layout on a scaled screen.
+    for (scale, size) in SCALED {
+        pictures.push((
+            format!("done-midnight-{}", (scale * 100.0).round() as u32),
+            draw(ThemeName::Midnight, "done", size, scale),
+        ));
     }
     pictures
-}
-
-/// Where the page's parts are (logical px), by today's names
-/// (`geometry` in `gallery/web/transcribe-scenes.mjs`).
-fn write_geometry(ui: &scribe_native::ui::ScribeWindow, scene: &str, path: &Path) {
-    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-    let at = |e: &ElementHandle| {
-        let (p, s) = (e.absolute_position(), e.size());
-        serde_json::json!([p.x, p.y, s.width, s.height])
-    };
-    let mut found = serde_json::Map::new();
-    let mut put = |key: &str, e: Option<ElementHandle>| {
-        if let Some(e) = e {
-            found.insert(key.into(), at(&e));
-        }
-    };
-    // Only what is inside the page (the frame has kit pieces too).
-    let page = ElementHandle::find_by_element_type_name(ui, "TranscribePage")
-        .next()
-        .expect("the page");
-    let typed = |kind: &str| page.query_descendants().match_type_name(kind).find_all();
-    let button = |labels: &[&str]| {
-        labels.iter().find_map(|l| {
-            ElementHandle::find_by_accessible_label(ui, l)
-                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
-        })
-    };
-    put("card", typed("Card").into_iter().next());
-    put("heading", typed("SectionHeading").into_iter().next());
-    put(
-        "done",
-        ElementHandle::find_by_accessible_label(ui, "Done in 3.2 s").next(),
-    );
-    let wraps = typed("SpokenLabel");
-    put("description", wraps.first().cloned());
-    match scene {
-        "busy" => put("busy", wraps.get(1).cloned()),
-        "saved" => put("saved", wraps.get(1).cloned()),
-        _ => {}
-    }
-    put("field", typed("TextField").into_iter().next());
-    put("transcribe", button(&["Transcribe", "Transcribing..."]));
-    put("error", typed("InlineNotice").into_iter().next());
-    put("result", typed("Editor").into_iter().next());
-    put("copy", button(&["Copy", "Copied"]));
-    put(
-        "save",
-        button(&["Save as .txt next to the file", "Saving..."]),
-    );
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {
