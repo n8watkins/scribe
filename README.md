@@ -72,14 +72,15 @@ On macOS and Linux the last version is the cross-platform (Tauri) app; its code 
 
 ## Install (for users)
 
-Every file is on the [latest release](https://github.com/n8watkins/scribe/releases/latest), and `SHA256SUMS.txt` there lists a checksum for each one.
+New versions of Scribe are for Windows only for now.
+The Windows files are on the [latest release](https://github.com/n8watkins/scribe/releases/latest), and the last macOS and Linux files are on [Scribe 0.21.2](https://github.com/n8watkins/scribe/releases/tag/v0.21.2); `SHA256SUMS.txt` on each lists a checksum for every file.
 Each platform has a full guide: install, update and uninstall, permissions, what works there, where your data lives, known limits and troubleshooting.
 
 | Platform | Download | Guide |
 |---|---|---|
 | Windows 10/11 x64 | `Scribe_<version>_x64-setup.exe` (or the `.msi`) | [Windows](docs/install/windows.md) |
-| macOS 13.3+, Apple Silicon and Intel (paused) | [`Scribe-macos-universal.dmg`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-macos-universal.dmg) | [macOS](docs/install/macos.md) |
-| Linux x86_64 (paused) | [`Scribe-linux-amd64.deb`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-linux-amd64.deb) or [`Scribe-linux-x86_64.AppImage`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-linux-x86_64.AppImage) | [Linux](docs/install/linux.md) |
+| macOS 13.3+, Apple Silicon and Intel (paused) | [`Scribe-macos-universal.dmg`](https://github.com/n8watkins/scribe/releases/download/v0.21.2/Scribe-macos-universal.dmg) | [macOS](docs/install/macos.md) |
+| Linux x86_64 (paused) | [`Scribe-linux-amd64.deb`](https://github.com/n8watkins/scribe/releases/download/v0.21.2/Scribe-linux-amd64.deb) or [`Scribe-linux-x86_64.AppImage`](https://github.com/n8watkins/scribe/releases/download/v0.21.2/Scribe-linux-x86_64.AppImage) | [Linux](docs/install/linux.md) |
 
 - **Windows:** Scribe is not code-signed, so SmartScreen warns on first install: click **More info → Run anyway**.
 - **macOS:** Scribe has no Apple Developer ID, so the app is ad-hoc signed and **not notarized**, and macOS blocks the first open.
@@ -88,7 +89,6 @@ Each platform has a full guide: install, update and uninstall, permissions, what
   Then allow the **Microphone** and turn on **Accessibility** so Scribe can paste.
 - **Linux:** `sudo apt install ./Scribe-linux-amd64.deb`, or make the AppImage executable (it needs FUSE 2: `libfuse2t64` on Ubuntu 24.04).
   Hotkeys and pasting work on X11 and on Wayland, where the desktop asks once for permission ([details](docs/install/linux.md#x11-and-wayland)).
-- The macOS and Linux files are on the last release that has them; once a Windows-only release is the latest, find them on the [releases page](https://github.com/n8watkins/scribe/releases).
 
 ### First run (all platforms)
 

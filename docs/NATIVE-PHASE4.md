@@ -153,10 +153,9 @@ The installed native app's first start on the Tauri app's data copies the databa
 Any other value, or an empty one, is refused by the gate before anything is built.
 The gate also refuses the native app under a version before `0.22.0` (`docs/BETA.md`, "Once a native beta is out").
 
-**macOS and Linux:** a native tag still builds, tests and publishes their bundles, which are the Tauri app, exactly as the releases up to `v0.21.2` did.
-Both systems are paused and the feed names Windows only, so no macOS or Linux copy is offered them.
-A failure in one of those jobs still stops the release.
-Leaving them out of a release is a change of its own: the jobs, `assemble`'s list of required files, the rows in `.github/release-downloads.md`, and the README's and install guides' `releases/latest/download/` links, which would stop working.
+**macOS and Linux:** a release has no files for them, whichever Windows app it carries; `v0.21.2` was the last that did.
+Both are paused, not ended (the owner's decision, 2026-12-13): the Tauri code and its tests stay, and `macos.yml` and `linux.yml` still build and test them when run by hand.
+To bring them back, `release.yml` calls those two workflows again, `assemble` waits for them and adds their files, and `.github/release-downloads.md`, the README and the install guides name the new release.
 
 With `native` the Windows build is as follows.
 
@@ -176,10 +175,10 @@ With `native` the Windows build is as follows.
 3. **A new required job, the bridge**: `native/installer/bridge.ps1` against the candidate's own setup and MSI, over the published Tauri release (a beta has no MSI, so its MSI scenario is skipped).
    `assemble` waits for it, so nothing is signed or published without it (`docs/NATIVE-PHASE3.md`, risk 7).
    It takes `-NoMsi` for a beta; any other build must give `-Msi`.
-4. **`linux`, `macos`, `assemble`**: the same builds, with conditions that name results:
-   - `assemble` runs only when the Windows build and both install tests passed, macOS and Linux passed, and the bridge passed (or was skipped in a Tauri build).
-   - A manual run from a branch may set `skip_macos_linux` (a Windows-only proof run): `linux` and `macos` are skipped and `assemble` takes the Windows files alone.
-     On a tag every job ignores it, and the gate refuses a manual run on a tag that sets it or picks another `windows_shell` than the tag push's (`.github/scripts/beta/release-inputs.mjs`); a tag has one concurrency group whatever the inputs.
+4. **`assemble`**: its condition names results.
+   - It runs only for a stable build, when the Windows build and both install tests passed and the bridge passed (or was skipped in a Tauri build); `.github/scripts/beta/release-jobs.test.mjs` tries every job's condition for each kind of run.
+   - It stops when the setup, the MSI or the SBOM is missing.
+   - The gate refuses a manual run on a tag that picks another `windows_shell` than the tag push's (`.github/scripts/beta/release-inputs.mjs`); a tag has one concurrency group whatever the inputs.
 5. **Signing (`sign-real`, `sign-throwaway`)**: the same steps; their condition now names `build-windows` and `assemble` succeeding, since the skipped bridge of a Tauri build would otherwise skip them (as `feed` and `publish` already did).
    `tauri signer sign --app-version <version>` signs any file; the spike proved the plugin's check accepts a native setup signed this way.
 6. **`feed`**: unchanged in shape.

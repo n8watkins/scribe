@@ -30,8 +30,8 @@ Turning **Auto-stop on silence** off leaves only the hard stop.
 
 ## Is there a Mac or Linux version?
 
-They are paused for now: Scribe continues on Windows, and the macOS and Linux versions may come back later.
-The last version, a universal macOS app (Apple Silicon and Intel, macOS 13.3 or later) and a Linux `.deb` and AppImage (x86_64), keeps working as it is, and the first time you open it it tells you the platform is paused.
+They are paused: new versions are for Windows only for now, and the macOS and Linux versions may come back later.
+The last version, [Scribe 0.21.2](https://github.com/n8watkins/scribe/releases/tag/v0.21.2), has a universal macOS app (Apple Silicon and Intel, macOS 13.3 or later) and a Linux `.deb` and AppImage (x86_64); it keeps working as it is, and the first time you open it it tells you the platform is paused.
 Each platform has a guide with install steps, permissions, what works there and known limits: [Windows](docs/install/windows.md), [macOS](docs/install/macos.md), [Linux](docs/install/linux.md).
 
 - **macOS:** the app is not notarized (Scribe has no Apple Developer ID), so the first open needs **Open Anyway** in System Settings → Privacy & Security; the [macOS guide](docs/install/macos.md#the-first-open-scribe-is-not-notarized) has every step.

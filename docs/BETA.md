@@ -190,13 +190,13 @@ This is for after a native `0.22.0` is out; `docs/NATIVE-PHASE4.md`, "Rollback",
    ```
 
    release-kit first pushes the release commit to a `release/vX.Y.Z` branch, and the Release workflow runs there as a rehearsal.
-   It builds the native app, as the tag will, installs it and signs it with a throwaway key and publishes nothing, so it finds what would otherwise fail after the tag: the Vulkan build, the macOS and Linux builds, both installers, the install over the old releases.
+   It builds the native app, as the tag will, installs it and signs it with a throwaway key and publishes nothing, so it finds what would otherwise fail after the tag: the Vulkan build, both installers, the install over the old releases.
    If it fails, the commit and the branch are removed and nothing is tagged.
    With `--via-pr` (which does nothing without `--push`), it then opens a pull request from that branch, waits for main's required checks, merges it, and only then tags the merged commit.
    If a check fails it closes the pull request and undoes the commit, and nothing is tagged.
    A plain `--push` from an admin's login skips the pull request and its checks, because main's rules let repository admins through; two versions were lost that way before the rehearsal existed (v0.21.0 and v0.21.1).
    The release commit changes the version in the lock files and `tauri.conf.json`, so its "Desktop backend (Windows)" check also builds the setup.
-   Each wait is 30 minutes unless `--pr-timeout` says otherwise, and the rehearsal builds all three systems, which takes longer than that: the Windows build of the native app alone has taken 49 to 62 minutes, and a whole native run without macOS and Linux 65 to 69.
+   Each wait is 30 minutes unless `--pr-timeout` says otherwise, and the rehearsal takes longer than that: the build of the native app alone has taken 49 to 62 minutes, and a whole native run 65 to 69.
    So keep `--pr-timeout 120`.
 
 Either way `npm run release:check` runs first and stops the release when:
@@ -224,7 +224,7 @@ Every stable release and every published beta waits for the owner's click in Git
   GitHub hands an environment's secrets only to a job that names the environment, and holds such a job until a required reviewer approves it.
 - The environment's only required reviewer is the owner, admins cannot bypass it, and only the branch `main` and tags `v*` may use it.
 - One job per workflow names it: "Sign with the updater key" in `release.yml` (a release tag's run) and in `beta.yml` (a publishing run).
-  Building, install tests and the macOS and Linux bundles run first without waiting, so the owner approves something already built and tested.
+  Building and the install tests run first without waiting, so the owner approves something already built and tested.
 - A workflow that does not name the environment cannot read the key, so it fails at signing instead of signing: an old workflow file on another branch (such as `release/0.17`), a workflow added on a branch, or one that forgets the environment.
   A branch other than main that names the environment is refused by GitHub's deployment rule.
 - The first job of a release tag's run ("The owner's approval is set up", `.github/scripts/release-environment.sh`), and the check job of a publishing beta run, refuse to go on unless the environment exists with those rules: GitHub would otherwise make an environment with no rules the first time a job named it.
@@ -268,6 +268,6 @@ Until step 4, the signing jobs read the repository secrets (an environment's job
 
 The beta channel is Windows only.
 Scribe for macOS and Linux is paused (2026-12-13): their copies still check the stable feed, but are offered a version only when the feed lists a release for their system in its `platforms` map (macOS: `darwin-universal`, `darwin-aarch64` or `darwin-x86_64`; Linux: `linux-x86_64`, `linux-x86_64-appimage` or `linux-x86_64-deb`; `UpdateOs` in `crates/scribe-core/src/updates.rs`), which it does not today, and a feed without a `platforms` map offers them nothing; they never install updates themselves, and the beta release has no package for them.
-Their builds are unchanged: the Release workflow still builds and tests the macOS and Linux bundles for every stable release, and a beta run skips them.
+`v0.21.2` was the last release with macOS and Linux files: the Release workflow builds and publishes Windows only, and the README and the install guides link to that release by its tag.
 The engine code the beta channel adds runs on every system, and on macOS and Linux it never reads the beta feed.
-Pull requests build and test Windows only (`AGENTS.md`, "CI: Windows only"): `macos.yml` and `linux.yml` run only when the Release workflow calls them for a stable release, so a change that touches macOS or Linux is first built and tested there at release time.
+Pull requests build and test Windows only (`AGENTS.md`, "CI: Windows only"): `macos.yml` and `linux.yml` are kept so both can come back, and run only when someone starts them by hand, so nothing else builds or tests a change that touches macOS or Linux.

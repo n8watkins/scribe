@@ -7,8 +7,8 @@ on:
     # A rehearsal: `npm run release -- --push` has the release commit built
     # and tested here before its tag is public (RELEASING.md, "The check before
     # the tag"). It signs with a throwaway key and publishes nothing: the jobs
-    # sign-real and publish run for a tag only. All three systems build, so
-    # give it time: `npm run release -- --push --pr-timeout 120`.
+    # sign-real and publish run for a tag only. A native build takes over an
+    # hour, so give it time: `npm run release -- --push --pr-timeout 120`.
     branches:
       - "release/v[0-9]+.[0-9]+.[0-9]+"
   # A manual run from a branch builds, signs with a throwaway key and
@@ -18,6 +18,10 @@ on:
   # inputs a tag push takes (.github/scripts/beta/release-inputs.mjs).
   # (Scribe Dev, the separate app this used to build and publish, was
   # retired on 2026-12-07 in favor of the beta channel, docs/BETA.md.)
+  #
+  # A release is Windows only: v0.21.2 was the last one with macOS and Linux
+  # files. Both systems are paused (the owner's decision, 2026-12-13), and
+  # macos.yml and linux.yml still build and test them when run by hand.
   workflow_dispatch:
     inputs:
       # Which app the Windows setup and MSI carry (docs/NATIVE-PHASE4.md,
@@ -27,24 +31,12 @@ on:
       # have no inputs and build the default, which the expressions below
       # repeat (a test keeps them equal to TAG_DEFAULT_SHELL in
       # .github/scripts/beta/release-inputs.mjs). A manual run on a tag may
-      # not pick another (the gate refuses it). macOS and Linux build the
-      # Tauri app either way.
+      # not pick another (the gate refuses it).
       windows_shell:
         description: "The Windows app: native or tauri"
         type: choice
         options: [native, tauri]
         default: native
-      # For Windows-only proof runs from a branch (agents never run the
-      # macOS and Linux workflows by hand, and a manual run of this one
-      # would): the `linux` and `macos` jobs are skipped and assemble takes
-      # the Windows files alone. Read only in a manual run on a branch: a
-      # tag push and beta.yml's call never pass it, every job ignores it on
-      # a tag, and the gate refuses a manual run on a tag that sets it, so a
-      # release always builds all three systems.
-      skip_macos_linux:
-        description: "Windows-only proof run: skip the macOS and Linux builds"
-        type: boolean
-        default: false
   # The Beta workflow (beta.yml) builds a beta version with this workflow's
   # Windows build and install test, from the commit and version it checked.
   # Nothing here signs or publishes a beta: beta.yml does both, in its own
@@ -110,12 +102,11 @@ jobs:
           persist-credentials: false
       # Before anything else: the Windows app must be one there is, and a
       # manual run on a tag is a release run, so it takes the tag push's
-      # inputs (no Windows-only run, the default app).
+      # input (the default app).
       - name: The run's inputs are ones it may take
         env:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
-          SKIP_MACOS_LINUX: ${{ inputs.skip_macos_linux }}
           WINDOWS_SHELL: ${{ inputs.windows_shell }}
         run: node .github/scripts/beta/release-inputs.mjs
       - name: A release tag waits for the owner
@@ -554,7 +545,7 @@ jobs:
           ./.github/scripts/check-updater-config.ps1 -Exe $exe -Mode release
 
       # Nothing is signed here: this job runs the whole build and never sees
-      # the updater key. The setup is signed after every platform is built
+      # the updater key. The setup is signed after everything is built
       # and tested, by "Sign with the updater key" (a release tag, once the
       # owner approves) or "Sign with a throwaway key" (any other run), and
       # beta.yml signs a beta the same way.
@@ -896,91 +887,41 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # The Linux and macOS (beta) bundles: each workflow builds them, installs and
-  # launches them on a fresh runner and transcribes a clip, and keeps the
-  # tested files as an artifact. Stable builds only: a beta is Windows only,
-  # since macOS and Linux copies do not install their own updates and the
-  # beta release carries only the Windows setup.
-  # A manual run from a branch with skip_macos_linux (a Windows-only proof
-  # run) skips both; on a tag nothing skips them.
-  linux:
-    name: Linux
-    needs: gate
-    if: (inputs.flavor || 'stable') == 'stable' && !(github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && github.ref_type != 'tag')
-    uses: ./.github/workflows/linux.yml
-    with:
-      release: true
-
-  macos:
-    name: macOS
-    needs: gate
-    if: (inputs.flavor || 'stable') == 'stable' && !(github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && github.ref_type != 'tag')
-    uses: ./.github/workflows/macos.yml
-    with:
-      release: true
-
-  # One folder with every platform's tested files and one SHA256SUMS.txt over
-  # all of them. Manual stable runs assemble it too, so the whole path short
-  # of publishing can be tried from a branch.
-  # A native build waits for the bridge too; a Tauri build skips it. A
-  # Windows-only proof run (skip_macos_linux, manual runs from a branch) assembles
-  # the Windows files alone.
+  # One folder with the tested files, without the build's own notes
+  # (version.txt, flavor.txt), and one SHA256SUMS.txt over them. Manual stable
+  # runs assemble it too, so the whole path short of publishing can be tried
+  # from a branch. Stable builds only: beta.yml takes a beta's candidate as
+  # the build left it.
+  # A native build waits for the bridge too; a Tauri build skips it.
   assemble:
     name: Assemble release files
-    needs: [build-windows, smoke-install, bridge, linux, macos]
+    needs: [build-windows, smoke-install, bridge]
     if: >-
-      ${{ !cancelled() && needs.build-windows.result == 'success' && needs.smoke-install.result == 'success'
-      && ((needs.linux.result == 'success' && needs.macos.result == 'success')
-        || (github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && github.ref_type != 'tag' && needs.linux.result == 'skipped' && needs.macos.result == 'skipped'))
+      ${{ !cancelled() && (inputs.flavor || 'stable') == 'stable'
+      && needs.build-windows.result == 'success' && needs.smoke-install.result == 'success'
       && (needs.bridge.result == 'success' || (needs.bridge.result == 'skipped' && needs.build-windows.outputs.shell == 'tauri')) }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.build-windows.outputs.version }}
-      WINDOWS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_macos_linux && github.ref_type != 'tag' }}
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: scribe-release-candidate
-          path: parts/windows
+          path: candidate
 
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: env.WINDOWS_ONLY != 'true'
-        with:
-          name: scribe-linux
-          path: parts/linux
-
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: env.WINDOWS_ONLY != 'true'
-        with:
-          name: scribe-macos
-          path: parts/macos
-
-      - name: Merge and checksum
+      - name: Check and checksum
         run: |
           set -euo pipefail
           mkdir release
-          parts=(windows linux macos)
-          required=("Scribe_${VERSION}_x64-setup.exe" Scribe-macos-universal.dmg Scribe-linux-x86_64.AppImage Scribe-linux-amd64.deb)
-          if [ "$WINDOWS_ONLY" = "true" ]; then
-            echo "::notice::A Windows-only proof run: no macOS or Linux files were built or assembled."
-            parts=(windows)
-            required=("Scribe_${VERSION}_x64-setup.exe")
-          fi
-          for part in "${parts[@]}"; do
-            (cd "parts/$part" && sha256sum --check --quiet SHA256SUMS.txt)
-            # The Windows list is written on Windows, with CRLF line ends.
-            while read -r _ name; do
-              name="${name%$'\r'}"
-              if [ -e "release/$name" ]; then
-                echo "$name is in more than one platform's files" >&2
-                exit 1
-              fi
-              cp "parts/$part/$name" "release/$name"
-            done < "parts/$part/SHA256SUMS.txt"
-          done
+          (cd candidate && sha256sum --check --quiet SHA256SUMS.txt)
+          # The list is written on Windows, with CRLF line ends.
+          while read -r _ name; do
+            name="${name%$'\r'}"
+            cp "candidate/$name" "release/$name"
+          done < candidate/SHA256SUMS.txt
           # The setup's signature and latest.json come after this, from the
           # signing jobs and "The update feed".
-          for name in "${required[@]}"; do
+          for name in "Scribe_${VERSION}_x64-setup.exe" "Scribe_${VERSION}_x64_en-US.msi" "scribe-${VERSION}.cdx.json"; do
             test -s "release/$name" || { echo "Missing $name" >&2; exit 1; }
           done
           (cd release && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
@@ -994,8 +935,8 @@ jobs:
           retention-days: 30 # GitHub holds an approval up to 30 days
 
   # The only job that can read the updater key, and only in a release tag's
-  # run. It names the environment `release`, so GitHub holds it, after every
-  # platform is built and tested, until the owner clicks "Approve and deploy"
+  # run. It names the environment `release`, so GitHub holds it, after
+  # everything is built and tested, until the owner clicks "Approve and deploy"
   # (or rejects it, or 30 days pass); the key is a secret of that environment,
   # which only the branch main and tags v* may use. --app-version puts the
   # version in the signed (trusted) comment, so the native updater can refuse
@@ -1180,8 +1121,8 @@ jobs:
       # User-facing notes from the Conventional Commits since the previous
       # release (release-kit), the same section the release commit wrote to
       # CHANGELOG.md; not GitHub's list of pull request titles. The download
-      # guide (which file for which system, the macOS Gatekeeper steps and
-      # what beta means) follows them on every release.
+      # guide (the Windows files, and where the last macOS and Linux files
+      # are) follows them on every release.
       - name: Release notes
         env:
           TAG: ${{ github.ref_name }}
