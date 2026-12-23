@@ -7,7 +7,7 @@ Original status: PLANNED (owner reviewing; build nothing until approved)
 Created: 2026-06-13
 Author: deep-dive pass over the full codebase (frontend `App.tsx`, Rust backend, pill)
 Related docs: [PRD.md](./PRD.md), [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md),
-[FRONTEND_UX_REFINEMENT_PLAN.md](./FRONTEND_UX_REFINEMENT_PLAN.md), [HANDOFF.md](./HANDOFF.md)
+[FRONTEND_UX_REFINEMENT_PLAN.md](./FRONTEND_UX_REFINEMENT_PLAN.md), [HANDOFF.md](https://github.com/n8watkins/scribe/blob/6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6/docs/HANDOFF.md) (removed since)
 
 > This plan turns one long owner review (2026-06-13) into 8 workstreams. Every raw
 > complaint is mapped to a workstream in the **Coverage Map** at the bottom so
@@ -382,7 +382,8 @@ atomic, clipboard-free UIA insert is reliable only for **empty value-backed edit
 controls**. Verdict: keep the hardened keystroke insert as the default; UIA would only
 be an opt-in with a keystroke fallback, worth shipping only if a Windows app-matrix
 shows a real win. Full report: `docs/EXPERIMENT_UIA_INSERT.md`. Prototype parked on
-branch `worktree-agent-a4954df2133cd0a2f` (NOT merged).
+branch `worktree-agent-a4954df2133cd0a2f` (NOT merged; keep it until the owner
+agrees to delete it).
 - **UI Automation atomic insert** (`TextPattern`/`ValuePattern`): a *true* atomic,
   clipboard-free, keystroke-free insert for **supported** controls (standard edits,
   many browser fields), with keystroke fallback. This is the only path that could
