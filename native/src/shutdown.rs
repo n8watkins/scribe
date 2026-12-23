@@ -50,13 +50,13 @@ pub trait QuitWait {
     fn wait_until(&self, deadline: Instant) -> Vec<&'static str>;
 }
 
-/// Several pages' work, waited for together: each is told of the quit in
-/// turn, and all of them run on meanwhile.
-impl QuitWait for Vec<Arc<dyn QuitWait>> {
+/// Two kinds of work, waited for together: the first is told of the quit
+/// first, and both run on meanwhile.
+impl<A: QuitWait, B: QuitWait> QuitWait for (Arc<A>, B) {
     fn wait_until(&self, deadline: Instant) -> Vec<&'static str> {
-        self.iter()
-            .flat_map(|work| work.wait_until(deadline))
-            .collect()
+        let mut left = self.0.wait_until(deadline);
+        left.extend(self.1.wait_until(deadline));
+        left
     }
 }
 

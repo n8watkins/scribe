@@ -1183,11 +1183,10 @@ impl MainWindow {
     /// outlive the page and the window.
     pub fn close_for_quit(&self) -> Arc<dyn crate::shutdown::QuitWait> {
         self.inner.destroy();
-        let work: Vec<Arc<dyn crate::shutdown::QuitWait>> = vec![
+        Arc::new((
             self.inner.github_backup_network.clone(),
-            Arc::new(self.inner.deletes.clone()),
-        ];
-        Arc::new(work)
+            self.inner.deletes.clone(),
+        ))
     }
 
     /// The Models and language page runs on `engine` from its next opening

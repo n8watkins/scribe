@@ -162,6 +162,18 @@ fn button(ui: &ScribeWindow, label: &str) -> Option<ElementHandle> {
         .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
 }
 
+/// Presses "Clear all" once the page offers it.
+fn press_clear_all(ui: &ScribeWindow) {
+    let offered = || {
+        let clear = button(ui, "Clear all");
+        clear.is_some_and(|b| b.accessible_enabled() != Some(false))
+    };
+    assert!(soon(offered), "Clear all is offered");
+    button(ui, "Clear all")
+        .unwrap()
+        .invoke_accessible_default_action();
+}
+
 /// Opens History on a fresh engine, on Notes when `notes`.
 fn open(main: &MainWindow, notes: bool) -> (Arc<Slow>, ScribeWindow) {
     let slow = Slow::new();
@@ -250,14 +262,16 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         if ran.is_err() {
             lost.push(name.to_string());
         }
+        // The next case opens a window and a page of its own.
+        if let Some(ui) = main.window() {
+            close(&main, &ui);
+        }
     };
 
     case("Clear all", &|name| {
         let (slow, ui) = open(&main, false);
         let note = start_analysis(&slow, &ui);
-        button(&ui, "Clear all")
-            .unwrap()
-            .invoke_accessible_default_action();
+        press_clear_all(&ui);
         confirm(&ui, "Clear transcript history?");
         close(&main, &ui);
         settles(name, &slow, &note, |s| s.dictations() == 0);
@@ -277,8 +291,8 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
     case("delete one", &|name| {
         let (slow, ui) = open(&main, true);
         let note = start_analysis(&slow, &ui);
-        spin();
-        assert!(button(&ui, "Analyzing...").is_some(), "the row says so");
+        let says_so = || button(&ui, "Analyzing...").is_some();
+        assert!(soon(says_so), "the row says so");
         let other = other_note(&slow, &note);
         ui.global::<HistoryData>()
             .invoke_delete(other.as_str().into());
@@ -308,9 +322,7 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         let (slow, ui) = open(&main, false);
         start_analysis(&slow, &ui);
         slow.deletes.shut(true);
-        button(&ui, "Clear all")
-            .unwrap()
-            .invoke_accessible_default_action();
+        press_clear_all(&ui);
         confirm(&ui, "Clear transcript history?");
         let releaser = {
             let slow = slow.clone();
@@ -379,7 +391,7 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         assert!(!slow.has(&other));
         let page = main.history().unwrap();
         assert!(page.model().transcript(&other).is_none(), "off the list");
-        assert!(button(&ui, "Analyzing...").is_some());
+        assert!(soon(|| button(&ui, "Analyzing...").is_some()));
         data.invoke_tab_changed(0);
         data.invoke_tab_changed(1);
         assert!(soon(|| button(&ui, "Analyzing...").is_some()));
