@@ -41,7 +41,7 @@ pub struct Backend {
     /// Serializes GitHub note/transcript syncs so the debounce worker and a
     /// manual "Sync now" can never PUT the same daily file concurrently. The
     /// `()` payload is irrelevant — it's a plain mutual-exclusion latch.
-    github_sync_lock: Mutex<()>,
+    github_sync_lock: Mutex<crate::github_backup::DaysSeen>,
     /// Serializes every settings write from read to save, so concurrent
     /// writers never lose each other's fields (see `settings_store`).
     settings_writes: Mutex<()>,
@@ -133,7 +133,7 @@ impl BackendState {
             model_downloads: DownloadRegistry::default(),
             incremental: crate::incremental::Registry::default(),
             github_device_flows: crate::github_oauth::DeviceFlowRegistry::default(),
-            github_sync_lock: Mutex::new(()),
+            github_sync_lock: Mutex::default(),
             settings_writes: Mutex::new(()),
             pending_transform: Mutex::new(None),
             paste_target: Mutex::new(None),
@@ -301,10 +301,11 @@ impl Backend {
     }
 
     /// Acquires the GitHub-sync mutex, held for the duration of one sync entry
-    /// point so syncs run one at a time. The guarded value is `()`, so a poisoned
-    /// lock (a prior sync thread panicked while holding it) carries no corrupt
-    /// state — recover with `into_inner` and carry on.
-    pub fn github_sync_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+    /// point so syncs run one at a time. It guards which days the backup is
+    /// known to have. Each is noted whole, after its file was compared, so a
+    /// poisoned lock (a prior sync thread panicked while holding it) carries no
+    /// corrupt state: recover with `into_inner` and carry on.
+    pub fn github_sync_lock(&self) -> std::sync::MutexGuard<'_, crate::github_backup::DaysSeen> {
         self.github_sync_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
