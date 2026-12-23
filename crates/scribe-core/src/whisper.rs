@@ -184,7 +184,7 @@ pub(crate) fn transcribe_with_output_prefix(
         let _ = fs::remove_file(&json_path);
         return Err(CommandError::new(
             "whisper_transcription_failed",
-            format!("Whisper transcription failed. {}", detail),
+            format!("Whisper transcription failed: {}", detail),
         ));
     }
 
@@ -681,7 +681,7 @@ mod tests {
         };
 
         let words = "echo '[00:00:00.000 --> 00:00:03.000]   my dictated words'";
-        let silent = run(words);
+        let silent = run("echo 'my dictated words'");
         assert!(!silent.contains("dictated"), "{silent}");
         assert!(silent.contains('3'), "the exit code: {silent}");
         let loud = run(&format!("{words}; {words} >&2; echo 'device lost' >&2"));

@@ -314,6 +314,7 @@ const OLD_LEAKS: &[&str] = &[
     "Selection transform failed: ",
     "Stored settings could not be read as a whole (",
     "Ignoring corrupt GitHub sync activity: ",
+    "Whisper transcription failed. ",
     "whisper-server returned HTTP ",
     "Could not parse whisper-server response. ",
     "scribe-parakeet said something unexpected. ",
@@ -606,8 +607,10 @@ mod tests {
 [secret, too]
 [2026-12-01][10:00:02][ERROR][scribe_core] Stored settings could not be read as a whole (secret). Raw value: {secret}
 [2026-12-01][10:00:03][WARN][scribe_core] Automatic GitHub backup failed after syncing 0 item(s) into 0 file(s): secret/secret
-[2026-12-01][10:00:04][ERROR][scribe_core] Whisper transcription failed.
-[00:00:00.000 --> 00:00:03.000]  secret words
+[2026-12-01][10:00:04][ERROR][scribe_core] Whisper transcription failed. secret words
+more secret words
+[2026-12-01][10:00:04][INFO][scribe_core] whisper: [00:00:00.000 --> 00:00:03.000]  secret words
+[2026-12-01][10:00:04][ERROR][scribe_core] Whisper transcription failed: device lost
 [2026-12-01][10:00:05][WARN][scribe_core] Selected microphone Some(\"secret\") is not connected; recording with secret
 [2026-12-01][10:00:06][INFO][scribe_core] Selection transform failed (note_analysis_failed)
 [2026-12-01][10:00:07][INFO][scribe_core] all well";
@@ -616,8 +619,8 @@ mod tests {
         assert!(!text.contains("secret"), "{text}");
         assert!(text.contains("Recording started: session 1 (mic '[left out]"));
         assert!(text.contains("Selection transform failed (note_analysis_failed)"));
-        assert!(text.ends_with("all well"));
-        assert_eq!(lines.len(), 9, "{text}");
+        assert!(text.contains("device lost") && text.ends_with("all well"));
+        assert_eq!(lines.len(), 10, "{text}");
     }
 
     #[test]
