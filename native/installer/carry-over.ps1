@@ -1,7 +1,7 @@
 # The carry-over scenario of native/installer/bridge.ps1, dot-sourced by it
 # and run in its scope (Check, Note, Scenario, Clean-All, Start-Tauri, ...).
 #
-# 1. The newest Tauri release is installed and started once, so it writes its
+# 1. The last Tauri release (v0.21.2) is installed and started once, so it writes its
 #    own database, settings and replacements.txt, and quit.
 # 2. carry_over.py writes the plan's invented state (carry-over-plan.json)
 #    into those files in the release's own format, and an invented GitHub

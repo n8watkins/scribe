@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { appDependencies, classify, decide, isNightly, pagePatterns, touchesNative } from "./native-ci.mjs";
+import { appDependencies, classify, decide, extraMissing, isNightly, NIGHTLY_EXTRAS, pagePatterns, problems, touchesNative } from "./native-ci.mjs";
 
 const pages = ["history", "words"];
 const run = (files) => classify(files, { pages });
@@ -175,6 +175,47 @@ test("the nightly run and a manual one do everything, with the long repeats", ()
     assert.equal(isNightly(event), true, event);
   }
   for (const event of ["pull_request", "push"]) assert.equal(isNightly(event), false, event);
+});
+
+// The checks a report holds, from the ones the two scripts write.
+const report = (...checks) => ({ checks: checks.map(([id, result = "pass"]) => ({ id, result })) });
+
+test("a report shows whether the long repeat ran", () => {
+  assert.equal(extraMissing("reader", report(["round-trips"], ["round-trips-reader"]), pages), null);
+  // A failed repeat ran: the job itself fails.
+  assert.equal(extraMissing("reader", report(["round-trips-reader", "fail"]), pages), null);
+  for (const r of [report(["round-trips"]), report(["round-trips-reader", "not-run"]), {}]) assert.ok(extraMissing("reader", r, pages));
+  const drawn = pages.map((p) => [`drawn-${p}-hc`]);
+  assert.equal(extraMissing("contrast", report(...drawn), pages), null);
+  assert.match(extraMissing("contrast", report(...drawn.slice(1), [`contrast-${pages[0]}`, "nightly"]), pages), /of/);
+  // A pull request's round: one page, the rest left to the nightly run.
+  assert.ok(extraMissing("contrast", report(["drawn-history-hc"], ["contrast-pages"]), pages));
+  assert.ok(extraMissing("contrast", report(...drawn), []));
+  assert.throws(() => extraMissing("other", report(), pages));
+});
+
+test("a nightly run fails unless both long repeats are shown to have run", () => {
+  const needs = (reader, contrast) => ({
+    memory: { result: "success", outputs: { reader } },
+    stage6: { result: "success", outputs: { contrast } },
+  });
+  assert.deepEqual(problems(needs("true", "true"), { full: true, nightly: true }), []);
+  assert.equal(problems(needs("false", "true"), { full: true, nightly: true }).length, 1);
+  assert.equal(problems(needs("true", undefined), { full: true, nightly: true }).length, 1);
+  assert.equal(problems({}, { full: true, nightly: true }).length, 2);
+  assert.deepEqual(problems(needs("false", "false"), { full: true }), []);
+});
+
+// String pins: the jobs hand on what `result` reads.
+test("the workflow's two jobs say whether their repeat ran", () => {
+  const workflow = readFileSync(new URL("../workflows/native-proofs.yml", import.meta.url), "utf8");
+  for (const [job, { output }] of Object.entries(NIGHTLY_EXTRAS)) {
+    const from = workflow.slice(workflow.indexOf(`\n  ${job}:\n`) + 1);
+    const text = from.slice(0, from.search(/\n  [a-z0-9-]+:\n/));
+    assert.ok(text.includes(`${output}: \${{ steps.extra.outputs.${output} }}`), job);
+    assert.ok(text.includes(`native-ci.mjs extra ${output} proofs-`), job);
+  }
+  assert.match(workflow, /needs: \[changes, .*memory.*stage6.*\]\n    if: \$\{\{ always\(\) \}\}/);
 });
 
 test("a push to main runs every native check when it touches one, else none", () => {
