@@ -2,7 +2,7 @@
 
 > **Archived backlog:** This capture predates the current interface and version 0.8.0 release.
 > Many items shipped or changed direction, so unchecked entries must not be treated as the active roadmap.
-> Current opportunities are listed in [`STATUS_AND_NEXT_STEPS.md`](STATUS_AND_NEXT_STEPS.md).
+> Current opportunities are listed in [`BACKLOG.md`](BACKLOG.md).
 
 > Source: Nathan's spoken brain-dump.
 > This is the **verbatim-intent capture** with every original item retained.

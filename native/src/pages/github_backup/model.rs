@@ -30,8 +30,12 @@ pub fn count(n: u32, singular: &str) -> String {
     format!("{n} {singular}{}", if n == 1 { "" } else { "s" })
 }
 
-/// What "Sync now" says when it worked.
+/// What "Sync now" says when it worked. Only files that changed are sent, so
+/// there may have been none.
 pub fn synced_text(items: u32, files: u32) -> String {
+    if files == 0 {
+        return "Nothing new to back up.".into();
+    }
     format!(
         "Backed up {} into {}.",
         count(items, "item"),
@@ -102,6 +106,9 @@ where
     let when = when(&activity.completed_at.with_timezone(zone));
     match activity.outcome {
         SyncOutcome::Error => format!("{source} backup failed {when}"),
+        SyncOutcome::Success if activity.files_written == 0 => {
+            format!("{source}: nothing new on {when}")
+        }
         SyncOutcome::Success => format!(
             "{source}: {}, {} on {when}",
             count(activity.synced_items, "item"),

@@ -21,6 +21,7 @@ Use current source, tests, workflows, and release metadata as the final authorit
 - [`CORE-SPLIT.md`](CORE-SPLIT.md) explains the seams between the engine and the shell (`Paths`, `CoreEvent`, `Host`, `Core`), the per-domain command files, and how each domain is converted.
 - [`PARITY.md`](PARITY.md) is the feature inventory: every feature and surface of Scribe, where it lives, and how the native app and the Tauri app differ on it. The two do not have to match.
 - [`V1_WINDOWS_QA_CHECKLIST.md`](V1_WINDOWS_QA_CHECKLIST.md) is the active Windows acceptance checklist: what CI checks, what an end-to-end job can check next (#93), and what a person checks before a release.
+- [`BACKLOG.md`](BACKLOG.md) holds ideas that are not planned, and the open work and test plans for macOS and Linux if they come back.
 - [`integrations/dictation-state-contract.md`](integrations/dictation-state-contract.md) is the frozen v1 external state contract.
 - [`../cli/README.md`](../cli/README.md) and [`../integrations/mcp-server/README.md`](../integrations/mcp-server/README.md) document the current integration clients.
 
@@ -39,13 +40,10 @@ The following documents are retained for decision history and should not be trea
 - `GPU_SPIKE_OVERNIGHT_REPORT.md`
 - `GPU_VULKAN_BUILD_PLAN.md`
 - `GPU_VULKAN_SPIKE.md`
-- `HANDOFF.md`
 - `IMPLEMENTATION_PLAN.md`
 - `NATIVE-PHASE2.md` and `NATIVE-PHASE3.md`: how the native app was built, with the owner's decisions and the results of each stage
 - `PRD.md`
 - `REWORK_PLAN.md`
-- `STATUS_AND_NEXT_STEPS.md`
-- `TODO.md`
 - `UX_REFINEMENT_BACKLOG.md`
 - `integrations/dictation-state-interface.md`
 - `../OVERNIGHT_REPORT.md`
