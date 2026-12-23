@@ -31,8 +31,9 @@ use crate::pages::history::model::{
 /// Whisper sees in full.
 pub const HINT_CHAR_LIMIT: usize = 450;
 
-/// `NO_MICROPHONE_LABEL` (`lib/format.ts`).
-pub const NO_MICROPHONE: &str = "No microphone found";
+/// The Microphone card with no microphone: today's "No microphone found"
+/// (`lib/format.ts`) is cut off in a window 960 px wide.
+pub const NO_MICROPHONE: &str = "None found";
 
 /// `HOME_HOTKEYS`: the hotkeys Home always lists; any other shows up only
 /// when it failed to register.
@@ -164,7 +165,8 @@ pub fn resolve_microphone(mics: Option<&[Microphone]>, selected: Option<&str>) -
 pub enum Speech {
     /// It is here, or the list is still being read: no false alarm.
     Ready,
-    /// The model with this name is downloading.
+    /// The model with this name is downloading: the chosen one, or the first
+    /// one here, which becomes the chosen one when it is done.
     Downloading(String),
     /// The chosen model is not here; another one is.
     Choose,
@@ -522,7 +524,8 @@ impl HomeModel {
     }
 
     /// The Status card: what the engine is doing, or, before a dictation,
-    /// what one still needs.
+    /// what one still needs. A value longer than "Ready for dictation" is
+    /// cut off in a window 960 px wide (the `compact` pictures).
     fn status_card(&self, microphone: &Resolved) -> Card {
         let status = self.status();
         let waiting = matches!(
@@ -540,13 +543,13 @@ impl HomeModel {
         const MODELS: &str = "Open Models and language";
         match self.speech() {
             Speech::Needed | Speech::Choose if waiting => {
-                needs("Needs a speech model", MODELS, Page::ModelsLanguage)
+                needs("Needs a model", MODELS, Page::ModelsLanguage)
             }
             Speech::Downloading(_) if waiting => {
-                needs("Waiting for the model", MODELS, Page::ModelsLanguage)
+                needs("Getting the model", MODELS, Page::ModelsLanguage)
             }
             _ if waiting && *microphone == Resolved::None => {
-                needs("Needs a microphone", "Open Microphone", Page::Microphone)
+                needs("No microphone", "Open Microphone", Page::Microphone)
             }
             _ => Card {
                 label: "Status",

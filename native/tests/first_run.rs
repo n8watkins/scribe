@@ -66,7 +66,7 @@ fn a_new_install_is_sent_to_the_models_page() {
     let ui = main.window().unwrap();
 
     wait_for("Home's Status card", || {
-        button(&ui, "Status: Needs a speech model").is_some()
+        button(&ui, "Status: Needs a model").is_some()
     });
     assert!(button(&ui, "Status: Ready for dictation").is_none());
     assert!(button(&ui, "Get a model").is_some());

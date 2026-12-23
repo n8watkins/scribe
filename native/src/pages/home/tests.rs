@@ -362,28 +362,44 @@ fn home_says_what_a_dictation_still_needs() {
     );
     assert_eq!(
         first_look("first-run"),
-        look(
-            "Needs a speech model",
-            "Not downloaded",
-            Some("Get a model")
-        )
+        look("Needs a model", "Not downloaded", Some("Get a model"))
     );
     assert_eq!(
         first_look("downloading"),
-        look("Waiting for the model", "Downloading", Some("See progress"))
+        look("Getting the model", "Downloading", Some("See progress"))
     );
     assert_eq!(
         first_look("other-model"),
-        look(
-            "Needs a speech model",
-            "Not downloaded",
-            Some("Choose a model")
-        )
+        look("Needs a model", "Not downloaded", Some("Choose a model"))
     );
     assert_eq!(
         first_look("no-microphone"),
-        look("Needs a microphone", "Whisper", None)
+        look("No microphone", "Whisper", None)
     );
+}
+
+/// The engine's last event of a download that failed: Home reads the models
+/// again and stops waiting for it.
+#[test]
+fn home_stops_waiting_for_a_download_that_failed() {
+    use scribe_core::{
+        events::CoreEvent, model_manager::ModelDownloadProgress, models::ModelStatus,
+    };
+    let fixture = Arc::new(FixtureHome::new(None));
+    fixture.set_scene("downloading");
+    let page = page(&fixture);
+    assert_eq!(page.model().cards()[0].value, "Getting the model");
+    fixture.edit(|s| s.models.iter_mut().for_each(|m| m.downloading = false));
+    page.on_event(&CoreEvent::ModelDownloadProgress(ModelDownloadProgress {
+        model_id: "small.en-q5_1".into(),
+        bytes_downloaded: 0,
+        total_bytes: None,
+        percent: None,
+        status: ModelStatus::Failed,
+    }));
+    page.wait_idle();
+    assert_eq!(page.model().cards()[0].value, "Needs a model");
+    assert_eq!(page.model().banner().unwrap().button, "Get a model");
 }
 
 #[test]
@@ -397,7 +413,7 @@ fn nothing_is_claimed_missing_before_the_lists_are_read_or_while_dictating() {
     assert_eq!(model.cards()[0].value, "Transcribing locally");
     // The model comes before the microphone.
     model.status = Some(AppStatus::Idle);
-    assert_eq!(model.cards()[0].value, "Needs a speech model");
+    assert_eq!(model.cards()[0].value, "Needs a model");
     // Neither list read yet.
     model.models = None;
     model.microphones = None;

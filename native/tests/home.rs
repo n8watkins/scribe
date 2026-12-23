@@ -413,23 +413,23 @@ fn the_home_page_works_on_the_fixture_engine() {
     for (scene, status, banner, opens) in [
         (
             "first-run",
-            "Needs a speech model",
+            "Needs a model",
             "Get a model",
             "Models & language",
         ),
         (
             "downloading",
-            "Waiting for the model",
+            "Getting the model",
             "See progress",
             "Models & language",
         ),
         (
             "other-model",
-            "Needs a speech model",
+            "Needs a model",
             "Choose a model",
             "Models & language",
         ),
-        ("no-microphone", "Needs a microphone", "", "Microphone"),
+        ("no-microphone", "No microphone", "", "Microphone"),
     ] {
         fixture.set_scene(scene);
         main.navigate(Page::About);
