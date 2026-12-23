@@ -18,7 +18,9 @@
 #                    versions" and automatic installs both off;
 #   going back       the steps docs/BETA.md gives a user: the switches off,
 #                    the beta uninstalled, the newest published release
-#                    installed, which stays, with the data kept.
+#                    installed, which stays, with the data kept. Always the
+#                    newest one, Tauri or native: a user goes back to that,
+#                    and an older one would update itself to it.
 #
 # Keep this file ASCII.
 param(
@@ -109,14 +111,9 @@ function Check-Updated([string] $name, [string] $to, [long] $offset, [string] $t
   Check "$name`: nothing panicked" (-not $log.Contains("PANIC")) "($(($log -split "`n" | Where-Object { $_.Contains('PANIC') } | Select-Object -First 1)))"
 }
 
-$server = Start-Process python -ArgumentList @("$PSScriptRoot\server.py", $Work, $Port) -PassThru -NoNewWindow `
-  -RedirectStandardError (Join-Path $env:RUNNER_TEMP "updater-server.log")
-Start-Sleep -Seconds 2
+$server = Start-FeedServer "older/$stablePath"
 
 try {
-  $probe = Invoke-WebRequest "$base/older/$stablePath" -UseBasicParsing
-  Check "the feed server answers" ($probe.StatusCode -eq 200)
-
   # ---- Refused ----------------------------------------------------------------
   Write-Host "Scenario: a changed byte is refused"
   Install-Rc1 @{ betaUpdates = $true; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true }
