@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
-//! The sentence a page shows for a refused command: today's
-//! `commandErrorMessage` (`app/src/backend.ts`), on Windows.
+//! The sentence a page shows for a refused command.
 //!
 //! Every page and the update card show a [`CommandError`] through
 //! [`friendly_message`]. The texts live here once, in [`FRIENDLY`]; a test
-//! reads `backend.ts` and fails when a code or its Windows text there is
-//! missing from this table or differs, so the two cannot drift.
+//! reads the engine's source and fails on an error that has neither a
+//! sentence here nor a message of its own. The table began as a copy of the
+//! Tauri app's (`app/src/backend.ts`), which may differ.
 
 use scribe_core::error::CommandError;
 
@@ -14,8 +14,8 @@ use scribe_core::error::CommandError;
 /// engine never sends; the native shell says something readable instead.
 pub const NOTHING_TO_SHOW: &str = "Something went wrong.";
 
-/// The 21 engine codes `friendlyCommandErrorMessage` maps, in `backend.ts`
-/// order, with the text it shows on Windows.
+/// The engine codes with a sentence of their own, shown in place of the
+/// engine's message.
 pub const FRIENDLY: [(&str, &str); 21] = [
     (
         "no_microphone_selected",
@@ -244,115 +244,69 @@ mod tests {
     }
 
     #[test]
-    fn the_codes_are_unique() {
-        for (index, (code, _)) in FRIENDLY.iter().enumerate() {
-            assert!(
-                FRIENDLY[..index].iter().all(|(other, _)| other != code),
-                "{code} appears twice"
-            );
+    fn every_code_is_there_once_with_a_sentence_of_its_own() {
+        for (index, (code, text)) in FRIENDLY.iter().enumerate() {
+            assert!(!text.is_empty(), "{code} has no text");
+            for (other, other_text) in &FRIENDLY[..index] {
+                assert_ne!(other, code, "{code} appears twice");
+                assert_ne!(other_text, text, "{other} and {code} say the same");
+            }
         }
     }
 
-    /// The text of a string literal (`"..."` or a template) starting at the
-    /// first quote at or after `from`.
-    fn literal_after(source: &str, from: usize) -> String {
-        let rest = &source[from..];
-        let start = rest.find(['"', '`']).expect("a string literal follows");
-        let quote = rest.as_bytes()[start] as char;
-        let body = &rest[start + 1..];
-        let end = body.find(quote).expect("the literal ends");
-        body[..end].to_string()
-    }
-
-    /// The `friendlyCommandErrorMessage` map of `backend.ts`, cut into
-    /// `(code, text of that entry)` pieces.
-    ///
-    /// Also returns the whisper program's path on Windows, read from the
-    /// `whisperCli` line above the map. A line of the map that is not an
-    /// entry key, a closing bracket or a deeper line of an entry fails the
-    /// test, so a quoted key or one with a dash cannot be skipped silently.
-    fn typescript_entries() -> (Vec<(String, String)>, String) {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/backend.ts");
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-        let function = source
-            .find("function friendlyCommandErrorMessage")
-            .expect("backend.ts still has friendlyCommandErrorMessage");
-        let body = &source[function..];
-        let map_start = body.find("const messages").expect("the messages map");
-        // `const whisperCli =\n currentPlatform() === "windows" ? "<Windows>" : ...`
-        let before_map = &body[..map_start];
-        let cli = before_map
-            .find("const whisperCli")
-            .expect("backend.ts still builds whisperCli");
-        let question = before_map[cli..]
-            .find("? ")
-            .expect("whisperCli still picks its Windows path with `? `");
-        let whisper_cli = literal_after(before_map, cli + question);
-
-        let map = &body[map_start..];
-        let map_end = map.find("\n  };").expect("the messages map ends");
-        let map = &map[..map_end];
-
-        let mut entries: Vec<(String, String)> = Vec::new();
-        for line in map.lines().skip(1) {
-            if line.trim().is_empty() {
-                continue;
+    /// The Rust files under `folder`, folders inside it included.
+    fn rust_files(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        let entries = std::fs::read_dir(folder)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", folder.display()));
+        for entry in entries {
+            let path = entry.expect("a folder entry").path();
+            if path.is_dir() {
+                rust_files(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
             }
-            // An entry's key sits at four spaces; the Windows/macOS/Linux
-            // lines inside one sit deeper.
-            let rest = line
-                .strip_prefix("    ")
-                .unwrap_or_else(|| panic!("cannot read this line of the messages map: {line}"));
-            if rest.starts_with(' ') || rest.starts_with('}') {
-                let last = entries
-                    .last_mut()
-                    .unwrap_or_else(|| panic!("a continuation line before any entry: {line}"));
-                last.1.push('\n');
-                last.1.push_str(line);
-                continue;
-            }
-            let (key, after) = rest
-                .split_once(':')
-                .unwrap_or_else(|| panic!("cannot read this line of the messages map: {line}"));
-            assert!(
-                !key.is_empty() && key.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
-                "cannot read the key of this line of the messages map: {line}"
-            );
-            entries.push((key.to_string(), after.to_string()));
         }
-        (entries, whisper_cli)
     }
 
-    /// The text `backend.ts` shows on Windows for one entry.
-    fn windows_text(entry: &str, whisper_cli: &str) -> String {
-        let text = if let Some(at) = entry.find("windows:") {
-            literal_after(entry, at)
-        } else if let Some(at) = entry.find("? ") {
-            // `currentPlatform() === "windows" ? "<Windows>" : "<other>"`
-            literal_after(entry, at)
-        } else {
-            literal_after(entry, 0)
-        };
-        text.replace("${whisperCli}", whisper_cli)
-    }
-
+    /// Every error the engine makes says something of its own: its code has
+    /// a sentence in [`FRIENDLY`], or it carries a message. A bare code would
+    /// reach the page as `like_this`. Read from the engine's source, where
+    /// each error is a `CommandError::new("code", message)`; one whose code
+    /// is worked out at run time is not seen here.
     #[test]
-    fn the_table_matches_the_web_view_source() {
-        let (entries, whisper_cli) = typescript_entries();
-        let ts_codes: Vec<&str> = entries.iter().map(|(code, _)| code.as_str()).collect();
-        let rust_codes: Vec<&str> = FRIENDLY.iter().map(|(code, _)| *code).collect();
-        assert_eq!(
-            ts_codes, rust_codes,
-            "backend.ts and friendly_error.rs map different codes (or in another order)"
-        );
-        for ((code, text), (ts_code, entry)) in FRIENDLY.iter().zip(&entries) {
-            assert_eq!(code, ts_code);
-            assert_eq!(
-                *text,
-                windows_text(entry, &whisper_cli),
-                "the Windows text of {code} differs from backend.ts"
-            );
+    fn every_engine_error_has_a_message() {
+        let engine =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/scribe-core/src");
+        let mut files = Vec::new();
+        rust_files(&engine, &mut files);
+        let mut codes = std::collections::BTreeSet::new();
+        for file in files {
+            let source = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()));
+            for call in ["CommandError::new(", "Self::new("] {
+                for (at, _) in source.match_indices(call) {
+                    let Some(rest) = source[at + call.len()..].trim_start().strip_prefix('"')
+                    else {
+                        continue;
+                    };
+                    let Some((code, rest)) = rest.split_once('"') else {
+                        continue;
+                    };
+                    let Some(message) = rest.trim_start().strip_prefix(',') else {
+                        continue;
+                    };
+                    let message = message.trim_start();
+                    let bare = message.starts_with("\"\"") || message.starts_with("String::new()");
+                    assert!(
+                        !bare || friendly_text(code).is_some(),
+                        "{code} ({}) has no sentence in FRIENDLY and no message",
+                        file.display()
+                    );
+                    codes.insert(code.to_string());
+                }
+            }
         }
+        // Far fewer means the reading broke, not that the errors went.
+        assert!(codes.len() >= 80, "only {} codes were read", codes.len());
     }
 }

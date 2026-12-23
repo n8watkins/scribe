@@ -17,14 +17,6 @@
 #   M  memory: the window open on Home, the page open, a transcription
 #      done, the page left, and the window closed.
 #
-# With -Look it draws the page in each of today's scenes (default, busy,
-# done, saved, error) beside today's (-Today\transcribe, from
-# native/gallery/web/frame-capture.mjs --transcribe) in Midnight and
-# Daylight instead, and measures every box of each scene against today's,
-# edge by edge in device pixels (the native boxes from -NativeGeometry:
-# tests/transcribe_pictures.rs with SCRIBE_TRANSCRIBE_PICTURES and
-# SCRIBE_TRANSCRIBE_FONT=system).
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -37,12 +29,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "transcribe-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -63,7 +49,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -101,8 +86,7 @@ public static class Live {
 }
 "@
 
-# The fixture's invented file, text and time (src/pages/transcribe/fixtures.rs;
-# gallery/web/transcribe-scenes.mjs gives today's page the same).
+# The fixture's invented file, text and time (src/pages/transcribe/fixtures.rs).
 $FILE_PATH = "C:\Users\you\Videos\meeting.mp4"
 $TEXT = "Thanks everyone for joining. First item: the kite festival moves to Saturday, so we need the banners printed by Thursday. Second item: Priya will bring the spare string and the repair kit. Last item: the picnic tables are booked from ten until two, and the park asks us to leave the lawn as we found it."
 $DONE_TEXT = "Done in 3.2 s"
@@ -149,6 +133,7 @@ function Run-Proofs {
 
   Try-Check "K" "names" "Every control and line is named for a screen reader" {
     Dump-Tree $h "default"
+    Shot-Client $h "transcribe-default" | ForEach-Object { $_.Dispose() }
     $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
     Check-All "names" "Every control and line is named for a screen reader" ([ordered]@{
       "the path field is an Edit named '$FIELD_NAME'" = [bool](Field $h)
@@ -192,6 +177,7 @@ function Run-Proofs {
 
   Try-Check "K" "result-names" "The result, Copy and Save are named for a screen reader" {
     Dump-Tree $h "done"
+    Shot-Client $h "transcribe-done" | ForEach-Object { $_.Dispose() }
     $box = Find-El $h $RESULT_NAME "Edit"
     Check-All "result-names" "The result, Copy and Save are named for a screen reader" ([ordered]@{
       "the result is an Edit named '$RESULT_NAME'" = [bool]$box
@@ -395,144 +381,12 @@ function Run-Proofs {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-# Today's scenes (gallery/web/transcribe-scenes.mjs) and the boxes each one
-# has, by the names both sides give them (today's `geometry` there, the
-# native `write_geometry` in tests/transcribe_pictures.rs). This table is
-# the one source of the count each scene's box check expects; a box either
-# side has beyond it is unmeasured or over the count, so the check fails.
-$TR_SCENE_BOXES = [ordered]@{
-  default = @("card", "heading", "description", "field", "transcribe")
-  busy = @("card", "heading", "description", "field", "transcribe", "busy")
-  done = @("card", "heading", "done", "description", "field", "transcribe", "result", "copy", "save")
-  saved = @("card", "heading", "done", "description", "field", "transcribe", "result", "copy", "save", "saved")
-  error = @("card", "heading", "description", "field", "transcribe", "error")
-}
 # The memory ceilings, in MB of private working set, taken from the Your
 # data page's run 48217766817 (8.53 on Home, 10.37 with its page open, 5.43
 # with the window closed) with about half as much again as headroom; this
 # page holds one transcript at most.
 $TR_MEMORY_OPEN_MB = 16
 $TR_MEMORY_CLOSED_MB = 8
-
-# The boxes of a geometry object (`{ card: [x, y, w, h], busy: null, ... }`)
-# that are there, as a dictionary.
-function Boxes-Of($g) {
-  $d = [ordered]@{}
-  if ($null -eq $g) { return $d }
-  foreach ($p in $g.PSObject.Properties) { if ($null -ne $p.Value) { $d[$p.Name] = @($p.Value | ForEach-Object { [double]$_ }) } }
-  $d
-}
-# The window's client area once two looks 250 ms apart are the same (a
-# hover or a theme's change has finished), saved as <name>.png.
-function Steady-Shot($h, [string]$name) {
-  $still = Wait-Shown $h {
-    param($w)
-    $c = Client $w
-    $one = [Px]::Grab($c.x, $c.y, $c.w, $c.h); Start-Sleep -Milliseconds 250; $two = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-    $d = [Px]::Diff($one, $two, 0, 0, $c.w, $c.h, 0).Split(",")
-    $one.Dispose(); $two.Dispose()
-    [bool]([int]$d[0] -eq 0)
-  } "the window to stop changing before $name"
-  if (-not $still) { Note "$name was taken while the window still changed" }
-  Shot-Client $h $name
-}
-# The native page brought to a scene, from the one before it in
-# $TR_SCENE_BOXES' order (default, busy, done, saved, error), and what the
-# scene shows waited for.
-function Look-Scene($h, [string]$scene) {
-  switch ($scene) {
-    "default" { [void](Shown $h $FIELD_NAME "Edit" "the path field") }
-    "busy" {
-      Request "transcribe hold on"; Request "transcribe path $FILE_PATH"; Request "transcribe start"
-      [void](Shown $h "Transcribing..." "Button" "Transcribing...")
-    }
-    "done" { Request "transcribe hold off"; [void](Shown $h $DONE_TEXT "Text" "'$DONE_TEXT'") }
-    "saved" {
-      Request "transcribe copy"; [void](Shown $h "Copied" "Button" "'Copied'")
-      Request "transcribe save"; [void](Shown $h $SAVED_TEXT "Text" "'$SAVED_TEXT'")
-    }
-    "error" { Request "transcribe fail ffmpeg_required $FFMPEG"; Request "transcribe start"; [void](Shown $h $FFMPEG "Text" "the refusal's line") }
-  }
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int][math]::Round($fac * 100)
-  $sceneNames = @($TR_SCENE_BOXES.Keys)
-  $boxChecks = @(foreach ($scene in $sceneNames) {
-      , @("transcribe-boxes-$scene-$pct", "Every box of the $scene scene within one device pixel of today's, at $pct%")
-    })
-  $todayDir = Today-Pictures "transcribe" $pct @("transcribe-look-$pct", "The Transcribe a file page beside today's, at $pct%") $boxChecks -pkAllScales
-  if (-not $todayDir) { return }
-  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  foreach ($theme in @("midnight", "daylight")) {
-    # A fresh shell per theme: the scenes follow one another on one page.
-    Start-Shell "look-$theme" $Scale
-    $h = Wait-Window
-    $script:logicalW = $Width
-    Request "size $Width $Height"
-    Request "badge off"
-    Request "theme $theme"
-    [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-    [void](Bring-Front $h)
-    [void](Wait-Shown $h { param($w) [bool](Entry $w "Transcribe a file") } "the sidebar" 20)
-    Open-Page $h "Transcribe a file"
-    foreach ($scene in $sceneNames) {
-      Look-Scene $h $scene
-      Mouse-Away
-      $nb = Steady-Shot $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $regions = [ordered]@{
-          whole = @(0, 0, $tb.Width, $tb.Height)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tb.Width - [int][math]::Round(190 * $fac)), ($tb.Height - [int][math]::Round(32 * $fac)))
-        }
-        $g = $tg.$scene
-        if ($g -and $g.card) { $regions.card = & $toPx $g.card }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      $nb.Dispose()
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-    Stop-Shell
-  }
-  $report.look["transcribe$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check-All "transcribe-look-$pct" "The Transcribe a file page beside today's, at $pct%" ([ordered]@{
-    "every scene pictured on both sides" = @(($missing.Count -eq 0 -and $pairs.Count -eq 2 * $sceneNames.Count), "$($pairs.Count) of $(2 * $sceneNames.Count) pairs, side by side under look-$pct")
-  }) "the shares are report-only (Chromium's and Slint's text antialiasing differ on every glyph; the boxes checks hold the layout to one device pixel); share of pixels more than 24 of 255 apart in a channel, per region: $said" "L"
-
-  # Box by box, each scene in Midnight: the native boxes as Slint lays them
-  # out in the shell's own font at this scale and size
-  # (tests/transcribe_pictures.rs, SCRIBE_TRANSCRIBE_FONT=system), today's
-  # from its CSS boxes, both in device pixels.
-  for ($i = 0; $i -lt $sceneNames.Count; $i++) {
-    $scene = $sceneNames[$i]; $boxCheck = $boxChecks[$i]
-    $ngFile = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-    $result = $null
-    if ($NativeGeometry -and (Test-Path $ngFile) -and $tg.$scene) {
-      $result = Compare-Boxes (Boxes-Of (Get-Content -Raw $ngFile | ConvertFrom-Json)) (Boxes-Of $tg.$scene) $fac $Height
-      $report.look["boxes-$scene-$pct"] = $result
-    } else { Note "no boxes for $scene at ${pct}%: native $ngFile there: $(Test-Path $ngFile); today's scene there: $([bool]$tg.$scene)" }
-    Box-Check $boxCheck[0] $boxCheck[1] $result @($TR_SCENE_BOXES[$scene]).Count
-  }
-}
 
 # ---- the run ---------------------------------------------------------------------
 try {
@@ -542,7 +396,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

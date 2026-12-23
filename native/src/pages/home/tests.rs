@@ -36,14 +36,8 @@ fn page(fixture: &Arc<FixtureHome>) -> HomeController {
 }
 
 #[test]
-fn the_hint_limit_is_todays() {
-    let source = include_str!("../../../../app/src/lib/promptBudget.ts");
-    assert!(
-        source.contains(&format!(
-            "export const HINT_CHAR_LIMIT = {HINT_CHAR_LIMIT};"
-        )),
-        "promptBudget.ts changed its limit"
-    );
+fn the_hint_limit_is_the_engines() {
+    assert_eq!(HINT_CHAR_LIMIT, scribe_core::prompt_budget::HINT_CHAR_LIMIT);
 }
 
 #[test]

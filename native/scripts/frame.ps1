@@ -24,11 +24,6 @@
 #      update installing; memory with and without an update pending;
 #   X  the frame at 125 and 150 percent, and in High Contrast.
 #
-# With -Look it draws the frame in every theme at today's size instead and
-# compares each picture with today's (-Today, from
-# native/gallery/web/frame-capture.mjs), and the update screens in the frame
-# beside today's (-Today\update, from its --update-states).
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground, changes the display resolution and turns High Contrast on and
 # off. It refuses to run anywhere else.
@@ -42,17 +37,8 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "frame-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
   [switch]$ReportOnly,
-  [int]$LimitSeconds = 1800,
-  # With -Look: the themes to draw, comma-separated (all seven by default;
-  # a pull request that changes no theme, kit or frame file draws Midnight
-  # and Daylight).
-  [string]$Themes = "midnight,ocean,slate,emerald,violet,daylight,custom"
+  [int]$LimitSeconds = 1800
 )
 $ErrorActionPreference = "Stop"
 if ($env:GITHUB_ACTIONS -ne "true") { throw "frame.ps1 takes the keyboard, the mouse and the screen: it runs on a GitHub-hosted runner only" }
@@ -76,7 +62,6 @@ $report = [ordered]@{
   checks = New-Object System.Collections.ArrayList
   frame = [ordered]@{}
   memory = [ordered]@{}
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -120,86 +105,6 @@ function Steady-Edges($hw, [string]$shot, [double]$scaleOf) {
 function Update-Calls { $f = Join-Path $script:dataDir "update-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
 function Wait-Call([string]$call, [int]$count = 1) {
   try { [void](Wait-Until "the update engine to hear '$call'" { @(Update-Calls | Where-Object { $_ -eq $call }).Count -ge $count } 10); $true } catch { $false }
-}
-
-# The update screens in the window beside today's (frame-capture.mjs
-# --update-states, in -Today\update): the "What's new" line and the update
-# button in the top bar, and each full-window screen, in Midnight and
-# Daylight, with the share of differing pixels per region and where the
-# parts are.
-function Look-Update($hw, [double]$fac, $pctText, $lookDir) {
-  $todayDir = Join-Path $Today "update"
-  $todayGeoFile = Join-Path $todayDir "geometry.json"
-  if (-not (Test-Path $todayGeoFile)) { Check "L" "update-look-$pctText" "The update screens in the frame beside today's, at $pctText%" "fail" "no pictures of today's update screens in $todayDir"; return }
-  $tg = Get-Content -Raw $todayGeoFile | ConvertFrom-Json
-  $scenes = @("topbar") + @($UPDATE_TITLES.Keys)
-  $pairsU = New-Object System.Collections.ArrayList
-  # A box of today's (CSS px) in device pixels, `pad` CSS px larger.
-  $toPx = { param($b, [double]$pad) if (-not $b) { return $null }; @([int][math]::Floor(($b[0] - $pad) * $fac), [int][math]::Floor(($b[1] - $pad) * $fac), [int][math]::Ceiling(($b[2] + 2 * $pad) * $fac), [int][math]::Ceiling(($b[3] + 2 * $pad) * $fac)) }
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $scenes) {
-      if ($scene -eq "topbar") { Request "update available"; Request "whats-new on" } else { Request "whats-new off"; Request "update $scene" }
-      [void](Bring-Front $hw); Mouse-Away; Start-Sleep -Milliseconds 900
-      $nb = Shot-Client $hw "look-$pctText\native-update-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pairU = [ordered]@{ scene = $scene; theme = $theme; scale = $pctText; native = @($nb.Width, $nb.Height) }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pairU.today = @($tb.Width, $tb.Height)
-        $g = $tg.$scene
-        $tw = $tb.Width; $th = $tb.Height
-        $barU = [int][math]::Round(32 * $fac); $sideU = [int][math]::Round(190 * $fac); $topU = [int][math]::Round(52 * $fac)
-        $regionsU = [ordered]@{ whole = @(0, 0, $tw, $th) }
-        if ($scene -eq "topbar") {
-          $regionsU.titleBar = @(0, 0, $tw, $barU)
-          $regionsU.sidebar = @(0, $barU, $sideU, ($th - $barU))
-          $regionsU.topBar = @($sideU, $barU, ($tw - $sideU), $topU)
-          $regionsU.page = @($sideU, ($barU + $topU), ($tw - $sideU), ($th - $barU - $topU))
-          $regionsU.banner = & $toPx $g.banner 2
-          $regionsU.updateButton = & $toPx $g.updateButton 2
-        } else {
-          $regionsU.card = & $toPx $g.card 0
-          $regionsU.logo = & $toPx $g.logo 6
-          $regionsU.title = & $toPx $g.title 2
-          if ($g.progress) { $regionsU.progressBar = & $toPx $g.progress 4 }
-          if ($g.notes) { $regionsU.notes = & $toPx $g.notes 2 }
-          if ($g.continueButton) { $regionsU.continueButton = & $toPx $g.continueButton 4 }
-          # The screen around the card: its background and glows.
-          $regionsU.backgroundAbove = @(0, 0, $tw, [math]::Max(1, $regionsU.card[1]))
-        }
-        $pairU.differing = [ordered]@{}
-        foreach ($k in $regionsU.Keys) {
-          $r = $regionsU[$k]; if (-not $r) { continue }
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pairU.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $lookDir "pair-update-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $lookDir "today-update-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pairU.missing = "no picture of today's $scene in $theme" }
-      # Where the parts are (Midnight), in logical pixels, beside today's.
-      if ($theme -eq "midnight") {
-        $cU = Client $hw
-        $where = { param($e) if (-not $e) { return $null }; $r = Rect-Of $e; @([math]::Round(($r.x - $cU.x) / $fac, 2), [math]::Round(($r.y - $cU.y) / $fac, 2), [math]::Round($r.w / $fac, 2), [math]::Round($r.h / $fac, 2)) }
-        $pairU.positions = [ordered]@{}
-        if ($scene -eq "topbar") {
-          $pairU.positions.banner = [ordered]@{ native = (& $where (Find-El $hw "What's new in 0.19" "Group")); today = $g.banner }
-          $pairU.positions.updateButton = [ordered]@{ native = (& $where (Find-El $hw "Update v0.20.0" "Button")); today = $g.updateButton }
-        } elseif ($scene -eq "overlay-failed") {
-          $pairU.positions.continueButton = [ordered]@{ native = (& $where (Find-El $hw "Continue" "Button")); today = $g.continueButton }
-        }
-      }
-      $nb.Dispose()
-      [void]$pairsU.Add($pairU)
-      Log ("look $pctText% update ${scene} ${theme}: " + ($pairU | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  Request "whats-new off"; Request "update idle"
-  $report.look["update$pctText"] = $pairsU
-  $missingU = @($pairsU | Where-Object { $_.missing })
-  $saidU = ($pairsU | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "update-look-$pctText" "The update screens in the frame beside today's, at $pctText%" (Verdict ($missingU.Count -eq 0 -and $pairsU.Count -eq 12)) "share of pixels more than 24 of 255 apart in a channel, per region: $saidU"
 }
 
 # U: the update screens in the frame, on the fixture engine.
@@ -349,143 +254,6 @@ function Run-Update-Proofs {
 }
 
 # =============================================================================
-function Run-Look {
-  # Every theme at today's size, beside today's picture.
-  $factor = [double]$Scale
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  # Today's pictures are of a window without the "DEV" badge (the fixture
-  # says Scribe).
-  Request "badge off"
-  $wantW = [int][math]::Round($Width * $factor); $wantH = [int][math]::Round($Height * $factor)
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $c = Client $h
-  Log "the native window's client area is $($c.w)x$($c.h) (want $($wantW)x$($wantH))"
-  $pct = [int]($factor * 100)
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $themes = @($Themes -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-  $pairs = New-Object System.Collections.ArrayList
-  foreach ($theme in $themes) {
-    if ($theme -eq "custom") { Request "custom #1a1410 #2a2018 #f59e0b #fef3c7 #d6b98c" }
-    Request "theme $theme"
-    [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 700
-    $native = Shot-Client $h "look-$pct\native-$theme"
-    $todayFile = Join-Path $Today "$theme.png"
-    $pair = [ordered]@{ theme = $theme; scale = $pct; native = @($native.Width, $native.Height) }
-    if (Test-Path $todayFile) {
-      $todayBmp = [Drawing.Bitmap]::FromFile($todayFile)
-      $pair.today = @($todayBmp.Width, $todayBmp.Height)
-      # (A comma binds tighter than a minus in PowerShell: every sum is in
-      # parentheses.)
-      $bar = [int][math]::Round(32 * $factor); $side = [int][math]::Round(190 * $factor); $top = [int][math]::Round(52 * $factor)
-      $tw = $todayBmp.Width; $th = $todayBmp.Height
-      $regions = [ordered]@{
-        whole = @(0, 0, $tw, $th)
-        titleBar = @(0, 0, $tw, $bar)
-        sidebar = @(0, $bar, $side, ($th - $bar))
-        topBar = @($side, $bar, ($tw - $side), $top)
-        page = @($side, ($bar + $top), ($tw - $side), ($th - $bar - $top))
-      }
-      $pair.differing = [ordered]@{}
-      foreach ($k in $regions.Keys) {
-        $r = $regions[$k]; $d = [Px]::Diff($todayBmp, $native, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-        $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-      }
-      [Px]::SideBySide($todayBmp, $native, 24, (Join-Path $dir "pair-$theme.png"))
-      Copy-Item $todayFile (Join-Path $dir "today-$theme.png")
-      $todayBmp.Dispose()
-    } else { $pair.missing = "no picture of today's app for $theme" }
-    $native.Dispose()
-    [void]$pairs.Add($pair)
-    Log ("look $pct% ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 5))
-  }
-  $report.look["scale$pct"] = $pairs
-  Look-Update $h $factor $pct $dir
-  # Where the frame's parts are, in logical pixels from the client area's
-  # top left, for the comparison with today's (geometry.json).
-  $geo = [ordered]@{ entries = @(); windowButtons = @() }
-  foreach ($label in $PAGES) { $e = Entry $h $label; if ($e) { $r = Rect-Of $e; $geo.entries += [ordered]@{ label = $label; box = @((($r.x - $c.x) / $factor), (($r.y - $c.y) / $factor), ($r.w / $factor), ($r.h / $factor)) } } }
-  foreach ($label in @("Minimize", "Maximize", "Close")) { $e = Find-El $h $label "Button"; if ($e) { $r = Rect-Of $e; $geo.windowButtons += [ordered]@{ label = $label; box = @((($r.x - $c.x) / $factor), (($r.y - $c.y) / $factor), ($r.w / $factor), ($r.h / $factor)) } } }
-  $s = Find-El $h "Search settings" "Edit"; if ($s) { $r = Rect-Of $s; $geo.searchInput = @((($r.x - $c.x) / $factor), (($r.y - $c.y) / $factor), ($r.w / $factor), ($r.h / $factor)) }
-  $st = Find-El $h "Start" "Button"; if ($st) { $r = Rect-Of $st; $geo.start = @((($r.x - $c.x) / $factor), (($r.y - $c.y) / $factor), ($r.w / $factor), ($r.h / $factor)) }
-  $report.look["geometry$pct"] = $geo
-  $todayGeo = Join-Path $Today "geometry.json"
-  if (Test-Path $todayGeo) {
-    $tg = Get-Content -Raw $todayGeo | ConvertFrom-Json
-    $deltas = New-Object System.Collections.ArrayList
-    foreach ($n in $geo.entries) {
-      $t = $tg.entries | Where-Object { $_.label -eq $n.label } | Select-Object -First 1
-      if ($t) { [void]$deltas.Add([ordered]@{ part = "entry $($n.label)"; today = $t.box; native = @($n.box | ForEach-Object { [math]::Round($_, 2) }); dx = [math]::Round($n.box[0] - $t.box[0], 2); dy = [math]::Round($n.box[1] - $t.box[1], 2); dw = [math]::Round($n.box[2] - $t.box[2], 2); dh = [math]::Round($n.box[3] - $t.box[3], 2) }) }
-    }
-    foreach ($n in $geo.windowButtons) {
-      $t = $tg.windowButtons | Where-Object { $_.label -eq $n.label } | Select-Object -First 1
-      if ($t) { [void]$deltas.Add([ordered]@{ part = "button $($n.label)"; today = $t.box; native = @($n.box | ForEach-Object { [math]::Round($_, 2) }); dx = [math]::Round($n.box[0] - $t.box[0], 2); dy = [math]::Round($n.box[1] - $t.box[1], 2); dw = [math]::Round($n.box[2] - $t.box[2], 2); dh = [math]::Round($n.box[3] - $t.box[3], 2) }) }
-    }
-    if ($geo.start -and $tg.start) { $n = $geo.start; $t = $tg.start; [void]$deltas.Add([ordered]@{ part = "Start button"; today = $t; native = @($n | ForEach-Object { [math]::Round($_, 2) }); dx = [math]::Round($n[0] - $t[0], 2); dy = [math]::Round($n[1] - $t[1], 2); dw = [math]::Round($n[2] - $t[2], 2); dh = [math]::Round($n[3] - $t[3], 2) }) }
-    $report.look["deltas$pct"] = $deltas
-    $worst = ($deltas | ForEach-Object { [math]::Max([math]::Max([math]::Abs($_.dx), [math]::Abs($_.dy)), [math]::Max([math]::Abs($_.dw), [math]::Abs($_.dh))) } | Measure-Object -Maximum).Maximum
-    Log "look $pct%: the frame's parts are at most $worst logical px from today's"
-  }
-  # The sidebar's text, measured the same way on both pictures (Midnight):
-  # each line's ink extent, how many pixels are ink and how bright they
-  # are; then the same for a few widths of the text stroke
-  # (`Theme.text-stroke`), to choose the one closest to today's.
-  $todayMid = Join-Path $Today "midnight.png"
-  if ((Test-Path $todayGeo) -and (Test-Path $todayMid)) {
-    $tg = Get-Content -Raw $todayGeo | ConvertFrom-Json
-    $todayBmp = [Drawing.Bitmap]::FromFile($todayMid)
-    $rowsToMeasure = @()
-    foreach ($e in $tg.entries) { $rowsToMeasure += ,@($e.label, $e.box, 30) }
-    foreach ($g in $tg.groups) { $rowsToMeasure += ,@("group $($g.label)", $g.box, 2) }
-    $rowsToMeasure += ,@("search placeholder", $tg.search, 26)
-    $measure = {
-      param($bmp)
-      $out = [ordered]@{}
-      foreach ($row in $rowsToMeasure) {
-        $b = $row[1]
-        $x = [int][math]::Round($b[0] * $factor); $y = [int][math]::Round($b[1] * $factor)
-        $w = [int][math]::Round($b[2] * $factor); $hh = [int][math]::Round($b[3] * $factor)
-        $s = [Px]::Ink($bmp, $x, $y, $w, $hh, ($x + [int][math]::Round($row[2] * $factor)))
-        if ($s) { $p = $s.Split(","); $out[$row[0]] = @([int]$p[0], [int]$p[1], [int]$p[2], [double]$p[3]) }
-      }
-      $out
-    }
-    $todayInk = & $measure $todayBmp
-    $sweep = New-Object System.Collections.ArrayList
-    $sideW = [int][math]::Round(190 * $factor); $barH = [int][math]::Round(32 * $factor)
-    foreach ($stroke in @("0", "0.25", "0.375", "0.5")) {
-      Request "theme midnight"; Request "stroke $stroke"
-      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 700
-      $nb = Shot-Client $h "look-$pct\native-midnight-stroke-$stroke"
-      $nativeInk = & $measure $nb
-      $d = [Px]::Diff($todayBmp, $nb, 0, $barH, $sideW, ($todayBmp.Height - $barH), 24).Split(",")
-      $runs = New-Object System.Collections.ArrayList
-      $inkToday = 0; $inkNative = 0; $worstWidth = 0; $entryToday = 0; $entryNative = 0
-      foreach ($k in $todayInk.Keys) {
-        if (-not $nativeInk.Contains($k)) { continue }
-        $t = $todayInk[$k]; $n = $nativeInk[$k]
-        $dw = ($n[1] - $n[0]) - ($t[1] - $t[0]); $dl = $n[0] - $t[0]
-        $inkToday += $t[2]; $inkNative += $n[2]
-        if (-not $k.StartsWith("group") -and $k -ne "search placeholder") { $entryToday += $t[2]; $entryNative += $n[2] }
-        if ([math]::Abs($dw) -gt [math]::Abs($worstWidth)) { $worstWidth = $dw }
-        [void]$runs.Add([ordered]@{ line = $k; todayLeft = $t[0]; todayWidth = ($t[1] - $t[0] + 1); nativeLeft = $n[0]; nativeWidth = ($n[1] - $n[0] + 1); widthDelta = $dw; leftDelta = $dl; todayInkPixels = $t[2]; nativeInkPixels = $n[2]; todayInkBrightness = $t[3]; nativeInkBrightness = $n[3] })
-      }
-      $entry = [ordered]@{ stroke = [double]$stroke; sidebarDifferingPercent = [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2); inkPixelsNativeOverToday = if ($inkToday) { [math]::Round($inkNative / $inkToday, 3) } else { 0 }; entryInkNativeOverToday = if ($entryToday) { [math]::Round($entryNative / $entryToday, 3) } else { 0 }; widestRunDelta = $worstWidth; runs = $runs }
-      [void]$sweep.Add($entry)
-      Log "look $pct% text, stroke $stroke logical px: sidebar $($entry.sidebarDifferingPercent)% of pixels differ; native ink pixels / today's $($entry.inkPixelsNativeOverToday) (entries $($entry.entryInkNativeOverToday)); widest run difference $worstWidth px"
-      $nb.Dispose()
-    }
-    $todayBmp.Dispose()
-    $report.look["text$pct"] = $sweep
-  }
-  $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { if ($_.missing) { "$($_.theme): $($_.missing)" } else { "$($_.theme): $($_.differing.whole.percent)% of pixels differ (title bar $($_.differing.titleBar.percent)%, sidebar $($_.differing.sidebar.percent)%, top bar $($_.differing.topBar.percent)%, page $($_.differing.page.percent)%)" } }) -join "; "
-  Check "L" "look-$pct" "The frame in every theme asked for beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq $themes.Count -and $themes.Count -gt 0)) "$($pairs.Count) of $($themes.Count) themes asked for drawn ($($themes -join ', ')), by more than 24 of 255 in a channel; $said"
-  Stop-Shell
-}
-
 function Run-Proofs {
   # ---- C, first part: started as at sign-in, then opened ----------------------
   Start-Shell "frame" "" @("--minimized")
@@ -886,7 +654,7 @@ try {
   $report.machine.monitors = [Windows.Forms.Screen]::AllScreens.Count
   $report.machine.doubleClickMs = [W]::GetDoubleClickTime()
   Log "machine: $($report.machine.os), screen $($report.machine.screen), work area $($report.machine.workArea -join ',')"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

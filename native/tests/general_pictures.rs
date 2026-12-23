@@ -15,13 +15,9 @@
 //! then look at the pictures before committing them. A failure writes the
 //! picture and a difference image to `target/general-golden-diffs`.
 //!
-//! With `SCRIBE_GENERAL_PICTURES=<folder>` it also writes there each picture
-//! and, for every scene, the page's boxes (`<scene>-geometry-<percent>.json`,
-//! logical px) at 100, 125 and 150 percent, at the window sizes the Windows
-//! look uses (`scripts/general.ps1 -Look`), for the comparisons with today's
-//! page: in the bundled Inter (beside today's in headless Chromium,
-//! `gallery/web/general-boxes.mjs`), or with `SCRIBE_GENERAL_FONT=system` in
-//! the shell's own font (Segoe UI on Windows, beside today's real window).
+//! `update-midnight-125` and `-150` are the layout on a scaled screen: the
+//! scene with the most in it at 125 percent (1120 x 760 logical px) and 150
+//! percent (960 x 660, the most a small laptop leaves).
 
 use std::cell::{Cell as StdCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -53,21 +49,8 @@ const SCENES: [(&str, (u32, u32)); 5] = [
     ("narrow", (860, 660)),
 ];
 
-/// The scales of the Windows look and the window size each draws the first
-/// three scenes at (`compact` and `narrow` keep their own sizes), as
-/// `native-proofs.yml` runs `scripts/general.ps1 -Look`.
-const LOOK_SCALES: [(f32, (u32, u32)); 3] =
-    [(1.0, (1120, 760)), (1.25, (1120, 760)), (1.5, (960, 660))];
-
-/// The window size of `scene` in the look at a scale whose own size is
-/// `size`.
-fn look_size(scene: &str, size: (u32, u32)) -> (u32, u32) {
-    match scene {
-        "compact" => (960, 660),
-        "narrow" => (860, 660),
-        _ => size,
-    }
-}
+/// The scaled screens drawn: the scale and the window's size (logical px).
+const SCALED: [(f32, (u32, u32)); 2] = [(1.25, (1120, 760)), (1.5, (960, 660))];
 
 struct Headless {
     windows: Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>,
@@ -150,13 +133,13 @@ fn updates(scene: &str) -> UpdateModel {
 
 type Windows = Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>;
 
-/// The main window open on General in `scene`, at `size` (logical px) and
-/// `scale`, in Inter unless `system_font`.
+/// The main window open on General in a scene.
 struct Scene {
     main: MainWindow,
     window: Rc<MinimalSoftwareWindow>,
 }
 
+/// Opens General in `scene`, at `size` (logical px) and `scale`, in Inter.
 fn open_scene(
     windows: &Windows,
     advance: &dyn Fn(Duration),
@@ -164,7 +147,6 @@ fn open_scene(
     theme: ThemeName,
     scale: f32,
     size: (u32, u32),
-    system_font: bool,
 ) -> Scene {
     let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
     let engine = Arc::new(FixtureGeneral::new(None));
@@ -174,15 +156,13 @@ fn open_scene(
     let ui = main.window().unwrap();
     let t = ui.global::<Theme>();
     t.set_name(theme);
-    if !system_font {
-        t.set_font_family("Inter".into());
-        t.set_ascent(1984.0 / 2048.0);
-        t.set_descent(494.0 / 2048.0);
-        t.set_static_weights(false);
-        t.set_mono_family("DejaVu Sans Mono".into());
-        t.set_mono_ascent(1901.0 / 2048.0);
-        t.set_mono_descent(483.0 / 2048.0);
-    }
+    t.set_font_family("Inter".into());
+    t.set_ascent(1984.0 / 2048.0);
+    t.set_descent(494.0 / 2048.0);
+    t.set_static_weights(false);
+    t.set_mono_family("DejaVu Sans Mono".into());
+    t.set_mono_ascent(1901.0 / 2048.0);
+    t.set_mono_descent(483.0 / 2048.0);
     window.dispatch_event(WindowEvent::ScaleFactorChanged {
         scale_factor: scale,
     });
@@ -236,8 +216,7 @@ fn draw_all() -> Vec<(String, Picture)> {
         ("daylight", ThemeName::Daylight),
     ] {
         for (scene, size) in SCENES {
-            let Scene { main, window } =
-                open_scene(&windows, &advance, scene, theme, 1.0, size, false);
+            let Scene { main, window } = open_scene(&windows, &advance, scene, theme, 1.0, size);
             render(&window, size);
             advance(Duration::from_secs(1));
             pictures.push((format!("{scene}-{theme_name}"), render(&window, size)));
@@ -245,89 +224,25 @@ fn draw_all() -> Vec<(String, Picture)> {
             advance(Duration::from_millis(50));
         }
     }
-    // Every scene's boxes at each scale of the Windows look.
-    if let Some(folder) = std::env::var_os("SCRIBE_GENERAL_PICTURES") {
-        // The update engine's states, for today's side of the comparison
-        // (`scribe-update-proof --states` writes the same, on Windows only).
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(
-            Path::new(&folder).join("update-states.json"),
-            serde_json::to_string_pretty(&update_fixtures::engine_states_json()).unwrap(),
-        )
-        .unwrap();
-        let system_font = std::env::var("SCRIBE_GENERAL_FONT").is_ok_and(|f| f == "system");
-        for (scale, size) in LOOK_SCALES {
-            for (scene, _) in SCENES {
-                let Scene { main, .. } = open_scene(
-                    &windows,
-                    &advance,
-                    scene,
-                    ThemeName::Midnight,
-                    scale,
-                    look_size(scene, size),
-                    system_font,
-                );
-                write_geometry(
-                    &main.window().unwrap(),
-                    &Path::new(&folder).join(format!(
-                        "{scene}-geometry-{}.json",
-                        (scale * 100.0).round() as u32
-                    )),
-                );
-                main.close();
-                advance(Duration::from_millis(50));
-            }
-        }
+    // The layout on a scaled screen.
+    for (scale, (w, h)) in SCALED {
+        let midnight = ThemeName::Midnight;
+        let Scene { main, window } =
+            open_scene(&windows, &advance, "update", midnight, scale, (w, h));
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        render(&window, size);
+        advance(Duration::from_secs(1));
+        pictures.push((
+            format!("update-midnight-{}", (scale * 100.0).round() as u32),
+            render(&window, size),
+        ));
+        main.close();
+        advance(Duration::from_millis(50));
     }
     pictures
-}
-
-/// Where the page's parts are (logical px), by what a screen reader calls
-/// them, for the comparisons with today's (`gallery/web/general-scenes.mjs`
-/// names today's side of each).
-fn write_geometry(ui: &scribe_native::ui::ScribeWindow, path: &Path) {
-    use i_slint_backend_testing::ElementHandle;
-    let mut found = serde_json::Map::new();
-    let mut put = |key: String, e: &ElementHandle| {
-        let (p, s) = (e.absolute_position(), e.size());
-        found.insert(key, serde_json::json!([p.x, p.y, s.width, s.height]));
-    };
-    let mut labels = vec![
-        "App",
-        "Updates",
-        "Check for updates",
-        "View releases",
-        "Refresh",
-        "Automatically check for updates",
-        "Install updates automatically",
-        "Release notes",
-    ];
-    labels.extend(Switch::ALL.iter().map(|s| s.label()));
-    for label in labels {
-        for e in ElementHandle::find_by_accessible_label(ui, label) {
-            let role = e
-                .accessible_role()
-                .map(|r| format!("{r:?}"))
-                .unwrap_or_default();
-            put(format!("{label} ({role})"), &e);
-        }
-    }
-    // The install button, named after the version on offer.
-    for e in ElementHandle::find_by_element_type_name(ui, "Button") {
-        if let Some(label) = e.accessible_label()
-            && (label.starts_with("Install v") || label.starts_with("Download v"))
-        {
-            put("install (Button)".into(), &e);
-        }
-    }
-    // The error line, when it says something.
-    for e in ElementHandle::find_by_element_type_name(ui, "InlineNotice") {
-        if e.accessible_label().is_some_and(|l| !l.is_empty()) {
-            put("error line".into(), &e);
-        }
-    }
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {
@@ -343,9 +258,6 @@ fn diffs() -> PathBuf {
 }
 
 fn check(name: &str, actual: &Picture) -> Option<String> {
-    if let Some(folder) = std::env::var_os("SCRIBE_GENERAL_PICTURES") {
-        actual.write(&Path::new(&folder).join(format!("{name}.png")));
-    }
     let path = goldens().join(format!("{name}.png"));
     if std::env::var("SCRIBE_GENERAL_GOLDENS").is_ok_and(|u| u == "1") {
         actual.write(&path);

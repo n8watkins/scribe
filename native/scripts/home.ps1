@@ -25,16 +25,6 @@
 #      page and with the window closed;
 #   P  no transcript's words in any evidence, tree or log of the run.
 #
-# With -Look it draws the page in each scene today's page is pictured in
-# (-Today\home, from native/gallery/web/frame-capture.mjs --home) in
-# Midnight and Daylight instead, beside today's, and compares every box
-# named in gallery/web/home-scenes.mjs (BOXES) with the native page's
-# (tests/home_pictures.rs with SCRIBE_HOME_PICTURES and
-# SCRIBE_HOME_FONT=system): each within one device pixel, as many as the
-# table counts for the scene, a missing or zero count failing, every
-# excused box named; a picture taken while the window was still changing
-# fails.
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse, the
 # clipboard and the foreground. It refuses to run anywhere else.
 #
@@ -48,14 +38,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "home-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  # With -Look: the native page's exact boxes (tests/home_pictures.rs with
-  # SCRIBE_HOME_PICTURES and SCRIBE_HOME_FONT=system).
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -76,7 +58,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -451,147 +432,6 @@ function Privacy-Check {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-# The scenes today's page is pictured in (gallery/web/home-scenes.mjs SCENES,
-# tests/home_pictures.rs LOOK_SCENES).
-$LOOK_SCENES = @("default", "no-model", "fallback", "warnings", "dictating", "empty")
-function Look-Scene($h, [string]$scene) {
-  if ($scene -eq "dictating") {
-    Request "home dictating"
-    [void](Wait-Until "the Home page's cards" { Status-Card $h } 15)
-    Request "home-live"
-    [void](Wait-Until "the dictation's words" { $hit = $false; foreach ($e in (Find-All $h "Text")) { try { if (Is-Private $e.Current.Name) { $hit = $true } } catch {} }; $hit } 10)
-    Mouse-Away
-  } else { Home-Scene $h $scene }
-}
-# Waits until the window's picture stops changing: two grabs 150 ms apart
-# the same to the pixel outside `$mask` (device px from the client's
-# corner: the live card's pulsing dot, which loops as today's does; today's
-# capture stops its loop at the start). A picture that never settles is
-# noted and fails the look. True when it settled.
-function Home-Still($h, [string]$what, $mask, [int]$seconds = 5) {
-  $c = Client $h
-  $until = (Get-Date).AddSeconds($seconds)
-  $last = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-  try {
-    while ($true) {
-      Start-Sleep -Milliseconds 150
-      $now = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-      $all = [int]([Px]::Diff($last, $now, 0, 0, $c.w, $c.h, 0).Split(",")[0])
-      $inMask = if ($mask) { [int]([Px]::Diff($last, $now, $mask[0], $mask[1], $mask[2], $mask[3], 0).Split(",")[0]) } else { 0 }
-      $last.Dispose(); $last = $now
-      if ($all - $inMask -eq 0) { return $true }
-      if ((Get-Date) -gt $until) { Note "$what was still changing after $seconds s ($($all - $inMask) pixels outside the live dot)"; return $false }
-    }
-  } finally { $last.Dispose() }
-}
-# The live card's dot, 12 px in from the card's corner and 7 px across,
-# with its 10 px glow, in device px from the client's corner.
-function Dot-Mask($h, [double]$fac) {
-  $c = Client $h
-  $g = Find-El $h "Last transcript" "Group"
-  if (-not $g) { return $null }
-  $r = Rect-Of $g
-  @(([int]($r.x - $c.x)), ([int]($r.y - $c.y)), ([int][math]::Ceiling(48 * $fac)), ([int][math]::Ceiling(48 * $fac)))
-}
-function To-Dict($o) {
-  $d = [ordered]@{}
-  if ($null -ne $o) { foreach ($p in $o.PSObject.Properties) { $d[$p.Name] = @($p.Value) } }
-  $d
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int][math]::Round($fac * 100)
-  $lookId = @("home-look-$pct", "The Home page beside today's in every scene, at $pct%, each picture taken once the window had settled")
-  $boxIds = @(foreach ($scene in $LOOK_SCENES) { , @("home-boxes-$pct-$scene", "Every box of the $scene scene within one device pixel of today's, as many as home-scenes.mjs counts, at $pct%") })
-  $todayDir = Today-Pictures "home" $pct $lookId $boxIds -pkAllScales
-  if (-not $todayDir) { return }
-  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $pairs = New-Object System.Collections.ArrayList
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES) {
-      Look-Scene $h $scene
-      [void](Bring-Front $h); Mouse-Away
-      $mask = if ($scene -eq "dictating") { Dot-Mask $h $fac } else { $null }
-      $settled = Home-Still $h "the $scene scene in $theme" $mask
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; settled = $settled; native = @($nb.Width, $nb.Height) }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = $tb.Width; $th = $tb.Height
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      $nb.Dispose()
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  $report.look["home$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $unsettled = @($pairs | Where-Object { -not $_.settled })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check-All $lookId[0] $lookId[1] ([ordered]@{
-    "every scene pictured on both sides" = @(($missing.Count -eq 0 -and $pairs.Count -eq 2 * $LOOK_SCENES.Count), "$($pairs.Count) of $(2 * $LOOK_SCENES.Count) pairs, side by side under look-$pct$(if ($missing.Count) { '; ' + (($missing | ForEach-Object { $_.missing }) -join ', ') })")
-    "every picture taken once the window had settled" = @(($unsettled.Count -eq 0), $(if ($unsettled.Count) { "not settled: " + (($unsettled | ForEach-Object { "$($_.scene) $($_.theme)" }) -join ", ") } else { "all settled" }))
-  }) "share of pixels more than 24 of 255 apart in a channel, per region, report-only (Chromium's and Slint's text antialiasing differ on every glyph, so a share measures the fonts more than the layout, which the boxes hold to one device pixel; the top bar of the dictating scene shows Start here, as only the page hears the fixture's dictation): $said" "L"
-
-  # Box by box, each scene in Midnight: the native boxes as Slint lays the
-  # page out in the shell's own font at this scale and size
-  # (tests/home_pictures.rs, SCRIBE_HOME_FONT=system), today's from its CSS
-  # boxes, both in device pixels; how many from home-scenes.mjs's table.
-  $worst = [ordered]@{}
-  foreach ($scene in $LOOK_SCENES) {
-    $id = "home-boxes-$pct-$scene"; $title = "Every box of the $scene scene within one device pixel of today's, as many as home-scenes.mjs counts, at $pct%"
-    $g = $tg.$scene
-    $expected = if ($g -and $g.expected) { [int]$g.expected } else { 0 }
-    if ($expected -lt 1) {
-      Check-All $id $title ([ordered]@{ "today's geometry gives this scene a box count from home-scenes.mjs" = @($false, "count: '$($g.expected)'") }) "" "L"
-      continue
-    }
-    $nf = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-    if (-not $NativeGeometry -or -not (Test-Path $nf)) {
-      Check-All $id $title ([ordered]@{ "the native page's boxes were written (tests/home_pictures.rs)" = @($false, "no $nf") }) "" "L"
-      continue
-    }
-    $native = To-Dict (Get-Content -Raw $nf | ConvertFrom-Json)
-    $todayBoxes = To-Dict $g.boxes
-    # The date chip's right edge is left out: the narrow no-break space
-    # before AM or PM (U+202F, today's `Intl.DateTimeFormat` and
-    # `format_date_time`) is drawn from a fallback font on the runner, which
-    # WebView2 and Slint pick differently (today's is about 1.4 px wider at
-    # 11 px). Its other three edges are compared.
-    $result = Compare-Boxes $native $todayBoxes $fac $Height @{ "chip 3" = @(0, 1, 3) }
-    $report.look["boxes-$scene-$pct"] = $result
-    $worst[$scene] = "$($result.worstDevicePx) ($($result.worstBox))"
-    Box-Check $id $title $result $expected
-  }
-  $report.look["worst-$pct"] = $worst
-  Log "worst box per scene at ${pct}%: $(($worst.Keys | ForEach-Object { "${_}: $($worst[$_])" }) -join '; ')"
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -600,7 +440,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

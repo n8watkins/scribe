@@ -29,15 +29,6 @@
 # What a screen reader is told when the error line or a transform's refusal
 # appears (live regions) is proven headless (tests/local_ai.rs).
 #
-# With -Look it draws the page in each scene today's page is pictured in
-# (-Today\local_ai, from native/gallery/web/frame-capture.mjs --local-ai)
-# in Midnight and Daylight instead, beside today's, and compares every box
-# named in gallery/web/local_ai-scenes.mjs (BOXES) with the native page's
-# (tests/local_ai_pictures.rs with SCRIBE_LOCAL_AI_PICTURES and
-# SCRIBE_LOCAL_AI_FONT=system): each within one device pixel, as many as
-# the table counts for the scene, a missing or zero count failing; a
-# picture taken while the window was still changing fails.
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -50,14 +41,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "local_ai-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  # With -Look: the native page's exact boxes (tests/local_ai_pictures.rs
-  # with SCRIBE_LOCAL_AI_PICTURES and SCRIBE_LOCAL_AI_FONT=system).
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -78,7 +61,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -510,146 +492,6 @@ function Privacy-Check {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-# The scenes today's page is pictured in (gallery/web/local_ai-scenes.mjs
-# SCENES, tests/local_ai_pictures.rs LOOK_SCENES).
-$LOOK_SCENES = @("on", "off", "connected", "down")
-# The page in a fixture scene: set before the page opens, which reads it;
-# a tested scene's Test connection pressed through UI Automation (no
-# pointer, no focus ring), and its answer waited for.
-function Look-Scene($h, [string]$scene) {
-  Request "page Home"
-  Request "local-ai $scene"
-  Request "page Local AI"
-  Page-Shown $h
-  $on = $scene -ne "off"
-  [void](Wait-Shown $h { param($w) [bool]((Is-On (Switch-El $w)) -eq $on) } "the switch $(if ($on) { 'on' } else { 'off' })")
-  if ($scene -in @("connected", "down")) {
-    $e = Btn $h $LA_TEST
-    if ($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
-    $said = if ($scene -eq "connected") { "Connected" } else { "Not running" }
-    [void](Wait-Shown $h { param($w) [bool](Shows $w $said) } $said)
-  }
-  Mouse-Away
-}
-# Waits until the window's picture stops changing: two grabs 150 ms apart
-# the same to the pixel. A picture that never settles is noted and fails
-# the look. True when it settled.
-function LA-Still($h, [string]$what, [int]$seconds = 5) {
-  $c = Client $h
-  $until = (Get-Date).AddSeconds($seconds)
-  $last = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-  try {
-    while ($true) {
-      Start-Sleep -Milliseconds 150
-      $now = [Px]::Grab($c.x, $c.y, $c.w, $c.h)
-      $same = [int]([Px]::Diff($last, $now, 0, 0, $c.w, $c.h, 0).Split(",")[0]) -eq 0
-      $last.Dispose(); $last = $now
-      if ($same) { return $true }
-      if ((Get-Date) -gt $until) { Note "$what was still changing after $seconds s"; return $false }
-    }
-  } finally { $last.Dispose() }
-}
-function To-Dict($o) {
-  $d = [ordered]@{}
-  if ($null -ne $o) { foreach ($p in $o.PSObject.Properties) { $d[$p.Name] = @($p.Value) } }
-  $d
-}
-# The edges compared for a box whose size is a text's width (lesson 9):
-# a right-aligned button, key or badge by its right, top and bottom; a
-# left-aligned one by its left, top and bottom; a model pill after another
-# by its top and bottom.
-$LA_EDGES = @{
-  "test" = @(1, 2, 3); "kbd" = @(1, 2, 3); "feature badge 0" = @(1, 2, 3); "feature badge 1" = @(1, 2, 3)
-  "pill 0" = @(0, 1, 3); "pill 1" = @(0, 1, 3); "pill 2" = @(1, 3); "transform button" = @(0, 1, 3)
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int][math]::Round($fac * 100)
-  $lookId = @("local-ai-look-$pct", "The Local AI page beside today's in every scene, at $pct%, each picture taken once the window had settled")
-  $boxIds = @(foreach ($scene in $LOOK_SCENES) { , @("local-ai-boxes-$pct-$scene", "Every box of the $scene scene within one device pixel of today's, as many as local_ai-scenes.mjs counts, at $pct%") })
-  $todayDir = Today-Pictures "local_ai" $pct $lookId $boxIds -pkAllScales
-  if (-not $todayDir) { return }
-  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $pairs = New-Object System.Collections.ArrayList
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES) {
-      Look-Scene $h $scene
-      [void](Bring-Front $h); Mouse-Away
-      $settled = LA-Still $h "the $scene scene in $theme"
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; settled = $settled; native = @($nb.Width, $nb.Height) }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = $tb.Width; $th = $tb.Height
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      $nb.Dispose()
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  $report.look["local_ai$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $unsettled = @($pairs | Where-Object { -not $_.settled })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check-All $lookId[0] $lookId[1] ([ordered]@{
-    "every scene pictured on both sides" = @(($missing.Count -eq 0 -and $pairs.Count -eq 2 * $LOOK_SCENES.Count), "$($pairs.Count) of $(2 * $LOOK_SCENES.Count) pairs, side by side under look-$pct$(if ($missing.Count) { '; ' + (($missing | ForEach-Object { $_.missing }) -join ', ') })")
-    "every picture taken once the window had settled" = @(($unsettled.Count -eq 0), $(if ($unsettled.Count) { "not settled: " + (($unsettled | ForEach-Object { "$($_.scene) $($_.theme)" }) -join ", ") } else { "all settled" }))
-  }) "share of pixels more than 24 of 255 apart in a channel, per region, report-only (Chromium's and Slint's text antialiasing differ on every glyph, so a share measures the fonts more than the layout, which the boxes hold to one device pixel): $said" "L"
-
-  # Box by box, each scene in Midnight: the native boxes as Slint lays the
-  # page out in the shell's own font at this scale and size
-  # (tests/local_ai_pictures.rs, SCRIBE_LOCAL_AI_FONT=system), today's from
-  # its CSS boxes, both in device pixels; how many from the table.
-  $worst = [ordered]@{}
-  foreach ($scene in $LOOK_SCENES) {
-    $id = "local-ai-boxes-$pct-$scene"; $title = "Every box of the $scene scene within one device pixel of today's, as many as local_ai-scenes.mjs counts, at $pct%"
-    $g = $tg.$scene
-    $expected = if ($g -and $g.expected) { [int]$g.expected } else { 0 }
-    if ($expected -lt 1) {
-      Check-All $id $title ([ordered]@{ "today's geometry gives this scene a box count from local_ai-scenes.mjs" = @($false, "count: '$($g.expected)'") }) "" "L"
-      continue
-    }
-    $nf = Join-Path $NativeGeometry "$scene-geometry-$pct.json"
-    if (-not $NativeGeometry -or -not (Test-Path $nf)) {
-      Check-All $id $title ([ordered]@{ "the native page's boxes were written (tests/local_ai_pictures.rs)" = @($false, "no $nf") }) "" "L"
-      continue
-    }
-    $native = To-Dict (Get-Content -Raw $nf | ConvertFrom-Json)
-    $todayBoxes = To-Dict $g.boxes
-    $result = Compare-Boxes $native $todayBoxes $fac $Height $LA_EDGES
-    $report.look["boxes-$scene-$pct"] = $result
-    $worst[$scene] = "$($result.worstDevicePx) ($($result.worstBox))"
-    Box-Check $id $title $result $expected
-  }
-  $report.look["worst-$pct"] = $worst
-  Log "worst box per scene at ${pct}%: $(($worst.Keys | ForEach-Object { "${_}: $($worst[$_])" }) -join '; ')"
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -658,7 +500,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
@@ -666,7 +508,7 @@ catch {
   try { if ($script:proc) { Stop-Shell } } catch {}
 }
 finally {
-  if (-not $Look) { try { Privacy-Check } catch { Note "the privacy check could not run: $($_.Exception.Message)" } }
+  try { Privacy-Check } catch { Note "the privacy check could not run: $($_.Exception.Message)" }
   Save-Report
 }
 

@@ -15,13 +15,6 @@
 #   M  memory: the window open on Home, the page open, left, and the window
 #      closed.
 #
-# With -Look it draws the page in each pictured state beside today's
-# (-Today\your_data, from native/gallery/web/frame-capture.mjs --your-data)
-# in Midnight and Daylight instead, and measures every box of the page
-# against today's, edge by edge in device pixels (the native boxes from
-# -NativeGeometry: tests/your_data_pictures.rs with
-# SCRIBE_YOUR_DATA_PICTURES and SCRIBE_YOUR_DATA_FONT=system).
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -34,12 +27,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "your_data-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 1800
 )
@@ -60,7 +47,6 @@ $report = [ordered]@{
   machine = [ordered]@{}
   checks = New-Object System.Collections.ArrayList
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -247,150 +233,11 @@ function Run-Proofs {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-$LOOK_SCENES = @("default", "history-off", "error", "exported", "restore", "restore-replace", "clear")
-# The boxes of the default page compared edge by edge, counted, so that a
-# selector that finds nothing (its box dropped on both sides) fails the
-# check: 4 cards, 4 setting rows, 2 switches, 4 drop-downs, 4 folder rows, 8
-# folder buttons, the delete row and its 2 buttons, 2 hints, 2 export rows,
-# Export and Choose backup. Left out, as the default page has none of them:
-# the card's error line (`dataError`), the result line (`status`) and the
-# restore dialog (`dialog`, `dialogParts`); the pictures of the error,
-# exported and restore scenes show those.
-$YD_DEFAULT_BOX_COUNT = 35
-$YD_LEFT_OUT = "dataError, status, dialog and dialogParts (none on the default page; pictured in the error, exported and restore scenes)"
 # The memory ceilings, in MB of private working set: run 48217766817
 # measured 8.53 on Home, 10.37 with the page open, 9.99 after leaving it and
 # 5.43 with the window closed; about half as much again as headroom.
 $YD_MEMORY_OPEN_MB = 16
 $YD_MEMORY_CLOSED_MB = 8
-function Look-Scene($h, [string]$scene) {
-  Request "page Home"
-  Request "your-data reset"
-  Request "your-data dialogs choose"
-  Request "your-data conflicts $(if ($scene -eq 'restore') { 'off' } else { 'on' })"
-  Request "page Your data"
-  Start-Sleep -Milliseconds 600
-  switch ($scene) {
-    "history-off" { Request "your-data keep-history off" }
-    "error" { Request "your-data fail $OPEN_FAILED"; Request "your-data open 0" }
-    "exported" { Request "your-data export" }
-    "restore" { Request "your-data choose" }
-    "restore-replace" { Request "your-data choose" }
-    "clear" { Request "your-data clear" }
-  }
-}
-# `{ cards: [[x, y, w, h], ...], dialogParts: { preview: [...] } }` as
-# `{ "cards 0": [...], "dialogParts.preview": [...] }` (your_data-boxes.mjs).
-function Flatten($g, [string]$prefix = "", $into = $null) {
-  if ($null -eq $into) { $into = [ordered]@{} }
-  if ($null -eq $g) { return $into }
-  $isBox = { param($v) $v -is [array] -and $v.Count -eq 4 -and -not ($v[0] -is [array]) -and -not ($v[0] -is [psobject] -and $v[0].PSObject.Properties.Count) }
-  foreach ($p in $g.PSObject.Properties) {
-    $name = if ($prefix) { "$prefix.$($p.Name)" } else { $p.Name }
-    $v = $p.Value
-    if ($null -eq $v) { continue }
-    if (& $isBox $v) { $into[$name] = @($v | ForEach-Object { [double]$_ }) }
-    elseif ($v -is [array]) { for ($i = 0; $i -lt $v.Count; $i++) { if ($v[$i] -and (& $isBox $v[$i])) { $into["$name $i"] = @($v[$i] | ForEach-Object { [double]$_ }) } } }
-    elseif ($v -is [psobject]) { [void](Flatten $v $name $into) }
-  }
-  $into
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  $todayDir = Join-Path $Today "your_data"
-  # The baseline pictures today's page at 100 and 150 percent only (the
-  # 125 percent capture is History's alone); at 125 there is no look.
-  if (-not (Test-Path $todayDir) -and $pct -eq 125) { Not-Compared "no picture of today's page at 125%: the baseline takes them at 100 and 150 percent"; return }
-  $failedFile = Join-Path $todayDir "capture-failed.txt"
-  if (Test-Path $failedFile) {
-    $why = (Get-Content -Raw $failedFile).Trim()
-    Check "L" "your-data-look-$pct" "The Your data page beside today's, at $pct%" "fail" "today's page could not be pictured: $why"
-    Check "L" "your-data-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" "fail" "today's page could not be pictured: $why"
-    return
-  }
-  $geoFile = Join-Path $todayDir "geometry.json"
-  $tg = if (Test-Path $geoFile) { Get-Content -Raw $geoFile | ConvertFrom-Json } else { $null }
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES) {
-      Look-Scene $h $scene
-      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 1200
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = $tb.Width; $th = $tb.Height
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        $g = if ($tg) { $tg.$scene } else { $null }
-        if ($g) {
-          $names = @("history", "device", "export", "restore")
-          for ($i = 0; $i -lt $g.cards.Count; $i++) { if ($g.cards[$i]) { $regions[$names[$i]] = & $toPx $g.cards[$i] } }
-          if ($g.dialog) { $regions.dialog = & $toPx $g.dialog }
-        }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]; if (-not $r) { continue }
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      # Box by box, the default page in Midnight: the native boxes as Slint
-      # lays them out in the shell's own font at this scale and size
-      # (tests/your_data_pictures.rs), today's from its CSS boxes, both in
-      # device pixels.
-      if ($theme -eq "midnight" -and $scene -eq "default" -and $g) {
-        $ngFile = Join-Path $NativeGeometry "default-geometry-$pct.json"
-        if ($NativeGeometry -and (Test-Path $ngFile)) {
-          $n = Flatten (Get-Content -Raw $ngFile | ConvertFrom-Json)
-          $t = Flatten $g
-          $eb = [ordered]@{}; $eworst = 0.0; $ewhere = ""; $emissing = @()
-          foreach ($k in $t.Keys) {
-            $nbx = $n[$k]; $tbx = $t[$k]
-            if (-not $nbx) { $emissing += $k; continue }
-            $ne = @(($nbx[0] * $fac), ($nbx[1] * $fac), (($nbx[0] + $nbx[2]) * $fac), (($nbx[1] + $nbx[3]) * $fac))
-            $te = @(($tbx[0] * $fac), ($tbx[1] * $fac), (($tbx[0] + $tbx[2]) * $fac), (($tbx[1] + $tbx[3]) * $fac))
-            $apart = @(0..3 | ForEach-Object { [math]::Round($ne[$_] - $te[$_], 2) })
-            foreach ($a in $apart) { if ([math]::Abs($a) -gt $eworst) { $eworst = [math]::Abs($a); $ewhere = $k } }
-            $eb[$k] = [ordered]@{ native = @($ne | ForEach-Object { [math]::Round($_, 2) }); today = @($te | ForEach-Object { [math]::Round($_, 2) }); apart = $apart }
-          }
-          $report.look["boxes$pct"] = [ordered]@{ worstDevicePx = $eworst; worstBox = $ewhere; unmeasured = $emissing; todayBoxes = $t.Count; nativeBoxes = $n.Count; compared = $eb.Count; expected = $YD_DEFAULT_BOX_COUNT; parts = $eb }
-        }
-      }
-      $nb.Dispose()
-      if ($scene -in @("restore", "restore-replace", "clear")) { Press "Escape" }
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  $report.look["your_data$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" "your-data-look-$pct" "The Your data page beside today's, at $pct%" (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 2 * $LOOK_SCENES.Count)) "every scene pictured on both sides ($($pairs.Count) of $(2 * $LOOK_SCENES.Count) pairs, side by side under look-$pct); the shares below are report-only, with no pass line: Chromium's and Slint's text antialiasing differ on every glyph, so a share measures the fonts more than the layout, which the boxes check holds to one device pixel. Share of pixels more than 24 of 255 apart in a channel, per region: $said"
-  $boxes = $report.look["boxes$pct"]
-  $boxSaid = if ($boxes) { (@($boxes.parts.Keys) | ForEach-Object { "$_ $($boxes.parts[$_].apart -join '/')" }) -join "; " } else { "no boxes measured" }
-  $boxesCounted = $boxes -and $boxes.todayBoxes -eq $YD_DEFAULT_BOX_COUNT -and $boxes.compared -eq $YD_DEFAULT_BOX_COUNT
-  Check "L" "your-data-boxes-$pct" "Every box of the page within one device pixel of today's, at $pct%" (Verdict ($boxesCounted -and $boxes.unmeasured.Count -eq 0 -and $boxes.worstDevicePx -le 1.05)) "$(if ($boxes) { "$($boxes.compared) of $YD_DEFAULT_BOX_COUNT boxes compared (today's $($boxes.todayBoxes), native $($boxes.nativeBoxes))" } else { "0 of $YD_DEFAULT_BOX_COUNT boxes compared" }); left out: $YD_LEFT_OUT; worst edge $(if ($boxes) { "$($boxes.worstDevicePx) device px ($($boxes.worstBox))" }); per box, left/top/right/bottom apart in device px: $boxSaid$(if ($boxes -and $boxes.unmeasured.Count) { '; not measured: ' + ($boxes.unmeasured -join ', ') })"
-  Stop-Shell
-}
 
 # ---- the run ---------------------------------------------------------------------
 try {
@@ -400,7 +247,7 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   Log "machine: $($report.machine.os), screen $($report.machine.screen)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

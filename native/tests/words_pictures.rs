@@ -1,18 +1,15 @@
 //! The golden pictures of the Words page (Stage 4): the whole main window on
-//! Words in each scene the proofs picture beside today's (`scripts/words.ps1
-//! -Look`; `pages::words::fixtures::SCENES`), in Midnight and Pewter, drawn
+//! Words in each scene (`pages::words::fixtures::SCENES`), in Midnight and
+//! Pewter, drawn
 //! headless by Slint's software renderer in the bundled Inter, on the
 //! fixture engine, against `native/tests/words-goldens/<scene>-<theme>.png`.
 //!
 //! As History's: a pixel differs when a channel moves by more than 8 of 255,
 //! and a picture fails when more than 0.1% of its pixels do.
 //!
-//! With `SCRIBE_WORDS_PICTURES=<folder>` it also writes where the page's
-//! parts are (logical px, by the names `gallery/web/words-scenes.mjs` gives
-//! today's): each scene's at its own size (`<scene>-geometry.json`), and the
-//! default scene's at 100, 125 and 150 percent at the Windows look's window
-//! sizes (`default-geometry-<pct>.json`), in the shell's own font when
-//! `SCRIBE_WORDS_FONT=system`.
+//! `default-midnight-125` and `-150` are the layout on a scaled screen: the
+//! `default` scene at 125 percent (1120 x 760 logical px) and 150 percent
+//! (960 x 660, the most a small laptop leaves).
 //!
 //! Refresh with `SCRIBE_WORDS_GOLDENS=1 cargo test --test words_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -24,22 +21,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use scribe_native::nav::Page;
 use scribe_native::pages::words::{
     fixtures::{self, FixtureWords},
     show,
 };
 use scribe_native::state::ShellState;
-use scribe_native::ui::{ScribeWindow, Theme, ThemeName, WordsData};
+use scribe_native::ui::{Theme, ThemeName};
 use scribe_native::update_fonts::UpdateFonts;
 use scribe_native::window::MainWindow;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
-/// The scenes whose boxes the Windows look compares with today's.
-const MEASURED: [&str; 3] = ["default", "busy", "paste"];
 const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
@@ -127,7 +121,6 @@ fn open(
     advance: &dyn Fn(Duration),
     scene: &fixtures::Scene,
     theme: ThemeName,
-    system_font: bool,
     scale: f32,
 ) -> (MainWindow, Rc<MinimalSoftwareWindow>) {
     let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
@@ -139,9 +132,7 @@ fn open(
     let ui = main.window().unwrap();
     let t = ui.global::<Theme>();
     t.set_name(theme);
-    if !system_font {
-        inter(&t);
-    }
+    inter(&t);
     window.dispatch_event(WindowEvent::ScaleFactorChanged {
         scale_factor: scale,
     });
@@ -177,7 +168,6 @@ fn draw_all() -> Vec<(String, Picture)> {
         clock.set(clock.get() + by);
         slint::platform::update_timers_and_animations();
     };
-    let folder = std::env::var_os("SCRIBE_WORDS_PICTURES").map(PathBuf::from);
 
     let mut pictures = Vec::new();
     for (theme_name, theme) in [
@@ -186,176 +176,35 @@ fn draw_all() -> Vec<(String, Picture)> {
     ] {
         for name in fixtures::SCENES {
             let scene = fixtures::scene(name).expect("a scene");
-            let (main, window) = open(&windows, &advance, &scene, theme, false, 1.0);
+            let (main, window) = open(&windows, &advance, &scene, theme, 1.0);
             render(&window, scene.size);
             advance(Duration::from_secs(1));
             pictures.push((format!("{name}-{theme_name}"), render(&window, scene.size)));
-            if theme_name == "midnight"
-                && let Some(folder) = &folder
-            {
-                write_geometry(
-                    &main.window().unwrap(),
-                    &folder.join(format!("{name}-geometry.json")),
-                );
-            }
             main.close();
             advance(Duration::from_millis(50));
         }
     }
-    // The boxes of the scenes the Windows look measures (`default`, `busy`
-    // with the over-limit warning and Advanced open, `paste` with its
-    // preview) at its scales and window sizes.
-    if let Some(folder) = &folder {
-        let system = std::env::var("SCRIBE_WORDS_FONT").is_ok_and(|f| f == "system");
-        for (scale, w, h) in [
-            (1.0f32, 1120u32, 760u32),
-            (1.25, 1120, 760),
-            (1.5, 960, 660),
-        ] {
-            for name in MEASURED {
-                let scene = fixtures::Scene {
-                    size: (w, h),
-                    ..fixtures::scene(name).unwrap()
-                };
-                let (main, _window) = open(
-                    &windows,
-                    &advance,
-                    &scene,
-                    ThemeName::Midnight,
-                    system,
-                    scale,
-                );
-                write_geometry(
-                    &main.window().unwrap(),
-                    &folder.join(format!("{name}-geometry-{}.json", (scale * 100.0) as u32)),
-                );
-                main.close();
-                advance(Duration::from_millis(50));
-            }
-        }
+    // The layout on a scaled screen.
+    for (scale, w, h) in [(1.25f32, 1120u32, 760u32), (1.5, 960, 660)] {
+        let scene = fixtures::Scene {
+            size: (w, h),
+            ..fixtures::scene("default").unwrap()
+        };
+        let (main, window) = open(&windows, &advance, &scene, ThemeName::Midnight, scale);
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        render(&window, size);
+        advance(Duration::from_secs(1));
+        pictures.push((
+            format!("default-midnight-{}", (scale * 100.0).round() as u32),
+            render(&window, size),
+        ));
+        main.close();
+        advance(Duration::from_millis(50));
     }
     pictures
-}
-
-/// Where the page's parts are (logical px), by the names today's geometry
-/// uses (`words-scenes.mjs`, `geometry`).
-fn write_geometry(ui: &ScribeWindow, path: &Path) {
-    let mut found = serde_json::Map::new();
-    let boxed = |e: &ElementHandle| {
-        let (p, s) = (e.absolute_position(), e.size());
-        serde_json::json!([p.x, p.y, s.width, s.height])
-    };
-    let typed = |kind: &str| ElementHandle::find_by_element_type_name(ui, kind).collect::<Vec<_>>();
-    let labeled = |label: &str, role: AccessibleRole| {
-        ElementHandle::find_by_accessible_label(ui, label)
-            .find(|e| e.accessible_role() == Some(role))
-    };
-    let mut put = |key: &str, e: Option<&ElementHandle>| {
-        if let Some(e) = e {
-            found.insert(key.to_string(), boxed(e));
-        }
-    };
-    put("customCard", typed("CustomWordsCard").first());
-    put("fillerCard", typed("FillerCard").first());
-    put("replacementsCard", typed("ReplacementsCard").first());
-    let muted = typed("Muted");
-    let custom_hint = typed("UnusedNote");
-    put(
-        "customHint",
-        custom_hint
-            .first()
-            .or(muted.first().filter(|_| custom_hint.is_empty())),
-    );
-    put(
-        "replacementsHint",
-        muted.get(if custom_hint.is_empty() { 1 } else { 0 }),
-    );
-    let editors = typed("Editor");
-    put("customWords", editors.first());
-    put("fillerWords", editors.get(1));
-    put("pasteBox", editors.get(2));
-    let counter = ui.global::<WordsData>().get_counter();
-    put("counter", labeled(&counter, AccessibleRole::Text).as_ref());
-    for w in typed("Warning") {
-        let label = w.accessible_label().unwrap_or_default();
-        put(
-            if label.contains("skipped") {
-                "skipped"
-            } else {
-                "customWarning"
-            },
-            Some(&w),
-        );
-    }
-    put(
-        "sentence",
-        labeled("Write it as a sentence", AccessibleRole::Button).as_ref(),
-    );
-    put(
-        "keepFits",
-        labeled("Keep what fits", AccessibleRole::Button).as_ref(),
-    );
-    put(
-        "changeModel",
-        labeled("Change model", AccessibleRole::Button).as_ref(),
-    );
-    let rows = typed("SettingRow");
-    put("removeRow", rows.first());
-    put("pauseRow", rows.get(1));
-    put(
-        "removeToggle",
-        labeled("Remove filler words", AccessibleRole::Switch).as_ref(),
-    );
-    put("fillerRow", typed("SettingBlock").first());
-    put("advanced", typed("Disclosure").first());
-    // The pause's field is there only while Advanced is open.
-    let fields = typed("TextField");
-    let skip = usize::from(fields.len() == 3);
-    if skip == 1 {
-        put("pauseInput", fields.first());
-    }
-    put("heard", fields.get(skip));
-    put("written", fields.get(skip + 1));
-    put(
-        "advancedSummary",
-        labeled("Advanced", AccessibleRole::Button).as_ref(),
-    );
-    put("summary", typed("Summary").first());
-    put(
-        "openFile",
-        labeled("Open file", AccessibleRole::Button).as_ref(),
-    );
-    put(
-        "copyAll",
-        labeled("Copy all", AccessibleRole::Button)
-            .or_else(|| labeled("Copied", AccessibleRole::Button))
-            .as_ref(),
-    );
-    put("format", labeled("Format", AccessibleRole::Button).as_ref());
-    put("add", labeled("Add", AccessibleRole::Button).as_ref());
-    // Find's box (the sidebar's search is a field of the same kind).
-    put(
-        "search",
-        typed("SearchField")
-            .iter()
-            .find(|e| e.absolute_position().x > 190.0),
-    );
-    put("list", typed("ReplacementList").first());
-    put(
-        "pasteList",
-        labeled("Paste a list", AccessibleRole::Button).as_ref(),
-    );
-    put(
-        "importFile",
-        labeled("Import file", AccessibleRole::Button).as_ref(),
-    );
-    put("preview", typed("Preview").first());
-    put("dialog", typed("Dialog").first());
-    let items: Vec<serde_json::Value> =
-        typed("ReplacementItem").iter().take(5).map(boxed).collect();
-    found.insert("rows".into(), items.into());
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&found).unwrap()).unwrap();
 }
 
 fn goldens() -> PathBuf {

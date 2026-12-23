@@ -17,10 +17,6 @@
 #   M  memory: never opened, History with 50 and 5,000 entries, after
 #      leaving the page and after closing the window.
 #
-# With -Look it draws the page in each pictured state beside today's
-# (-Today\history, from native/gallery/web/frame-capture.mjs --history) in
-# Midnight and Daylight instead, and measures how far they differ.
-#
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
 # foreground. It refuses to run anywhere else.
 #
@@ -33,14 +29,6 @@
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "history-out",
-  [switch]$Look,
-  [string]$Today = "",
-  [string]$Scale = "1",
-  [int]$Width = 1120,
-  [int]$Height = 760,
-  # With -Look: the native page's exact boxes (tests/history_pictures.rs
-  # with SCRIBE_HISTORY_PICTURES and SCRIBE_HISTORY_FONT=system).
-  [string]$NativeGeometry = "",
   [switch]$ReportOnly,
   [int]$LimitSeconds = 2400
 )
@@ -62,7 +50,6 @@ $report = [ordered]@{
   checks = New-Object System.Collections.ArrayList
   timings = [ordered]@{}
   memory = New-Object System.Collections.ArrayList
-  look = [ordered]@{}
   notes = New-Object System.Collections.ArrayList
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
@@ -441,155 +428,6 @@ function Run-Proofs {
   }
 }
 
-# ---- the look ------------------------------------------------------------------
-$LOOK_SCENES = @("empty", "filled", "search", "search-none", "open", "combine", "delete")
-# The exact boxes Run-Look compares on the filled page ($exactNative there).
-$HISTORY_BOX_COUNT = 17
-function Look-Scene($h, [string]$scene) {
-  Request "page Home"
-  Request "history $(if ($scene -eq 'empty') { 'empty' } else { 'filled' })"
-  Request "page History"
-  Start-Sleep -Milliseconds 500
-  switch ($scene) {
-    "search" { Request "history-query two" }
-    "search-none" { Request "history-query nothing like this" }
-    "open" { Request "history-query Recipe"; Start-Sleep -Milliseconds 600; Request "history-open fx00007" }
-    "combine" { Request "history-combine fx00001 fx00002" }
-    "delete" { Request "history-delete fx00001" }
-  }
-}
-function Run-Look {
-  $fac = [double]$Scale
-  $pct = [int]($fac * 100)
-  $lookCheck = @("history-look-$pct", "The History page beside today's, at $pct%")
-  $boxesCheck = @("history-boxes-$pct", "Every measured box of the filled page within one device pixel of today's, at $pct%")
-  # The 125 percent baseline pictures History too (--only-history), so its
-  # pictures are expected at every scale.
-  $todayDir = Today-Pictures "history" $pct $lookCheck $boxesCheck -pkAllScales
-  if (-not $todayDir) { return }
-  $tg = Get-Content -Raw (Join-Path $todayDir "geometry.json") | ConvertFrom-Json
-  Start-Shell "look" $Scale
-  $h = Wait-Window; Start-Sleep -Seconds 4
-  Request "size $Width $Height"
-  Request "badge off"
-  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 8, 8, 0, 0, 0x0001 -bor 0x0004)
-  Start-Sleep -Milliseconds 600
-  $dir = Join-Path $out "look-$pct"; New-Item -ItemType Directory -Force $dir | Out-Null
-  $toPx = { param($b) if (-not $b) { return $null }; @([int][math]::Floor($b[0] * $fac), [int][math]::Floor($b[1] * $fac), [int][math]::Ceiling($b[2] * $fac), [int][math]::Ceiling($b[3] * $fac)) }
-  $pairs = New-Object System.Collections.ArrayList
-  foreach ($theme in @("midnight", "daylight")) {
-    Request "theme $theme"
-    foreach ($scene in $LOOK_SCENES) {
-      Look-Scene $h $scene
-      [void](Bring-Front $h); Mouse-Away; Start-Sleep -Milliseconds 1200
-      $nb = Shot-Client $h "look-$pct\native-$scene-$theme"
-      $tf = Join-Path $todayDir "$scene-$theme.png"
-      $pair = [ordered]@{ scene = $scene; theme = $theme; scale = $pct; native = @($nb.Width, $nb.Height) }
-      if (Test-Path $tf) {
-        $tb = [Drawing.Bitmap]::FromFile($tf)
-        $pair.today = @($tb.Width, $tb.Height)
-        $tw = $tb.Width; $th = $tb.Height
-        $regions = [ordered]@{
-          whole = @(0, 0, $tw, $th)
-          page = @([int][math]::Round(190 * $fac), [int][math]::Round(32 * $fac), ($tw - [int][math]::Round(190 * $fac)), ($th - [int][math]::Round(32 * $fac)))
-        }
-        $g = if ($tg) { $tg.$scene } else { $null }
-        if ($g) {
-          foreach ($k in @("tabs", "toolbar", "archive", "list", "empty", "preview", "dialog")) { if ($g.$k) { $regions[$k] = & $toPx $g.$k } }
-          if ($g.rows -and $g.rows.Count) { $regions.firstRow = & $toPx $g.rows[0] }
-        }
-        $pair.differing = [ordered]@{}
-        foreach ($k in $regions.Keys) {
-          $r = $regions[$k]; if (-not $r) { continue }
-          $d = [Px]::Diff($tb, $nb, $r[0], $r[1], $r[2], $r[3], 24).Split(",")
-          $pair.differing[$k] = [ordered]@{ pixels = [int]$d[0]; of = [int]$d[1]; percent = if ([int]$d[1]) { [math]::Round(100.0 * [int]$d[0] / [int]$d[1], 2) } else { 0 }; maxChannelDelta = [int]$d[2] }
-        }
-        [Px]::SideBySide($tb, $nb, 24, (Join-Path $dir "pair-$scene-$theme.png"))
-        Copy-Item $tf (Join-Path $dir "today-$scene-$theme.png")
-        $tb.Dispose()
-      } else { $pair.missing = "no picture of today's $scene in $theme" }
-      # Where the parts are (Midnight), in logical pixels, beside today's.
-      if ($theme -eq "midnight" -and $g -and $scene -eq "filled") {
-        # Box by box, in device pixels from the client area's corner: the
-        # native box from UI Automation (unrounded), today's from its CSS
-        # box times the scale, and how far each edge is apart.
-        $c = Client $h
-        $rowsNow = Rows $h
-        $parts = [ordered]@{
-          tabStrip = @((Find-El $h "History" "Tab"), $g.tabs)
-          tab = @((Find-El $h "Dictations" "TabItem"), $g.tab)
-          searchInput = @((Find-El $h "Search transcripts" "Edit"), $g.searchInput)
-          clearAll = @((Btn $h "Clear all"), $g.clear)
-          settings = @((Btn $h "Settings"), $g.settings)
-          from = @((Find-El $h "Filter from date" "Edit"), $g.filters[0])
-          to = @((Find-El $h "Filter to date" "Edit"), $g.filters[1])
-          sortSelect = @((Find-El $h "Sort transcripts" "ComboBox"), $g.sortSelect)
-          combine = @((Btn $h "Combine (0)"), $g.combine)
-          selectAll = @((Btn $h "Select all"), $g.selectAll)
-          list = @((Find-El $h "Transcript archive" "List"), $g.list)
-          firstRow = @($(if ($rowsNow.Count -gt 0) { $rowsNow[0] }), $(if ($g.rows) { $g.rows[0] }))
-          secondRow = @($(if ($rowsNow.Count -gt 1) { $rowsNow[1] }), $(if ($g.rows -and $g.rows.Count -gt 1) { $g.rows[1] }))
-          previous = @((Btn $h "Previous"), $g.previous)
-        }
-        # UI Automation's device pixels, from the client area's corner, in
-        # logical pixels for Compare-Boxes.
-        $uiaNative = [ordered]@{}; $uiaToday = [ordered]@{}
-        foreach ($k in $parts.Keys) {
-          $e = $parts[$k][0]
-          $uiaNative[$k] = if ($e) { $r = $e.Current.BoundingRectangle; @((($r.X - $c.x) / $fac), (($r.Y - $c.y) / $fac), ($r.Width / $fac), ($r.Height / $fac)) } else { $null }
-          $uiaToday[$k] = $parts[$k][1]
-        }
-        # The search's text input is the field's text line, not today's
-        # 28 px input box: only its left and right edges are compared.
-        $uia = Compare-Boxes $uiaNative $uiaToday $fac $Height @{ searchInput = @(0, 2) }
-        $pair.boxes = $uia.parts; $pair.boxesWorst = $uia.worstDevicePx; $pair.boxesUnmeasured = @($uia.unmeasured)
-        # UI Automation gives the native boxes in whole pixels, so these are
-        # only good to about a pixel; the exact ones follow.
-        $report.look["uiaBoxes$pct"] = $uia
-        # The same page's boxes as Slint lays them out (logical floats), in
-        # the shell's own font at this scale and window size
-        # (`tests/history_pictures.rs`, `SCRIBE_HISTORY_FONT=system`).
-        $geoFile = Join-Path $NativeGeometry "filled-geometry-$pct.json"
-        if ($NativeGeometry -and (Test-Path $geoFile)) {
-          $ng = Get-Content -Raw $geoFile | ConvertFrom-Json
-          $search = $null; foreach ($p in $ng.PSObject.Properties) { if ($p.Name -like "SearchField*" -and $p.Value[0] -gt 190) { $search = $p.Value } }
-          $exactNative = [ordered]@{
-            tabStrip = $ng.'Tabs 0'; tab = $ng.'Dictations (Tab)'; toolbarCard = $ng.'Panel 0'
-            searchField = $search; clearAll = $ng.'Clear all (Button)'; settings = $ng.'Settings (Button)'
-            from = $ng.'DateFilter 0'; to = $ng.'DateFilter 1'; sort = $ng.'SortField 0'
-            sortSelect = $ng.'Sort transcripts (Combobox)'; combine = $ng.'Combine (0) (Button)'
-            archiveCard = $ng.'Panel 1'; selectAll = $ng.'SelectAll 0'; list = $ng.'Transcript archive (List)'
-            firstRow = $ng.'row 0'; secondRow = $ng.'row 1'
-            previous = $ng.'Previous (Button)'
-          }
-          $exactToday = [ordered]@{
-            tabStrip = $g.tabs; tab = $g.tab; toolbarCard = $g.toolbar
-            searchField = $g.search; clearAll = $g.clear; settings = $g.settings
-            from = $(if ($g.filters) { $g.filters[0] }); to = $(if ($g.filters -and $g.filters.Count -gt 1) { $g.filters[1] }); sort = $(if ($g.filters -and $g.filters.Count -gt 2) { $g.filters[2] })
-            sortSelect = $g.sortSelect; combine = $g.combine
-            archiveCard = $g.archive; selectAll = $g.selectAll; list = $g.list
-            firstRow = $(if ($g.rows) { $g.rows[0] }); secondRow = $(if ($g.rows -and $g.rows.Count -gt 1) { $g.rows[1] })
-            previous = $g.previous
-          }
-          $report.look["boxes$pct"] = Compare-Boxes $exactNative $exactToday $fac $Height
-        }
-      }
-      $nb.Dispose()
-      if ($scene -eq "delete") { Press "Escape" }
-      [void]$pairs.Add($pair)
-      Log ("look $pct% $scene ${theme}: " + ($pair | ConvertTo-Json -Compress -Depth 6))
-    }
-  }
-  $report.look["history$pct"] = $pairs
-  $missing = @($pairs | Where-Object { $_.missing })
-  $said = ($pairs | ForEach-Object { $p = $_; if ($p.missing) { "$($p.scene) $($p.theme): $($p.missing)" } else { "$($p.scene) $($p.theme): " + ((@($p.differing.Keys) | ForEach-Object { "$_ $($p.differing[$_].percent)%" }) -join ", ") } }) -join "; "
-  Check "L" $lookCheck[0] $lookCheck[1] (Verdict ($missing.Count -eq 0 -and $pairs.Count -eq 14)) "share of pixels more than 24 of 255 apart in a channel, per region: $said"
-  # The exact boxes of the filled page: all 17 compared, none unmeasured,
-  # none more than a device pixel (and rounding) from today's.
-  Box-Check $boxesCheck[0] $boxesCheck[1] $report.look["boxes$pct"] $HISTORY_BOX_COUNT
-  Stop-Shell
-}
-
 # ---- the run ---------------------------------------------------------------------
 try {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -599,7 +437,7 @@ try {
   $report.machine.screen = "$($screen.Width)x$($screen.Height)"
   $report.machine.timeZone = (Get-TimeZone).Id
   Log "machine: $($report.machine.os), screen $($report.machine.screen), time zone $($report.machine.timeZone)"
-  if ($Look) { Run-Look } else { Run-Proofs }
+  Run-Proofs
 }
 catch {
   Note "the run stopped: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

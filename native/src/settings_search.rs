@@ -1,9 +1,10 @@
-//! The sidebar's settings search, as today's window has it
-//! (`app/src/lib/settingsSearch.ts`): every searchable setting with the page
+//! The sidebar's settings search: every searchable setting with the page
 //! that holds it and the words people might type for it, and the scoring
 //! that ranks them. Plain data with no toolkit in it, tested on every
-//! system; a test reads `settingsSearch.ts`, so a setting added there and
-//! not here fails the build.
+//! system; the tests read this app's pages, so a setting added to a page
+//! and not here, or a result whose row is gone, fails the build. It began
+//! as a copy of the Tauri app's `app/src/lib/settingsSearch.ts`, which may
+//! differ.
 #![forbid(unsafe_code)]
 
 use crate::nav::Page;
@@ -282,7 +283,7 @@ pub const INDEX: &[Entry] = &[
         "Folders on this device",
         YourData,
         "On this device",
-        "folder location path logs models data directory local",
+        "folder location path logs models data directory local failed recordings",
     ),
     e(
         "Export to a file",
@@ -332,7 +333,7 @@ pub const INDEX: &[Entry] = &[
     e(
         "Updates",
         General,
-        "update version install upgrade automatic check release",
+        "automatically check for updates install get beta versions version upgrade release",
     ),
     e(
         "Release notes",
@@ -418,46 +419,116 @@ pub fn search(query: &str, developer: bool) -> Vec<&'static Entry> {
 mod tests {
     use super::*;
 
-    const SETTINGS_SEARCH_TS: &str = include_str!("../../app/src/lib/settingsSearch.ts");
-
-    fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-        let start = line.find(&format!("{key}: \""))? + key.len() + 3;
-        let end = start + line[start..].find('"')?;
-        Some(&line[start..end])
+    /// The files that draw a page, from this package's folder: its own, and
+    /// the names its model gives its rows.
+    fn page_files(page: Page) -> &'static [&'static str] {
+        match page {
+            Home => &["ui/pages/home.slint"],
+            History => &["ui/pages/history.slint"],
+            TranscribeFile => &["ui/pages/transcribe.slint"],
+            Dictation => &["ui/pages/dictation_page.slint"],
+            Words => &["ui/pages/words.slint"],
+            Microphone => &["ui/pages/microphone.slint"],
+            ModelsLanguage => &["ui/pages/models.slint"],
+            Hotkeys => &["ui/pages/hotkeys.slint", "src/pages/hotkeys/model.rs"],
+            LocalAi => &["ui/pages/local_ai.slint"],
+            GitHubBackup => &["ui/pages/github_backup.slint"],
+            YourData => &["ui/pages/your_data.slint"],
+            Appearance => &["ui/pages/appearance.slint"],
+            // Its Updates card is the update screens'.
+            General => &["ui/pages/general.slint", "ui/update/panel.slint"],
+            Developer => &["ui/pages/developer.slint"],
+            About => &["ui/pages/about.slint"],
+        }
     }
 
-    #[test]
-    fn the_index_is_todays() {
-        let index_ts = &SETTINGS_SEARCH_TS[SETTINGS_SEARCH_TS
-            .find("export const SETTINGS_INDEX")
-            .unwrap()
-            ..SETTINGS_SEARCH_TS.find("function words").unwrap()];
-        let today: Vec<(String, String, Option<String>, String)> = index_ts
-            .lines()
-            .filter_map(|line| {
-                Some((
-                    field(line, "label")?.to_string(),
-                    field(line, "page")?.to_string(),
-                    field(line, "target").map(str::to_string),
-                    field(line, "keywords").unwrap_or_default().to_string(),
-                ))
-            })
-            .collect();
-        let ours: Vec<(String, String, Option<String>, String)> = INDEX
-            .iter()
-            .map(|entry| {
-                (
-                    entry.label.to_string(),
-                    entry.page.label().to_string(),
-                    entry.target.map(str::to_string),
-                    entry.keywords.to_string(),
-                )
-            })
-            .collect();
-        assert_eq!(ours.len(), today.len());
-        for (ours, today) in ours.iter().zip(&today) {
-            assert_eq!(ours, today);
+    /// The lines of a page's files that are not comments.
+    fn page_source(page: Page) -> String {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut source = String::new();
+        for file in page_files(page) {
+            let text = std::fs::read_to_string(folder.join(file))
+                .unwrap_or_else(|e| panic!("cannot read {file}: {e}"));
+            for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                source.push_str(line);
+                source.push('\n');
+            }
         }
+        source
+    }
+
+    /// Every result leads to a place that is there: the row or card it names
+    /// is drawn on the page it opens.
+    #[test]
+    fn every_result_leads_to_a_place_on_its_page() {
+        for entry in INDEX {
+            assert!(
+                page_source(entry.page).contains(&format!("\"{}\"", entry.target())),
+                "\"{}\" leads to \"{}\", which the {} page does not have",
+                entry.label,
+                entry.target(),
+                entry.page.label()
+            );
+        }
+    }
+
+    /// The names of a page's settings: the first `label` of each setting row
+    /// (`SettingRow`, `SettingBlock` and the pages' own rows built on them).
+    fn setting_names(page: Page) -> Vec<String> {
+        let source = page_source(page);
+        let mut names = Vec::new();
+        let mut in_row = false;
+        for line in source.lines().map(str::trim) {
+            if ["Row {", "Setting {", "SettingBlock {"]
+                .iter()
+                .any(|end| line.ends_with(end))
+                && !line.starts_with("component ")
+                && !line.starts_with("export ")
+            {
+                in_row = true;
+            } else if in_row
+                && let Some(name) = line
+                    .strip_prefix("label: \"")
+                    .and_then(|rest| rest.strip_suffix("\";"))
+            {
+                names.push(name.to_string());
+                in_row = false;
+            }
+        }
+        if page == Hotkeys {
+            use crate::pages::hotkeys::model::{ACTIONS, label};
+            names.extend(ACTIONS.map(|action| label(action).to_string()));
+        }
+        names
+    }
+
+    /// Rows that show something and set nothing.
+    const NOT_SETTINGS: [&str; 1] = ["Connected account"];
+
+    /// Every setting is found by typing its name, on the page that has it.
+    /// The Developer page's rows are left out: it is for working on Scribe.
+    #[test]
+    fn every_setting_is_found_by_its_name() {
+        let mut count = 0;
+        let mut missed = Vec::new();
+        for page in Page::ALL.into_iter().filter(|p| *p != Developer) {
+            for name in setting_names(page) {
+                if NOT_SETTINGS.contains(&name.as_str()) {
+                    continue;
+                }
+                if !search(&name, false).iter().any(|entry| entry.page == page) {
+                    missed.push(format!("{} > {name}", page.label()));
+                }
+                count += 1;
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "the search does not find these settings by name: {missed:?}"
+        );
+        // The rows are read from the pages' files: far fewer means the
+        // reading broke, not that the settings went.
+        assert!(count >= 40, "only {count} settings were read");
     }
 
     fn labels(query: &str) -> Vec<&'static str> {
@@ -467,10 +538,8 @@ mod tests {
             .collect()
     }
 
-    // The cases of `app/src/lib/settingsSearch.test.ts`, which pin the
-    // ranking the sidebar shows.
     #[test]
-    fn the_ranking_is_todays() {
+    fn the_best_match_comes_first() {
         assert_eq!(labels("launch at startup")[0], "Launch at startup");
         assert_eq!(labels("LANGUAGE")[0], "Language");
         assert_eq!(labels("trans ret"), ["Keep dictations for"]);
@@ -495,6 +564,7 @@ mod tests {
             assert!(labels(query).contains(&"Toggle dictation"));
         }
         assert_eq!(labels("shortcut")[0], "Hotkeys");
+        assert_eq!(labels("version"), ["Updates", "Release notes"]);
         assert!(labels("retention zebra").is_empty());
         assert_eq!(labels("notes retention"), ["Keep notes for"]);
         assert!(labels("").is_empty());

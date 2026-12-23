@@ -1,11 +1,16 @@
 # Feature inventory and parity
 
-There is one user interface today: the Tauri app (web frontend in `app/src`, shell in `app/src-tauri`), on Windows, macOS and Linux.
-`docs/NATIVE-PHASE2.md` (Phase 2, in progress) replaced the Tauri plugins with native code in `crates/scribe-desktop` (logging, single instance, autostart, hotkeys, notifications, opener, updates), but every window, the tray and the pill are still Tauri.
-Phase 3 adds a Slint shell for Windows (`docs/NATIVE-PHASE3.md`; `docs/CORE-SPLIT.md` for the engine and shell seams); it lives in `native/` and ships to nobody yet, with the pill, the tray and the main window's frame built on the real engine and every page still to come, beside the trial `spikes/slint-trial` (`RESULTS.md` there); beta versions (`docs/BETA.md`) are the Tauri app too, and Scribe Dev, also a Tauri build, was retired on 2026-12-07 (`docs/DEV_BUILDS.md`).
-This file is the inventory the Slint shell must match, one row per user-facing feature or surface as the Tauri app has it today, and the record of where Windows, macOS and Linux differ.
-Behavior in the shared core (`crates/scribe-core`, `crates/scribe-desktop`) reaches every shell automatically; a row whose "Where it lives" says "web UI only" must be rebuilt in Slint.
-Until the Slint shell lands, a change must keep Windows, macOS and Linux behaving alike or record the difference here; from the day it lands, every user-facing change is made in both shells or recorded here as a gap, in the same pull request, by editing the row (or adding one).
+Scribe has two user interfaces on one engine: the native Windows app (Slint, in `native/`; `docs/NATIVE-PHASE3.md`) and the Tauri app (web frontend in `app/src`, shell in `app/src-tauri`), which the published stable release still is.
+The native app leads on Windows, and the Tauri app may differ from it.
+A user-facing change is made in the native app; nothing has to be copied to the other app, and no check compares the two.
+
+This file is a feature inventory, for anyone who picks the Tauri app up again: one row per user-facing feature or surface, where it lives, and how the native app and the Tauri app differ on it.
+When a change adds, removes or alters a feature, update its row (or add one) in the same pull request, so the inventory stays true.
+The engine and the data format stay common to both apps: behavior in the shared core (`crates/scribe-core`, `crates/scribe-desktop`) reaches both, and a change there must keep both working on the same settings, history and files.
+
+The rows were written while the native app was being built to match the Tauri app, so "today's" in them means the Tauri app of that time (December 2026), and a "gap" is something the native app did not have when the row was written.
+Proofs named "L", "L boxes", "look", `-Look` or `gallery/web/...` measured the native app beside the Tauri app.
+Those comparisons have ended and their scripts are gone (`docs/NATIVE-PHASE3.md`, "The comparisons ended"), so read them as results on record, not as checks that still run.
 Other documents cover parts of this and are not copied here: `docs/SETTINGS-MAP.md` (every setting and its effects), `docs/MICROPHONE-OFF.md` (microphone-off messages), `docs/install/*.md` (per-OS behavior), `README.md` "Where Scribe runs".
 
 Columns: **Where it lives** is shared core (`scribe-core`), scribe-desktop, or web UI only (`app/src`, `app/src-tauri`).
