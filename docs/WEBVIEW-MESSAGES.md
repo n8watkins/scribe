@@ -53,7 +53,7 @@ The 21 friendly texts (`friendlyCommandErrorMessage`, `backend.ts:1203` onward; 
 | `recording_not_active` | No recording is currently active. Start a new dictation first. | `backend.ts:1226` | yes, `native/src/friendly_error.rs:38` |
 | `recording_not_transcribable` | This recording cannot be transcribed. Record again and let the capture finish normally. | `backend.ts:1228` | yes, `native/src/friendly_error.rs:42` |
 | `audio_too_short` | The recording was too short. Hold the hotkey a little longer and try again. | `backend.ts:1230` | yes, `native/src/friendly_error.rs:46` |
-| `whisper_model_missing` | The selected speech model is missing. Re-download the model or choose another downloaded model. | `backend.ts:1232` | yes, `native/src/friendly_error.rs:50` |
+| `whisper_model_missing` | The selected speech model is missing. Re-download the model or choose another downloaded model. | `backend.ts:1232` | yes, reworded: "The speech model you chose is missing. Download it again, or choose another model, on the Models & language page.", `native/src/friendly_error.rs:50` |
 | `missing_whisper_executable` | The bundled whisper.cpp executable is missing. Install a build that includes resources/bin/${whisperCli}. | `backend.ts:1234` | yes, `native/src/friendly_error.rs:54` |
 | `whisper_transcription_failed` | Whisper transcription failed. Try again or choose another model. | `backend.ts:1236` | yes, `native/src/friendly_error.rs:58` |
 | `empty_transcript` | Whisper returned an empty transcript. The previous Last Transcript Buffer was preserved. | `backend.ts:1238` | yes, `native/src/friendly_error.rs:62` |
