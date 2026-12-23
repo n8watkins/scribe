@@ -284,5 +284,5 @@ This is separate from update signing: update metadata and updater artifacts are 
 The macOS app and its bundled whisper.cpp binaries are ad-hoc signed but not notarized, because Scribe has no Apple Developer ID; see the [macOS guide](docs/install/macos.md) for how to open it.
 The Linux AppImage and `.deb` are not signed.
 Release automation also publishes SHA-256 checksums for every file and a software bill of materials.
-Before anything is published it installs every build on a fresh runner, launches it and transcribes a speech clip with the bundled whisper.cpp: the NSIS and MSI installers on Windows, the `.dmg` on macOS (Apple Silicon, and Intel under Rosetta), and the `.deb` and AppImage on Linux.
-Updates are Windows only: macOS and Linux are paused.
+Before anything is published it installs both Windows installers (NSIS and MSI) on a fresh runner, launches the app and transcribes a speech clip with the bundled whisper.cpp.
+New versions and updates are Windows only: macOS and Linux are paused, and their last files, on Scribe 0.21.2, were tested the same way.
