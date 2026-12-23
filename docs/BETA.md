@@ -29,7 +29,7 @@ That switch is off for every new and existing copy.
 
 ### The native beta
 
-The beta of `0.22.0` is a new app: Scribe rebuilt to run natively on Windows, without a web view (`docs/NATIVE-PHASE4.md`).
+The beta of `0.22.0` was the first version of a new app, which every version since is: Scribe rebuilt to run natively on Windows, without a web view (`docs/NATIVE-PHASE4.md`).
 It installs over the Scribe you have, uses the same data folder, and keeps the shortcuts, the sign-in entry and the updates.
 
 - **What may differ.**
@@ -54,13 +54,13 @@ The order matters: a release that still has "Get beta versions" on finds the bet
 4. In Windows, open Settings, Apps, Installed apps, find Scribe and choose Uninstall.
    Leave **Delete the application data** unticked: ticking it removes your settings, history, recordings and models for good.
 5. Run the setup you downloaded, and start Scribe.
-6. Check the version on the About page, then turn **Install updates automatically** on again.
+6. Check the version on the About page.
    Leave **Get beta versions** off until you want betas again.
-   If the [latest release](https://github.com/n8watkins/scribe/releases/latest) is `0.22.0` or newer, leave **Install updates automatically** off too: that release is the native app, and it would install itself again.
+   Leave **Install updates automatically** off: the next version is the native app, and it would install itself again.
 
 The uninstall is needed because an older setup does not replace a newer version by itself.
 
-**If the beta does not open**, you cannot reach the switches in it.
+**If the native Scribe does not open**, you cannot reach the switches in it.
 Try to start it three times first: after two failed starts in a row, the next one looks for a repaired version before Scribe opens, and installs it if there is one.
 If that does not help:
 
@@ -68,10 +68,10 @@ If that does not help:
 2. Disconnect the PC from the network.
 3. Uninstall Scribe with the data box unticked, and install the release (steps 4 and 5).
 4. In the release, turn off **Get beta versions** and **Install updates automatically** (step 2).
-5. Connect again, and follow step 6 above before turning automatic installs back on.
+5. Connect again, and leave both switches off (step 6 above).
 
 **What happens to your data.**
-Both apps use the same folder and the same files, so nothing is converted and nothing is lost either way: settings, history, notes, words, recordings, models and the GitHub sign-in stay, including what you dictated and changed while on the beta.
+Both apps use the same folder and the same files, so nothing is converted and nothing is lost either way: settings, history, notes, words, recordings, models and the GitHub sign-in stay, including what you dictated and changed in the native app.
 The first time the native app starts on your data it also copies the history database and your text replacements into `%APPDATA%\com.natkins.scribe\before-native`.
 You do not need that copy to go back.
 Scribe removes it after 30 days, and sooner when you clear your history.
@@ -166,7 +166,7 @@ Until then cut only patches: `npm run release` picks a minor version by itself a
 
 ## If a native stable release is bad
 
-This is for after a native `0.22.0` is out; `docs/NATIVE-PHASE4.md`, "Rollback", has the details.
+`docs/NATIVE-PHASE4.md`, "Rollback", has the details.
 
 - **The normal answer is a native `0.22.1`** with the fix.
 - Making `v0.21.2` "latest" again on GitHub stops the spread, but moves nobody back.

@@ -64,10 +64,9 @@ The macOS and Linux builds are paused: their last version keeps working as it is
 
 | Windows | macOS | Linux |
 |---|---|---|
-| Native app coming (built with Slint); today's app until then | Paused: the last version (Tauri) keeps working, no updates | Paused: the last version (Tauri) keeps working, no updates |
+| Native app, built with [Slint](https://slint.dev) | Paused: the last version (Tauri) keeps working, no updates | Paused: the last version (Tauri) keeps working, no updates |
 
-On Windows the native build uses much less memory.
-Today's Scribe window uses about 200 MB, most of it the built-in browser that draws it; the same change took N8 Tray's window from 66 MB to about 5 MB.
+Since 0.22.0 Scribe on Windows is a native app: it no longer needs a web view, so it uses less memory.
 On macOS and Linux the last version is the cross-platform (Tauri) app; its code stays in this repository so the two systems can come back.
 
 ## Install (for users)
@@ -171,7 +170,7 @@ Prerequisites: Windows 10/11 x64, [Rust](https://rustup.rs/) (stable, MSVC toolc
    $dest = "app/src-tauri/resources/bin/windows"
    $needed = @(
      "whisper-cli.exe", "whisper-server.exe", "scribe-parakeet.exe",
-     "whisper.dll", "parakeet.dll", "ggml.dll",
+     "whisper-vad-speech-segments.exe", "whisper.dll", "parakeet.dll", "ggml.dll",
      "ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll"
    )
    foreach ($name in $needed) {
@@ -188,6 +187,7 @@ Prerequisites: Windows 10/11 x64, [Rust](https://rustup.rs/) (stable, MSVC toolc
    whisper-cli.exe
    whisper-server.exe
    scribe-parakeet.exe
+   whisper-vad-speech-segments.exe
    whisper.dll
    parakeet.dll
    ggml.dll
@@ -197,20 +197,47 @@ Prerequisites: Windows 10/11 x64, [Rust](https://rustup.rs/) (stable, MSVC toolc
    ```
 
    `whisper-server.exe` keeps a Whisper model loaded, `whisper-cli.exe` is the fallback path, and `scribe-parakeet.exe` (source in `app/sidecar/scribe-parakeet`) keeps a Parakeet model loaded.
+   `whisper-vad-speech-segments.exe` tells whether anyone spoke in a dictation.
    `ggml-vulkan.dll` enables GPU acceleration; CPU fallback remains available through `ggml-cpu.dll`.
 
-2. Build:
+2. **Build the native Windows app** from the repository root:
 
    ```powershell
-   cd app
-   npm install
-   npm run tauri build
+   $env:SCRIBE_NATIVE_FLAVOR = "stable"
+   cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native
    ```
 
-   Installers land in `target/release/bundle/nsis/` (and `bundle/msi/`) at the repository root.
+   Without `SCRIBE_NATIVE_FLAVOR` the build is Scribe Dev.
+   [native/README.md](native/README.md#build-and-test) has the checks and tests.
 
-For development, `npm run tauri dev` gives hot reload.
-The backend is a Cargo workspace: the Tauri shell in `app/src-tauri` (windows, tray, plugins, the commands the windows invoke) and the engine in `crates/scribe-core` (everything else).
+3. **Package it as a setup:** `native/installer/stage.ps1` lays out a folder, and the Tauri command-line tool, used here only as a packager, makes the installers from it:
+
+   ```powershell
+   npm --prefix app ci --ignore-scripts
+   $repo = (Get-Location).Path
+   $version = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+   # stage.ps1 empties this folder first.
+   $out = Join-Path $env:TEMP "scribe-native-bundle"
+   ./native/installer/stage.ps1 -Repo $repo -Exe native/target/release/scribe-native.exe -Resources app/src-tauri/resources -Version $version -Out $out
+   Push-Location $out
+   node "$repo/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles nsis,msi --no-sign
+   Pop-Location
+   ```
+
+   The installers land in `target/release/bundle/nsis/` and `bundle/msi/` in that folder.
+
+**The Tauri app** is the code of the paused macOS and Linux versions, and it still builds on Windows.
+After step 1:
+
+```powershell
+cd app
+npm install
+npm run tauri build
+```
+
+Its installers land in `target/release/bundle/nsis/` (and `bundle/msi/`) at the repository root, and `npm run tauri dev` gives hot reload.
+
+The Tauri app and the engine are a Cargo workspace: the Tauri shell in `app/src-tauri` (windows, tray, plugins, the commands the windows invoke) and the engine in `crates/scribe-core` (everything else), which the native app in `native/` uses too.
 [docs/CORE-SPLIT.md](docs/CORE-SPLIT.md) explains how the engine is being separated from Tauri.
 `cargo test --workspace` at the repository root runs the backend tests. Most of the audio, hotkey and paste code is `#[cfg(windows)]`-gated, so compiling on other hosts proves little about the Windows build.
 
@@ -225,8 +252,8 @@ Contributions and issue reports are welcome.
 
 ## Built with
 
-Scribe's native Windows interface is being built with [Slint](https://slint.dev), used under the Slint Royalty-free Desktop, Mobile, and Web Applications License v2.0.
-The app you install today is still the Tauri app on Windows, macOS and Linux.
+Scribe for Windows is built with [Slint](https://slint.dev), used under the Slint Royalty-free Desktop, Mobile, and Web Applications License v2.0.
+The paused macOS and Linux versions are built with [Tauri](https://tauri.app).
 
 <a href="https://slint.dev">
   <picture>
@@ -253,7 +280,7 @@ Its license notice ships beside it ([`app/src-tauri/resources/models/README.md`]
 
 Scribe's Windows executables and installers are intentionally not Authenticode-signed, so Windows SmartScreen can show an unrecognized-app warning on first install.
 Authenticode code signing is not on the roadmap.
-This is separate from Tauri updater signing: update metadata and updater artifacts are cryptographically signed so the installed app can reject tampered updates.
+This is separate from update signing: update metadata and updater artifacts are cryptographically signed so the installed app can reject tampered updates.
 The macOS app and its bundled whisper.cpp binaries are ad-hoc signed but not notarized, because Scribe has no Apple Developer ID; see the [macOS guide](docs/install/macos.md) for how to open it.
 The Linux AppImage and `.deb` are not signed.
 Release automation also publishes SHA-256 checksums for every file and a software bill of materials.
