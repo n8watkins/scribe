@@ -2859,7 +2859,8 @@ mod tests {
             trace(host, &system),
             [&login[..], &login[..], &copy("Only the last one.wav")[..]].concat()
         );
-        assert_eq!(voice_files(&test), 2);
+        // Two, each with the record of its name.
+        assert_eq!(voice_files(&test), 4);
         assert_eq!(
             transcript_audio(&test.core, &buffered.id).unwrap(),
             b"RIFF Only the last one"

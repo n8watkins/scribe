@@ -30,9 +30,19 @@
 //! [`sweep`] is that clean-up. It runs at startup, after every saved
 //! dictation and before each new copy (`data_hygiene::sweep_voice_files`).
 //!
-//! Only what Scribe made is deleted: files of the names it gives, in folders
-//! named by a hash, and never through a link or a junction ([`is_own_folder`],
-//! [`own_files`]).
+//! Only what Scribe made is deleted, in folders named by a hash, and never
+//! through a link or a junction ([`is_own_folder`], [`own_files`]). Every name
+//! it gives a file is recorded first ([`record`]), and a file without a record
+//! is the user's:
+//!
+//! - One saved beside the copy, or a copy that was renamed, stays, and is
+//!   never replaced by a new copy. So does a copy whose record was lost.
+//! - A copy that was edited and saved under the name Scribe gave it is still
+//!   Scribe's: it goes with its entry, and the next copy replaces it. It holds
+//!   the voice the user asked to delete, and an app that only rewrites a file
+//!   it opened looks the same.
+//! - A crash after the record leaves one without a file, which the next
+//!   clean-up drops. There is never a copy without a record.
 //!
 //! Nothing here logs a file name, a path or a word of the text.
 //!
@@ -79,6 +89,8 @@ const DELETED: &str = "deleted";
 /// In the folder of an entry whose text was edited while a file named after
 /// the old text could not go yet: it goes [`JUST_COPIED`] after its copy.
 const OUTDATED: &str = "outdated";
+/// What the record of a name Scribe gave a file ends with ([`record`]).
+const GIVEN: &str = "given";
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -114,11 +126,12 @@ fn make_at(
     for mark in [DELETED, OUTDATED] {
         let _ = fs::remove_file(folder.join(mark));
     }
+    drop_records(&folder);
 
     let names = names(transcript).map(|name| folder.join(name));
     if let Some(same) = names
         .iter()
-        .find(|path| is_own_file(path) && files_identical(recording, path))
+        .find(|path| is_recording(path) && is_own_file(path) && files_identical(recording, path))
     {
         date(same, now);
         return Ok(same.clone());
@@ -136,12 +149,19 @@ fn make_at(
     // over it) can't be replaced, because it is still open.
     let mut refused = None;
     for path in names {
-        match fs::rename(&partial, &path) {
+        // Never over a file of the user's.
+        let is_free =
+            fs::symlink_metadata(&path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if !is_free && !is_recording(&path) {
+            continue;
+        }
+        match record(&path).and_then(|()| fs::rename(&partial, &path)) {
             Ok(()) => return Ok(path),
             Err(error) => refused = Some(error),
         }
     }
     let _ = fs::remove_file(&partial);
+    drop_records(&folder);
     Err(copy_failed(refused.unwrap_or_else(|| {
         io::Error::from(io::ErrorKind::AlreadyExists)
     })))
@@ -170,6 +190,7 @@ pub fn text_changed(dirs: &DataDirs, transcript: &Transcript) {
                 mark(&folder, OUTDATED);
             }
         }
+        drop_records(&folder);
         // Only an empty folder goes.
         let _ = fs::remove_dir(&folder);
     }
@@ -243,6 +264,7 @@ pub fn sweep(dirs: &DataDirs, with_recordings: Option<&[String]>) -> usize {
                         delete_file(&path);
                     }
                 }
+                drop_records(&folder);
                 kept.push((newest, folder));
             }
             None => removed += usize::from(remove_entry(&folder)),
@@ -372,8 +394,49 @@ fn all_entries(dirs: &DataDirs) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The files Scribe makes in an entry's folder: voice files, a copy that was
-/// not finished, and the marks.
+/// Where it is recorded that Scribe gave a file the name of `path`: an empty
+/// file beside it, named by a hash, since a deleted entry's words may not stay
+/// behind. Windows sees no upper and lower case in names, so neither does it.
+fn record_of(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    Some(path.with_file_name(format!("{}.{GIVEN}", key(&name.to_lowercase()))))
+}
+
+/// Records that the name of `path` is Scribe's, before there is a file.
+fn record(path: &Path) -> io::Result<()> {
+    let record = record_of(path).ok_or(io::ErrorKind::InvalidInput)?;
+    match fs::File::create_new(&record) {
+        Err(_) if is_own_file(&record) => Ok(()),
+        made => made.map(drop),
+    }
+}
+
+/// Drops the records of names no file in the folder has any more, so that a
+/// file the user gives such a name later is theirs. None when the folder
+/// can't be read.
+fn drop_records(folder: &Path) {
+    let Ok(found) = fs::read_dir(folder).and_then(|entries| {
+        entries
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()
+    }) else {
+        return;
+    };
+    let in_use: HashSet<PathBuf> = found.iter().filter_map(|path| record_of(path)).collect();
+    for path in &found {
+        let is_record = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(GIVEN)?.strip_suffix('.'))
+            .is_some_and(is_key);
+        if is_record && !in_use.contains(path) && is_own_file(path) {
+            delete_file(path);
+        }
+    }
+}
+
+/// The files Scribe makes in an entry's folder, but for the records: voice
+/// files, a copy that was not finished, and the marks.
 fn own_files(folder: &Path) -> Vec<PathBuf> {
     fs::read_dir(folder)
         .into_iter()
@@ -389,8 +452,10 @@ fn own_files(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Whether the name of `path` is one Scribe gave a voice file here. Not when
+/// that can't be read: then the file counts as the user's.
 fn is_recording(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "wav")
+    record_of(path).is_some_and(|record| is_own_file(&record))
 }
 
 /// The finished voice files in an entry's folder, with when each was last
@@ -452,6 +517,7 @@ fn remove_entry(folder: &Path) -> bool {
         return false;
     }
     delete_file(&folder.join(DELETED));
+    drop_records(folder);
     fs::remove_dir(folder).is_ok() || !files.is_empty()
 }
 
@@ -1064,6 +1130,122 @@ mod tests {
         assert!(!made.exists());
         for file in &mine {
             assert!(file.exists(), "{file:?}");
+        }
+    }
+
+    fn left_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Saved beside the copy, as an audio editor does: it stays through the
+    /// clean-up and every delete, and keeps no copy of Scribe's with it.
+    #[test]
+    fn a_recording_the_user_saved_beside_a_copy_stays() {
+        let folder = Folder::new();
+        let dirs = &folder.dirs;
+        let made = folder.aged("a", DAY);
+        let mine = put(made.with_file_name("My mixed take.wav"));
+        date(&mine, SystemTime::now() - DAY * 2);
+
+        sweep(dirs, Some(&["a".into()]));
+        assert!(mine.exists() && made.exists());
+        delete_everything(dirs);
+        assert_eq!(left_in(made.parent().unwrap()), ["My mixed take.wav"]);
+    }
+
+    /// A copy the user renamed is theirs, also when a later copy or another
+    /// file of theirs would have its name.
+    #[test]
+    fn a_renamed_copy_is_the_users() {
+        let folder = Folder::new();
+        let dirs = &folder.dirs;
+        let entry = folder.entry("a", "words", false);
+        let made = make(dirs, &entry).unwrap();
+        let mine = made.with_file_name("better words.wav");
+        fs::rename(&made, &mine).unwrap();
+
+        // The next copy would be named as theirs is: it takes another name.
+        let edited = folder.entry("a", "better words", false);
+        let next = make(dirs, &edited).unwrap();
+        assert_eq!(next.file_name().unwrap(), "better words (2).wav");
+        // The first name is nobody's by now, so a file with it is theirs too.
+        put(made.clone());
+        delete_everything(dirs);
+        assert_eq!(
+            left_in(made.parent().unwrap()),
+            ["better words.wav", "words.wav"]
+        );
+
+        // Only upper and lower case changed: on Windows that is one name.
+        let made = make(dirs, &folder.entry("b", "words", false)).unwrap();
+        let same = made.with_file_name("Words.wav");
+        fs::rename(&made, &same).unwrap();
+        forget(dirs, "b");
+        assert!(!same.exists());
+    }
+
+    /// Edited and saved under the name Scribe gave it, the copy goes with its
+    /// entry: it may be no more than an app rewriting what it opened.
+    #[test]
+    fn an_edited_copy_under_its_own_name_goes_with_the_entry() {
+        let folder = Folder::new();
+        let made = make(&folder.dirs, &folder.entry("a", "words", false)).unwrap();
+        fs::write(&made, b"edited").unwrap();
+        sweep_all(&folder.dirs);
+        assert!(made.exists(), "just saved");
+        forget(&folder.dirs, "a");
+        assert!(!made.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn two_copies_of_an_entry_go_and_leave_the_users_file() {
+        let folder = Folder::new();
+        let dirs = &folder.dirs;
+        let first = make(dirs, &folder.entry("a", "words", false)).unwrap();
+        let second = make(dirs, &folder.entry("a", "better words", false)).unwrap();
+        assert!(first.exists() && second.exists());
+        put(first.with_file_name("mine.wav"));
+        forget(dirs, "a");
+        assert_eq!(left_in(first.parent().unwrap()), ["mine.wav"]);
+    }
+
+    /// A crash between the record and the file, and between the file's end
+    /// and its record's.
+    #[test]
+    fn a_record_without_a_file_goes() {
+        let folder = Folder::new();
+        let dirs = &folder.dirs;
+        let made = make(dirs, &folder.entry("a", "words", false)).unwrap();
+        fs::rename(&made, made.with_file_name(PARTIAL)).unwrap();
+        assert_eq!(left_in(made.parent().unwrap()).len(), 2);
+        sweep(dirs, Some(&["a".into()]));
+        assert!(!made.parent().unwrap().exists());
+    }
+
+    /// Without a record that can be read no file is surely Scribe's: none is
+    /// deleted or written over.
+    #[test]
+    fn a_file_without_a_readable_record_stays() {
+        let folder = Folder::new();
+        let dirs = &folder.dirs;
+        let entry = folder.entry("a", "words", false);
+        for unreadable in [false, true] {
+            let made = put(kind_folder(dirs, false).join(key("a")).join("words.wav"));
+            if unreadable {
+                fs::create_dir(record_of(&made).unwrap()).unwrap();
+            }
+            delete_everything(dirs);
+            assert_eq!(fs::read(&made).unwrap(), b"mine");
+            let next = make(dirs, &entry).unwrap();
+            assert_eq!(next.file_name().unwrap(), "words (2).wav");
+            forget(dirs, "a");
+            assert!(made.exists() && !next.exists());
         }
     }
 
