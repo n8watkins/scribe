@@ -4,6 +4,8 @@
 //
 //   node .github/scripts/native-ci.mjs changes   writes to $GITHUB_OUTPUT
 //   node .github/scripts/native-ci.mjs result    reads $NEEDS and $FULL
+//   node .github/scripts/native-ci.mjs extra <reader|contrast> <report.json>
+//                                                writes to $GITHUB_OUTPUT
 //
 // `changes` reads the event from the environment GitHub Actions sets
 // (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY) and lists the
@@ -38,7 +40,10 @@
 // - the nightly run (`schedule`) and a manual run also do the two long
 //   repeats the others leave out (`nightly`): the memory job's pass with a UI
 //   Automation walk each trip (round_trips.ps1 -Reader) and High Contrast on
-//   every page (stage6.ps1 -ContrastEveryPage).
+//   every page (stage6.ps1 -ContrastEveryPage). Each of those jobs reads its
+//   own report afterwards (`extra`) and hands on whether its repeat ran, and
+//   `result` fails such a run when either did not. It goes by the event, not
+//   by the `nightly` output, so a flag lost on the way is caught too.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -279,7 +284,7 @@ function changes() {
   const event = process.env.GITHUB_EVENT_NAME;
   const payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
   const repo = process.env.GITHUB_REPOSITORY;
-  const pages = (process.env.NATIVE_PAGES ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const pages = listedPages();
   const files = event === "pull_request" || event === "push" ? changedFiles(event, payload, repo) : null;
   if (files) console.log(`${files.length} changed files:\n  ${files.slice(0, 200).join("\n  ")}`);
   const pageList = event === "pull_request" && files?.includes(WORKFLOW) ? workflowPageList(payload, repo) : null;
@@ -297,24 +302,63 @@ function changes() {
   });
 }
 
+/** The jobs that do a long repeat on a nightly run: the output saying it ran, and what it is. */
+export const NIGHTLY_EXTRAS = {
+  memory: { output: "reader", what: "the memory pass with a screen reader's walk" },
+  stage6: { output: "contrast", what: "High Contrast on every page" },
+};
+
+/**
+ * Whether a proof's report.json shows its long repeat ran, and what is
+ * missing when it does not. Whether it passed is the job's own to say.
+ * @param {string} extra  reader (round_trips.ps1) or contrast (stage6.ps1)
+ * @param {{ checks?: { id: string, result: string }[] }} report
+ * @param {string[]} pages  NATIVE_PAGES: every one must have been drawn in High Contrast
+ */
+export function extraMissing(extra, report, pages) {
+  const ran = new Set((report.checks ?? []).filter((c) => !["not-run", "nightly"].includes(c.result)).map((c) => c.id));
+  if (extra === "reader") return ran.has("round-trips-reader") ? null : "the report has no round-trips-reader check";
+  if (extra !== "contrast") throw new Error(`unknown repeat ${extra}`);
+  if (!pages.length) return "no page is listed in NATIVE_PAGES";
+  const drawn = [...ran].filter((id) => /^drawn-.+-hc$/.test(id)).length;
+  return drawn >= pages.length ? null : `High Contrast was drawn on ${drawn} of ${pages.length} pages`;
+}
+
 /**
  * What is wrong with a run, from its jobs' results (`toJSON(needs)`): a job
  * that failed or was cancelled, and on a full run on main a job that did not
- * run at all.
+ * run at all. On a nightly run also a long repeat that nothing shows ran.
  */
-export function problems(needs, { full }) {
+export function problems(needs, { full, nightly = false }) {
   const bad = [];
   for (const [job, { result }] of Object.entries(needs)) {
     if (result === "failure" || result === "cancelled") bad.push(`${job} ${result}`);
     else if (full && result === "skipped") bad.push(`${job} did not run on a full run`);
   }
+  for (const [job, { output, what }] of Object.entries(nightly ? NIGHTLY_EXTRAS : {})) {
+    if (needs[job]?.outputs?.[output] !== "true") bad.push(`${job}: nothing shows that ${what} ran`);
+  }
   return bad;
+}
+
+const listedPages = () => (process.env.NATIVE_PAGES ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+
+/** Says whether a job's long repeat ran; `result` decides whether it had to. */
+function extra(name, file) {
+  let missing;
+  try {
+    missing = extraMissing(name, JSON.parse(readFileSync(file, "utf8")), listedPages());
+  } catch (error) {
+    missing = error.message;
+  }
+  console.log(missing ? `The ${name} repeat did not run: ${missing}` : `The ${name} repeat ran`);
+  output({ [name]: String(!missing) });
 }
 
 function result() {
   const needs = JSON.parse(process.env.NEEDS ?? "{}");
   for (const [job, { result: r }] of Object.entries(needs)) console.log(`${r.padEnd(9)} ${job}`);
-  const bad = problems(needs, { full: process.env.FULL === "true" });
+  const bad = problems(needs, { full: process.env.FULL === "true", nightly: isNightly(process.env.GITHUB_EVENT_NAME) });
   if (bad.length) {
     console.log(`::error::Native checks: ${bad.join("; ")}`);
     process.exit(1);
@@ -325,8 +369,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const command = process.argv[2];
   if (command === "changes") changes();
   else if (command === "result") result();
+  else if (command === "extra") extra(process.argv[3], process.argv[4]);
   else {
-    console.error("usage: node native-ci.mjs changes | result");
+    console.error("usage: node native-ci.mjs changes | result | extra <reader|contrast> <report.json>");
     process.exit(2);
   }
 }

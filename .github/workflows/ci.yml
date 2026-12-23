@@ -40,10 +40,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The rules' tests read the end-to-end runner's native tables and
-          # the hotkey defaults it copies (scribe-core's settings.rs).
+          # The rules' tests read the end-to-end runner's native tables, the
+          # hotkey defaults it copies (scribe-core's settings.rs) and the
+          # native workflow.
           sparse-checkout: |
             .github/scripts
+            .github/workflows
             app/e2e/windows
             crates/scribe-core/src
 
@@ -170,7 +172,7 @@ jobs:
       # and the check that only jobs in the environment `release` name the
       # updater key (release-key.mjs).
       - name: Test the beta channel's scripts
-        run: node --test .github/scripts/beta/*.test.mjs .github/scripts/required-checks.test.mjs
+        run: node --test .github/scripts/beta/*.test.mjs .github/scripts/required-checks.test.mjs .github/scripts/old-releases.test.mjs
 
   cli:
     name: CLI
