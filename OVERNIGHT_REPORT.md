@@ -2,7 +2,7 @@
 
 > **Archived report:** This document records the 2026-06-20 reliability pass and its original branch state.
 > It is not current release guidance.
-> See [`docs/STATUS_AND_NEXT_STEPS.md`](docs/STATUS_AND_NEXT_STEPS.md) for the current product state.
+> See the [documentation index](docs/README.md) for what is current.
 
 **Branch:** `reliability-pass`
 **Date:** 2026-06-20
@@ -30,7 +30,7 @@ promoted to tunable user settings (commits `0a74ffc`, `5972fa2`).
 
 **Build status:** `cargo test --lib` → **183 passed, 0 failed** on Linux/WSL (was 171; +12 new).
 TypeScript `tsc --noEmit` clean. ⚠️ One important caveat: the Windows-only audio code can't be
-compiled on this Linux box — see [§5](#5-verification--what-could-not-be-checked-here).
+compiled on this Linux box — see [§5](#5-verification--and-what-could-not-be-checked-here).
 
 ---
 

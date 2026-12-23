@@ -143,7 +143,7 @@ user pastes their own free AI Studio key (no reselling); model picker via
 `GET /v1beta/models`; track `usageMetadata` tokens; key in keychain. Self-
 contained, no OAuth — good standalone phase when revisited.
 
-## Cross-cutting reminders (from HANDOFF.md)
+## Cross-cutting reminders (from [HANDOFF.md](https://github.com/n8watkins/scribe/blob/6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6/docs/HANDOFF.md), removed since)
 
 - Windows verification mandatory for Rust; test on the **Dev flavor** first,
   ship to stable only on owner request.

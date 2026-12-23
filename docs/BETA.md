@@ -89,6 +89,7 @@ Scribe removes it after 30 days, and sooner when you clear your history.
 
 - The engine's policy is in `crates/scribe-core/src/updates.rs` (`choose`, `read_feeds`, `beta_channel_offered`); the setting is `betaUpdates` (`crates/scribe-core/src/settings.rs`, `docs/SETTINGS-MAP.md`).
 - A copy that never opted in reads exactly what it read before the beta channel existed: the same stable feed, at the same address, trusting the same key.
+- Scribe reads the feed file from the release's downloads, never GitHub's REST API: that allows about 60 requests an hour without a sign-in, and when Scribe used it (before `0.5.22`) its 403 answer silently stopped update checks.
 - On the beta channel the stable feed still decides whether a check failed.
   The beta feed only adds a candidate: when it cannot be read (there is none before the first beta, or it is being replaced), the check uses the stable feed alone.
 - The beta feed wins only with a version strictly newer than the stable feed's, so a beta feed left behind by a final release is ignored.
