@@ -13,10 +13,11 @@ use crate::backend::BackendState;
 use crate::core::{Core, CoreCell, CoreLookup};
 use crate::day_file::Removed;
 use crate::error::CommandError;
-use crate::github_backup::{DaysSeen, GitHubBackup, Retry, SyncError, SyncReport};
+use crate::github_backup::{DaysSeen, GitHubBackup, Rest, Retry, SyncError, SyncReport};
 use crate::replacements_file::{self, ReplacementStore};
 use crate::sync_history::{GitHubSyncActivity, SyncSource};
 use crate::text_replace::TextReplacement;
+use crate::transcript::Transcript;
 
 /// Quiet period after the last note save before a sync fires, so rapid notes
 /// collapse into one upload.
@@ -66,13 +67,26 @@ fn collect_and_sync(core: &Core, seen: &mut DaysSeen) -> Result<SyncReport, Sync
     )
 }
 
-/// The token to sync with. Offline when it has to be renewed is no sign-in
-/// error, so that is tried again.
-fn token(service: &str) -> Result<String, SyncError> {
-    crate::github_oauth::access_token(service).map_err(|error| SyncError {
+/// The backup to `repo` with what `access_token` answers. Offline when the
+/// token has to be renewed is no sign-in error, so that is tried again.
+fn connect(
+    repo: &str,
+    access_token: impl FnOnce() -> Result<String, CommandError>,
+) -> Result<GitHubBackup, SyncError> {
+    let token = access_token().map_err(|error| SyncError {
         retry: (error.code == "github_unreachable").then_some(Retry::Failed),
-        error,
-    })
+        ..SyncError::from(error)
+    })?;
+    Ok(GitHubBackup::new(token, repo)?)
+}
+
+/// What the notes' backup sends, as it is on this computer.
+struct NotesHere {
+    repo: String,
+    notes: Vec<Transcript>,
+    removed: Vec<Removed>,
+    /// The replacements this computer last uploaded.
+    uploaded: Vec<TextReplacement>,
 }
 
 fn collect_notes(
@@ -81,7 +95,7 @@ fn collect_notes(
     service: &str,
     seen: &mut DaysSeen,
 ) -> Result<SyncReport, SyncError> {
-    let (repo, notes, removed, uploaded) = {
+    let here = {
         let db = state.db()?;
         let settings = db.get_settings()?;
         // Gate on the notes-sync setting, mirroring the all-transcripts gate in
@@ -121,43 +135,115 @@ fn collect_notes(
             .transcripts;
         let removed = removed_of(&db, true)?;
         let uploaded = db.github_replacements(&settings.github_repo)?;
-        (settings.github_repo, notes, removed, uploaded)
+        NotesHere {
+            repo: settings.github_repo,
+            notes,
+            removed,
+            uploaded,
+        }
     };
 
     // replacements.txt goes along with the notes, when it changed since the
     // last upload in this session.
     let replacements = pending_replacements(replacements_store);
-    if notes.is_empty() && removed.is_empty() && replacements.is_none() {
+    if here.notes.is_empty() && here.removed.is_empty() && replacements.is_none() {
         return Ok(SyncReport {
             synced_notes: 0,
             files_written: 0,
         });
     }
 
-    let token = token(service)?;
-    let result = GitHubBackup::new(token, &repo)
-        .map_err(SyncError::from)
-        .and_then(|backup| {
-            let mut report = if notes.is_empty() && removed.is_empty() {
-                SyncReport {
-                    synced_notes: 0,
-                    files_written: 0,
-                }
-            } else {
-                let report = backup.sync_notes(&notes, &removed, seen)?;
-                state.db()?.forget_github_removed(&removed)?;
-                report
-            };
-            if let Some((text, hash)) = replacements {
-                let written = sync_replacements(&backup, &text, &uploaded)?;
+    let backup = connect(&here.repo, || crate::github_oauth::access_token(service))?;
+    let result = send_notes(state, &backup, &here, replacements, seen);
+    clear_token_if_unauthorized(service, result)
+}
+
+/// Sends the notes, then replacements.txt when it is given with its hash. A
+/// file GitHub does not take keeps nothing else back.
+fn send_notes(
+    state: &BackendState,
+    backup: &GitHubBackup,
+    here: &NotesHere,
+    replacements: Option<(String, u64)>,
+    seen: &mut DaysSeen,
+) -> Result<SyncReport, SyncError> {
+    let (mut report, mut failed) = if here.notes.is_empty() && here.removed.is_empty() {
+        (SyncReport::default(), None)
+    } else {
+        let result = backup.sync_notes(&here.notes, &here.removed, seen);
+        settle(state, &here.removed, result)?
+    };
+    if let Some((text, hash)) = replacements {
+        match sync_replacements(backup, &text, &here.uploaded, seen) {
+            Ok(written) => {
                 let (rows, _) = replacements_file::parse(&text);
-                state.db()?.save_github_replacements(&repo, &rows)?;
+                state.db()?.save_github_replacements(&here.repo, &rows)?;
                 *lock_uploaded() = Some(hash);
                 report.files_written += u32::from(written);
             }
-            Ok(report)
-        });
-    clear_token_if_unauthorized(service, result)
+            Err(error) if error.rest.is_some() => {
+                let retry = error.retry;
+                let first = failed.get_or_insert(error);
+                first.retry = first.retry.or(retry);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    finish(report, failed)
+}
+
+/// Sends the dictations.
+fn send_transcripts(
+    state: &BackendState,
+    backup: &GitHubBackup,
+    dictations: &[Transcript],
+    removed: &[Removed],
+    seen: &mut DaysSeen,
+) -> Result<SyncReport, SyncError> {
+    let result = backup.sync_all_transcripts(dictations, removed, seen);
+    let (report, failed) = settle(state, removed, result)?;
+    finish(report, failed)
+}
+
+/// After the daily files were sent: what was `removed` here is gone there too
+/// and needs no keeping, but for the days whose file was not backed up.
+/// Answers what was done, and the error that names those.
+fn settle(
+    state: &BackendState,
+    removed: &[Removed],
+    result: Result<SyncReport, SyncError>,
+) -> Result<(SyncReport, Option<SyncError>), SyncError> {
+    let (rest, failed) = match result {
+        Ok(report) => (
+            Rest {
+                report,
+                ..Rest::default()
+            },
+            None,
+        ),
+        Err(mut error) => match error.rest.take() {
+            Some(rest) => (rest, Some(error)),
+            None => return Err(error),
+        },
+    };
+    let mut done = removed.to_vec();
+    done.retain(|gone| !rest.days_left.contains(&gone.day));
+    state.db()?.forget_github_removed(&done)?;
+    Ok((rest.report, failed))
+}
+
+/// The end of one backup: `failed` names files that were left out.
+fn finish(report: SyncReport, failed: Option<SyncError>) -> Result<SyncReport, SyncError> {
+    match failed {
+        None => Ok(report),
+        Some(error) => Err(SyncError {
+            rest: Some(Rest {
+                report,
+                ..Rest::default()
+            }),
+            ..error
+        }),
+    }
 }
 
 /// What was deleted or edited here among the notes, or the dictations.
@@ -175,9 +261,10 @@ fn sync_replacements(
     backup: &GitHubBackup,
     text: &str,
     uploaded: &[TextReplacement],
+    seen: &mut DaysSeen,
 ) -> Result<bool, SyncError> {
     let heard = |row: &TextReplacement| row.from.trim().to_lowercase();
-    backup.sync_file(REPLACEMENTS_PATH, |there| {
+    backup.sync_file(REPLACEMENTS_PATH, seen, |there| {
         let (mut only_there, _) = replacements_file::parse(there.unwrap_or_default());
         only_there.retain(|row| !uploaded.iter().any(|known| heard(known) == heard(row)));
         let (merged, _, _) = replacements_file::append_rows(text, &only_there);
@@ -283,13 +370,8 @@ fn collect_transcripts(
         });
     }
 
-    let token = token(service)?;
-    let result = GitHubBackup::new(token, &repo)
-        .map_err(SyncError::from)
-        .and_then(|backup| backup.sync_all_transcripts(&dictations, &removed, seen));
-    if result.is_ok() {
-        state.db()?.forget_github_removed(&removed)?;
-    }
+    let backup = connect(&repo, || crate::github_oauth::access_token(service))?;
+    let result = send_transcripts(state, &backup, &dictations, &removed, seen);
     clear_token_if_unauthorized(service, result)
 }
 
@@ -331,13 +413,15 @@ fn collect_sync_attempt(core: &Core, seen: &mut DaysSeen) -> SyncAttempt {
 /// user who enabled only that backup is not met with a no-op. Serialized
 /// against the debounce worker (the same daily file is never written twice
 /// at once) and recorded as a manual attempt whatever its outcome. The worker
-/// tries again later when it failed, as after its own. Blocking.
+/// tries again later when it failed, as after its own. A file GitHub did not
+/// take before is tried again at once. Blocking.
 pub fn sync_now(core: &Core) -> Result<SyncReport, CommandError> {
     // Held for the whole sync.
     let mut seen = core.backend().github_sync_lock();
+    seen.try_rejected_again();
     let attempt = collect_sync_attempt(core, &mut seen);
     record_sync_attempt(core, SyncSource::Manual, &attempt);
-    core.note_sync().synced(attempt.retry);
+    core.note_sync().synced(Ended::now(attempt.retry));
     attempt.into_result()
 }
 
@@ -379,7 +463,7 @@ fn combine_sync_results(
         synced_notes: 0,
         files_written: 0,
     };
-    let mut first_error = None;
+    let mut first_error: Option<SyncError> = None;
     let mut retry = None;
     for result in std::iter::once(notes).chain(transcripts) {
         match result {
@@ -388,16 +472,24 @@ fn combine_sync_results(
                 report.files_written += next.files_written;
             }
             Err(next) => {
-                first_error.get_or_insert(next.error);
+                if let Some(rest) = &next.rest {
+                    report.synced_notes += rest.report.synced_notes;
+                    report.files_written += rest.report.files_written;
+                }
                 // The later one counts: only it can be a refusal.
                 retry = next.retry.or(retry);
+                // What ended a backup matters more than a file it left out.
+                let matters_more = |first: &SyncError| first.rest.is_some() && next.rest.is_none();
+                if first_error.as_ref().is_none_or(matters_more) {
+                    first_error = Some(next);
+                }
             }
         }
     }
     SyncAttempt {
         repo,
         report,
-        error: first_error,
+        error: first_error.map(|first| first.error),
         retry,
     }
 }
@@ -415,8 +507,28 @@ pub struct NoteSyncWorker {
 enum Signal {
     /// Something was saved that the backup does not have yet.
     Saved,
-    /// "Sync now" ran, and whether it is to be tried again.
-    Synced(Option<Retry>),
+    /// "Sync now" ran.
+    Synced(Ended),
+    /// Another account or repository is backed up to since then.
+    Switched(Instant),
+}
+
+/// How a sync ended.
+struct Ended {
+    /// Taken before the next sync could start, so of two that ran one after
+    /// the other the later one counts, however late the worker hears of it.
+    at: Instant,
+    /// Whether it is to be tried again.
+    retry: Option<Retry>,
+}
+
+impl Ended {
+    fn now(retry: Option<Retry>) -> Self {
+        Self {
+            at: Instant::now(),
+            retry,
+        }
+    }
 }
 
 impl NoteSyncWorker {
@@ -437,7 +549,7 @@ impl NoteSyncWorker {
     /// (`None` when the thread could not start).
     fn start<C: Send + 'static>(
         find_core: impl Fn() -> CoreLookup<C> + Send + 'static,
-        sync: impl Fn(&C) -> Option<Retry> + Send + 'static,
+        sync: impl Fn(&C) -> Ended + Send + 'static,
         debounce: Duration,
         waits: Waits,
     ) -> (Self, Option<thread::JoinHandle<()>>) {
@@ -457,8 +569,15 @@ impl NoteSyncWorker {
 
     /// Says how a sync the worker did not run itself ended: one to try again
     /// is tried by the worker later, and any other ends its wait to do so.
-    fn synced(&self, retry: Option<Retry>) {
-        let _ = self.tx.send(Signal::Synced(retry));
+    fn synced(&self, ended: Ended) {
+        let _ = self.tx.send(Signal::Synced(ended));
+    }
+
+    /// The backup goes to another account or repository from now on: how long
+    /// the one before asked to wait no longer counts, and what was waiting
+    /// for that goes at once.
+    pub fn switched(&self) {
+        let _ = self.tx.send(Signal::Switched(Instant::now()));
     }
 }
 
@@ -499,7 +618,7 @@ struct Pending {
 /// ends as soon as that closes.
 fn worker_loop<C>(
     find_core: impl Fn() -> CoreLookup<C>,
-    sync: impl Fn(&C) -> Option<Retry>,
+    sync: impl Fn(&C) -> Ended,
     debounce: Duration,
     waits: Waits,
     rx: Receiver<Signal>,
@@ -508,6 +627,8 @@ fn worker_loop<C>(
     let mut saved: Option<Instant> = None;
     let mut again: Option<Pending> = None;
     let mut failures = 0;
+    // How things stood then; what is heard of from before it is old news.
+    let mut known_at: Option<Instant> = None;
     loop {
         let due = match (saved, &again) {
             (Some(saved), Some(again)) if again.refused => Some(saved.max(again.at)),
@@ -518,12 +639,20 @@ fn worker_loop<C>(
             Some(due) => rx.recv_deadline(due),
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        let retry = match signal {
+        let Ended { at, retry } = match signal {
             Ok(Signal::Saved) => {
                 saved = Some(Instant::now() + debounce);
                 continue;
             }
-            Ok(Signal::Synced(retry)) => retry,
+            Ok(Signal::Synced(ended)) => ended,
+            Ok(Signal::Switched(at)) => {
+                known_at = known_at.max(Some(at));
+                failures = 0;
+                if again.take().is_some() && saved.is_none() {
+                    saved = Some(Instant::now() + debounce);
+                }
+                continue;
+            }
             Err(RecvTimeoutError::Disconnected) => return, // the app is shutting down
             Err(RecvTimeoutError::Timeout) => {
                 let Some(core) = wait_for_core(&find_core, &rx) else {
@@ -533,12 +662,16 @@ fn worker_loop<C>(
                 sync(&core)
             }
         };
+        if known_at.is_some_and(|known_at| at < known_at) {
+            continue;
+        }
+        known_at = Some(at);
         failures = if retry.is_some() { failures + 1 } else { 0 };
         again = retry.map(|retry| {
             let wait = waits.after(retry, failures);
             log::info!("GitHub backup tries again in {} s", wait.as_secs());
             Pending {
-                at: Instant::now() + wait,
+                at: at + wait,
                 refused: matches!(retry, Retry::Refused(_)),
             }
         });
@@ -547,9 +680,9 @@ fn worker_loop<C>(
 
 /// The worker's sync, while a backup is on: one that was turned off, or an
 /// account that was disconnected, since the worker was told ends its tries.
-fn sync_if_on(core: &Core) -> Option<Retry> {
+fn sync_if_on(core: &Core) -> Ended {
     if !backup_on(core.backend()) {
-        return None;
+        return Ended::now(None);
     }
     sync_automatically(core)
 }
@@ -561,7 +694,7 @@ fn backup_on(state: &BackendState) -> bool {
         .is_ok_and(|settings| settings.github_sync_enabled || settings.github_sync_all_transcripts)
 }
 
-fn sync_automatically(core: &Core) -> Option<Retry> {
+fn sync_automatically(core: &Core) -> Ended {
     // Serialize this whole sync against a manual "Sync now" so the same
     // daily file is never PUT concurrently. Acquired once here (not inside
     // the collect_* helpers) to stay re-entrancy-/deadlock-free, and held
@@ -587,7 +720,7 @@ fn sync_automatically(core: &Core) -> Option<Retry> {
             attempt.report.files_written
         );
     }
-    attempt.retry
+    Ended::now(attempt.retry)
 }
 
 #[cfg(test)]
@@ -687,7 +820,7 @@ mod tests {
             body["content"].as_str().unwrap().to_string()
         });
         let backup = GitHubBackup::with_base("tok", "alice", "notes", &base);
-        assert!(sync_replacements(&backup, text, uploaded).unwrap());
+        assert!(sync_replacements(&backup, text, uploaded, &mut DaysSeen::default()).unwrap());
         String::from_utf8(base64.decode(github.join().unwrap()).unwrap()).unwrap()
     }
 
@@ -722,9 +855,10 @@ mod tests {
         github.change(REPLACEMENTS_PATH, Some("clawed -> Claude\n"));
         let text = "teh -> the\n";
         let (uploaded, _) = replacements_file::parse(text);
-        assert!(sync_replacements(&backup, text, &uploaded).unwrap());
+        let seen = &mut DaysSeen::default();
+        assert!(sync_replacements(&backup, text, &uploaded, seen).unwrap());
         let merged = github.text(REPLACEMENTS_PATH).unwrap();
-        assert!(!sync_replacements(&backup, text, &uploaded).unwrap());
+        assert!(!sync_replacements(&backup, text, &uploaded, seen).unwrap());
         assert_eq!(github.text(REPLACEMENTS_PATH).unwrap(), merged);
         let asked = github.asked();
         let writes = asked.iter().filter(|line| line.starts_with("PUT"));
@@ -814,7 +948,7 @@ mod tests {
                 },
                 move |_| {
                     seen_syncs.fetch_add(1, Ordering::SeqCst);
-                    None
+                    Ended::now(None)
                 },
                 Duration::from_millis(5),
                 WAITS,
@@ -843,7 +977,7 @@ mod tests {
                 move || ready_after(&seen_polls, 3, 7u32),
                 move |core| {
                     seen_synced.lock().unwrap().push(*core);
-                    None
+                    Ended::now(None)
                 },
                 Duration::from_millis(5),
                 WAITS,
@@ -866,7 +1000,7 @@ mod tests {
             move || ready_after(&seen_polls, 2, 9u32),
             move |core| {
                 seen_synced.lock().unwrap().push(*core);
-                None
+                Ended::now(None)
             },
             Duration::from_millis(20),
             WAITS,
@@ -899,7 +1033,7 @@ mod tests {
             },
             move |_core| {
                 seen_synced.fetch_add(1, Ordering::SeqCst);
-                None
+                Ended::now(None)
             },
             Duration::from_millis(5),
             WAITS,
@@ -944,7 +1078,7 @@ mod tests {
                     },
                     move |_core: &Core| {
                         synced.fetch_add(1, Ordering::SeqCst);
-                        None
+                        Ended::now(None)
                     },
                     Duration::ZERO,
                     WAITS,
@@ -1001,6 +1135,7 @@ mod tests {
         Err(SyncError {
             error: CommandError::new(code, code),
             retry,
+            rest: None,
         })
     }
 
@@ -1063,7 +1198,7 @@ mod tests {
     #[test]
     fn a_retry_after_backup_was_turned_off_does_nothing() {
         let core = crate::core::test_core::TestCore::new();
-        assert_eq!(sync_if_on(&core.core), None);
+        assert_eq!(sync_if_on(&core.core).retry, None);
         let activity = core.core.backend().db().unwrap().get_github_sync_activity();
         assert_eq!(activity.unwrap(), None);
     }
@@ -1084,7 +1219,7 @@ mod tests {
             || CoreLookup::Ready(()),
             move |_| {
                 let _ = ran.send(Instant::now());
-                outcomes.lock().unwrap().next().flatten()
+                Ended::now(outcomes.lock().unwrap().next().flatten())
             },
             Duration::ZERO,
             waits,
@@ -1153,7 +1288,7 @@ mod tests {
     #[test]
     fn the_worker_follows_up_on_sync_now() {
         let (worker, thread, runs) = scripted_worker(vec![], SHORT);
-        worker.synced(Some(Retry::Failed));
+        worker.synced(Ended::now(Some(Retry::Failed)));
         runs.recv_timeout(TEST_DEADLINE).expect("the retry");
         assert!(runs.recv_timeout(QUIET).is_err());
         drop(worker);
@@ -1163,10 +1298,197 @@ mod tests {
         worker.notify();
         runs.recv_timeout(TEST_DEADLINE).expect("the first sync");
         worker.notify();
-        worker.synced(None);
+        worker.synced(Ended::now(None));
         runs.recv_timeout(TEST_DEADLINE).expect("the waiting save");
         drop(worker);
         join_within_deadline(thread);
+    }
+
+    /// "Sync now" runs while the worker's own sync waits for its turn: that
+    /// it went well is old news once the worker's sync is refused after it.
+    #[test]
+    fn an_earlier_sync_now_does_not_cancel_a_later_retry() {
+        let turn = Arc::new(std::sync::Mutex::new(()));
+        let (ran, runs) = crossbeam_channel::unbounded();
+        let (at_turn, waiting) = crossbeam_channel::unbounded();
+        let workers_turn = turn.clone();
+        let outcomes = std::sync::Mutex::new(vec![None, Some(Retry::Refused(None))]);
+        let (worker, thread) = NoteSyncWorker::start(
+            || CoreLookup::Ready(()),
+            move |_| {
+                let _ = at_turn.send(());
+                let _held = workers_turn.lock().unwrap();
+                let _ = ran.send(());
+                Ended::now(outcomes.lock().unwrap().pop().flatten())
+            },
+            Duration::ZERO,
+            SHORT,
+        );
+        let manual = turn.lock().unwrap();
+        worker.notify();
+        waiting.recv_timeout(TEST_DEADLINE).expect("the worker");
+        worker.synced(Ended::now(None));
+        drop(manual);
+        runs.recv_timeout(TEST_DEADLINE).expect("the worker's sync");
+        runs.recv_timeout(Duration::from_secs(2))
+            .expect("the refused sync is tried again");
+        drop(worker);
+        join_within_deadline(thread.expect("the thread started"));
+    }
+
+    /// "Sync now" itself, on the engine: it ends the worker's wait, so what
+    /// was saved meanwhile goes at once.
+    #[test]
+    fn sync_now_tells_the_worker() {
+        let (worker, thread, runs) = scripted_worker(vec![Some(Retry::Refused(None))], NEVER);
+        let core = crate::core::test_core::TestCore::with_note_sync(move |_| worker);
+        core.core.note_sync().notify();
+        runs.recv_timeout(TEST_DEADLINE).expect("the first sync");
+        core.core.note_sync().notify();
+        // Both backups are off here, so it goes well without GitHub.
+        sync_now(&core.core).unwrap();
+        runs.recv_timeout(TEST_DEADLINE).expect("the waiting save");
+        drop(core);
+        join_within_deadline(thread);
+    }
+
+    /// Another repository in the settings: the wait the old one asked for is
+    /// over. A setting that is not about it changes nothing.
+    #[test]
+    fn another_repository_does_not_wait_out_the_old_ones_refusal() {
+        let (worker, thread, runs) = scripted_worker(vec![Some(Retry::Refused(None))], NEVER);
+        let core = crate::core::test_core::TestCore::with_note_sync(move |_| worker);
+        core.core.note_sync().notify();
+        runs.recv_timeout(TEST_DEADLINE).expect("the first sync");
+        let set = |name: &str, value: serde_json::Value| {
+            let patch = serde_json::Map::from_iter([(name.to_string(), value)]);
+            crate::settings_store::patch_settings_now(&core.core, &patch).unwrap();
+        };
+        set("historyRetentionDays", 90.into());
+        assert!(runs.recv_timeout(QUIET).is_err());
+        set("githubRepo", "alice/other".into());
+        runs.recv_timeout(TEST_DEADLINE).expect("the waiting sync");
+        drop(core);
+        join_within_deadline(thread);
+    }
+
+    /// No network when the sign-in has to be renewed: tried again. A sign-in
+    /// that no longer holds is not.
+    #[test]
+    fn a_sign_in_that_cannot_be_renewed_offline_is_tried_again() {
+        let server = crate::note_analysis::test_unreachable::Unreachable::new();
+        let failed = connect("alice/notes", || {
+            crate::github_oauth::refresh_credential_at(&server.endpoint(), "Iv1", "ghr_old", 0)
+                .map(|_| panic!("nobody answers there"))
+        });
+        assert_eq!(failed.err().unwrap().retry, Some(Retry::Failed));
+        let failed = connect("alice/notes", || {
+            Err(CommandError::new("github_unauthorized", "revoked"))
+        });
+        assert_eq!(failed.err().unwrap().retry, None);
+    }
+
+    /// A note of `day` in June 2026.
+    fn note_of(day: u32) -> Transcript {
+        use chrono::TimeZone;
+        let mut row = Transcript::new_last_buffer("said", None, None, None).unwrap();
+        row.id = format!("n{day}");
+        row.is_note = true;
+        row.created_at = chrono::Utc
+            .with_ymd_and_hms(2026, 6, day, 12, 0, 0)
+            .unwrap();
+        row
+    }
+
+    /// One day GitHub does not take: the other deletions and replacements.txt
+    /// go all the same, and that day's deletion is kept until it is through.
+    #[test]
+    fn a_rejected_day_keeps_only_its_own_deletion_waiting() {
+        use crate::github_backup::fake_github::FakeGitHub;
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let mut settings = state.db().unwrap().get_settings().unwrap();
+        settings.github_repo = "alice/notes".into();
+        settings.history_retention_days = None;
+        state.db().unwrap().save_settings(&settings).unwrap();
+        let github = FakeGitHub::start();
+        let backup = GitHubBackup::with_base("tok", "alice", "notes", &github.base);
+        let seen = &mut DaysSeen::default();
+        for day in 1..=4 {
+            state
+                .db()
+                .unwrap()
+                .save_last_transcript(&note_of(day))
+                .unwrap();
+        }
+        let here = |notes: Vec<u32>| NotesHere {
+            repo: "alice/notes".into(),
+            notes: notes.into_iter().map(note_of).collect(),
+            removed: removed_of(&state.db().unwrap(), true).unwrap(),
+            uploaded: Vec::new(),
+        };
+        send_notes(&state, &backup, &here(vec![1, 2, 3, 4]), None, seen).unwrap();
+
+        for id in ["n1", "n3"] {
+            state.db().unwrap().delete_transcript(id).unwrap();
+        }
+        let rejected = "2026-06/2026-06-03.md";
+        github.reject("PUT", rejected, 422, "{}");
+        let replacements = Some(("teh -> the\n".to_string(), 0));
+        let failed =
+            send_notes(&state, &backup, &here(vec![2, 4]), replacements, seen).unwrap_err();
+        *lock_uploaded() = None;
+        assert_eq!(failed.error.code, "github_file_rejected");
+        // The first day's file and the replacements.
+        assert_eq!(failed.rest.unwrap().report.files_written, 2);
+        assert!(github.text(REPLACEMENTS_PATH).is_some());
+        assert!(!github
+            .text("2026-06/2026-06-01.md")
+            .unwrap()
+            .contains("said"));
+        let left = removed_of(&state.db().unwrap(), true).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].day, "2026-06-03");
+
+        github.accept_files();
+        seen.try_rejected_again();
+        send_notes(&state, &backup, &here(vec![2, 4]), None, seen).unwrap();
+        assert!(!github.text(rejected).unwrap().contains("said"));
+        assert!(removed_of(&state.db().unwrap(), true).unwrap().is_empty());
+
+        // The same with replacements.txt as the one not taken.
+        github.reject("PUT", REPLACEMENTS_PATH, 422, "{}");
+        let changed = Some(("adn -> and\n".to_string(), 0));
+        let mut more = here(vec![2, 4]);
+        more.notes.push(note_of(5));
+        let failed = send_notes(&state, &backup, &more, changed, seen).unwrap_err();
+        assert!(failed.error.message.contains(REPLACEMENTS_PATH));
+        assert_eq!(failed.rest.unwrap().report.files_written, 1);
+    }
+
+    /// The notes left a file out: the dictations go on, what was done counts,
+    /// and an error that ended a backup is the one shown.
+    #[test]
+    fn a_file_left_out_gives_way_to_an_error_that_ended_a_backup() {
+        let left_out = || {
+            let mut error = failed("left_out", None).unwrap_err();
+            error.rest = Some(Rest {
+                report: report(2, 1).unwrap(),
+                ..Rest::default()
+            });
+            Err(error)
+        };
+        let attempt = combine_sync_results("alice/notes".into(), left_out(), || report(3, 2));
+        assert_eq!(attempt.report, report(5, 3).unwrap());
+        assert_eq!(attempt.error.unwrap().code, "left_out");
+        for (notes, dictations) in [
+            (left_out(), failed("offline", Some(Retry::Failed))),
+            (failed("offline", Some(Retry::Failed)), left_out()),
+        ] {
+            let attempt = combine_sync_results("alice/notes".into(), notes, || dictations);
+            assert_eq!(attempt.error.unwrap().code, "offline");
+            assert_eq!(attempt.retry, Some(Retry::Failed));
+        }
     }
 
     /// The whole way: GitHub takes two of five days and refuses, today's is
@@ -1197,7 +1519,7 @@ mod tests {
                 let result = backup.sync_all_transcripts(&rows, &[], &mut seen.lock().unwrap());
                 let _ = ran.send((server.paths(), server.asked()));
                 server.accept_again();
-                result.err().and_then(|error| error.retry)
+                Ended::now(result.err().and_then(|error| error.retry))
             },
             Duration::ZERO,
             SHORT,

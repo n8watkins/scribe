@@ -442,7 +442,7 @@ fn refresh_credential(refresh_token: &str, now: u64) -> Result<StoredCredential,
     refresh_credential_at(ACCESS_TOKEN_URI, client_id, refresh_token, now)
 }
 
-fn refresh_credential_at(
+pub(crate) fn refresh_credential_at(
     endpoint: &str,
     client_id: &str,
     refresh_token: &str,
@@ -808,7 +808,9 @@ pub fn finish_device_flow(
 
     // The login is for display only: an empty one is fine.
     let login = fetch_login(&service).unwrap_or_default();
-    save_connected_login(core.backend(), core.host().as_ref(), login)
+    let settings = save_connected_login(core.backend(), core.host().as_ref(), login)?;
+    core.note_sync().switched();
+    Ok(settings)
 }
 
 /// The poll, then the check that the attempt is still active, then the
@@ -836,7 +838,9 @@ pub fn cancel_device_flow(core: &Core, device_code: &str) {
 /// cleared, so a later reconnect starts clean. Returns the settings.
 pub fn disconnect(core: &Core) -> Result<AppSettings, CommandError> {
     sign_out(&core.credential_service())?;
-    reset_backup_settings(core.backend(), core.host().as_ref())
+    let settings = reset_backup_settings(core.backend(), core.host().as_ref())?;
+    core.note_sync().switched();
+    Ok(settings)
 }
 
 #[cfg(test)]

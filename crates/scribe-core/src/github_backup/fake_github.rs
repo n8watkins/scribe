@@ -18,6 +18,10 @@ pub(crate) struct State {
     log: Vec<String>,
     refusal: Option<Refusal>,
     unlisted: bool,
+    /// How many files the list names, when it is cut short.
+    listed: Option<usize>,
+    /// Answers for one file: `PUT contents/a.md` to the status and the body.
+    rejected: BTreeMap<String, (u16, &'static str)>,
 }
 
 /// What GitHub answers once it has taken `writes` more files.
@@ -102,6 +106,21 @@ impl FakeGitHub {
         self.state().unlisted = true;
     }
 
+    /// The list of files is cut short after `files`.
+    pub(crate) fn list_only(&self, files: usize) {
+        self.state().listed = Some(files);
+    }
+
+    /// Answers every `method` for the file at `path` this way.
+    pub(crate) fn reject(&self, method: &str, path: &str, status: u16, body: &'static str) {
+        let asked = format!("{method} contents/{path}");
+        self.state().rejected.insert(asked, (status, body));
+    }
+
+    pub(crate) fn accept_files(&self) {
+        self.state().rejected.clear();
+    }
+
     pub(crate) fn accept_again(&self) {
         self.state().refusal = None;
     }
@@ -138,6 +157,10 @@ impl State {
             }
             refusal.writes -= u32::from(writing);
         }
+        if let Some((status, body)) = self.rejected.get(&format!("{} {asked}", request.method())) {
+            let _ = request.respond(Response::from_string(*body).with_status_code(*status));
+            return;
+        }
         let base64 = base64::engine::general_purpose::STANDARD;
         let (status, body) = if asked.is_empty() {
             (200, json!({ "private": true }))
@@ -147,9 +170,13 @@ impl State {
             let tree: Vec<_> = self
                 .files
                 .iter()
+                .take(self.listed.unwrap_or(usize::MAX))
                 .map(|(path, (sha, _))| json!({ "path": path, "type": "blob", "sha": sha }))
                 .collect();
-            (200, json!({ "tree": tree, "truncated": false }))
+            (
+                200,
+                json!({ "tree": tree, "truncated": self.listed.is_some() }),
+            )
         } else {
             let path = asked.trim_start_matches("contents/");
             let there = self.files.get(path).cloned();

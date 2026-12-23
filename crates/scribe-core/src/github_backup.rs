@@ -15,9 +15,13 @@
 //! has already compared is not even read while its entries here and its file
 //! there are the same ([`DaysSeen`]). When GitHub refuses or cannot be
 //! reached, the error says whether and when to try again ([`Retry`]).
+//!
+//! A file GitHub will not take (too large, unreadable, invalid) holds up no
+//! other: the rest is sent, and the error at the end names it ([`Rest`]). It
+//! is left alone for an hour then, so it costs no write at every dictation.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use chrono::{Datelike, Local, Timelike};
@@ -32,7 +36,7 @@ use crate::transcript::Transcript;
 const API_BASE: &str = "https://api.github.com";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncReport {
     /// Number of note/transcript entries in the daily files written; a day
@@ -59,13 +63,34 @@ pub enum Retry {
 pub struct SyncError {
     pub error: CommandError,
     pub retry: Option<Retry>,
+    /// Set when only single files could not be backed up: all else was.
+    pub rest: Option<Rest>,
+}
+
+/// What a sync did besides the files it could not back up.
+#[derive(Debug, Default)]
+pub struct Rest {
+    pub report: SyncReport,
+    /// The days, as in [`Removed::day`], whose file was not backed up.
+    pub days_left: Vec<String>,
 }
 
 impl From<CommandError> for SyncError {
     fn from(error: CommandError) -> Self {
-        Self { error, retry: None }
+        Self {
+            error,
+            retry: None,
+            rest: None,
+        }
     }
 }
+
+/// How long a file GitHub did not take is left alone.
+const LEAVE_REJECTED: Duration = Duration::from_secs(60 * 60);
+
+/// So many files not taken in a row are no longer about single files: the
+/// sync stops, in place of having the whole history rejected one by one.
+const REJECTED_IN_A_ROW: usize = 5;
 
 /// The daily files this run of Scribe has compared with the backup, so an
 /// unchanged day is not read again after every dictation. In memory only:
@@ -74,6 +99,90 @@ impl From<CommandError> for SyncError {
 pub struct DaysSeen {
     repo: String,
     files: HashMap<String, SeenDay>,
+    /// Files GitHub did not take, by path.
+    rejected: HashMap<String, Rejected>,
+}
+
+impl DaysSeen {
+    /// Forgets everything when it was about another repository.
+    fn turn_to(&mut self, repo: String) {
+        if self.repo != repo {
+            *self = Self {
+                repo,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// The person asked for a backup now: rejected files are tried again too.
+    pub fn try_rejected_again(&mut self) {
+        self.rejected.clear();
+    }
+}
+
+#[derive(Debug)]
+struct Rejected {
+    /// Left alone until then.
+    until: Instant,
+    why: String,
+}
+
+/// The files one sync could not back up, and why each.
+#[derive(Default)]
+struct NotTaken {
+    files: Vec<(String, String)>,
+    in_a_row: usize,
+    /// One of them only kept changing: worth trying again soon.
+    passing: bool,
+}
+
+impl NotTaken {
+    /// The error that names them, by path only: no text of theirs, and not
+    /// the account or the repository.
+    fn error(self, rest: Option<Rest>) -> SyncError {
+        let what = match self.files.as_slice() {
+            [(path, why)] => format!("{path}: {why}"),
+            [(one, _), (two, _)] => format!("2 files: {one} and {two}"),
+            [(one, _), (two, _), more @ ..] => {
+                format!(
+                    "{} files: {one}, {two} and {} more",
+                    more.len() + 2,
+                    more.len()
+                )
+            }
+            [] => "a file".to_string(),
+        };
+        let again = if self.passing {
+            "Scribe tries again by itself."
+        } else {
+            "Scribe tries again with a backup an hour later, or when you press Sync now."
+        };
+        SyncError {
+            error: CommandError::new(
+                "github_file_rejected",
+                format!("Could not back up {what}. {again}"),
+            ),
+            retry: self.passing.then_some(Retry::Failed),
+            rest,
+        }
+    }
+}
+
+/// Why one file was not updated.
+#[derive(Debug)]
+enum FileError {
+    /// Nothing more can be sent now.
+    Stop(SyncError),
+    /// GitHub will not take this file, or its text cannot be had there.
+    Rejected(String),
+    /// The file changed there each time between the read and the write.
+    KeptChanging,
+}
+
+impl From<SyncError> for FileError {
+    fn from(error: SyncError) -> Self {
+        Self::Stop(error)
+    }
 }
 
 #[derive(Debug)]
@@ -159,10 +268,62 @@ impl GitHubBackup {
     pub fn sync_file(
         &self,
         path: &str,
+        seen: &mut DaysSeen,
         content: impl Fn(Option<&str>) -> Option<String>,
     ) -> Result<bool, SyncError> {
         self.ensure_repo()?;
-        Ok(self.update_file(path, content)?.written)
+        seen.turn_to(format!("{}/{}", self.owner, self.repo));
+        let mut not_taken = NotTaken::default();
+        match self.try_file(path, seen, &mut not_taken, content)? {
+            Some(update) => Ok(update.written),
+            None => Err(not_taken.error(Some(Rest::default()))),
+        }
+    }
+
+    /// Updates one file of a sync. `None` when it could not be backed up but
+    /// the others can: it is added to `not_taken`, and left alone for a while.
+    fn try_file(
+        &self,
+        path: &str,
+        seen: &mut DaysSeen,
+        not_taken: &mut NotTaken,
+        content: impl Fn(Option<&str>) -> Option<String>,
+    ) -> Result<Option<Update>, SyncError> {
+        if let Some(rejected) = seen.rejected.get(path) {
+            if Instant::now() < rejected.until {
+                let why = rejected.why.clone();
+                not_taken.files.push((path.to_string(), why));
+                return Ok(None);
+            }
+        }
+        let why = match self.update_file(path, content) {
+            Ok(update) => {
+                seen.rejected.remove(path);
+                not_taken.in_a_row = 0;
+                return Ok(Some(update));
+            }
+            Err(FileError::Stop(error)) => return Err(error),
+            Err(FileError::KeptChanging) => {
+                not_taken.passing = true;
+                "it kept changing on GitHub".to_string()
+            }
+            Err(FileError::Rejected(why)) => {
+                let until = Instant::now() + LEAVE_REJECTED;
+                let rejected = Rejected {
+                    until,
+                    why: why.clone(),
+                };
+                seen.rejected.insert(path.to_string(), rejected);
+                not_taken.in_a_row += 1;
+                why
+            }
+        };
+        log::warn!("GitHub backup leaves out {path}: {why}");
+        not_taken.files.push((path.to_string(), why));
+        if not_taken.in_a_row >= REJECTED_IN_A_ROW {
+            return Err(std::mem::take(not_taken).error(None));
+        }
+        Ok(None)
     }
 
     /// Backs up *every* supplied transcript into a DISTINCT `transcripts/`
@@ -181,7 +342,8 @@ impl GitHubBackup {
     /// The daily files of `items`, all notes or all dictations: each the
     /// day's items here together with what only the backup has, less what was
     /// removed here (`day_file::merge`). The newest day first: when GitHub
-    /// stops taking files partway, today's is there.
+    /// stops taking files partway, today's is there. A file that cannot be
+    /// backed up is passed over, and named in the error at the end.
     fn sync_days(
         &self,
         items: &[Transcript],
@@ -190,13 +352,7 @@ impl GitHubBackup {
         seen: &mut DaysSeen,
     ) -> Result<SyncReport, SyncError> {
         self.ensure_repo()?;
-        let repo = format!("{}/{}", self.owner, self.repo);
-        if seen.repo != repo {
-            *seen = DaysSeen {
-                repo,
-                files: HashMap::new(),
-            };
-        }
+        seen.turn_to(format!("{}/{}", self.owner, self.repo));
 
         let mut by_day: BTreeMap<String, Vec<&Transcript>> = BTreeMap::new();
         for item in items {
@@ -245,17 +401,18 @@ impl GitHubBackup {
             HashMap::new()
         };
 
-        let mut report = SyncReport {
-            synced_notes: 0,
-            files_written: 0,
-        };
+        let mut report = SyncReport::default();
+        let mut not_taken = NotTaken::default();
         for day in days {
             if compared(seen, &day).is_some_and(|sha| there_now.get(&day.path) == Some(&sha)) {
                 continue;
             }
-            let update = self.update_file(&day.path, |there| {
+            let update = self.try_file(&day.path, seen, &mut not_taken, |there| {
                 day_file::merge(&day.here, there, &day.gone, note)
             })?;
+            let Some(update) = update else {
+                continue;
+            };
             if update.written {
                 report.files_written += 1;
                 report.synced_notes += day.items;
@@ -271,7 +428,15 @@ impl GitHubBackup {
                 None => seen.files.remove(&day.path),
             };
         }
-        Ok(report)
+        if not_taken.files.is_empty() {
+            return Ok(report);
+        }
+        let days_left = not_taken.files.iter().map(|(path, _)| file_day(path));
+        let rest = Rest {
+            report,
+            days_left: days_left.collect(),
+        };
+        Err(not_taken.error(Some(rest)))
     }
 
     /// The blob sha of every file in the repository, by path. A file it does
@@ -348,7 +513,7 @@ impl GitHubBackup {
         &self,
         path: &str,
         content: impl Fn(Option<&str>) -> Option<String>,
-    ) -> Result<Update, SyncError> {
+    ) -> Result<Update, FileError> {
         for _ in 0..2 {
             let there = self.get_file(path)?;
             let before = there.as_ref().map(|file| file.text.as_str());
@@ -365,31 +530,31 @@ impl GitHubBackup {
                 PutOutcome::Conflict => {}
             }
         }
-        Err(passing(format!(
-            "GitHub kept rejecting the write to {path} (sha conflict). Try again."
-        )))
+        Err(FileError::KeptChanging)
     }
 
     /// GET `contents/{path}`: the file on 200, None on 404, error otherwise,
     /// also for a file that is there but whose text did not come with it.
-    fn get_file(&self, path: &str) -> Result<Option<RemoteFile>, SyncError> {
+    fn get_file(&self, path: &str) -> Result<Option<RemoteFile>, FileError> {
         let url = self.contents_url(path);
-        let (status, json) = self.get_json(&url)?;
+        let unreadable = || {
+            FileError::Rejected(
+                "it could not be read on GitHub, so it was left as it is".to_string(),
+            )
+        };
+        let (status, text) = self.get_text(&url, "application/vnd.github+json")?;
         if status.as_u16() == 404 {
             return Ok(None);
         }
-        if !status.is_success() {
-            return Err(http_failure(
-                status,
-                format!("GitHub returned HTTP {status} reading {path}."),
-            ));
+        if about_the_file(status, &text) {
+            return Err(unreadable());
         }
+        if !status.is_success() {
+            let message = format!("GitHub returned HTTP {status} reading {path}.");
+            return Err(http_failure(status, message).into());
+        }
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
         let field = |name: &str| json.get(name).and_then(|v| v.as_str());
-        let unreadable = || {
-            failure(format!(
-                "Could not read {path} from GitHub, so it was left as it is."
-            ))
-        };
         let sha = field("sha").ok_or_else(unreadable)?.to_string();
         // Past 1 MB GitHub answers without the text ("encoding": "none"): it
         // is asked for on its own then.
@@ -402,8 +567,14 @@ impl GitHubBackup {
                 .and_then(|bytes| String::from_utf8(bytes).ok())
         } else {
             let (status, text) = self.get_text(&url, "application/vnd.github.raw+json")?;
+            if about_the_file(status, &text) {
+                return Err(unreadable());
+            }
             if !status.is_success() {
-                return Err(http_failure(status, unreadable().message));
+                let message = format!(
+                    "Could not read {path} from GitHub (HTTP {status}), so it was left as it is."
+                );
+                return Err(http_failure(status, message).into());
             }
             Some(text)
         };
@@ -413,13 +584,14 @@ impl GitHubBackup {
 
     /// PUT `contents/{path}` with base64 content (+ sha when updating). Returns
     /// `Conflict` on 409 so the caller can re-fetch the sha and retry; any other
-    /// non-success status (incl. 422 validation errors) is a hard `Err`.
+    /// non-success status (incl. 422 validation errors) is a hard `Err`, as is a
+    /// 409 that is a rule of the repository.
     fn put_contents(
         &self,
         path: &str,
         content: &str,
         sha: Option<&str>,
-    ) -> Result<PutOutcome, SyncError> {
+    ) -> Result<PutOutcome, FileError> {
         let url = self.contents_url(path);
         let mut body = json!({
             "message": format!("scribe: notes {}", file_day(path)),
@@ -444,19 +616,35 @@ impl GitHubBackup {
             let sha = json.pointer("/content/sha").and_then(|v| v.as_str());
             return Ok(PutOutcome::Ok(sha.map(str::to_owned)));
         }
+        // A rule of the repository answers 409 as well. One that found a secret
+        // is about this file; any other would stop every file.
+        if let Some(rule) = rule_of_the_repository(status, &text) {
+            return Err(match rule {
+                Rule::Secret => FileError::Rejected(
+                    "a rule of the repository says it holds a secret".to_string(),
+                ),
+                Rule::Other => FileError::Stop(
+                    failure("A rule of the GitHub repository does not let Scribe write to it.")
+                        .into(),
+                ),
+            });
+        }
         // Only 409 is a retriable stale-sha conflict. 422 is a validation error
-        // (e.g. the file exceeds the Contents-API 1 MB limit) — re-fetching the
-        // sha won't help, so surface GitHub's real message instead of looping.
+        // (e.g. the file is too large): re-fetching the sha won't help.
         if status.as_u16() == 409 {
             return Ok(PutOutcome::Conflict);
         }
-        Err(http_failure(
-            status,
-            format!(
-                "GitHub returned HTTP {status} writing {path}. {}",
-                truncate(&text, 300)
-            ),
-        ))
+        if about_the_file(status, &text) {
+            return Err(FileError::Rejected(format!(
+                "GitHub did not accept it (HTTP {})",
+                status.as_u16()
+            )));
+        }
+        let message = format!(
+            "GitHub returned HTTP {status} writing {path}. {}",
+            truncate(&text, 300)
+        );
+        Err(http_failure(status, message).into())
     }
 
     /// GET a URL with the GitHub headers, returning (status, parsed-json). A
@@ -551,9 +739,44 @@ fn answer(
                  Scribe backs up the rest by itself in a while.",
             ),
             retry: Some(Retry::Refused(wait)),
+            rest: None,
         });
     }
     Ok((status, text))
+}
+
+/// Whether an answer turns down the one file asked for, and says nothing
+/// about the others: invalid or too large. A file over 100 MB is a 403, with
+/// `too_large` in it; any other 403 is a missing permission.
+fn about_the_file(status: reqwest::StatusCode, body: &str) -> bool {
+    match status.as_u16() {
+        400 | 413 | 422 => true,
+        403 => body.contains("too_large"),
+        _ => false,
+    }
+}
+
+enum Rule {
+    /// It found something in the file that looks like a key or a password.
+    Secret,
+    Other,
+}
+
+/// The rule of the repository (push protection, a protected branch) that kept
+/// a write out, when the answer says it was one.
+fn rule_of_the_repository(status: reqwest::StatusCode, body: &str) -> Option<Rule> {
+    if !matches!(status.as_u16(), 403 | 409 | 422) {
+        return None;
+    }
+    let body = body.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|words| body.contains(words));
+    if says(&["secret detected", "push protection", "secret scanning"]) {
+        Some(Rule::Secret)
+    } else if says(&["rule violation", "protected branch", "pull request"]) {
+        Some(Rule::Other)
+    } else {
+        None
+    }
 }
 
 /// The longest wait taken from GitHub's word.
@@ -569,14 +792,32 @@ fn refusal(
     body: &str,
 ) -> Option<Option<Duration>> {
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let unix_time = |date: &str| {
+        let date = chrono::DateTime::parse_from_rfc2822(date.trim()).ok()?;
+        Some(date.timestamp())
+    };
+    // By GitHub's own clock, as this computer's may be wrong.
+    let now = header("date")
+        .and_then(unix_time)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp());
+    // In seconds, or as the date to wait for.
     let retry_after = header("retry-after")
-        .and_then(|value| value.trim().parse::<u64>().ok())
+        .and_then(|value| {
+            let seconds = value.trim().parse().ok();
+            seconds.or_else(|| Some(unix_time(value)?.saturating_sub(now).max(0) as u64))
+        })
         .map(|seconds| Duration::from_secs(seconds).min(LONGEST_REFUSAL));
+    let asks_to_wait = header("retry-after").is_some();
     let used_up = header("x-ratelimit-remaining") == Some("0");
+    let says_so = || {
+        let body = body.to_lowercase();
+        // The second is how GitHub used to put it.
+        body.contains("rate limit") || body.contains("abuse detection")
+    };
     let limited = match status.as_u16() {
         429 => true,
-        403 => used_up || retry_after.is_some() || body.to_lowercase().contains("rate limit"),
-        503 => retry_after.is_some(),
+        403 => used_up || asks_to_wait || says_so(),
+        503 => asks_to_wait,
         _ => false,
     };
     if !limited {
@@ -584,10 +825,6 @@ fn refusal(
     }
     let reset = || {
         let at: i64 = header("x-ratelimit-reset")?.parse().ok()?;
-        // By GitHub's own clock, as this computer's may be wrong.
-        let now = header("date")
-            .and_then(|date| chrono::DateTime::parse_from_rfc2822(date).ok())
-            .map_or_else(|| chrono::Utc::now().timestamp(), |date| date.timestamp());
         // The allowance is an hour's, so the wait is never longer.
         let seconds = at.saturating_sub(now).clamp(0, 3600) as u64;
         Some(Duration::from_secs(seconds + 1))
@@ -729,6 +966,7 @@ fn passing(message: impl Into<String>) -> SyncError {
     SyncError {
         error: failure(message),
         retry: Some(Retry::Failed),
+        rest: None,
     }
 }
 
@@ -1125,6 +1363,147 @@ mod tests {
         assert_eq!(github.asked().len(), 2 + 25 * 2);
     }
 
+    fn day_path(day: u32) -> String {
+        format!("transcripts/2026-06/2026-06-{day:02}.md")
+    }
+
+    const TOO_LARGE: &str = r#"{"message":"too large, says alice/notes"}"#;
+
+    /// One day GitHub never takes: the older ones are backed up all the same,
+    /// the error names it and nothing private, and it is not sent again at
+    /// every sync, only an hour later or when the person asks.
+    #[test]
+    fn a_rejected_day_holds_up_no_other_and_is_left_alone_for_an_hour() {
+        let github = FakeGitHub::start();
+        let backup = backup_to(&github);
+        let mut rows = thirty_days(false);
+        let mut seen = DaysSeen::default();
+        github.reject("PUT", &day_path(20), 422, TOO_LARGE);
+        let sync = |rows: &[Transcript], seen: &mut DaysSeen| {
+            let result = backup.sync_all_transcripts(rows, &[], seen);
+            (result, writes(&github.asked()).len())
+        };
+
+        let (result, sent) = sync(&rows, &mut seen);
+        let failed = result.unwrap_err();
+        assert_eq!((github.paths().len(), sent), (29, 30));
+        assert_eq!(failed.error.code, "github_file_rejected");
+        assert_eq!(failed.retry, None);
+        let rest = failed.rest.expect("the rest was backed up");
+        assert_eq!(rest.report.files_written, 29);
+        assert_eq!(rest.days_left, ["2026-06-20"]);
+        let message = failed.error.message;
+        assert!(message.contains(&day_path(20)), "{message}");
+        for private in ["alice", "said", "too large"] {
+            assert!(!message.contains(private), "{message}");
+        }
+
+        // More said on that day: no write, and still no word that all is well.
+        let mut more = rows[10].clone();
+        more.id = "more".into();
+        rows.push(more);
+        let (result, sent) = sync(&rows, &mut seen);
+        assert_eq!(result.unwrap_err().error.message, message);
+        assert_eq!(sent, 0);
+
+        // The hour is over: once more.
+        for rejected in seen.rejected.values_mut() {
+            rejected.until = Instant::now();
+        }
+        let (result, sent) = sync(&rows, &mut seen);
+        assert_eq!((result.is_err(), sent), (true, 1));
+        assert_eq!(sync(&rows, &mut seen).1, 0);
+
+        // "Sync now" does not wait for it.
+        github.accept_files();
+        seen.try_rejected_again();
+        let (result, sent) = sync(&rows, &mut seen);
+        assert_eq!((result.unwrap().files_written, sent), (1, 1));
+        assert_eq!(github.paths().len(), 30);
+        assert!(seen.rejected.is_empty());
+    }
+
+    /// When nothing is taken the fault is not in the files: a few tries end
+    /// the sync, and the next one starts behind them.
+    #[test]
+    fn many_rejected_files_in_a_row_end_the_sync() {
+        let github = FakeGitHub::start();
+        let backup = backup_to(&github);
+        let rows = thirty_days(false);
+        let mut seen = DaysSeen::default();
+        for day in 21..=30 {
+            github.reject("PUT", &day_path(day), 422, TOO_LARGE);
+        }
+        for _ in 0..2 {
+            let failed = backup
+                .sync_all_transcripts(&rows, &[], &mut seen)
+                .unwrap_err();
+            assert!(failed.rest.is_none());
+            assert_eq!(writes(&github.asked()).len(), REJECTED_IN_A_ROW);
+        }
+        let failed = backup
+            .sync_all_transcripts(&rows, &[], &mut seen)
+            .unwrap_err();
+        assert_eq!(failed.rest.unwrap().days_left.len(), 10);
+        assert!(failed.error.message.contains("10 files: "));
+        assert_eq!(github.paths().len(), 20);
+    }
+
+    /// Which answers about one file let the others go on.
+    #[test]
+    fn only_an_answer_about_the_file_itself_is_passed_over() {
+        let secret =
+            r#"{"message":"Repository rule violations found\n\nSecret detected in content"}"#;
+        let rule = r#"{"message":"Repository rule violations found\n\nChanges must be made through a pull request."}"#;
+        let size = r#"{"errors":[{"code":"too_large"}]}"#;
+        let moved = r#"{"message":"a.md does not match s1"}"#;
+        let limit = r#"{"message":"You have exceeded a secondary rate limit."}"#;
+        let failed = Some(Retry::Failed);
+        for (method, status, body, goes_on, retry) in [
+            ("PUT", 422, "{}", true, None),
+            ("PUT", 413, "{}", true, None),
+            ("PUT", 409, secret, true, None),
+            ("GET", 403, size, true, None),
+            // Changed there each time: tried again soon.
+            ("PUT", 409, moved, true, failed),
+            // These would meet every file.
+            ("PUT", 409, rule, false, None),
+            ("PUT", 403, "{}", false, None),
+            ("PUT", 404, "{}", false, None),
+            ("PUT", 401, "{}", false, None),
+            ("GET", 403, "{}", false, None),
+            ("PUT", 500, "{}", false, failed),
+            ("PUT", 403, limit, false, Some(Retry::Refused(None))),
+        ] {
+            let github = FakeGitHub::start();
+            github.reject(method, &day_path(29), status, body);
+            let mut seen = DaysSeen::default();
+            let error = backup_to(&github)
+                .sync_all_transcripts(&thirty_days(false), &[], &mut seen)
+                .unwrap_err();
+            let case = format!("{method} {status} {body}: {}", error.error.message);
+            assert_eq!(error.rest.is_some(), goes_on, "{case}");
+            assert_eq!(error.retry, retry, "{case}");
+            assert_eq!(github.paths().len(), if goes_on { 29 } else { 1 }, "{case}");
+            assert!(!case.contains("conflict"), "{case}");
+        }
+    }
+
+    /// A list of files cut short: a day it leaves out is read.
+    #[test]
+    fn a_shortened_list_of_files_only_costs_reads() {
+        let github = FakeGitHub::start();
+        let backup = backup_to(&github);
+        let rows = thirty_days(false);
+        let mut seen = DaysSeen::default();
+        backup.sync_all_transcripts(&rows, &[], &mut seen).unwrap();
+        github.list_only(4);
+        github.change(&day_path(20), None);
+        let report = backup.sync_all_transcripts(&rows, &[], &mut seen).unwrap();
+        assert_eq!(report.files_written, 1);
+        assert_eq!(github.paths().len(), 30);
+    }
+
     /// What the backup makes of an answer from GitHub.
     #[test]
     fn only_a_passing_failure_is_tried_again() {
@@ -1135,6 +1514,8 @@ mod tests {
         let reset = ("X-RateLimit-Reset", reset.as_str());
         let used_up = ("X-RateLimit-Remaining", "0");
         let secondary = r#"{"message":"You have exceeded a secondary rate limit."}"#;
+        let abuse = r#"{"message":"You have triggered an abuse detection mechanism."}"#;
+        let later = ("Retry-After", "Tue, 30 Jun 2026 12:01:30 GMT");
         type Case<'a> = (
             u16,
             Vec<(&'static str, &'a str)>,
@@ -1148,6 +1529,16 @@ mod tests {
             // With some left, the reset is not what to wait for.
             (429, vec![reset, date], "{}", Some(Retry::Refused(None))),
             (403, vec![], secondary, Some(Retry::Refused(None))),
+            (403, vec![], abuse, Some(Retry::Refused(None))),
+            // A date to wait for, one that has passed, and nonsense.
+            (429, vec![later, date], "{}", seconds(90)),
+            (403, vec![("Retry-After", date.1), date], "{}", seconds(0)),
+            (
+                403,
+                vec![("Retry-After", "soon")],
+                "{}",
+                Some(Retry::Refused(None)),
+            ),
             (503, vec![("Retry-After", "30")], "{}", seconds(30)),
             (500, vec![], "{}", Some(Retry::Failed)),
             (502, vec![], "<html>", Some(Retry::Failed)),
@@ -1170,7 +1561,8 @@ mod tests {
         }
 
         // Nobody answers there.
-        let nowhere = GitHubBackup::with_base("tok", "alice", "notes", "http://127.0.0.1:1");
+        let server = crate::note_analysis::test_unreachable::Unreachable::new();
+        let nowhere = GitHubBackup::with_base("tok", "alice", "notes", &server.endpoint());
         assert_eq!(
             nowhere.ensure_repo().unwrap_err().retry,
             Some(Retry::Failed)
@@ -1213,10 +1605,13 @@ mod tests {
         assert_eq!(put_text(&requests[2]), "the large text\nmore\n");
 
         let (base, handle) = mock_server(vec![(200, large.to_string()), (403, "{}".into())]);
+        // Not allowed is no fault of the file, so it ends the sync.
         let error = GitHubBackup::with_base("tok", "alice", "notes", &base)
             .update_file("a.md", |_| panic!("nothing was read"))
-            .unwrap_err()
-            .error;
+            .unwrap_err();
+        let FileError::Stop(SyncError { error, .. }) = error else {
+            panic!("{error:?}");
+        };
         assert!(error.message.contains("left as it is"), "{}", error.message);
         assert_eq!(handle.join().unwrap().len(), 2);
     }
@@ -1489,10 +1884,11 @@ mod tests {
         let backup = GitHubBackup::with_base("tok", "alice", "scribe-notes", &base);
         let error = backup
             .update_file("2026-06/2026-06-12.md", |_| Some("too big".into()))
-            .unwrap_err()
-            .error;
-        assert_eq!(error.code, "github_sync_failed");
-        assert!(error.message.contains("422"));
+            .unwrap_err();
+        assert!(
+            matches!(&error, FileError::Rejected(why) if why.contains("422")),
+            "{error:?}"
+        );
         // Exactly GET-then-PUT: no second (retry) GET/PUT pair.
         let requests = handle.join().unwrap();
         assert_eq!(requests.len(), 2, "422 must not trigger the conflict retry");
