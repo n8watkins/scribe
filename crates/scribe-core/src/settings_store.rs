@@ -339,6 +339,11 @@ fn save_settings_change(
     }
 }
 
+/// Whether a retention window became shorter (no window is forever).
+fn is_shorter(previous: Option<u16>, now: Option<u16>) -> bool {
+    now.is_some_and(|now| previous.is_none_or(|previous| now < previous))
+}
+
 /// Applies a changed retention window (or history being turned back on) to
 /// what is already stored.
 fn enforce_retention_change(
@@ -376,6 +381,18 @@ fn enforce_retention_change(
         state
             .db()?
             .enforce_notes_retention(settings.notes_retention_days)?;
+    }
+
+    // A window the user made shorter deletes recordings on their word, and so
+    // their voice files too (a recording that ages out on its own leaves its
+    // voice file to `voice_files::sweep`).
+    if is_shorter(
+        previous.history_retention_days,
+        settings.history_retention_days,
+    ) || is_shorter(previous.notes_retention_days, settings.notes_retention_days)
+    {
+        let kept = state.db()?.ids_with_recordings()?;
+        crate::voice_files::forget_all_but(state.dirs(), &kept);
     }
     Ok(())
 }
@@ -891,6 +908,50 @@ mod tests {
         assert!(!exists(&state, &old_note));
         assert!(exists(&state, &new_note));
         assert!(exists(&state, &new_dictation));
+    }
+
+    /// A shorter window is the user deleting recordings: the voice files of
+    /// those entries go with them, a note's too when only its recording does.
+    /// A longer window takes nothing.
+    #[test]
+    fn a_shorter_retention_window_takes_the_voice_files_past_it() {
+        for (history, notes, left) in [
+            (Some(90), None, [true; 4]),
+            (Some(7), None, [false, true, false, true]),
+            (Some(30), Some(7), [true, true, false, true]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let host = host_in(root.path());
+            let state = state_in(root.path());
+            let month = AppSettings {
+                history_retention_days: Some(30),
+                notes_retention_days: None,
+                ..AppSettings::default()
+            };
+            state.db().unwrap().save_settings(&month).unwrap();
+            let files = [(false, 20), (false, 2), (true, 20), (true, 2)].map(|(is_note, age)| {
+                let mut entry =
+                    crate::transcript::Transcript::new_last_buffer("words", None, None, None)
+                        .unwrap();
+                let clip = root.path().join(format!("{}.wav", entry.id));
+                std::fs::write(&clip, b"RIFF").unwrap();
+                entry.is_note = is_note;
+                entry.created_at -= chrono::Duration::days(age);
+                entry.audio_path = Some(clip.to_string_lossy().into_owned());
+                state.db().unwrap().save_note_transcript(&entry).unwrap();
+                crate::voice_files::make(state.dirs(), &entry).unwrap()
+            });
+
+            let changed = AppSettings {
+                history_retention_days: history,
+                notes_retention_days: notes,
+                ..month.clone()
+            };
+            let effects = FakeEffects::default();
+            apply_settings_change_in(&state, &host, &effects, &month, changed).unwrap();
+            let there = files.each_ref().map(|file| file.exists());
+            assert_eq!(there, left, "{history:?} {notes:?}");
+        }
     }
 
     /// Turning History or "Save audio clips" off takes a saved "Nothing

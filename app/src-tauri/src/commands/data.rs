@@ -129,12 +129,7 @@ pub async fn update_transcript(
 #[tauri::command]
 pub async fn delete_transcript(core: State<'_, Core>, id: String) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        let state = core.backend();
-        state.db()?.delete_transcript(&id)?;
-        // "Open in editor" may have left a plain-text copy; it goes with the
-        // transcript.
-        let _ = std::fs::remove_file(state.dirs().editor_copy(&id));
-        Ok(())
+        data_hygiene::delete_transcript(core.backend(), &id)
     })
     .await
 }

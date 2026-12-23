@@ -17,6 +17,9 @@
 //!   ([`sweep_nothing_heard`], called in each shell's setup, not on the
 //!   clean-up thread), and when the user clears history
 //!   (`crate::nothing_heard`).
+//! - Voice files, the copies of recordings "Copy audio" puts on the
+//!   clipboard, go with their entry when the user deletes it, and by age
+//!   otherwise (`crate::voice_files`).
 //!
 //! Everything here is best-effort: a file that can't be removed is logged and
 //! skipped, never an error that blocks startup.
@@ -49,7 +52,8 @@ pub const SET_ASIDE_FOR: i64 = 30;
 pub struct DataDirs {
     /// `%APPDATA%\<identifier>`: database, clips, models, failed recordings.
     pub data_dir: PathBuf,
-    /// `%LOCALAPPDATA%\<identifier>`: temp recordings and editor copies.
+    /// `%LOCALAPPDATA%\<identifier>`: temp recordings, editor copies and
+    /// voice files.
     pub cache_dir: PathBuf,
 }
 
@@ -500,6 +504,10 @@ pub fn run_startup_maintenance_logged(
         },
     ));
     removed.add(clear_files(&dirs.editor_copies()));
+    let voice_files = crate::voice_files::sweep(&dirs);
+    if voice_files > 0 {
+        log::info!("Removed the old audio copies of {voice_files} entries");
+    }
 
     if removed.files > 0 {
         log::info!(
@@ -510,23 +518,49 @@ pub fn run_startup_maintenance_logged(
     }
 }
 
-// "Clear history", "Clear notes", clearing the Last Transcript Buffer and
-// saving a combined transcript, shared by both shells. Each lets go of the
-// database before it touches the kept "Nothing heard" recording (the lock
-// order rule at `nothing_heard::LOCK`).
+// Deleting an entry, "Clear history", "Clear notes", clearing the Last
+// Transcript Buffer and saving a combined transcript, shared by both shells.
+// Each lets go of the database before it touches the kept "Nothing heard"
+// recording or the voice files (the lock order rule at `nothing_heard::LOCK`).
+
+/// Deletes one entry with its recording, and what other apps were given of
+/// it: the plain-text copy "Open in editor" made, and its voice files.
+pub fn delete_transcript(state: &BackendState, id: &str) -> Result<(), CommandError> {
+    state.db()?.delete_transcript(id)?;
+    let _ = fs::remove_file(state.dirs().editor_copy(id));
+    crate::voice_files::forget(state.dirs(), id);
+    Ok(())
+}
 
 /// Clears the Last Transcript Buffer: a dictation that could not be saved
 /// and the saved one (`clear_last_transcript`, the native Home page's Clear).
-/// History keeps its rows.
+/// History keeps its rows; the voice files of a dictation that is in no
+/// History go, as its recording does.
 pub fn clear_last_transcript(state: &BackendState) -> Result<(), CommandError> {
+    let unsaved = state.last_transcript().ok().flatten();
     state.set_unsaved_last_transcript(None);
-    state.db()?.clear_last_transcript()
+    let gone = {
+        let db = state.db()?;
+        let saved = db.get_last_transcript().ok().flatten();
+        db.clear_last_transcript()?;
+        let mut gone = Vec::new();
+        for last in unsaved.into_iter().chain(saved) {
+            if db.get_transcript_by_id(&last.id)?.is_none() {
+                gone.push(last.id);
+            }
+        }
+        gone
+    };
+    for id in gone {
+        crate::voice_files::forget(state.dirs(), &id);
+    }
+    Ok(())
 }
 
 /// "Clear history": the History rows and everything that still holds a copy
 /// of them: the Last Transcript Buffer, failed recordings, the last "Nothing
-/// heard" recording and editor copies; then compacts the database. Notes are
-/// kept.
+/// heard" recording, editor copies and the dictations' voice files; then
+/// compacts the database. Notes are kept.
 pub fn clear_history(state: &BackendState) -> Result<(), CommandError> {
     state.set_unsaved_last_transcript(None);
     {
@@ -545,13 +579,15 @@ fn clear_history_files(dirs: &DataDirs) {
     clear_files(&dirs.failed_recordings());
     crate::nothing_heard::forget(dirs);
     clear_files(&dirs.editor_copies());
+    crate::voice_files::forget_dictations(dirs);
 }
 
-/// "Clear notes": the notes, and a kept "Nothing heard" recording that was a
-/// note; then compacts the database.
+/// "Clear notes": the notes with their voice files, and a kept "Nothing
+/// heard" recording that was a note; then compacts the database.
 pub fn clear_notes(state: &BackendState) -> Result<(), CommandError> {
     state.db()?.clear_notes()?;
     crate::nothing_heard::forget_note(state.dirs());
+    crate::voice_files::forget_notes(state.dirs());
     state.db()?.vacuum()
 }
 
@@ -674,7 +710,7 @@ fn file_name(path: &str) -> Option<String> {
 
 /// Same size and same bytes. Streams in chunks so large model files never
 /// load into memory at once.
-fn files_identical(a: &Path, b: &Path) -> bool {
+pub(crate) fn files_identical(a: &Path, b: &Path) -> bool {
     let (Ok(meta_a), Ok(meta_b)) = (fs::metadata(a), fs::metadata(b)) else {
         return false;
     };
@@ -1148,6 +1184,102 @@ mod tests {
         let db = state.db().unwrap();
         assert!(db.get_last_transcript().unwrap().is_none());
         assert!(db.get_transcript_by_id(&saved.id).unwrap().is_some());
+    }
+
+    /// An entry with a recording, and its voice file.
+    fn copied(state: &BackendState, is_note: bool) -> (Transcript, PathBuf) {
+        let mut entry = Transcript::new_last_buffer("some words", None, None, None).unwrap();
+        let clip = state.dirs().clips().join(format!("{}.wav", entry.id));
+        write(&clip, b"RIFF");
+        entry.is_note = is_note;
+        entry.audio_path = Some(clip.to_string_lossy().into_owned());
+        let file = crate::voice_files::make(state.dirs(), &entry).unwrap();
+        (entry, file)
+    }
+
+    /// Every way a user deletes a recording takes its voice files.
+    #[test]
+    fn voice_files_go_with_what_the_user_deletes() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let saved = |is_note: bool| {
+            let (entry, file) = copied(&state, is_note);
+            state.db().unwrap().save_note_transcript(&entry).unwrap();
+            (entry, file)
+        };
+
+        let (one, one_file) = saved(false);
+        let (_, other_file) = saved(false);
+        let (note, note_file) = saved(true);
+        write(&state.dirs().editor_copy(&one.id), b"text");
+        delete_transcript(&state, &one.id).unwrap();
+        assert!(!one_file.exists() && !state.dirs().editor_copy(&one.id).exists());
+        assert!(other_file.exists() && note_file.exists());
+
+        clear_history(&state).unwrap();
+        assert!(!other_file.exists() && note_file.exists());
+
+        let (_, second_note) = saved(true);
+        delete_transcript(&state, &note.id).unwrap();
+        assert!(!note_file.exists() && second_note.exists());
+        let (_, dictation) = saved(false);
+        clear_notes(&state).unwrap();
+        assert!(!second_note.exists() && dictation.exists());
+    }
+
+    /// Clearing the last transcript takes the voice file of a dictation no
+    /// History holds, saved to the buffer or not; one in History keeps it.
+    #[test]
+    fn clearing_the_last_transcript_takes_a_voice_file_only_it_had() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let last = |history: bool| {
+            let (entry, file) = copied(&state, false);
+            let db = state.db().unwrap();
+            db.save_last_transcript_with_history(&entry, history)
+                .unwrap();
+            file
+        };
+        let in_history = last(true);
+        clear_last_transcript(&state).unwrap();
+        assert!(in_history.exists());
+
+        let buffer_only = last(false);
+        let (unsaved, unsaved_file) = copied(&state, false);
+        state.set_unsaved_last_transcript(Some(unsaved));
+        clear_last_transcript(&state).unwrap();
+        assert!(!buffer_only.exists() && !unsaved_file.exists());
+        assert!(in_history.exists());
+    }
+
+    /// Retention deletes the recording on its own: the voice file stays for
+    /// the app that has yet to read it, and the start-up clean-up keeps it.
+    #[test]
+    fn retention_leaves_a_fresh_voice_file() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let (mut entry, file) = copied(&state, false);
+        entry.created_at -= chrono::Duration::days(40);
+        let clip = PathBuf::from(entry.audio_path.clone().unwrap());
+        {
+            let db = state.db().unwrap();
+            db.save_note_transcript(&entry).unwrap();
+            db.enforce_history_retention(Some(30)).unwrap();
+        }
+        assert!(!clip.exists());
+        // History off: the next dictation replaces the last one's recording.
+        let (buffered, buffered_file) = copied(&state, false);
+        let next = Transcript::new_last_buffer("next", None, None, None).unwrap();
+        for transcript in [&buffered, &next] {
+            let db = state.db().unwrap();
+            db.save_last_transcript_with_history(transcript, false)
+                .unwrap();
+        }
+        assert!(!Path::new(buffered.audio_path.as_ref().unwrap()).exists());
+
+        run_startup_maintenance(&state, None, false);
+        assert_eq!(fs::read(&file).unwrap(), b"RIFF");
+        assert!(buffered_file.exists());
     }
 
     #[test]

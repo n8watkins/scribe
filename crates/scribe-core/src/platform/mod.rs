@@ -16,7 +16,9 @@
 //!   `restore_clipboard_if_unchanged`, `clipboard_sequence_number`,
 //!   `set_private_clipboard_text`, `open_clipboard`, and `lend_clipboard_text`
 //!   with its `ClipboardLoan` (the paste's borrow of the clipboard, which
-//!   tells when the target has read it).
+//!   tells when the target has read it). Windows alone has
+//!   `set_clipboard_file` (a file, as Explorer copies one); elsewhere
+//!   [`can_copy_files`] says so.
 //! - Audio: `audio_endpoint_ids_by_name`, `microphone_id` and
 //!   `microphone_label` (which devices to offer and how to name them;
 //!   recording itself is cross-platform through cpal).
@@ -28,6 +30,9 @@
 //! [`unsupported`], never a panic.
 
 use crate::error::CommandError;
+
+#[cfg(any(windows, test))]
+mod file_drop;
 
 #[cfg(windows)]
 mod windows;
@@ -207,6 +212,25 @@ pub fn insert_method() -> InsertMethod {
     }
 }
 
+/// Whether a file can be put on the clipboard for other apps to paste
+/// (`set_clipboard_file`), asked before the file is made.
+pub fn can_copy_files() -> Result<(), CommandError> {
+    #[cfg(windows)]
+    {
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(unsupported("file_clipboard_unsupported", "Copying a file"))
+    }
+}
+
+/// See [`can_copy_files`].
+#[cfg(not(windows))]
+pub fn set_clipboard_file(_path: &std::path::Path) -> Result<(), CommandError> {
+    can_copy_files()
+}
+
 /// The error for an operation this system doesn't support yet. `what` names
 /// the feature in a few words, starting with a capital letter.
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
@@ -217,6 +241,19 @@ pub(crate) fn unsupported(code: &str, what: &str) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn only_windows_copies_files() {
+        let error = can_copy_files().unwrap_err();
+        assert_eq!(error.code, "file_clipboard_unsupported");
+        assert_eq!(
+            error.message,
+            "Copying a file is not supported on this system yet."
+        );
+        let path = std::path::Path::new("a.wav");
+        assert!(set_clipboard_file(path).is_err());
+    }
 
     #[test]
     fn unsupported_errors_say_what_is_missing() {

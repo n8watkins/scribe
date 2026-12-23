@@ -319,9 +319,7 @@ impl YourDataEngine for CoreYourData {
     }
 
     fn clear_last_transcript(&self) -> Result<(), CommandError> {
-        let state = self.0.backend();
-        state.set_unsaved_last_transcript(None);
-        state.db()?.clear_last_transcript()
+        data_hygiene::clear_last_transcript(self.0.backend())
     }
 
     fn clear_history(&self) -> Result<(), CommandError> {
