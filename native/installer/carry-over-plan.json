@@ -1,5 +1,5 @@
 {
-  "about": "The invented state the carry-over scenario (native/installer/bridge.ps1) gives the newest Tauri release before the native update, and what the native app must show of it. Every text is invented and harmless. carry_over.py seeds and checks the data; carry-over-show.ps1 checks the native window.",
+  "about": "The invented state the carry-over scenario (native/installer/bridge.ps1) gives the last Tauri release, and the newest native one, before the update, and what the native app must show of it. Every text is invented and harmless. carry_over.py seeds and checks the data; carry-over-show.ps1 checks the native window.",
   "settings": {
     "launchAtStartup": true,
     "minimizeToTray": false,

@@ -57,7 +57,8 @@ on:
         default: true
       # Which app the beta's setup carries (release.yml's input of the same
       # name): the Tauri app, or the native shell, which release.yml also
-      # installs over the newest published release before anything is signed.
+      # installs over the old releases (.github/scripts/old-releases.mjs) before
+      # anything is signed.
       windows_shell:
         description: "The Windows app: tauri or native"
         type: choice

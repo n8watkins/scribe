@@ -1,4 +1,5 @@
-# The native installer over the newest published Tauri release, on a
+# The native installer over the last Tauri release (v0.21.2, pinned in
+# .github/scripts/old-releases.mjs) and over the newest native one, on a
 # throwaway GitHub runner (.github/workflows/native-installer.yml). The real
 # app, not the bundle bridge spike's stub: the published Tauri Scribe is
 # installed and started (so it makes its real data and its WebView2 folder),
@@ -19,6 +20,10 @@
 #                  in the release, the native update, the native app showing
 #                  every value and leaving the data as it found it, and the
 #                  release again over what it left (carry-over.ps1).
+#   native         the same state in the newest native release older than
+#                  this build, updated by this build's setup
+#                  (native-over-native.ps1). Said to be skipped when there
+#                  is no such release.
 #   nsis-closed    the app closed before the update (/S /UPDATE, no /R so
 #                  the data folders can be compared byte for byte before the
 #                  exe opens them), then started as sign-in does (--minimized)
@@ -51,6 +56,12 @@ param(
   [Parameter(Mandatory)] [string] $OldSetup,
   [Parameter(Mandatory)] [string] $OldMsi,
   [Parameter(Mandatory)] [string] $OldTag,
+  # The native release to install over (old-releases.mjs): its setup and
+  # version, and why a stable one was not checked. One of -NativeOldSetup
+  # and -NativeOldSkipped is required, so a missing input never passes.
+  [string] $NativeOldSetup = "",
+  [string] $NativeOldVersion = "",
+  [string] $NativeOldSkipped = "",
   [Parameter(Mandatory)] [string] $Version,
   [Parameter(Mandatory)] [string] $ResultsPath,
   # The staged bundle folder (native/installer/stage.ps1): what the native
@@ -60,6 +71,8 @@ param(
 
 if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script installs and uninstalls Scribe and deletes its data" }
 if ($NoMsi -and $Msi) { throw "-Msi and -NoMsi together: give one" }
+if (-not $NativeOldSetup -and -not $NativeOldSkipped) { throw "No native release to install over: give -NativeOldSetup, or -NativeOldSkipped with the reason" }
+if ([bool]$NativeOldSetup -ne [bool]$NativeOldVersion) { throw "-NativeOldSetup and -NativeOldVersion go together" }
 if (-not $NoMsi -and -not $Msi) { throw "No native MSI: give -Msi, or -NoMsi for a build that has none (a beta)" }
 . (Join-Path $PSScriptRoot "common.ps1")
 
@@ -83,6 +96,24 @@ $nativeHash = (Get-FileHash $NativeExe -Algorithm SHA256).Hash
 $engineFiles = @(Get-ChildItem (Join-Path $Staged "resources\bin\windows") -File | ForEach-Object { "bin\windows\$($_.Name)" })
 if ($engineFiles.Count -lt 9) { throw "The staged bundle ships only $($engineFiles.Count) engine files" }
 Note "engine files the native build ships: $($engineFiles -join ', ')"
+
+# The old releases run here with their default settings, which install a
+# newer stable release by themselves: v0.21.2 would replace itself with the
+# native release in the middle of a scenario. The update feeds are on
+# github.com, so this runner cannot reach it until the script ends.
+$hostsFile = Join-Path $env:SystemRoot "System32\drivers\etc\hosts"
+$hostsBefore = [IO.File]::ReadAllBytes($hostsFile)
+function Allow-Updates {
+  [IO.File]::WriteAllBytes($hostsFile, $hostsBefore)
+  Clear-DnsClientCache
+}
+trap { if ($hostsBefore) { Allow-Updates }; break }
+function Block-Updates {
+  Add-Content -LiteralPath $hostsFile -Value "", "127.0.0.1 github.com", "::1 github.com" -Encoding ascii
+  Clear-DnsClientCache
+  $answer = try { "HTTP $((Invoke-WebRequest 'https://github.com/n8watkins/scribe/releases/latest/download/latest.json' -UseBasicParsing -TimeoutSec 20).StatusCode)" } catch { "" }
+  Check "no copy can reach the update feed, so none updates itself during a scenario" ($answer -eq "") "(the feed answered: $answer)"
+}
 
 # Folders beside the one that goes, each with a file that must stay.
 $neighbors = @(
@@ -429,6 +460,7 @@ function Uninstall-Nsis([string] $folder) {
 $runner = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 Scenario "Runner"
 Note "elevated: $runner; explorer.exe: $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count); old release $OldTag; native $Version"
+Block-Updates
 
 # ---- reference: what today's uninstall leaves ------------------------------
 Scenario "Reference: $OldTag installed, started and uninstalled"
@@ -454,6 +486,10 @@ Check "today's uninstall keeps the WebView data (the delete-data box is off when
 # plan's Rollback) and must read what the native app left.
 . (Join-Path $PSScriptRoot "carry-over.ps1")
 Carry-Over-Scenario
+
+# ---- native over native -----------------------------------------------------
+. (Join-Path $PSScriptRoot "native-over-native.ps1")
+Native-Over-Native-Scenario $NativeOldSetup $NativeOldVersion $NativeOldSkipped
 
 # ---- NSIS -------------------------------------------------------------------
 function Nsis-Scenario([string] $name, [bool] $running, [string] $arguments, [bool] $minimized) {
@@ -617,7 +653,8 @@ if ($NoMsi) {
 }
 
 Clean-All
-Write-Results $ResultsPath "Native installer over $OldTag"
+Allow-Updates
+Write-Results $ResultsPath "Native installer over $OldTag$(if ($NativeOldVersion) { " and native $NativeOldVersion" })"
 if ($script:failures.Count -gt 0) {
   throw "$($script:failures.Count) check(s) failed: $($script:failures -join '; ')"
 }
