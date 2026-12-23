@@ -83,7 +83,7 @@ release-kit owns the version, the tag, `CHANGELOG.md` and the release notes; `.g
 
 1. Commit with Conventional Commits; `feat`, `fix`, `perf` and `security` subjects become the release notes, so write them for a user.
 2. From a clean, up-to-date `main`: `npm run release -- --dry-run` to preview the version and notes.
-3. `npm run release -- --push`: runs `release:check` (the desktop frontend's lint, tests and build), bumps every file in `.release.json` (root and app `package.json` and lock, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`), writes the `CHANGELOG.md` section, commits `chore(release): vX.Y.Z`, tags it, and pushes the branch and tag together.
+3. `npm run release -- --push`: runs `release:check` (the desktop frontend's lint, tests and build), bumps every file in `.release.json` (root and app `package.json` and lock, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`), writes the `CHANGELOG.md` section, commits `chore(release): vX.Y.Z`, has the Release workflow build and test that commit on a `release/vX.Y.Z` branch, and only then pushes the branch and tag ([BETA.md](BETA.md), "Cutting a stable release", has the full command).
 4. The tag starts the Release workflow (~15 min): `gh run watch <run-id> --exit-status`, then `gh release view vX.Y.Z`.
    It checks the tag against every version file and publishes the notes from the commits, not GitHub's pull request list.
 

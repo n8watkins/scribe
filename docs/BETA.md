@@ -157,7 +157,7 @@ It knows a native beta by its published SBOM, the only kind that lists the crate
 It runs in three places:
 
 1. `npm run release`, before anything is written, committed or tagged (npm's `preversion` script, which gets the exact version, a forced `minor` included).
-2. The first job of the Release workflow on a tag, for a tag that was made another way.
+2. The first job of the Release workflow, on a release's rehearsal branch and on a tag, for a tag that was made another way.
 3. The first job of the Beta workflow.
 
 It does nothing until a native beta is published, and it does not choose the app: the switch of the default is a step of the native release itself.
@@ -168,19 +168,20 @@ Until then cut only patches: `npm run release` picks a minor version by itself a
 `RELEASING.md` is release-kit's; these are Scribe's own steps around it.
 
 1. On an up-to-date `main`, run `npm ci` in the repository root, so the release-kit in `node_modules` is the version `package.json` pins.
-2. Run Release by hand from main ("Run workflow", or `gh workflow run release.yml -R n8watkins/scribe --ref main`).
-   It builds, installs and signs with a throwaway key and publishes nothing, so it finds what would otherwise fail after the tag: the Vulkan build, the macOS and Linux builds, both installers.
-3. Release through a pull request:
+2. Release through a pull request:
 
    ```sh
-   npm run release -- patch --push --via-pr
+   npm run release -- patch --push --via-pr --pr-timeout 120
    ```
 
-   With `--via-pr` (which does nothing without `--push`), release-kit pushes the release commit to a `release/vX.Y.Z` branch, opens a pull request, waits for main's required checks, merges it, and only then tags the merged commit.
+   release-kit first pushes the release commit to a `release/vX.Y.Z` branch, and the Release workflow runs there as a rehearsal.
+   It builds, installs and signs with a throwaway key and publishes nothing, so it finds what would otherwise fail after the tag: the Vulkan build, the macOS and Linux builds, both installers.
+   If it fails, the commit and the branch are removed and nothing is tagged.
+   With `--via-pr` (which does nothing without `--push`), it then opens a pull request from that branch, waits for main's required checks, merges it, and only then tags the merged commit.
    If a check fails it closes the pull request and undoes the commit, and nothing is tagged.
-   A plain `--push` from an admin's login sends the commit and the tag to main together, before any check has seen them, because main's rules let repository admins through; two versions were lost that way (v0.21.0 and v0.21.1).
+   A plain `--push` from an admin's login skips the pull request and its checks, because main's rules let repository admins through; two versions were lost that way before the rehearsal existed (v0.21.0 and v0.21.1).
    The release commit changes the version in the lock files and `tauri.conf.json`, so its "Desktop backend (Windows)" check also builds the setup.
-   It waits 30 minutes at most; `--pr-timeout 60` waits longer when the runners are busy.
+   Each wait is 30 minutes unless `--pr-timeout` says otherwise, and the rehearsal builds all three systems, which takes 20 minutes on free runners and much longer when they are busy.
 
 Either way `npm run release:check` runs first and stops the release when:
 
