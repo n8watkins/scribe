@@ -529,11 +529,11 @@ mod tests {
 
     #[test]
     fn transform_surfaces_llm_errors() {
-        // A port with nothing listening: the underlying analyze_text error
-        // (mentioning the endpoint) propagates out. Port 9 sits below the
-        // dynamic range, so another test's listener can never be handed it
-        // (a port like 59998 can, and then a server answers).
-        let error = transform("text", "instruction", "http://127.0.0.1:9/v1", "m").unwrap_err();
-        assert!(error.to_string().contains("127.0.0.1:9/v1"));
+        // Nobody answers: the underlying analyze_text error (mentioning the
+        // endpoint) propagates out.
+        let server = crate::note_analysis::test_unreachable::Unreachable::new();
+        let endpoint = server.endpoint();
+        let error = transform("text", "instruction", &endpoint, "m").unwrap_err();
+        assert!(error.to_string().contains(&endpoint), "{error}");
     }
 }
