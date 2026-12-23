@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::ai_address::{self, Place};
 use crate::error::CommandError;
 
 /// Local models on modest hardware can take a while on long notes.
@@ -30,9 +31,35 @@ pub struct AnalysisOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct LlmStatus {
     pub reachable: bool,
+    /// The address asked, without a user name, password or key in it.
     pub endpoint: String,
     pub models: Vec<String>,
     pub error: Option<String>,
+}
+
+/// The client for `endpoint`. A server on this PC is always asked directly:
+/// the text must not leave the PC through a proxy meant for the internet.
+/// For any other address the user's proxy settings stand.
+fn client_for(endpoint: &str) -> Result<reqwest::blocking::Client, String> {
+    let builder = reqwest::blocking::Client::builder()
+        .user_agent(concat!("Scribe/", env!("CARGO_PKG_VERSION")))
+        // Never follow redirects: a 307/308 would re-send the note or selection
+        // text to whatever host the endpoint points at next.
+        .redirect(reqwest::redirect::Policy::none());
+    let builder = match ai_address::place(endpoint) {
+        Place::Empty => return Err("No server endpoint is set.".to_string()),
+        Place::Unusable => {
+            return Err(
+                "The server address is not one Scribe can use. It should look like http://127.0.0.1:1234/v1."
+                    .to_string(),
+            )
+        }
+        Place::ThisPc => builder.no_proxy(),
+        Place::Elsewhere { .. } => builder,
+    };
+    builder
+        .build()
+        .map_err(|error| format!("Could not build the HTTP client. {}", error))
 }
 
 /// Probes the local LLM server with a short-timeout `GET {endpoint}/models`
@@ -40,33 +67,19 @@ pub struct LlmStatus {
 /// Unreachable / bad-response cases come back as `reachable: false` with a
 /// friendly `error`, never as `Err`.
 pub fn check_status(endpoint: &str) -> LlmStatus {
-    let endpoint = endpoint.trim().trim_end_matches('/').to_string();
-
-    if endpoint.is_empty() {
-        return LlmStatus {
-            reachable: false,
-            endpoint,
-            models: Vec::new(),
-            error: Some("No server endpoint is set.".to_string()),
-        };
-    }
+    let endpoint = endpoint.trim().trim_end_matches('/');
+    let shown = ai_address::without_secrets(endpoint);
 
     let unreachable = |error: String| LlmStatus {
         reachable: false,
-        endpoint: endpoint.clone(),
+        endpoint: shown.clone(),
         models: Vec::new(),
         error: Some(error),
     };
 
-    let client = match reqwest::blocking::Client::builder()
-        .user_agent(concat!("Scribe/", env!("CARGO_PKG_VERSION")))
-        // Never follow redirects: a 307/308 would re-send the note or selection
-        // text to whatever host the endpoint points at next.
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
+    let client = match client_for(endpoint) {
         Ok(client) => client,
-        Err(error) => return unreachable(format!("Could not build the HTTP client. {}", error)),
+        Err(error) => return unreachable(error),
     };
 
     let response = match client
@@ -78,7 +91,7 @@ pub fn check_status(endpoint: &str) -> LlmStatus {
         Err(_) => {
             return unreachable(format!(
                 "Could not reach a local LLM server at {}. Is it running?",
-                endpoint
+                shown
             ))
         }
     };
@@ -86,14 +99,16 @@ pub fn check_status(endpoint: &str) -> LlmStatus {
     let status = response.status();
     let text = match response.text() {
         Ok(text) => text,
-        Err(error) => return unreachable(format!("Could not read the model list. {}", error)),
+        Err(error) => {
+            return unreachable(format!(
+                "Could not read the model list. {}",
+                error.without_url()
+            ))
+        }
     };
 
     if !status.is_success() {
-        return unreachable(format!(
-            "The server at {} returned HTTP {}.",
-            endpoint, status
-        ));
+        return unreachable(format!("The server at {} returned HTTP {}.", shown, status));
     }
 
     let body: serde_json::Value = match serde_json::from_str(&text) {
@@ -101,7 +116,7 @@ pub fn check_status(endpoint: &str) -> LlmStatus {
         Err(_) => {
             return unreachable(format!(
                 "The server at {} did not return an OpenAI-compatible model list.",
-                endpoint
+                shown
             ))
         }
     };
@@ -120,7 +135,7 @@ pub fn check_status(endpoint: &str) -> LlmStatus {
 
     LlmStatus {
         reachable: true,
-        endpoint,
+        endpoint: shown,
         models,
         error: None,
     }
@@ -147,13 +162,7 @@ pub fn analyze_text_with_timeout(
 ) -> Result<AnalysisOutcome, CommandError> {
     let endpoint = endpoint.trim().trim_end_matches('/');
 
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(concat!("Scribe/", env!("CARGO_PKG_VERSION")))
-        // Never follow redirects: a 307/308 would re-send the note or selection
-        // text to whatever host the endpoint points at next.
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| failure(error.to_string()))?;
+    let client = client_for(endpoint).map_err(failure)?;
 
     let model = match model.trim() {
         "" => first_listed_model(&client, endpoint)?,
@@ -175,24 +184,18 @@ pub fn analyze_text_with_timeout(
         .header("Content-Type", "application/json")
         .body(body.to_string())
         .send()
-        .map_err(|error| {
-            failure(format!(
-                "Could not reach the local LLM server at {}. Is it running? {}",
-                endpoint, error
-            ))
-        })?;
+        .map_err(|error| no_answer(endpoint, &error))?;
 
     let status = response.status();
-    let text = response
-        .text()
-        .map_err(|error| failure(format!("Could not read the LLM response. {}", error)))?;
+    let text = response.text().map_err(|error| {
+        failure(format!(
+            "Could not read the LLM response. {}",
+            error.without_url()
+        ))
+    })?;
 
     if !status.is_success() {
-        return Err(failure(format!(
-            "The LLM server returned HTTP {}. {}",
-            status,
-            truncate(&text, 300)
-        )));
+        return Err(failure(refusal(status, &text)));
     }
 
     let body: serde_json::Value = serde_json::from_str(&text)
@@ -230,14 +233,14 @@ fn first_listed_model(
         .get(format!("{}/models", endpoint))
         .timeout(MODELS_TIMEOUT)
         .send()
+        .map_err(|error| no_answer(endpoint, &error))?
+        .text()
         .map_err(|error| {
             failure(format!(
-                "Could not reach the local LLM server at {}. Is it running? {}",
-                endpoint, error
+                "Could not read the model list. {}",
+                error.without_url()
             ))
-        })?
-        .text()
-        .map_err(|error| failure(format!("Could not read the model list. {}", error)))?;
+        })?;
 
     let body: serde_json::Value = serde_json::from_str(&text)
         .map_err(|error| failure(format!("Could not parse the model list. {}", error)))?;
@@ -256,13 +259,40 @@ fn failure(message: impl Into<String>) -> CommandError {
     CommandError::new("note_analysis_failed", message)
 }
 
-fn truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_string()
+fn no_answer(endpoint: &str, error: &reqwest::Error) -> CommandError {
+    let shown = ai_address::without_secrets(endpoint);
+    failure(if error.is_timeout() {
+        format!("The local LLM server at {shown} did not answer in time.")
     } else {
-        let truncated: String = text.chars().take(max_chars).collect();
-        format!("{}…", truncated)
-    }
+        format!("Could not reach the local LLM server at {shown}. Is it running?")
+    })
+}
+
+/// What to say when the server refused a request with `status`. Its answer
+/// is never repeated: some servers quote what they were sent, and this
+/// message reaches a notification. The causes a user can fix are
+/// recognized and said in Scribe's own words.
+fn refusal(status: reqwest::StatusCode, answer: &str) -> String {
+    let answer = answer.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| answer.contains(word));
+    let hint = if says(&["more system memory", "not enough memory", "out of memory"]) {
+        " The model may need more memory than the server has free. Try a smaller model."
+    } else if says(&[
+        "model unloaded",
+        "model was unloaded",
+        "model has been unloaded",
+    ]) {
+        " The server may have unloaded the model. Load it there and try again."
+    } else if says(&["no model"])
+        || (says(&["model"]) && says(&["not found", "not loaded", "does not exist"]))
+    {
+        " Check that a model is loaded and that the Model field names one the server has."
+    } else if says(&["context length", "context size", "context window"]) {
+        " The text may be too long for the model."
+    } else {
+        ""
+    };
+    format!("The LLM server returned HTTP {status}.{hint}")
 }
 
 /// A server address nobody answers, for the tests here and in
@@ -301,6 +331,7 @@ pub(crate) mod test_unreachable {
 mod tests {
     use super::test_unreachable::Unreachable;
     use super::*;
+    use crate::test_http::{behind_a_proxy, run_behind, Server};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -542,5 +573,155 @@ mod tests {
             "{status:?}"
         );
         assert!(nobody_arrived(&elsewhere), "the redirect was followed");
+    }
+
+    /// What a model server answers both requests with.
+    fn listed_and_answered(content: &str) -> String {
+        serde_json::json!({
+            "data": [{ "id": "m" }],
+            "model": "m",
+            "choices": [{ "message": { "content": content } }],
+        })
+        .to_string()
+    }
+
+    /// With a proxy set for everything, text for a server on this PC goes
+    /// straight there, however the address is written, and text for a server
+    /// elsewhere still goes through the proxy the user set.
+    #[test]
+    fn text_for_a_server_on_this_pc_never_goes_to_a_proxy() {
+        if !behind_a_proxy() {
+            let proxy = Server::start("200 OK", |_| listed_and_answered("from the proxy"));
+            run_behind(
+                &proxy,
+                "note_analysis::tests::text_for_a_server_on_this_pc_never_goes_to_a_proxy",
+            );
+            let seen = proxy.seen();
+            assert_eq!(seen.len(), 2, "{seen:?}");
+            assert!(seen[0].starts_with("GET http://ai.example.test/v1/models "));
+            assert!(seen[1].starts_with("POST http://ai.example.test/v1/chat/completions "));
+            return;
+        }
+
+        let here = Server::start("200 OK", |_| listed_and_answered("from this PC"));
+        let port = here.addr.port();
+        for host in [
+            "127.0.0.1",
+            "localhost",
+            "LocalHost",
+            "localhost.",
+            "127.1",
+            "0x7f.0.0.1",
+            "2130706433",
+            "me:secret@127.0.0.1",
+            "/127.0.0.1",
+            "\\localhost",
+        ] {
+            let endpoint = format!("http://{host}:{port}/v1");
+            assert!(check_status(&endpoint).reachable, "{endpoint}");
+            let outcome = analyze_text(&endpoint, "m", "p", "a made-up note").unwrap();
+            assert_eq!(outcome.analysis, "from this PC", "{endpoint}");
+        }
+        if let Ok(here) = Server::on("[::1]:0", "200 OK", |_| listed_and_answered("from this PC")) {
+            let endpoint = format!("http://[::1]:{}/v1", here.addr.port());
+            let outcome = analyze_text(&endpoint, "", "p", "a made-up note").unwrap();
+            assert_eq!(outcome.analysis, "from this PC");
+            assert!(check_status(&endpoint).reachable);
+        }
+
+        let elsewhere = "http://ai.example.test/v1";
+        assert!(check_status(elsewhere).reachable);
+        let outcome = analyze_text(elsewhere, "m", "p", "a made-up note").unwrap();
+        assert_eq!(outcome.analysis, "from the proxy");
+    }
+
+    /// Some servers repeat what they refused. None of it is in the error,
+    /// which reaches the log and a notification.
+    #[test]
+    fn a_refusal_that_repeats_the_text_does_not_carry_it() {
+        for status in ["400 Bad Request", "422 Unprocessable Entity", "500 Oops"] {
+            let server = Server::start(status, |request| {
+                serde_json::json!({ "error": { "message": request } }).to_string()
+            });
+            let endpoint = format!("http://{}/v1", server.addr);
+            let error = analyze_text(&endpoint, "m", "p", "my private words").unwrap_err();
+            assert!(server.seen()[0].contains("my private words"));
+            assert!(!error.message.contains("private"), "{error}");
+            assert!(error.message.contains(&status[..3]), "{error}");
+        }
+    }
+
+    /// "Load a model first" is worth saying, in Scribe's own words.
+    #[test]
+    fn a_cause_the_user_can_fix_is_said_in_scribes_words() {
+        for (body, said) in [
+            (
+                r#"{"error":{"message":"No models loaded. Please load a model. my private words"}}"#,
+                "Check that a model is loaded",
+            ),
+            (
+                r#"{"error":"model \"my private words\" not found, try pulling it first"}"#,
+                "Check that a model is loaded",
+            ),
+            (
+                r#"{"error":{"message":"The model `my private words` does not exist"}}"#,
+                "Check that a model is loaded",
+            ),
+            (
+                r#"{"error":"Model unloaded. my private words"}"#,
+                "may have unloaded the model",
+            ),
+            (
+                r#"{"error":"model requires more system memory (9.1 GiB) than is available. my private words"}"#,
+                "Try a smaller model",
+            ),
+            (
+                r#"{"error":"exceeds the context length. my private words"}"#,
+                "too long for the model",
+            ),
+        ] {
+            let server = Server::start("404 Not Found", |_| body.to_string());
+            let endpoint = format!("http://{}/v1", server.addr);
+            let error = analyze_text(&endpoint, "m", "p", "n").unwrap_err();
+            assert!(error.message.contains(said), "{error}");
+            assert!(!error.message.contains("private"), "{error}");
+        }
+    }
+
+    /// A user name, password or key in the address stays out of every
+    /// message, whether the address can be used or not.
+    #[test]
+    fn a_password_in_the_address_is_in_no_message() {
+        let nobody = Unreachable::new();
+        let host = nobody
+            .endpoint()
+            .trim_start_matches("http://")
+            .trim_end_matches("/v1")
+            .to_string();
+        let refusing = Server::start("500 Oops", |_| String::new());
+        let nonsense = Server::start("200 OK", |_| "nonsense".into());
+        for host in [
+            host,
+            refusing.addr.to_string(),
+            nonsense.addr.to_string(),
+            "bad host".to_string(),
+        ] {
+            for endpoint in [
+                format!("http://dana:hunter2@{host}/v1"),
+                format!("http://dana:hun/ter2@{host}/v1"),
+                format!("http://{host}/v1?key=hunter2"),
+            ] {
+                let status = check_status(&endpoint);
+                let said = format!(
+                    "{status:?} {:?} {:?}",
+                    analyze_text(&endpoint, "m", "p", "n"),
+                    analyze_text(&endpoint, "", "p", "n"),
+                );
+                assert!(!status.reachable, "{endpoint}");
+                for secret in ["dana", "hunter2", "ter2"] {
+                    assert!(!said.contains(secret), "{endpoint}: {said}");
+                }
+            }
+        }
     }
 }

@@ -71,7 +71,7 @@ fn forward(reader: impl Read, sink: &mut dyn FnMut(&str)) {
 }
 
 /// The line to log, or None for one that is dropped (see the module docs).
-fn keep(raw: &str) -> Option<&str> {
+pub(crate) fn keep(raw: &str) -> Option<&str> {
     let line = raw.trim();
     if line.is_empty() {
         return None;

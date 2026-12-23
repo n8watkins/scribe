@@ -12,11 +12,14 @@
 //! connection answered by a server with models, with none loaded, and by
 //! none), `error` (a refused address and the error line), `compact`
 //! (`connected` at 960 x 660, the Compact window's tighter cards) and
-//! `narrow` (`connected` at 860 x 660: one column, scrolled by the page).
+//! `narrow` (`connected` at 860 x 660: one column, scrolled by the page),
+//! `remote`, `remote-https` and `remote-compact` (a server on another
+//! computer: the line under its address).
 //!
 //! `connected-midnight-125` and `-150` are the layout on a scaled screen:
 //! the `connected` scene at 125 percent (1120 x 760 logical px) and 150
-//! percent (960 x 660, the most a small laptop leaves).
+//! percent (960 x 660, the most a small laptop leaves). `remote` is drawn
+//! at both scales too, in both themes.
 //!
 //! Refresh with `SCRIBE_LOCAL_AI_GOLDENS=1 cargo test --test local_ai_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -47,7 +50,7 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// Each picture: its name, the fixture's scene and the window's size.
-const SCENES: [(&str, &str, (u32, u32)); 8] = [
+const SCENES: [(&str, &str, (u32, u32)); 11] = [
     ("on", "on", (1120, 760)),
     ("off", "off", (1120, 760)),
     ("connected", "connected", (1120, 760)),
@@ -56,6 +59,9 @@ const SCENES: [(&str, &str, (u32, u32)); 8] = [
     ("error", "error", (1120, 760)),
     ("compact", "connected", (960, 660)),
     ("narrow", "connected", (860, 660)),
+    ("remote", "remote", (1120, 760)),
+    ("remote-https", "remote-https", (1120, 760)),
+    ("remote-compact", "remote", (960, 660)),
 ];
 
 struct Headless {
@@ -165,9 +171,15 @@ fn draw_all() -> Vec<(String, Picture)> {
         }
     }
     // The layout on a scaled screen.
-    for (scale, (w, h)) in SCALED {
-        let midnight = ThemeName::Midnight;
-        let (main, window) = open_scene(&windows, &advance, "connected", midnight, scale, (w, h));
+    for (scene, theme_name, theme, (scale, (w, h))) in [
+        ("connected", "midnight", ThemeName::Midnight),
+        ("remote", "midnight", ThemeName::Midnight),
+        ("remote", "daylight", ThemeName::Daylight),
+    ]
+    .into_iter()
+    .flat_map(|(scene, name, theme)| SCALED.map(|scaled| (scene, name, theme, scaled)))
+    {
+        let (main, window) = open_scene(&windows, &advance, scene, theme, scale, (w, h));
         let size = (
             (w as f32 * scale).round() as u32,
             (h as f32 * scale).round() as u32,
@@ -175,7 +187,7 @@ fn draw_all() -> Vec<(String, Picture)> {
         render(&window, size);
         advance(Duration::from_secs(1));
         pictures.push((
-            format!("connected-midnight-{}", (scale * 100.0).round() as u32),
+            format!("{scene}-{theme_name}-{}", (scale * 100.0).round() as u32),
             render(&window, size),
         ));
         main.close();

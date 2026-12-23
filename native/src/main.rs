@@ -613,15 +613,10 @@ fn install_panic_logger() {
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
             .unwrap_or_else(|| "unknown location".to_string());
-        let message = info
-            .payload()
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("<non-string panic payload>");
+        let message = logging::panic_text(info.payload());
         let thread = std::thread::current();
         log::error!(
-            "PANIC on thread '{}' at {}: {}",
+            "PANIC on the thread '{}' at {}: {}",
             thread.name().unwrap_or("<unnamed>"),
             location,
             message
