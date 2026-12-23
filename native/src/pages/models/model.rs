@@ -623,11 +623,14 @@ impl ModelsModel {
         if status == ModelStatus::Downloading && self.busy.as_deref() == Some(id.as_str()) {
             self.busy = None;
         }
-        self.progress.insert(id, progress);
-        matches!(
-            status,
-            ModelStatus::Downloaded | ModelStatus::Selected | ModelStatus::Failed
-        )
+        // A download that failed or was cancelled has no progress left to
+        // show, and what it said must not shadow the list.
+        if matches!(status, ModelStatus::Failed | ModelStatus::NotDownloaded) {
+            self.progress.remove(&id);
+        } else {
+            self.progress.insert(id, progress);
+        }
+        status != ModelStatus::Downloading
     }
 
     pub fn toggle_catalog(&mut self) {

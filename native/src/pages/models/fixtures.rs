@@ -580,6 +580,13 @@ impl FixtureModels {
                     ModelStatus::Failed
                 };
                 self.set_status(id, status);
+                self.send(CoreEvent::ModelDownloadProgress(ModelDownloadProgress {
+                    model_id: id.into(),
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    percent: None,
+                    status,
+                }));
                 Err(error)
             }
         }
