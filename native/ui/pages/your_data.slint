@@ -394,6 +394,8 @@ component DeleteRow {
                 horizontal-stretch: 0;
                 Button {
                     text: YourDataData.clearing-last ? "Clearing..." : "Last transcript";
+                    // Said without the row's "Delete" in front of it.
+                    accessible-label: YourDataData.clearing-last ? "Clearing..." : "Delete last transcript";
                     icon: IconName.eraser;
                     icon-size: 15px;
                     kind: ButtonKind.secondary;
@@ -404,6 +406,7 @@ component DeleteRow {
                 }
                 Button {
                     text: YourDataData.clearing-history ? "Clearing..." : "All history";
+                    accessible-label: YourDataData.clearing-history ? "Clearing..." : "Delete all history";
                     icon: IconName.trash;
                     icon-size: 15px;
                     kind: ButtonKind.ghost-danger;

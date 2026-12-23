@@ -410,6 +410,8 @@ fn the_models_page_works_on_the_fixture_engine() {
         .unwrap()
         .invoke_accessible_default_action();
     pump(&main);
+    // The dialog opens on Cancel.
+    press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump_until(&main, "the delete", || !ui.get_dialog_open());
     assert!(engine.calls().contains(&"delete tiny.en".to_string()));

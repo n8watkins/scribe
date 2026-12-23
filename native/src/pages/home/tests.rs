@@ -339,6 +339,115 @@ fn a_held_insert_does_not_hold_up_the_page() {
     assert_eq!(model.clipboard_label(), "Clipboard restored");
 }
 
+/// What Home shows of a scene: the Status card's value, the Model card's
+/// detail and the banner's button.
+fn first_look(scene: &str) -> (String, String, Option<&'static str>) {
+    let fixture = Arc::new(FixtureHome::new(None));
+    assert!(fixture.set_scene(scene));
+    let model = page(&fixture).model();
+    let [status, _, speech, _] = model.cards();
+    (
+        status.value,
+        speech.detail,
+        model.banner().map(|b| b.button),
+    )
+}
+
+#[test]
+fn home_says_what_a_dictation_still_needs() {
+    let look = |status: &str, detail: &str, button| (status.into(), detail.into(), button);
+    assert_eq!(
+        first_look("default"),
+        look("Ready for dictation", "Whisper", None)
+    );
+    assert_eq!(
+        first_look("first-run"),
+        look("Needs a model", "Not downloaded", Some("Get a model"))
+    );
+    assert_eq!(
+        first_look("downloading"),
+        look("Getting the model", "Downloading", Some("See progress"))
+    );
+    assert_eq!(
+        first_look("other-model"),
+        look("Needs a model", "Not downloaded", Some("Choose a model"))
+    );
+    assert_eq!(
+        first_look("no-microphone"),
+        look("No microphone", "Whisper", None)
+    );
+}
+
+/// The engine's last event of a download that failed: Home reads the models
+/// again and stops waiting for it.
+#[test]
+fn home_stops_waiting_for_a_download_that_failed() {
+    use scribe_core::{
+        events::CoreEvent, model_manager::ModelDownloadProgress, models::ModelStatus,
+    };
+    let fixture = Arc::new(FixtureHome::new(None));
+    fixture.set_scene("downloading");
+    let page = page(&fixture);
+    assert_eq!(page.model().cards()[0].value, "Getting the model");
+    fixture.edit(|s| s.models.iter_mut().for_each(|m| m.downloading = false));
+    page.on_event(&CoreEvent::ModelDownloadProgress(ModelDownloadProgress {
+        model_id: "small.en-q5_1".into(),
+        bytes_downloaded: 0,
+        total_bytes: None,
+        percent: None,
+        status: ModelStatus::Failed,
+    }));
+    page.wait_idle();
+    assert_eq!(page.model().cards()[0].value, "Needs a model");
+    assert_eq!(page.model().banner().unwrap().button, "Get a model");
+}
+
+#[test]
+fn nothing_is_claimed_missing_before_the_lists_are_read_or_while_dictating() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    fixture.set_scene("first-run");
+    let mut model = page(&fixture).model();
+    model.microphones = Some(Vec::new());
+    // A dictation that runs says what it does, whatever is missing.
+    model.status = Some(AppStatus::Transcribing);
+    assert_eq!(model.cards()[0].value, "Transcribing locally");
+    // The model comes before the microphone.
+    model.status = Some(AppStatus::Idle);
+    assert_eq!(model.cards()[0].value, "Needs a model");
+    // Neither list read yet.
+    model.models = None;
+    model.microphones = None;
+    assert_eq!(model.cards()[0].value, "Ready for dictation");
+    assert_eq!(model.banner(), None);
+}
+
+#[test]
+fn no_model_chosen_means_the_default_one() {
+    use super::model::{Speech, speech};
+    let model = |id: &str, downloaded, downloading| super::engine::Model {
+        id: id.into(),
+        name: id.into(),
+        selected: false,
+        downloaded,
+        downloading,
+    };
+    let default = scribe_core::models::DEFAULT_MODEL_ID;
+    assert_eq!(speech(Some(&[]), None), Speech::Needed);
+    assert_eq!(
+        speech(Some(&[model(default, true, false)]), None),
+        Speech::Ready
+    );
+    // Another model is here: it has to be chosen.
+    let other = [model(default, false, false), model("other", true, false)];
+    assert_eq!(speech(Some(&other), None), Speech::Choose);
+    // A first model on the way that is not the chosen one.
+    let coming = [model(default, false, false), model("other", false, true)];
+    assert_eq!(
+        speech(Some(&coming), None),
+        Speech::Downloading("other".into())
+    );
+}
+
 #[test]
 fn clear_empties_the_card() {
     let fixture = Arc::new(FixtureHome::new(None));

@@ -337,7 +337,18 @@ impl Gates {
             ),
             Heard::RecordingError { code, message } => {
                 quiet = code == "microphone_unavailable";
-                self.optional(Tone::Error, message)
+                // A dictation refused for want of its speech model is always
+                // told, as one refused for its microphone: nothing was
+                // recorded.
+                let refused = matches!(
+                    code.as_str(),
+                    "speech_model_needed" | "speech_model_downloading" | "whisper_model_missing"
+                );
+                if refused {
+                    Some(Notice::new(Tone::Error, message))
+                } else {
+                    self.optional(Tone::Error, message)
+                }
             }
             Heard::Transcribed => self.routine(Tone::Success, "Transcript ready."),
             Heard::ModelDownloaded => self.optional(Tone::Success, "Model downloaded."),
@@ -490,7 +501,7 @@ pub fn error_text(error: &CommandError) -> String {
             Some("The recording was too short. Hold the hotkey a little longer and try again.")
         }
         "whisper_model_missing" => Some(
-            "The selected speech model is missing. Re-download the model or choose another downloaded model.",
+            "The speech model you chose is missing. Download it again, or choose another model, on the Models & language page.",
         ),
         "missing_whisper_executable" => Some(
             "The bundled whisper.cpp executable is missing. Install a build that includes resources/bin/windows/whisper-cli.exe.",

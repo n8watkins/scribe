@@ -46,6 +46,8 @@ pub struct Model {
     pub selected: bool,
     /// `isModelDownloaded`: downloaded, selected, loaded or update available.
     pub downloaded: bool,
+    /// Its download is running.
+    pub downloading: bool,
 }
 
 /// What Home takes from `get_hotkey_status` (`useHotkeyHealth`).
@@ -242,6 +244,7 @@ impl HomeEngine for CoreHome {
         Ok(models
             .into_iter()
             .map(|m| Model {
+                downloading: m.status == ModelStatus::Downloading,
                 downloaded: matches!(
                     m.status,
                     ModelStatus::Downloaded

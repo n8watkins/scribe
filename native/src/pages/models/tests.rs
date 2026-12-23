@@ -136,10 +136,32 @@ fn the_words_are_todays() {
         model::engine_state_label(&status),
         "Loaded · 412 MB RAM · 808 MB graphics memory"
     );
+    // On, the words say what On does, then what turning it off would.
     assert_eq!(
         model::keep_loaded_caveat(&status),
-        "Saves about 412 MB of RAM and 808 MB of graphics memory while you're not dictating. The first dictation after a pause can take up to 1.4 s longer."
+        "Dictation starts at once. Turning this off frees about 412 MB of RAM and 808 MB of graphics memory while you're not dictating, but the first dictation after a pause can take up to 1.4 s longer."
     );
+    // Off, what Off does.
+    assert_eq!(
+        model::keep_loaded_caveat(&engine_status("small.en-q5_1", false)),
+        "The model is unloaded while you're not dictating, which frees about 412 MB of RAM and 808 MB of graphics memory. The first dictation after a pause can take up to 1.4 s longer."
+    );
+    // Before anything was measured.
+    for (keep, words) in [
+        (
+            true,
+            "Dictation starts at once. Turning this off frees the model's memory while you're not dictating, but the first dictation after a pause takes longer while the model loads.",
+        ),
+        (
+            false,
+            "The model is unloaded while you're not dictating, which frees its memory. The first dictation after a pause takes longer while the model loads.",
+        ),
+    ] {
+        let mut new = engine_status("small.en-q5_1", keep);
+        new.measured = None;
+        new.memory = None;
+        assert_eq!(model::keep_loaded_caveat(&new), words);
+    }
     assert!(model::keep_loaded_more(&status).starts_with("Windows also sets aside 1.2 GB for it"));
     let mut per = status.clone();
     per.state = LoadState::PerDictation;
