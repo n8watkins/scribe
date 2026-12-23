@@ -289,11 +289,29 @@ export global Presets {
 
     // `deriveCustomThemeVars`: the five core colors used directly, the rest
     // stepped off them. The semantic colors and what Chromium drew itself
-    // follow the background, as pastel words cannot be read on a light one:
-    // Midnight's on a dark background, Pewter's on one on which black
-    // contrasts more than white (a luminance over 0.179).
+    // follow the theme's words: Midnight's pastels where the words are lighter
+    // than the background, Pewter's deep ones where they are darker. (The
+    // background alone does not say, for a mid gray.)
     pure function is-light(c: CustomColors) -> bool {
-        return luminance(c.background) > 0.179;
+        return luminance(c.text) < luminance(c.background);
+    }
+    pure function contrast(a: color, b: color) -> float {
+        return (max(luminance(a), luminance(b)) + 0.05) / (min(luminance(a), luminance(b)) + 0.05);
+    }
+    // Whether words in `ink` read on the theme's background and on its cards,
+    // with room for the faint tint a badge or an error line puts behind them.
+    pure function reads(ink: color, c: CustomColors) -> bool {
+        return min(contrast(ink, c.background), contrast(ink, c.surface)) >= 5.5;
+    }
+    // A semantic color on a custom theme: as it is where it reads, else moved
+    // toward the theme's own words (all the way on a mid gray, where neither
+    // a pastel nor a deep color reads).
+    pure function semantic(pastel: color, deep: color, c: CustomColors) -> color {
+        let ink = is-light(c) ? deep : pastel;
+        return reads(ink, c) ? ink
+            : reads(mix(ink, c.text, 0.35), c) ? mix(ink, c.text, 0.35)
+            : reads(mix(ink, c.text, 0.7), c) ? mix(ink, c.text, 0.7)
+            : c.text;
     }
     public pure function custom(c: CustomColors) -> Palette {
         return {
@@ -324,10 +342,10 @@ export global Presets {
             text-secondary: mix(c.text, c.text-muted, 0.5),
             text-muted: c.text-muted,
             text-faint: mix(c.text-muted, c.background, 0.2),
-            danger: is-light(c) ? daylight.danger : midnight.danger,
-            success: is-light(c) ? daylight.success : midnight.success,
-            warning: is-light(c) ? daylight.warning : midnight.warning,
-            info: is-light(c) ? daylight.info : midnight.info,
+            danger: semantic(midnight.danger, daylight.danger, c),
+            success: semantic(midnight.success, daylight.success, c),
+            warning: semantic(midnight.warning, daylight.warning, c),
+            info: semantic(midnight.info, daylight.info, c),
             light: is-light(c),
         };
     }
