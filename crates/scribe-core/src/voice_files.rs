@@ -963,12 +963,17 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).unwrap();
         #[cfg(windows)]
-        assert!(std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .args([link, target])
-            .status()
-            .unwrap()
-            .success());
+        {
+            // In Windows' own separators: a "/" is a switch to mklink.
+            let own = |path: &Path| path.components().collect::<PathBuf>();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([own(link), own(target)])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            assert!(link.is_dir() && !is_own_folder(link));
+        }
     }
 
     fn put(path: PathBuf) -> PathBuf {
