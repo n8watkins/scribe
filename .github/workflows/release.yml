@@ -21,16 +21,19 @@ on:
   workflow_dispatch:
     inputs:
       # Which app the Windows setup and MSI carry (docs/NATIVE-PHASE4.md,
-      # "The release pipeline at the switch"): the Tauri app, as every
-      # release so far, or the native shell (native/), packaged by the
-      # route proved in native-installer.yml. A tag push takes the default,
-      # and a manual run on a tag may not pick another (the gate refuses
-      # it). macOS and Linux build the Tauri app either way.
+      # "The release pipeline at the switch"): the native shell (native/),
+      # packaged by the route proved in native-installer.yml, or the Tauri
+      # app, as every release up to v0.21.2. A tag push and its rehearsal
+      # have no inputs and build the default, which the expressions below
+      # repeat (a test keeps them equal to TAG_DEFAULT_SHELL in
+      # .github/scripts/beta/release-inputs.mjs). A manual run on a tag may
+      # not pick another (the gate refuses it). macOS and Linux build the
+      # Tauri app either way.
       windows_shell:
-        description: "The Windows app: tauri or native"
+        description: "The Windows app: native or tauri"
         type: choice
-        options: [tauri, native]
-        default: tauri
+        options: [native, tauri]
+        default: native
       # For Windows-only proof runs from a branch (agents never run the
       # macOS and Linux workflows by hand, and a manual run of this one
       # would): the `linux` and `macos` jobs are skipped and assemble takes
@@ -60,11 +63,12 @@ on:
         description: "The beta version, such as 0.18.0-rc.1"
         type: string
         required: true
+      # No default: the caller says which, and the gate refuses anything
+      # but native or tauri.
       windows_shell:
-        description: "The Windows app: tauri or native"
+        description: "The Windows app: native or tauri"
         type: string
-        required: false
-        default: tauri
+        required: true
 
 # The owner approves every stable release in GitHub (docs/BETA.md, "The
 # owner's approval"). The updater key is a secret of the environment
@@ -79,7 +83,7 @@ concurrency:
   # One group per release tag, whatever the inputs, so a manual run on a tag
   # never runs beside the tag push's; on a branch the native and Tauri proof
   # runs have a group each.
-  group: release-${{ github.ref }}-${{ inputs.flavor || 'stable' }}${{ github.ref_type != 'tag' && format('-{0}', inputs.windows_shell || 'tauri') || '' }}
+  group: release-${{ github.ref }}-${{ inputs.flavor || 'stable' }}${{ github.ref_type != 'tag' && format('-{0}', inputs.windows_shell || 'native') || '' }}
   cancel-in-progress: false
 
 env:
@@ -104,9 +108,10 @@ jobs:
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
-      # Before anything else: a manual run on a tag is a release run, so it
-      # takes the tag push's inputs (no Windows-only run, the default app).
-      - name: A manual run on a release tag builds what the tag push builds
+      # Before anything else: the Windows app must be one there is, and a
+      # manual run on a tag is a release run, so it takes the tag push's
+      # inputs (no Windows-only run, the default app).
+      - name: The run's inputs are ones it may take
         env:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
@@ -120,7 +125,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
-          WINDOWS_SHELL: ${{ inputs.windows_shell || 'tauri' }}
+          WINDOWS_SHELL: ${{ inputs.windows_shell || 'native' }}
         run: |
           if [ "$REF_TYPE" != "tag" ]; then
             echo "Not a release tag: this run publishes nothing to the stable channel."
@@ -133,9 +138,10 @@ jobs:
             echo "::error::'$TAG' is not a release tag like v0.18.0."
             exit 1
           fi
-          # Never the Tauri app over a native beta of this version
-          # (docs/BETA.md, "Once a native beta is out"). `npm run release`
-          # runs the same check before it tags.
+          # Never the Tauri app over a native beta of this version, and never
+          # the native app under a version before 0.22.0 (docs/BETA.md, "Once
+          # a native beta is out"). `npm run release` runs the same check
+          # before it tags.
           node .github/scripts/beta/native-beta.mjs "${TAG#v}" "$WINDOWS_SHELL"
           bash .github/scripts/release-environment.sh
           if [ "$REF_TYPE" != "tag" ]; then
@@ -150,7 +156,7 @@ jobs:
     runs-on: windows-latest
     # The native build adds the native shell's checks, tests and release
     # build to the engine's.
-    timeout-minutes: ${{ (inputs.windows_shell || 'tauri') == 'native' && 120 || 60 }}
+    timeout-minutes: ${{ (inputs.windows_shell || 'native') == 'native' && 120 || 60 }}
     outputs:
       version: ${{ steps.metadata.outputs.version }}
       flavor: ${{ steps.metadata.outputs.flavor }}
@@ -167,7 +173,7 @@ jobs:
         env:
           SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
           BETA_VERSION: ${{ inputs.version }}
-          WINDOWS_SHELL: ${{ inputs.windows_shell || 'tauri' }}
+          WINDOWS_SHELL: ${{ inputs.windows_shell || 'native' }}
         run: |
           if ($env:WINDOWS_SHELL -notin @("tauri", "native")) {
             throw "Unknown Windows app '$env:WINDOWS_SHELL': tauri or native"

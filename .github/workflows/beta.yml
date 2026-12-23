@@ -56,14 +56,14 @@ on:
         type: boolean
         default: true
       # Which app the beta's setup carries (release.yml's input of the same
-      # name): the Tauri app, or the native shell, which release.yml also
-      # installs over the old releases (.github/scripts/old-releases.mjs) before
-      # anything is signed.
+      # name): the native shell, which release.yml also installs over the old
+      # releases (.github/scripts/old-releases.mjs) before anything is
+      # signed, or the Tauri app.
       windows_shell:
-        description: "The Windows app: tauri or native"
+        description: "The Windows app: native or tauri"
         type: choice
-        options: [tauri, native]
-        default: tauri
+        options: [native, tauri]
+        default: native
 
 permissions:
   contents: read
@@ -128,8 +128,8 @@ jobs:
             fi
             real=true
           fi
-          # A native beta is followed by native ones only: windows_shell is
-          # tauri unless it is given, so forgetting it stops here.
+          # The Windows app must be native or tauri, and a native beta is
+          # followed by native ones only, so choosing tauri then stops here.
           node .github/scripts/beta/native-beta.mjs "$VERSION" "$WINDOWS_SHELL"
           sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)" || sha=""
           if ! printf '%s' "$sha" | grep -Eqx '[0-9a-f]{40}'; then
