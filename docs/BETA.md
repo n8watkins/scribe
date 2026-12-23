@@ -67,8 +67,8 @@ If that does not help:
 1. Download the release's setup (step 1 above).
 2. Disconnect the PC from the network.
 3. Uninstall Scribe with the data box unticked, and install the release (steps 4 and 5).
-4. In the release, turn off **Get beta versions** (step 2).
-5. Connect again.
+4. In the release, turn off **Get beta versions** and **Install updates automatically** (step 2).
+5. Connect again, and follow step 6 above before turning automatic installs back on.
 
 **What happens to your data.**
 Both apps use the same folder and the same files, so nothing is converted and nothing is lost either way: settings, history, notes, words, recordings, models and the GitHub sign-in stay, including what you dictated and changed while on the beta.
@@ -119,7 +119,7 @@ Betas, like stable releases, are published only on the owner's word, which he gi
    gh workflow run beta.yml -R n8watkins/scribe --ref main -f commit=<sha> -f version=0.18.0-rc.1 -f dry_run=false
    ```
 
-   Add `-f windows_shell=native` to either for a beta whose setup carries the native app instead of the Tauri one (`docs/NATIVE-PHASE4.md`, "The release pipeline at the switch"); its build also installs the setup over the newest published release before anything is signed.
+   Add `-f windows_shell=native` to either for a beta whose setup carries the native app instead of the Tauri one (`docs/NATIVE-PHASE4.md`, "The release pipeline at the switch"); its build also installs the setup over Scribe `0.21.2` and over an older native release before anything is signed.
 
 The Beta workflow (`.github/workflows/beta.yml`) refuses:
 
