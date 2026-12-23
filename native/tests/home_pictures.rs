@@ -7,8 +7,11 @@
 //! than 0.1% of its pixels do.
 //!
 //! Scenes: `default` (today's capture fixture, 1120 x 760), `no-model` (the
-//! "Get a model" banner), `fallback` (the saved microphone gone: "Make this
-//! my microphone"), `dictating` (the live card with a dictation's words),
+//! "Get a model" banner), `first-run` (the same with nothing dictated yet),
+//! `downloading` (its first model on the way), `other-model` (the chosen
+//! model gone, others here), `no-microphone`, `fallback` (the saved
+//! microphone gone: "Make this my microphone"), `dictating` (the live card
+//! with a dictation's words),
 //! `warnings` (the GPU and live transcription off with their fixes, custom
 //! words too long, a skipped replacement, a hotkey that did not register),
 //! `error` (the same with a refused save's error line), `empty` (no
@@ -54,9 +57,13 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes, the fixture scene each starts from, and the window size.
-const SCENES: [(&str, &str, (u32, u32)); 10] = [
+const SCENES: [(&str, &str, (u32, u32)); 14] = [
     ("default", "default", (1120, 760)),
     ("no-model", "no-model", (1120, 760)),
+    ("first-run", "first-run", (1120, 760)),
+    ("downloading", "downloading", (1120, 760)),
+    ("other-model", "other-model", (1120, 760)),
+    ("no-microphone", "no-microphone", (1120, 760)),
     ("fallback", "fallback", (1120, 760)),
     ("dictating", "dictating", (1120, 760)),
     ("warnings", "warnings", (1120, 760)),

@@ -407,6 +407,45 @@ fn the_home_page_works_on_the_fixture_engine() {
     button(&ui, "Get a model").invoke_accessible_default_action();
     pump(&main);
     assert_eq!(ui.get_page_title(), "Models & language");
+
+    // ---- never "Ready for dictation" when a dictation could not work: the
+    // Status card says what is needed and opens the page that has it ----
+    for (scene, status, banner, opens) in [
+        (
+            "first-run",
+            "Needs a speech model",
+            "Get a model",
+            "Models & language",
+        ),
+        (
+            "downloading",
+            "Waiting for the model",
+            "See progress",
+            "Models & language",
+        ),
+        (
+            "other-model",
+            "Needs a speech model",
+            "Choose a model",
+            "Models & language",
+        ),
+        ("no-microphone", "Needs a microphone", "", "Microphone"),
+    ] {
+        fixture.set_scene(scene);
+        main.navigate(Page::About);
+        pump(&main);
+        home(&main);
+        assert!(
+            with_role(&ui, "Status: Ready for dictation", AccessibleRole::Button).is_none(),
+            "{scene}"
+        );
+        if !banner.is_empty() {
+            button(&ui, banner);
+        }
+        button(&ui, &format!("Status: {status}")).invoke_accessible_default_action();
+        pump(&main);
+        assert_eq!(ui.get_page_title(), opens, "{scene}");
+    }
     fixture.set_scene("default");
     home(&main);
 

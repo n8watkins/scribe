@@ -351,27 +351,20 @@ fn select_catalog_model_in(
     catalog_model: CatalogModel,
 ) -> Result<ModelInfo, CommandError> {
     let model_id = catalog_model.id;
-    let resolved = resolve_model_file(folders, catalog_model);
-    let Some(resolved) = resolved else {
-        return Err(CommandError::new(
-            "whisper_model_missing",
-            format!(
-                "The selected speech model is missing. Re-download {} or place {} in a known model cache.",
-                catalog_model.name, catalog_model.filename
-            ),
-        ));
+    let resolved = match resolve_model_file(folders, catalog_model) {
+        Some(resolved) if resolved.path.is_file() => resolved,
+        _ => {
+            let record = state.db()?.get_model_record(model_id)?;
+            return Err(absent_model(
+                folders,
+                state.model_downloads(),
+                catalog_model,
+                record.as_ref(),
+                true,
+            ));
+        }
     };
     let path = resolved.path;
-
-    if !path.is_file() {
-        return Err(CommandError::new(
-            "whisper_model_missing",
-            format!(
-                "The selected speech model is missing. Re-download {} or choose another model.",
-                catalog_model.name
-            ),
-        ));
-    }
 
     // Verify before saving the selection: a file that fails the hash check must
     // never become the active model.
@@ -417,37 +410,117 @@ fn selected_model_path_in(
         .selected_model_id
         .as_deref()
         .unwrap_or(DEFAULT_MODEL_ID);
-    let catalog_model = catalog_model(model_id)?;
-    let resolved = resolve_model_file(folders, catalog_model);
-
-    let Some(resolved) = resolved else {
-        return Err(CommandError::new(
-            "whisper_model_missing",
-            format!(
-                "The selected speech model is missing. Re-download {} or place {} in a known model cache.",
-                catalog_model.name, catalog_model.filename
-            ),
-        ));
-    };
-
-    Ok((catalog_model.id.to_string(), resolved.path))
+    model_path_in(folders, db, model_id, settings.selected_model_id.is_some())
 }
 
-fn model_path_for_id_in(
+fn model_path_in(
     folders: &ModelFolders,
+    db: &Database,
     model_id: &str,
+    chosen: bool,
 ) -> Result<(String, PathBuf), CommandError> {
     let catalog_model = catalog_model(model_id)?;
     match resolve_model_file(folders, catalog_model) {
         Some(resolved) => Ok((catalog_model.id.to_string(), resolved.path)),
-        None => Err(CommandError::new(
-            "whisper_model_missing",
-            format!(
-                "{} is missing. Re-download it on the Models page.",
-                catalog_model.name
-            ),
+        None => Err(absent_model(
+            folders,
+            // The callers hold only the database; the file is absent either
+            // way.
+            &DownloadRegistry::default(),
+            catalog_model,
+            db.get_model_record(model_id)?.as_ref(),
+            chosen,
         )),
     }
+}
+
+/// The error for a model whose file is not there, in words that fit what is
+/// known: it is downloading now, it was here before (only that is called
+/// missing), another model is here to choose, or no model ever was.
+/// `chosen` is false for the default model of a user who chose none.
+fn absent_model(
+    folders: &ModelFolders,
+    downloads: &DownloadRegistry,
+    catalog_model: CatalogModel,
+    record: Option<&ModelRecord>,
+    chosen: bool,
+) -> CommandError {
+    const WHERE: &str = "on the Models & language page";
+    let name = catalog_model.name;
+    let downloading = |name: &str| {
+        CommandError::new(
+            "speech_model_downloading",
+            format!("{name} is still downloading. You can dictate as soon as it's done."),
+        )
+    };
+    if downloads.is_downloading(catalog_model.id) {
+        return downloading(name);
+    }
+    if record.is_some_and(|record| record.downloaded_at.is_some()) {
+        return CommandError::new(
+            "whisper_model_missing",
+            format!("{name} is missing. Download it again, or choose another model, {WHERE}."),
+        );
+    }
+    if models::catalog()
+        .iter()
+        .any(|model| resolve_model_file(folders, *model).is_some())
+    {
+        return CommandError::new(
+            "speech_model_needed",
+            if chosen {
+                format!(
+                    "{name} is not downloaded. Choose a model you have, or download it, {WHERE}."
+                )
+            } else {
+                format!("No speech model is chosen. Choose the one to use {WHERE}.")
+            },
+        );
+    }
+    if let Some(model) = models::catalog()
+        .iter()
+        .find(|model| downloads.is_downloading(model.id))
+    {
+        return downloading(model.name);
+    }
+    CommandError::new(
+        "speech_model_needed",
+        format!("Scribe needs a speech model first. Download one {WHERE}."),
+    )
+}
+
+/// Why a dictation started now could not be transcribed for want of its
+/// speech model, or `None` when it can or when Scribe cannot tell. Asked
+/// before anything is recorded: only a file that is surely not there refuses
+/// (a folder that cannot be read does not), and a recording already made is
+/// never held to it.
+pub fn dictation_blocker(core: &Core) -> Option<CommandError> {
+    dictation_blocker_in(&ModelFolders::of(core.host().as_ref()), core.backend())
+}
+
+fn dictation_blocker_in(folders: &ModelFolders, state: &BackendState) -> Option<CommandError> {
+    let (chosen, record) = {
+        let db = state.db().ok()?;
+        let chosen = db.get_settings().ok()?.selected_model_id;
+        let id = chosen.as_deref().unwrap_or(DEFAULT_MODEL_ID);
+        (chosen.clone(), db.get_model_record(id).ok()?)
+    };
+    let model = models::catalog_model(chosen.as_deref().unwrap_or(DEFAULT_MODEL_ID))?;
+    let surely_absent = model_file_candidates(folders, model)
+        .iter()
+        .all(|(path, _)| match fs::metadata(path) {
+            Ok(metadata) => !metadata.is_file(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        });
+    surely_absent.then(|| {
+        absent_model(
+            folders,
+            state.model_downloads(),
+            model,
+            record.as_ref(),
+            chosen.is_some(),
+        )
+    })
 }
 
 /// The model a dictation uses: the one it started with, else the selected one.
@@ -468,7 +541,7 @@ fn session_model_path_in(
     let selected = db.get_settings()?.selected_model_id;
     match crate::session_model::global().model_for(session_id, selected.as_deref()) {
         Some(model_id) if Some(model_id.as_str()) != selected.as_deref() => {
-            model_path_for_id_in(folders, &model_id)
+            model_path_in(folders, db, &model_id, true)
                 .or_else(|_| selected_model_path_in(folders, db))
         }
         _ => selected_model_path_in(folders, db),
@@ -1161,7 +1234,7 @@ mod tests {
             ("tiny.en".to_string(), file.clone())
         );
         assert_eq!(
-            model_path_for_id_in(&folders, "tiny.en").unwrap().1,
+            model_path_in(&folders, &db, "tiny.en", true).unwrap().1,
             file.clone()
         );
         // With no dictation pinning a model, a session uses the selected one.
@@ -1172,16 +1245,127 @@ mod tests {
             file
         );
         assert_eq!(
-            model_path_for_id_in(&folders, "base.en").unwrap_err().code,
-            "whisper_model_missing"
+            model_path_in(&folders, &db, "base.en", true)
+                .unwrap_err()
+                .code,
+            "speech_model_needed"
         );
 
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What a press of the hotkey is told, before anything is recorded, for
+    /// each way the speech model can be absent. A model that was never here
+    /// is not called missing.
+    #[test]
+    fn a_dictation_without_its_model_is_refused_with_what_to_do() {
+        let (host, root) = temp_host("blocker");
+        let state = backend_in(&root);
+        let folders = hosts_folders_only(&host);
+        let file = |id: &str| folders.model_path(models::catalog_model(id).unwrap());
+        let blocked =
+            || dictation_blocker_in(&folders, &state).map(|error| (error.code, error.message));
+        let answer = |code: &str, message: &str| Some((code.to_string(), message.to_string()));
+        let choose = |id: Option<&str>| {
+            let db = state.db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.selected_model_id = id.map(str::to_string);
+            db.save_settings(&settings).unwrap();
+        };
+
+        // A new install: no model, the default one chosen by the settings.
+        let first = answer(
+            "speech_model_needed",
+            "Scribe needs a speech model first. Download one on the Models & language page.",
+        );
+        assert_eq!(blocked(), first);
+        choose(None);
+        assert_eq!(blocked(), first);
+        let at_stop = selected_model_path_in(&folders, &state.db().unwrap()).unwrap_err();
+        assert_eq!(Some((at_stop.code, at_stop.message)), first);
+
+        // Its first model is downloading.
+        let _flag = state.model_downloads().start("tiny.en").unwrap();
+        assert_eq!(
+            blocked(),
+            answer(
+                "speech_model_downloading",
+                "Tiny English is still downloading. You can dictate as soon as it's done."
+            )
+        );
+        state.model_downloads().finish("tiny.en");
+
+        // Another model is here than the one chosen.
+        place(&file("tiny.en"));
+        assert_eq!(
+            blocked(),
+            answer(
+                "speech_model_needed",
+                "No speech model is chosen. Choose the one to use on the Models & language page."
+            )
+        );
+        choose(Some("base.en"));
+        assert_eq!(
+            blocked(),
+            answer(
+                "speech_model_needed",
+                "Base English is not downloaded. Choose a model you have, or download it, on the Models & language page."
+            )
+        );
+        let _flag = state.model_downloads().start("base.en").unwrap();
+        assert_eq!(blocked().unwrap().0, "speech_model_downloading");
+        state.model_downloads().finish("base.en");
+
+        // The chosen one is here: nothing is refused.
+        choose(Some("tiny.en"));
+        assert_eq!(blocked(), None);
+
+        // It was here and its file went: only now is it missing.
+        state
+            .db()
+            .unwrap()
+            .upsert_model_record(&ModelRecord {
+                id: "tiny.en".into(),
+                name: "Tiny English".into(),
+                filename: "ggml-tiny.en.bin".into(),
+                local_path: None,
+                size_bytes: None,
+                status: ModelStatus::Selected,
+                checksum: None,
+                selected: true,
+                downloaded_at: Some(Utc::now()),
+            })
+            .unwrap();
+        fs::remove_file(file("tiny.en")).unwrap();
+        assert_eq!(
+            blocked(),
+            answer(
+                "whisper_model_missing",
+                "Tiny English is missing. Download it again, or choose another model, on the Models & language page."
+            )
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Scribe records when it cannot tell whether the model is there: a
+    /// models folder it may not read (here, a file in its place).
+    #[cfg(unix)]
+    #[test]
+    fn a_models_folder_that_cannot_be_read_refuses_nothing() {
+        let (host, root) = temp_host("blocker-unreadable");
+        let state = backend_in(&root);
+        let folders = hosts_folders_only(&host);
+        let models = &folders.app_data;
+        fs::create_dir_all(models.parent().unwrap()).unwrap();
+        fs::write(models, b"not a folder").unwrap();
+        assert!(dictation_blocker_in(&folders, &state).is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn an_external_model_folder_is_searched_after_the_hosts() {
         let (host, root) = temp_host("external");
+        let db = Database::in_memory().unwrap();
         let external = root.join("external");
         let folders = ModelFolders {
             external: vec![external.clone()],
@@ -1191,7 +1375,7 @@ mod tests {
         let outside = external.join(tiny.filename);
         place(&outside);
         assert_eq!(
-            model_path_for_id_in(&folders, "tiny.en").unwrap().1,
+            model_path_in(&folders, &db, "tiny.en", true).unwrap().1,
             outside
         );
         let info = model_info_for_catalog(
@@ -1207,7 +1391,10 @@ mod tests {
         // A copy in the app's own folder wins.
         let inside = root.join("data").join("models").join(tiny.filename);
         place(&inside);
-        assert_eq!(model_path_for_id_in(&folders, "tiny.en").unwrap().1, inside);
+        assert_eq!(
+            model_path_in(&folders, &db, "tiny.en", true).unwrap().1,
+            inside
+        );
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -1524,7 +1711,7 @@ mod tests {
             select_model_announced_in(&folders, &host, &state, "tiny.en", |_| followed += 1)
                 .unwrap_err();
 
-        assert_eq!(error.code, "whisper_model_missing");
+        assert_eq!(error.code, "speech_model_needed");
         assert_eq!(followed, 0);
         assert!(host.events().is_empty());
         let _ = fs::remove_dir_all(&root);

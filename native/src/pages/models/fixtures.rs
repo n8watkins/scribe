@@ -682,10 +682,10 @@ impl ModelsEngine for FixtureModels {
         let model = self.info(model_id)?;
         if model.source.is_none() {
             return Err(CommandError::new(
-                "whisper_model_missing",
+                "speech_model_needed",
                 format!(
-                    "The selected speech model is missing. Re-download {} or place {} in a known model cache.",
-                    model.name, model.filename
+                    "{} is not downloaded. Choose a model you have, or download it, on the Models & language page.",
+                    model.name
                 ),
             ));
         }
