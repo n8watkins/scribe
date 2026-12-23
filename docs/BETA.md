@@ -44,10 +44,10 @@ It installs over the Scribe you have, uses the same data folder, and keeps the s
 
 ### Going back to the release
 
-These steps put the published release (`0.21.2`, or the newest on the [releases page](https://github.com/n8watkins/scribe/releases/latest)) in place of a beta.
+These steps put [Scribe `0.21.2`](https://github.com/n8watkins/scribe/releases/tag/v0.21.2), the last release of the app before the native one, in place of a native Scribe.
 The order matters: a release that still has "Get beta versions" on finds the beta at its next start and installs it again.
 
-1. Download `Scribe_<version>_x64-setup.exe` from the [latest release](https://github.com/n8watkins/scribe/releases/latest).
+1. Download `Scribe_0.21.2_x64-setup.exe` from the [0.21.2 release](https://github.com/n8watkins/scribe/releases/tag/v0.21.2).
 2. In Scribe, open General and find Updates.
    Turn off **Get beta versions**, then turn off **Install updates automatically**.
 3. Quit Scribe from its tray icon.
@@ -56,8 +56,9 @@ The order matters: a release that still has "Get beta versions" on finds the bet
 5. Run the setup you downloaded, and start Scribe.
 6. Check the version on the About page, then turn **Install updates automatically** on again.
    Leave **Get beta versions** off until you want betas again.
+   If the [latest release](https://github.com/n8watkins/scribe/releases/latest) is `0.22.0` or newer, leave **Install updates automatically** off too: that release is the native app, and it would install itself again.
 
-The uninstall is needed because the release's setup does not replace a newer version by itself.
+The uninstall is needed because an older setup does not replace a newer version by itself.
 
 **If the beta does not open**, you cannot reach the switches in it.
 Try to start it three times first: after two failed starts in a row, the next one looks for a repaired version before Scribe opens, and installs it if there is one.
@@ -151,7 +152,7 @@ From the first published native beta on, `.github/scripts/beta/native-beta.mjs` 
 - a patch of the beta's version (`0.22.1`) while `0.22.0` itself was never released.
 
 A version older than the beta (`0.21.3`) passes.
-So does a Tauri `0.22.1` after a native `0.22.0`: that is the planned way back from a native release (`docs/NATIVE-PHASE4.md`, "Rollback").
+So does a Tauri `0.22.1` after a native `0.22.0`, but that is the last resort, not the normal way back (see "If a native stable release is bad").
 
 It knows a native beta by its published SBOM, the only kind that lists the crates of `native/Cargo.lock`, and refuses when it cannot read one.
 It runs in three places:
@@ -162,6 +163,15 @@ It runs in three places:
 
 It does nothing until a native beta is published, and it does not choose the app: the switch of the default is a step of the native release itself.
 Until then cut only patches: `npm run release` picks a minor version by itself as soon as main has one `feat` commit.
+
+## If a native stable release is bad
+
+This is for after a native `0.22.0` is out; `docs/NATIVE-PHASE4.md`, "Rollback", has the details.
+
+- **The normal answer is a native `0.22.1`** with the fix.
+- Making `v0.21.2` "latest" again on GitHub stops the spread, but moves nobody back.
+- One user goes back by reinstalling `v0.21.2` ("Going back to the release").
+- A Tauri `0.22.1` needs a pull request that puts the default back to the Tauri app first, and the updater putting it over a native install is untested.
 
 ## Cutting a stable release
 
@@ -181,7 +191,8 @@ Until then cut only patches: `npm run release` picks a minor version by itself a
    If a check fails it closes the pull request and undoes the commit, and nothing is tagged.
    A plain `--push` from an admin's login skips the pull request and its checks, because main's rules let repository admins through; two versions were lost that way before the rehearsal existed (v0.21.0 and v0.21.1).
    The release commit changes the version in the lock files and `tauri.conf.json`, so its "Desktop backend (Windows)" check also builds the setup.
-   Each wait is 30 minutes unless `--pr-timeout` says otherwise, and the rehearsal builds all three systems, which takes 20 minutes on free runners and much longer when they are busy.
+   Each wait is 30 minutes unless `--pr-timeout` says otherwise, and the rehearsal builds all three systems, which takes longer than that: the whole run for `v0.21.2` took 35 minutes, and the Windows build of the native app alone has taken 49 to 62.
+   So keep `--pr-timeout 120`.
 
 Either way `npm run release:check` runs first and stops the release when:
 

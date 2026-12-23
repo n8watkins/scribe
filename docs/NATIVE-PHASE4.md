@@ -1,15 +1,18 @@
-# Phase 4: the switch (plan, not started)
+# Phase 4: the switch (in progress: native beta out, stable still Tauri)
 
 Phase 4 puts the native Slint shell (`native/`) in front of every Windows install in place of the Tauri app.
-It starts only when the owner has said both "gate ok" (Track R) and "desktop ok" (Stage 6), as `docs/NATIVE-PHASE3.md`, "The gates for Phase 4 and Phase 5", says.
-This file is the plan for that switch and the list of what is already prepared.
+This file is the plan for that switch, what is built for it, and how to go back from it.
 It gives order and scope only, with no time or effort estimates, by the owner's rule.
-Nothing in it has changed what today's release produces.
+
+**Where it stands (2026-12-23).**
+The installer, the data rule, the one-time backup and the release pipeline below are built and merged.
+The first native beta, `0.22.0-rc.1`, is published (step 5 of "The order").
+The stable release is `v0.21.2`, the Tauri app, and a normal release still builds that app.
+The switch itself, making `native` the default and releasing `0.22.0`, waits for the owner.
 
 ## What is prepared
 
-The owner said "gate ok" on 2026-12-09; "desktop ok" is still to come.
-Nothing below changes what today's release produces.
+The owner said "gate ok" on 2026-12-09 (`docs/NATIVE-PHASE3.md`, "The gates for Phase 4 and Phase 5").
 
 | Pull request | What it holds | Proved on a runner |
 | --- | --- | --- |
@@ -152,7 +155,7 @@ The switch itself is making `native` the default.
 2. **`smoke-install`**: unchanged in what it runs: the native shell takes the Tauri app's `--self-test-transcribe <audio> <result>` (`Args::self_test`, the engine's shared `self_test`), with the same JSON and exit codes, the window hidden and no update check.
    Otherwise it starts as the installed copy does, as the Tauri app's self-test does: it takes the global hotkeys and adds the tray icon and the pill.
    The launch check still waits for the engine's "Update check (native): skipped" line in `logs\Scribe.log`, and for a native build also for the native shell's start line ("started (native shell") as the installed copy.
-3. **A new required job, the bridge** ("Native setup over the newest release"): `native/installer/bridge.ps1` against the candidate's own setup and MSI, over the newest published release (a beta has no MSI, so its MSI scenario is skipped).
+3. **A new required job, the bridge**: `native/installer/bridge.ps1` against the candidate's own setup and MSI, over the published Tauri release (a beta has no MSI, so its MSI scenario is skipped).
    `assemble` waits for it, so nothing is signed or published without it (`docs/NATIVE-PHASE3.md`, risk 7).
    It takes `-NoMsi` for a beta; any other build must give `-Msi`.
 4. **`linux`, `macos`, `assemble`**: the same builds, with conditions that name results:
@@ -170,8 +173,26 @@ The switch itself is making `native` the default.
 7. **`publish`**: unchanged.
 8. **`beta.yml`**: calls `release.yml` with `flavor: beta`, so it builds the native setup with the same change; nothing else.
 
-Rollback: until Phase 5 the Tauri Windows build stays buildable from the same commit (`npm run tauri -- build` still works), so a withdrawn native release is replaced by a patch built the Tauri way.
-The release checks allow exactly that: `native-beta.mjs` passes a Tauri patch of a minor whose `X.Y.0` was released, and `check-sbom.ps1` compares crate counts lock file by lock file, so the missing native crates do not look like a loss.
+### Rollback
+
+What can be done when a native `0.22.0` turns out bad, in the order to consider it:
+
+1. **A native `0.22.1` that fixes it.**
+   This is the normal answer: every copy is offered it at its next check, and a copy that cannot start takes it in safe mode after two failed starts.
+2. **Make `v0.21.2` the "latest" release again** (the owner, on GitHub).
+   The stable feed follows "latest", so copies still on the Tauri app stop being offered `0.22.0`.
+   It moves nobody back: Scribe never installs an older version.
+3. **A user goes back by hand**, by reinstalling `v0.21.2` (`docs/BETA.md`, "Going back to the release").
+   While `0.22.0` is "latest", that copy installs it again unless "Install updates automatically" stays off.
+4. **A Tauri `0.22.1` for everyone.**
+   It is possible but not ready, and it is the last resort.
+   Once `native` is the default, a release tag builds the native app and nothing on the tag can ask for the other one, so it first needs a pull request that puts the default back to `tauri` in `release.yml`, `beta.yml` and `release-inputs.mjs`, with their tests.
+   It must stay in `0.22.x`: `native-beta.mjs` passes a Tauri patch of a minor whose `X.Y.0` was released and refuses a Tauri `0.23.0`.
+   `check-sbom.ps1` compares crate counts lock file by lock file, so the missing native crates do not look like a loss.
+   **The updater putting a Tauri setup over a native install has never been tested**: the carry-over scenario uninstalls the native copy first, and the bridge job does not run for a Tauri build.
+   Test that once before relying on it.
+
+Until Phase 5 the Tauri Windows build stays buildable from the same commit (`npm run tauri -- build`).
 
 ## The order
 
@@ -217,4 +238,4 @@ Not in #299, each its own change:
 - Users who still have only pre-rebrand data (`com.natkins.localdictate`): their first native start backs up nothing, since the migration runs after the backup step.
 - The stale `<identifier>.native` credential a test copy may have left in Credential Manager is not removed.
 - A "what's new" on the first native start.
-- `release.yml` still builds the Tauri app on Windows: that is the release step above (`release.yml` changes in one pull request).
+- `release.yml` still builds the Tauri app on Windows by default: making `native` the default is the switch itself.

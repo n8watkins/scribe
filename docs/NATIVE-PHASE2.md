@@ -1,5 +1,7 @@
 # Replacing the framework's pieces (Phase 2)
 
+> **History:** Phase 2 is done; what is left before the native app is the stable release is in [`NATIVE-PHASE4.md`](NATIVE-PHASE4.md).
+
 Scribe is moving from a Tauri app to a native Slint app.
 Phase 1 split the engine (`crates/scribe-core`) from the shell; `docs/CORE-SPLIT.md` is its record.
 Phase 2 replaces each piece that Tauri still provides outside the windows with Scribe's own code, and ships every replacement in ordinary releases of today's Tauri app, so each one is proven on real installs before the Slint app depends on it.

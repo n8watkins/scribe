@@ -44,14 +44,15 @@ The app icon **is** the Scribe mic logo in every build. If the **window** icon l
 
 **Fix:** do a clean install of the latest release (download the installer from the [latest release](https://github.com/n8watkins/scribe/releases/latest) and run it), or reboot; both refresh the icon cache.
 
-## How do updates work? Can I install one from the app, or dismiss it?
+## How do updates work? Can I install one from the app, or put it off?
 
 Yes to both, on Windows.
 Scribe for macOS and Linux is paused, so those builds get no updates for now; they still check, and offer a new version only when a release has a build for their system again.
 
-- **Notification:** Scribe checks for new releases shortly after launch, every six hours, and whenever you refocus the window. When one is found you get an **OS notification** (even when minimized) plus an **"Update available"** chip in the top-right.
-- **Install from the app:** **About → "Check for updates"**, then click the **"Install update"** button that appears; *that* one downloads, installs, and restarts. ("Check for updates" alone only checks.)
-- **Don't want it?** The top-right chip has **"View"** (opens the release notes) and a **dismiss "✕"**; dismissing hides it (you can still update later from About) and it stays dismissed for that version until a newer one ships.
+- **Notification:** Scribe checks for new releases shortly after launch, every six hours, and whenever you refocus the window. When one is found you get an **OS notification** (even when minimized) plus an **"Update v..."** button in the title bar.
+- **Install from the app:** **General → "Check for updates"**, then click the **"Install v..."** button that appears; *that* one downloads, installs, and restarts. ("Check for updates" alone only checks.)
+- **Don't want it yet?** Leave the button alone, and turn off **"Install updates automatically"** in General, or the next launch installs it.
+  One exception: after two starts in a row that failed, Scribe looks for a newer version before it opens and installs it anyway, so a version that cannot start can be repaired.
 - **If the in-app install ever fails:** grab the installer from the [latest release](https://github.com/n8watkins/scribe/releases/latest) and run it.
 
 ## Can I try the next version early?
@@ -63,7 +64,7 @@ How the beta channel works: [docs/BETA.md](docs/BETA.md).
 
 ## Can I install other / custom Whisper models?
 
-**Not from the UI today.** The **Models** view offers a fixed, curated catalog of 11 Whisper models you can download and switch between:
+**Not from the UI today.** The **Models & language** page offers a fixed, curated catalog of 11 Whisper models you can download and switch between:
 
 | Model | Trade-off |
 |---|---|
@@ -75,7 +76,7 @@ How the beta channel works: [docs/BETA.md](docs/BETA.md).
 
 Scribe only recognizes models from this built-in catalog (download, select, and delete are all keyed to it), and it does **not** scan the models folder for arbitrary files. So dropping your own `ggml-*.bin` into the models folder won't make it appear or become selectable yet.
 
-**Want a different model?** Custom/local model support (point Scribe at any whisper.cpp-compatible `ggml` `.bin`) is a reasonable future addition and is on the backlog. The models already live in your local data folder under `models/` (see **Data & Privacy → Local data**), so the storage plumbing exists; what's missing is the UI + selection logic to use a non-catalog file, plus surfacing the language/quantization so the right Whisper flags are passed.
+**Want a different model?** Custom/local model support (point Scribe at any whisper.cpp-compatible `ggml` `.bin`) is a reasonable future addition and is on the backlog. The models already live in your local data folder under `models/` (the **Your data** page opens it), so the storage plumbing exists; what's missing is the UI + selection logic to use a non-catalog file, plus surfacing the language/quantization so the right Whisper flags are passed.
 
 ## Why didn't I get notified about an update?
 
@@ -85,5 +86,5 @@ Two reasons, both addressed in 0.5.13+:
 - **Reach.** The old alert was an in-app topbar button + toast, which you can't see while Scribe is minimized to the tray.
 
 Current builds check about five seconds after launch, every six hours, **and whenever you refocus the window**, and they fire a real **OS notification** (even when minimized) the first time they see a new version.
-To update, use **About → Check for updates → Install update**.
+To update, use **General → Check for updates → Install v...**.
 If the in-app installer ever fails to apply, you can always grab the installer directly from the [latest release](https://github.com/n8watkins/scribe/releases/latest).

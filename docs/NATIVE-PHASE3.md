@@ -1,5 +1,7 @@
 # Building the Slint app (Phase 3)
 
+> **History:** Phase 3 is done and its app is published as a beta; the results, decisions and rules here still explain it, and what is left is in [`NATIVE-PHASE4.md`](NATIVE-PHASE4.md).
+
 Scribe is moving from a Tauri app to a native Slint app on Windows.
 Phase 1 split the engine from the shell (`docs/CORE-SPLIT.md`), and Phase 2 replaced the Tauri plugins with Scribe's own code (`docs/NATIVE-PHASE2.md`).
 This file is the plan for Phase 3, which builds the whole Windows interface in Slint over the real engine.

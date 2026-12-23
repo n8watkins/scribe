@@ -11,7 +11,7 @@ Install guides: [Windows](https://github.com/n8watkins/scribe/blob/main/docs/ins
 
 **Scribe for macOS and Linux is paused.**
 Scribe continues on Windows, and the macOS and Linux versions may come back later.
-This is the last macOS and Linux version for now: it keeps working as it is, and it tells you the platform is paused the first time you open it.
+The macOS and Linux files here keep working as they are, and tell you the platform is paused the first time you open them.
 There will be no updates for macOS or Linux for now; if they come back, Scribe will tell you in General, under Updates.
 
 **macOS: the app is not notarized.**
