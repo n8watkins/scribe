@@ -22,6 +22,8 @@ pub(crate) struct State {
     listed: Option<usize>,
     /// Answers for one file: `PUT contents/a.md` to the status and the body.
     rejected: BTreeMap<String, (u16, &'static str)>,
+    /// Files someone else adds just before the next write to them.
+    appears: BTreeMap<String, &'static str>,
 }
 
 /// What GitHub answers once it has taken `writes` more files.
@@ -117,6 +119,11 @@ impl FakeGitHub {
         self.state().rejected.insert(asked, (status, body));
     }
 
+    /// Someone else adds the file at `path` between Scribe's read and write.
+    pub(crate) fn appears_before_write(&self, path: &str, text: &'static str) {
+        self.state().appears.insert(path.to_owned(), text);
+    }
+
     pub(crate) fn accept_files(&self) {
         self.state().rejected.clear();
     }
@@ -179,6 +186,11 @@ impl State {
             )
         } else {
             let path = asked.trim_start_matches("contents/");
+            if writing {
+                if let Some(text) = self.appears.remove(path) {
+                    self.store(path, text.to_owned());
+                }
+            }
             let there = self.files.get(path).cloned();
             if writing {
                 let body: serde_json::Value = serde_json::from_reader(request.as_reader()).unwrap();
@@ -187,6 +199,9 @@ impl State {
                     let text = base64.decode(body["content"].as_str().unwrap()).unwrap();
                     let sha = self.store(path, String::from_utf8(text).unwrap());
                     (200, json!({ "content": { "sha": sha } }))
+                } else if sha.is_none() {
+                    let message = "Invalid request.\n\n\"sha\" wasn't supplied.";
+                    (422, json!({ "message": message }))
                 } else {
                     (409, json!({ "message": "does not match" }))
                 }

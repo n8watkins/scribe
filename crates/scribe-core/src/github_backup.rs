@@ -314,10 +314,10 @@ impl GitHubBackup {
                     why: why.clone(),
                 };
                 seen.rejected.insert(path.to_string(), rejected);
-                not_taken.in_a_row += 1;
                 why
             }
         };
+        not_taken.in_a_row += 1;
         log::warn!("GitHub backup leaves out {path}: {why}");
         not_taken.files.push((path.to_string(), why));
         if not_taken.in_a_row >= REJECTED_IN_A_ROW {
@@ -507,8 +507,8 @@ impl GitHubBackup {
 
     /// GET the file (None on 404), then PUT what `content` makes of it (base64,
     /// with the sha when updating); nothing is written when it answers None,
-    /// or just what the file already holds. On 409 (stale-sha conflict) only,
-    /// GET it again, as it changed meanwhile, and retry once.
+    /// or just what the file already holds. On a conflict only, GET it again,
+    /// as it changed or was added meanwhile, and retry once.
     fn update_file(
         &self,
         path: &str,
@@ -583,9 +583,10 @@ impl GitHubBackup {
     }
 
     /// PUT `contents/{path}` with base64 content (+ sha when updating). Returns
-    /// `Conflict` on 409 so the caller can re-fetch the sha and retry; any other
-    /// non-success status (incl. 422 validation errors) is a hard `Err`, as is a
-    /// 409 that is a rule of the repository.
+    /// `Conflict` when the file is not as it was read, so the caller can fetch
+    /// it again and retry: a 409, or a 422 that misses the sha of a file that
+    /// was not there before. Any other non-success status (incl. 422 validation
+    /// errors) is a hard `Err`, as is a 409 that is a rule of the repository.
     fn put_contents(
         &self,
         path: &str,
@@ -629,9 +630,13 @@ impl GitHubBackup {
                 ),
             });
         }
-        // Only 409 is a retriable stale-sha conflict. 422 is a validation error
-        // (e.g. the file is too large): re-fetching the sha won't help.
-        if status.as_u16() == 409 {
+        // Any other 422 is a validation error (e.g. the file is too large):
+        // fetching the sha again won't help.
+        let added_meanwhile = status.as_u16() == 422
+            && sha.is_none()
+            && text.contains("sha")
+            && text.contains("wasn't supplied");
+        if status.as_u16() == 409 || added_meanwhile {
             return Ok(PutOutcome::Conflict);
         }
         if about_the_file(status, &text) {
@@ -772,7 +777,14 @@ fn rule_of_the_repository(status: reqwest::StatusCode, body: &str) -> Option<Rul
     let says = |words: &[&str]| words.iter().any(|words| body.contains(words));
     if says(&["secret detected", "push protection", "secret scanning"]) {
         Some(Rule::Secret)
-    } else if says(&["rule violation", "protected branch", "pull request"]) {
+    } else if says(&[
+        "rule violation",
+        "protected branch",
+        "pull request",
+        // How GitHub words the rules of a protected branch.
+        "approving review",
+        "required status check",
+    ]) {
         Some(Rule::Other)
     } else {
         None
@@ -1453,6 +1465,54 @@ mod tests {
         assert_eq!(github.paths().len(), 20);
     }
 
+    /// A day that was taken shows the fault is in single files after all.
+    #[test]
+    fn a_file_that_is_taken_starts_the_count_of_rejections_again() {
+        let github = FakeGitHub::start();
+        for day in (22..=30).filter(|day| *day != 26) {
+            github.reject("PUT", &day_path(day), 422, TOO_LARGE);
+        }
+        let failed = backup_to(&github)
+            .sync_all_transcripts(&thirty_days(false), &[], &mut DaysSeen::default())
+            .unwrap_err();
+        assert_eq!(failed.rest.expect("the rest").days_left.len(), 8);
+        assert_eq!(github.paths().len(), 22);
+    }
+
+    /// The same when every file seems to change there each time, as with a
+    /// rule whose words Scribe does not know; that is tried again by itself.
+    #[test]
+    fn many_files_that_keep_changing_end_the_sync() {
+        let github = FakeGitHub::start();
+        for day in 1..=30 {
+            github.reject("PUT", &day_path(day), 409, r#"{"message":"No."}"#);
+        }
+        let failed = backup_to(&github)
+            .sync_all_transcripts(&thirty_days(false), &[], &mut DaysSeen::default())
+            .unwrap_err();
+        assert!(failed.rest.is_none());
+        assert_eq!(failed.retry, Some(Retry::Failed));
+        // Each is written twice.
+        assert_eq!(writes(&github.asked()).len(), 2 * REJECTED_IN_A_ROW);
+    }
+
+    /// Another computer adds the day's file between the read and the write:
+    /// it is read again, and both computers' entries are in it.
+    #[test]
+    fn a_file_added_meanwhile_is_read_and_written_again() {
+        let github = FakeGitHub::start();
+        let theirs = "# June 30, 2026\n\n**1:00 AM**\n\ntheirs\n\n";
+        github.appears_before_write(&day_path(30), theirs);
+        let mut seen = DaysSeen::default();
+        let report = backup_to(&github)
+            .sync_all_transcripts(&thirty_days(false)[..], &[], &mut seen)
+            .unwrap();
+        assert_eq!(report.files_written, 30);
+        let text = github.text(&day_path(30)).unwrap();
+        assert!(text.contains("theirs") && text.contains("said"), "{text}");
+        assert!(seen.rejected.is_empty());
+    }
+
     /// Which answers about one file let the others go on.
     #[test]
     fn only_an_answer_about_the_file_itself_is_passed_over() {
@@ -1461,6 +1521,9 @@ mod tests {
         let rule = r#"{"message":"Repository rule violations found\n\nChanges must be made through a pull request."}"#;
         let size = r#"{"errors":[{"code":"too_large"}]}"#;
         let moved = r#"{"message":"a.md does not match s1"}"#;
+        let review = r#"{"message":"Could not update file: At least 1 approving review is required by reviewers with write access."}"#;
+        let check =
+            r#"{"message":"Could not create file: Required status check \"ci\" is expected."}"#;
         let limit = r#"{"message":"You have exceeded a secondary rate limit."}"#;
         let failed = Some(Retry::Failed);
         for (method, status, body, goes_on, retry) in [
@@ -1472,6 +1535,8 @@ mod tests {
             ("PUT", 409, moved, true, failed),
             // These would meet every file.
             ("PUT", 409, rule, false, None),
+            ("PUT", 409, review, false, None),
+            ("PUT", 409, check, false, None),
             ("PUT", 403, "{}", false, None),
             ("PUT", 404, "{}", false, None),
             ("PUT", 401, "{}", false, None),

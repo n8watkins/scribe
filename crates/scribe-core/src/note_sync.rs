@@ -416,12 +416,24 @@ fn collect_sync_attempt(core: &Core, seen: &mut DaysSeen) -> SyncAttempt {
 /// tries again later when it failed, as after its own. A file GitHub did not
 /// take before is tried again at once. Blocking.
 pub fn sync_now(core: &Core) -> Result<SyncReport, CommandError> {
+    sync_now_with(core, collect_sync_attempt)
+}
+
+/// [`sync_now`] over any way of syncing, so tests need no GitHub sign-in.
+fn sync_now_with(
+    core: &Core,
+    sync: impl FnOnce(&Core, &mut DaysSeen) -> SyncAttempt,
+) -> Result<SyncReport, CommandError> {
     // Held for the whole sync.
     let mut seen = core.backend().github_sync_lock();
+    let began = Instant::now();
     seen.try_rejected_again();
-    let attempt = collect_sync_attempt(core, &mut seen);
+    let attempt = sync(core, &mut seen);
     record_sync_attempt(core, SyncSource::Manual, &attempt);
-    core.note_sync().synced(Ended::now(attempt.retry));
+    core.note_sync().synced(Ended {
+        began,
+        ..Ended::now(attempt.retry)
+    });
     attempt.into_result()
 }
 
@@ -515,6 +527,8 @@ enum Signal {
 
 /// How a sync ended.
 struct Ended {
+    /// Taken before the account and the repository were looked up.
+    began: Instant,
     /// Taken before the next sync could start, so of two that ran one after
     /// the other the later one counts, however late the worker hears of it.
     at: Instant,
@@ -523,9 +537,13 @@ struct Ended {
 }
 
 impl Ended {
+    /// One nothing can have changed under: the worker, which hears of a
+    /// switch only after its own sync, needs no more.
     fn now(retry: Option<Retry>) -> Self {
+        let at = Instant::now();
         Self {
-            at: Instant::now(),
+            began: at,
+            at,
             retry,
         }
     }
@@ -629,6 +647,7 @@ fn worker_loop<C>(
     let mut failures = 0;
     // How things stood then; what is heard of from before it is old news.
     let mut known_at: Option<Instant> = None;
+    let mut switched_at: Option<Instant> = None;
     loop {
         let due = match (saved, &again) {
             (Some(saved), Some(again)) if again.refused => Some(saved.max(again.at)),
@@ -639,7 +658,7 @@ fn worker_loop<C>(
             Some(due) => rx.recv_deadline(due),
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        let Ended { at, retry } = match signal {
+        let Ended { began, at, retry } = match signal {
             Ok(Signal::Saved) => {
                 saved = Some(Instant::now() + debounce);
                 continue;
@@ -647,6 +666,7 @@ fn worker_loop<C>(
             Ok(Signal::Synced(ended)) => ended,
             Ok(Signal::Switched(at)) => {
                 known_at = known_at.max(Some(at));
+                switched_at = Some(at);
                 failures = 0;
                 if again.take().is_some() && saved.is_none() {
                     saved = Some(Instant::now() + debounce);
@@ -662,6 +682,14 @@ fn worker_loop<C>(
                 sync(&core)
             }
         };
+        // It may have gone to the account or repository from before: what it
+        // could not send goes to the new one, which asked for no wait.
+        if switched_at.is_some_and(|switched_at| began < switched_at) {
+            if retry.is_some() && saved.is_none() {
+                saved = Some(Instant::now() + debounce);
+            }
+            continue;
+        }
         if known_at.is_some_and(|known_at| at < known_at) {
             continue;
         }
@@ -1241,8 +1269,11 @@ mod tests {
         let (worker, thread) = NoteSyncWorker::start(
             || CoreLookup::Ready(()),
             move |_| {
-                let _ = ran.send(Instant::now());
-                Ended::now(outcomes.lock().unwrap().next().flatten())
+                // The time first, as the app takes it before it lets go of the
+                // sync lock: what a test does once it hears of it is later.
+                let ended = Ended::now(outcomes.lock().unwrap().next().flatten());
+                let _ = ran.send(ended.at);
+                ended
             },
             Duration::ZERO,
             waits,
@@ -1373,6 +1404,52 @@ mod tests {
         runs.recv_timeout(TEST_DEADLINE).expect("the waiting save");
         drop(core);
         join_within_deadline(thread);
+    }
+
+    /// "Sync now" tries a file GitHub did not take again at once.
+    #[test]
+    fn sync_now_tries_a_rejected_file_again() {
+        use crate::github_backup::fake_github::FakeGitHub;
+        let core = crate::core::test_core::TestCore::new();
+        let github = FakeGitHub::start();
+        let backup = GitHubBackup::with_base("tok", "alice", "notes", &github.base);
+        github.reject("PUT", "2026-06/2026-06-03.md", 422, "{}");
+        let sync = |seen: &mut DaysSeen| backup.sync_notes(&[note_of(3)], &[], seen);
+        sync(&mut core.core.backend().github_sync_lock()).unwrap_err();
+        github.accept_files();
+        sync(&mut core.core.backend().github_sync_lock()).unwrap_err();
+        sync_now_with(&core.core, |_, seen| {
+            combine_sync_results("alice/notes".into(), sync(seen), || report(0, 0))
+        })
+        .unwrap();
+        assert_eq!(github.paths(), ["2026-06/2026-06-03.md"]);
+    }
+
+    /// The repository is switched while "Sync now" still sends to the old
+    /// one: a refusal by that one is no wait for the new one, which gets a
+    /// sync at once. When it went well there is nothing to follow up.
+    #[test]
+    fn a_refusal_by_the_old_repository_does_not_hold_up_the_new_one() {
+        for (retry, syncs) in [(Some(Retry::Refused(None)), true), (None, false)] {
+            let (worker, thread, runs) = scripted_worker(vec![], NEVER);
+            let core = crate::core::test_core::TestCore::with_note_sync(move |_| worker);
+            let _ = sync_now_with(&core.core, |core, _| {
+                let repo = serde_json::Value::from("alice/other");
+                let patch = serde_json::Map::from_iter([("githubRepo".to_string(), repo)]);
+                crate::settings_store::patch_settings_now(core, &patch).unwrap();
+                SyncAttempt {
+                    repo: "alice/notes".into(),
+                    report: SyncReport::default(),
+                    error: retry.map(|_| CommandError::new("github_rate_limited", "wait")),
+                    retry,
+                }
+            });
+            let next = if syncs { TEST_DEADLINE } else { QUIET };
+            assert_eq!(runs.recv_timeout(next).is_ok(), syncs, "{retry:?}");
+            assert!(runs.recv_timeout(QUIET).is_err());
+            drop(core);
+            join_within_deadline(thread);
+        }
     }
 
     /// Another repository in the settings: the wait the old one asked for is
