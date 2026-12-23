@@ -1,5 +1,7 @@
 # Scribe handoff
 
+> **History:** written for v0.8.0 (October 2026) and not kept up; the [documentation index](README.md) lists what is current.
+
 ## Current state and open work (2026-10-27): start here
 
 This section is the current entry point for an agent starting in this repository.
