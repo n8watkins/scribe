@@ -1,9 +1,11 @@
 //! Auto-sync: when a note is saved and GitHub sync is enabled, push the day's
 //! notes to a private GitHub repo off the dictation thread. A background worker
-//! debounces a burst of saves into a single sync.
+//! debounces a burst of saves into a single sync, and runs one that failed
+//! again later by itself, unless it failed for something only the person can
+//! put right.
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
@@ -11,7 +13,7 @@ use crate::backend::BackendState;
 use crate::core::{Core, CoreCell, CoreLookup};
 use crate::day_file::Removed;
 use crate::error::CommandError;
-use crate::github_backup::{GitHubBackup, SyncReport};
+use crate::github_backup::{DaysSeen, GitHubBackup, Retry, SyncError, SyncReport};
 use crate::replacements_file::{self, ReplacementStore};
 use crate::sync_history::{GitHubSyncActivity, SyncSource};
 use crate::text_replace::TextReplacement;
@@ -20,6 +22,34 @@ use crate::text_replace::TextReplacement;
 /// collapse into one upload.
 const DEBOUNCE: Duration = Duration::from_secs(3);
 
+/// When a sync that failed runs again: after `first`, then twice as long
+/// each time it fails again, up to `longest`. When GitHub says how long to
+/// stay away, that long, but never less than `first`.
+#[derive(Debug, Clone, Copy)]
+struct Waits {
+    first: Duration,
+    longest: Duration,
+}
+
+/// GitHub asks for at least a minute when it does not say how long.
+const WAITS: Waits = Waits {
+    first: Duration::from_secs(60),
+    longest: Duration::from_secs(30 * 60),
+};
+
+impl Waits {
+    /// The wait after the sync failed `failures` times in a row.
+    fn after(&self, retry: Retry, failures: u32) -> Duration {
+        match retry {
+            Retry::Refused(Some(wait)) => wait.max(self.first),
+            Retry::Refused(None) | Retry::Failed => self
+                .first
+                .saturating_mul(2_u32.saturating_pow(failures.saturating_sub(1)))
+                .min(self.longest),
+        }
+    }
+}
+
 /// Gathers the notes from the DB and syncs them to GitHub. Shared by the manual
 /// `github_sync_now` command and the auto-sync worker. Blocking (DB + network),
 /// so callers run it off the main thread. The DB lock is dropped before any
@@ -27,19 +57,30 @@ const DEBOUNCE: Duration = Duration::from_secs(3);
 ///
 /// The sign-in is looked up under the shell's credential service
 /// ([`Core::credential_service`]).
-pub fn collect_and_sync(core: &Core) -> Result<SyncReport, CommandError> {
+fn collect_and_sync(core: &Core, seen: &mut DaysSeen) -> Result<SyncReport, SyncError> {
     collect_notes(
         core.backend(),
         core.replacements(),
         &core.credential_service(),
+        seen,
     )
+}
+
+/// The token to sync with. Offline when it has to be renewed is no sign-in
+/// error, so that is tried again.
+fn token(service: &str) -> Result<String, SyncError> {
+    crate::github_oauth::access_token(service).map_err(|error| SyncError {
+        retry: (error.code == "github_unreachable").then_some(Retry::Failed),
+        error,
+    })
 }
 
 fn collect_notes(
     state: &BackendState,
     replacements_store: &ReplacementStore,
     service: &str,
-) -> Result<SyncReport, CommandError> {
+    seen: &mut DaysSeen,
+) -> Result<SyncReport, SyncError> {
     let (repo, notes, removed, uploaded) = {
         let db = state.db()?;
         let settings = db.get_settings()?;
@@ -56,13 +97,15 @@ fn collect_notes(
             return Err(CommandError::new(
                 "github_not_signed_in",
                 "Connect GitHub on the GitHub backup page first.",
-            ));
+            )
+            .into());
         }
         if settings.github_repo.trim().is_empty() {
             return Err(CommandError::new(
                 "github_repo_unset",
                 "Set a GitHub repository (owner/name) on the GitHub backup page first.",
-            ));
+            )
+            .into());
         }
         // The daily GitHub file is a clean notes-only log.
         let notes = db
@@ -91,27 +134,29 @@ fn collect_notes(
         });
     }
 
-    let token = crate::github_oauth::access_token(service)?;
-    let result = GitHubBackup::new(token, &repo).and_then(|backup| {
-        let mut report = if notes.is_empty() && removed.is_empty() {
-            SyncReport {
-                synced_notes: 0,
-                files_written: 0,
+    let token = token(service)?;
+    let result = GitHubBackup::new(token, &repo)
+        .map_err(SyncError::from)
+        .and_then(|backup| {
+            let mut report = if notes.is_empty() && removed.is_empty() {
+                SyncReport {
+                    synced_notes: 0,
+                    files_written: 0,
+                }
+            } else {
+                let report = backup.sync_notes(&notes, &removed, seen)?;
+                state.db()?.forget_github_removed(&removed)?;
+                report
+            };
+            if let Some((text, hash)) = replacements {
+                let written = sync_replacements(&backup, &text, &uploaded)?;
+                let (rows, _) = replacements_file::parse(&text);
+                state.db()?.save_github_replacements(&repo, &rows)?;
+                *lock_uploaded() = Some(hash);
+                report.files_written += u32::from(written);
             }
-        } else {
-            let report = backup.sync_notes(&notes, &removed)?;
-            state.db()?.forget_github_removed(&removed)?;
-            report
-        };
-        if let Some((text, hash)) = replacements {
-            let written = sync_replacements(&backup, &text, &uploaded)?;
-            let (rows, _) = replacements_file::parse(&text);
-            state.db()?.save_github_replacements(&repo, &rows)?;
-            *lock_uploaded() = Some(hash);
-            report.files_written += u32::from(written);
-        }
-        Ok(report)
-    });
+            Ok(report)
+        });
     clear_token_if_unauthorized(service, result)
 }
 
@@ -130,7 +175,7 @@ fn sync_replacements(
     backup: &GitHubBackup,
     text: &str,
     uploaded: &[TextReplacement],
-) -> Result<bool, CommandError> {
+) -> Result<bool, SyncError> {
     let heard = |row: &TextReplacement| row.from.trim().to_lowercase();
     backup.sync_file(REPLACEMENTS_PATH, |there| {
         let (mut only_there, _) = replacements_file::parse(there.unwrap_or_default());
@@ -172,9 +217,9 @@ fn pending_replacements(store: &ReplacementStore) -> Option<(String, u64)> {
 /// never masks the original error.
 fn clear_token_if_unauthorized(
     service: &str,
-    result: Result<SyncReport, CommandError>,
-) -> Result<SyncReport, CommandError> {
-    if let Err(error) = &result {
+    result: Result<SyncReport, SyncError>,
+) -> Result<SyncReport, SyncError> {
+    if let Err(SyncError { error, .. }) = &result {
         if error.code == "github_unauthorized" {
             let _ = crate::github_oauth::sign_out(service);
         }
@@ -191,11 +236,18 @@ fn clear_token_if_unauthorized(
 /// so callers run it off the main thread; the DB lock is dropped before the
 /// network call. A no-op (empty report) when the setting is off or there are no
 /// dictation transcripts.
-pub fn collect_and_sync_all_transcripts(core: &Core) -> Result<SyncReport, CommandError> {
-    collect_transcripts(core.backend(), &core.credential_service())
+fn collect_and_sync_all_transcripts(
+    core: &Core,
+    seen: &mut DaysSeen,
+) -> Result<SyncReport, SyncError> {
+    collect_transcripts(core.backend(), &core.credential_service(), seen)
 }
 
-fn collect_transcripts(state: &BackendState, service: &str) -> Result<SyncReport, CommandError> {
+fn collect_transcripts(
+    state: &BackendState,
+    service: &str,
+    seen: &mut DaysSeen,
+) -> Result<SyncReport, SyncError> {
     let (repo, dictations, removed) = {
         let db = state.db()?;
         let settings = db.get_settings()?;
@@ -209,13 +261,15 @@ fn collect_transcripts(state: &BackendState, service: &str) -> Result<SyncReport
             return Err(CommandError::new(
                 "github_not_signed_in",
                 "Connect GitHub on the GitHub backup page first.",
-            ));
+            )
+            .into());
         }
         if settings.github_repo.trim().is_empty() {
             return Err(CommandError::new(
                 "github_repo_unset",
                 "Set a GitHub repository (owner/name) on the GitHub backup page first.",
-            ));
+            )
+            .into());
         }
         let dictations = db.search_dictation_transcripts(100_000, 0)?.transcripts;
         let removed = removed_of(&db, false)?;
@@ -229,9 +283,10 @@ fn collect_transcripts(state: &BackendState, service: &str) -> Result<SyncReport
         });
     }
 
-    let token = crate::github_oauth::access_token(service)?;
+    let token = token(service)?;
     let result = GitHubBackup::new(token, &repo)
-        .and_then(|backup| backup.sync_all_transcripts(&dictations, &removed));
+        .map_err(SyncError::from)
+        .and_then(|backup| backup.sync_all_transcripts(&dictations, &removed, seen));
     if result.is_ok() {
         state.db()?.forget_github_removed(&removed)?;
     }
@@ -243,6 +298,8 @@ pub struct SyncAttempt {
     pub repo: String,
     pub report: SyncReport,
     pub error: Option<CommandError>,
+    /// Whether the backup tries again by itself, and when.
+    pub retry: Option<Retry>,
 }
 
 impl SyncAttempt {
@@ -256,32 +313,31 @@ impl SyncAttempt {
 
 /// Runs both configured backup paths so one destination can still succeed when
 /// the other fails. The first failure is returned while successful progress is
-/// retained for persisted health reporting.
-pub fn collect_sync_attempt(core: &Core) -> SyncAttempt {
+/// retained for persisted health reporting. Once GitHub refuses requests the
+/// second path is left for the next attempt.
+fn collect_sync_attempt(core: &Core, seen: &mut DaysSeen) -> SyncAttempt {
     let repo = core
         .backend()
         .db()
         .and_then(|db| db.get_settings())
         .map(|settings| settings.github_repo)
         .unwrap_or_default();
-    combine_sync_results(
-        repo,
-        collect_and_sync(core),
-        collect_and_sync_all_transcripts(core),
-    )
+    let notes = collect_and_sync(core, seen);
+    combine_sync_results(repo, notes, || collect_and_sync_all_transcripts(core, seen))
 }
 
 /// "Sync now" (`github_sync_now`, and the native GitHub backup page): pushes
 /// the notes and, when "Back up all transcripts" is on, every dictation, so a
 /// user who enabled only that backup is not met with a no-op. Serialized
 /// against the debounce worker (the same daily file is never written twice
-/// at once) and recorded as a manual attempt whatever its outcome. Blocking.
+/// at once) and recorded as a manual attempt whatever its outcome. The worker
+/// tries again later when it failed, as after its own. Blocking.
 pub fn sync_now(core: &Core) -> Result<SyncReport, CommandError> {
-    // Held for the whole sync; recovers from a poisoned lock (the guarded
-    // value is `()`).
-    let _guard = core.backend().github_sync_lock();
-    let attempt = collect_sync_attempt(core);
+    // Held for the whole sync.
+    let mut seen = core.backend().github_sync_lock();
+    let attempt = collect_sync_attempt(core, &mut seen);
     record_sync_attempt(core, SyncSource::Manual, &attempt);
+    core.note_sync().synced(attempt.retry);
     attempt.into_result()
 }
 
@@ -308,28 +364,41 @@ fn record_attempt(state: &BackendState, source: SyncSource, attempt: &SyncAttemp
 
 fn combine_sync_results(
     repo: String,
-    notes: Result<SyncReport, CommandError>,
-    transcripts: Result<SyncReport, CommandError>,
+    notes: Result<SyncReport, SyncError>,
+    transcripts: impl FnOnce() -> Result<SyncReport, SyncError>,
 ) -> SyncAttempt {
+    let refused = matches!(
+        notes,
+        Err(SyncError {
+            retry: Some(Retry::Refused(_)),
+            ..
+        })
+    );
+    let transcripts = (!refused).then(transcripts);
     let mut report = SyncReport {
         synced_notes: 0,
         files_written: 0,
     };
     let mut first_error = None;
-    for result in [notes, transcripts] {
+    let mut retry = None;
+    for result in std::iter::once(notes).chain(transcripts) {
         match result {
             Ok(next) => {
                 report.synced_notes += next.synced_notes;
                 report.files_written += next.files_written;
             }
-            Err(error) if first_error.is_none() => first_error = Some(error),
-            Err(_) => {}
+            Err(next) => {
+                first_error.get_or_insert(next.error);
+                // The later one counts: only it can be a refusal.
+                retry = next.retry.or(retry);
+            }
         }
     }
     SyncAttempt {
         repo,
         report,
         error: first_error,
+        retry,
     }
 }
 
@@ -339,7 +408,15 @@ fn combine_sync_results(
 /// drop to finish a sync: the app ends the thread with the process.
 #[derive(Clone)]
 pub struct NoteSyncWorker {
-    tx: Sender<()>,
+    tx: Sender<Signal>,
+}
+
+/// What the worker is told.
+enum Signal {
+    /// Something was saved that the backup does not have yet.
+    Saved,
+    /// "Sync now" ran, and whether it is to be tried again.
+    Synced(Option<Retry>),
 }
 
 impl NoteSyncWorker {
@@ -352,7 +429,7 @@ impl NoteSyncWorker {
     /// signal, which finds the `Core` gone. Until the cell is filled it polls
     /// every 50 ms and drops no note-saved signal.
     pub fn spawn(cell: CoreCell) -> Self {
-        Self::start(move || cell.lookup(), sync_automatically, DEBOUNCE).0
+        Self::start(move || cell.lookup(), sync_if_on, DEBOUNCE, WAITS).0
     }
 
     /// Starts the thread over any way of finding the engine, so tests can run
@@ -360,13 +437,14 @@ impl NoteSyncWorker {
     /// (`None` when the thread could not start).
     fn start<C: Send + 'static>(
         find_core: impl Fn() -> CoreLookup<C> + Send + 'static,
-        sync: impl Fn(&C) + Send + 'static,
+        sync: impl Fn(&C) -> Option<Retry> + Send + 'static,
         debounce: Duration,
+        waits: Waits,
     ) -> (Self, Option<thread::JoinHandle<()>>) {
-        let (tx, rx) = crossbeam_channel::unbounded::<()>();
+        let (tx, rx) = crossbeam_channel::unbounded();
         let handle = thread::Builder::new()
             .name("scribe-note-sync".into())
-            .spawn(move || worker_loop(find_core, sync, debounce, rx))
+            .spawn(move || worker_loop(find_core, sync, debounce, waits, rx))
             .ok();
         (Self { tx }, handle)
     }
@@ -374,7 +452,13 @@ impl NoteSyncWorker {
     /// Signals that a note was saved. The worker debounces, then syncs. Cheap
     /// and non-blocking; safe to call from the dictation path.
     pub fn notify(&self) {
-        let _ = self.tx.send(());
+        let _ = self.tx.send(Signal::Saved);
+    }
+
+    /// Says how a sync the worker did not run itself ended: one to try again
+    /// is tried by the worker later, and any other ends its wait to do so.
+    fn synced(&self, retry: Option<Retry>) {
+        let _ = self.tx.send(Signal::Synced(retry));
     }
 }
 
@@ -385,7 +469,7 @@ const CORE_POLL: Duration = Duration::from_millis(50);
 /// Returns `None`, and the thread ends, when the engine is gone for good or
 /// the channel disconnects (the app is shutting down); otherwise a
 /// note-saved signal is never dropped whatever the startup timing.
-fn wait_for_core<C>(find_core: &impl Fn() -> CoreLookup<C>, rx: &Receiver<()>) -> Option<C> {
+fn wait_for_core<C>(find_core: &impl Fn() -> CoreLookup<C>, rx: &Receiver<Signal>) -> Option<C> {
     loop {
         match find_core() {
             CoreLookup::Ready(core) => return Some(core),
@@ -397,49 +481,97 @@ fn wait_for_core<C>(find_core: &impl Fn() -> CoreLookup<C>, rx: &Receiver<()>) -
         }
         match rx.recv_timeout(CORE_POLL) {
             // More saves while waiting: the sync that follows covers them.
-            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return None,
         }
     }
 }
 
+/// A sync to run again.
+struct Pending {
+    at: Instant,
+    /// GitHub refused: a new save waits for `at` too.
+    refused: bool,
+}
+
+/// Syncs once saves have been quiet for `debounce`, and again after a sync
+/// that failed, when it is worth it. It only ever waits on the channel, so it
+/// ends as soon as that closes.
 fn worker_loop<C>(
     find_core: impl Fn() -> CoreLookup<C>,
-    sync: impl Fn(&C),
+    sync: impl Fn(&C) -> Option<Retry>,
     debounce: Duration,
-    rx: Receiver<()>,
+    waits: Waits,
+    rx: Receiver<Signal>,
 ) {
+    // When the saves so far have been quiet for long enough.
+    let mut saved: Option<Instant> = None;
+    let mut again: Option<Pending> = None;
+    let mut failures = 0;
     loop {
-        // Block until at least one note-saved signal arrives.
-        if rx.recv().is_err() {
-            return; // sender dropped — app is shutting down
-        }
-        // Debounce: keep waiting while more saves keep coming in.
-        loop {
-            match rx.recv_timeout(debounce) {
-                Ok(()) => continue,
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-        }
-        let Some(core) = wait_for_core(&find_core, &rx) else {
-            return;
+        let due = match (saved, &again) {
+            (Some(saved), Some(again)) if again.refused => Some(saved.max(again.at)),
+            (Some(saved), _) => Some(saved),
+            (None, again) => again.as_ref().map(|again| again.at),
         };
-        sync(&core);
+        let signal = match due {
+            Some(due) => rx.recv_deadline(due),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let retry = match signal {
+            Ok(Signal::Saved) => {
+                saved = Some(Instant::now() + debounce);
+                continue;
+            }
+            Ok(Signal::Synced(retry)) => retry,
+            Err(RecvTimeoutError::Disconnected) => return, // the app is shutting down
+            Err(RecvTimeoutError::Timeout) => {
+                let Some(core) = wait_for_core(&find_core, &rx) else {
+                    return;
+                };
+                saved = None;
+                sync(&core)
+            }
+        };
+        failures = if retry.is_some() { failures + 1 } else { 0 };
+        again = retry.map(|retry| {
+            let wait = waits.after(retry, failures);
+            log::info!("GitHub backup tries again in {} s", wait.as_secs());
+            Pending {
+                at: Instant::now() + wait,
+                refused: matches!(retry, Retry::Refused(_)),
+            }
+        });
     }
 }
 
-fn sync_automatically(core: &Core) {
+/// The worker's sync, while a backup is on: one that was turned off, or an
+/// account that was disconnected, since the worker was told ends its tries.
+fn sync_if_on(core: &Core) -> Option<Retry> {
+    if !backup_on(core.backend()) {
+        return None;
+    }
+    sync_automatically(core)
+}
+
+fn backup_on(state: &BackendState) -> bool {
+    state
+        .db()
+        .and_then(|db| db.get_settings())
+        .is_ok_and(|settings| settings.github_sync_enabled || settings.github_sync_all_transcripts)
+}
+
+fn sync_automatically(core: &Core) -> Option<Retry> {
     // Serialize this whole sync against a manual "Sync now" so the same
     // daily file is never PUT concurrently. Acquired once here (not inside
     // the collect_* helpers) to stay re-entrancy-/deadlock-free, and held
     // across both collect calls below. Dropped at the end of the sync.
-    let _guard = core.backend().github_sync_lock();
+    let mut seen = core.backend().github_sync_lock();
 
     // A github_unauthorized error has already cleared the dead token inside
     // collect_*, so by the time we record this attempt connection state is
     // clean. Both configured paths run even if one fails.
-    let attempt = collect_sync_attempt(core);
+    let attempt = collect_sync_attempt(core, &mut seen);
     record_sync_attempt(core, SyncSource::Automatic, &attempt);
     if let Some(error) = &attempt.error {
         log::warn!(
@@ -455,13 +587,14 @@ fn sync_automatically(core: &Core) {
             attempt.report.files_written
         );
     }
+    attempt.retry
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn report(items: u32, files: u32) -> Result<SyncReport, CommandError> {
+    fn report(items: u32, files: u32) -> Result<SyncReport, SyncError> {
         Ok(SyncReport {
             synced_notes: items,
             files_written: files,
@@ -490,9 +623,11 @@ mod tests {
         settings.github_sync_enabled = false;
         settings.github_sync_all_transcripts = false;
         state.db().unwrap().save_settings(&settings).unwrap();
-        let notes = collect_notes(&state, &store, "test.scribe.sync").unwrap();
+        let notes =
+            collect_notes(&state, &store, "test.scribe.sync", &mut DaysSeen::default()).unwrap();
         assert_eq!((notes.synced_notes, notes.files_written), (0, 0));
-        let all = collect_transcripts(&state, "test.scribe.sync").unwrap();
+        let all =
+            collect_transcripts(&state, "test.scribe.sync", &mut DaysSeen::default()).unwrap();
         assert_eq!((all.synced_notes, all.files_written), (0, 0));
     }
 
@@ -507,6 +642,7 @@ mod tests {
                 files_written: 1,
             },
             error: Some(CommandError::new("github_unauthorized", "revoked")),
+            retry: None,
         };
         record_attempt(&state, SyncSource::Manual, &attempt);
         let activity = state.db().unwrap().get_github_sync_activity().unwrap();
@@ -576,6 +712,23 @@ mod tests {
             uploaded_file("adn -> And\n", there, &uploaded),
             "adn -> And\nclawed -> Claude\n"
         );
+    }
+
+    /// A list the backup already has as it is, is not written again.
+    #[test]
+    fn unchanged_replacements_are_not_written_again() {
+        let github = crate::github_backup::fake_github::FakeGitHub::start();
+        let backup = GitHubBackup::with_base("tok", "alice", "notes", &github.base);
+        github.change(REPLACEMENTS_PATH, Some("clawed -> Claude\n"));
+        let text = "teh -> the\n";
+        let (uploaded, _) = replacements_file::parse(text);
+        assert!(sync_replacements(&backup, text, &uploaded).unwrap());
+        let merged = github.text(REPLACEMENTS_PATH).unwrap();
+        assert!(!sync_replacements(&backup, text, &uploaded).unwrap());
+        assert_eq!(github.text(REPLACEMENTS_PATH).unwrap(), merged);
+        let asked = github.asked();
+        let writes = asked.iter().filter(|line| line.starts_with("PUT"));
+        assert_eq!(writes.count(), 1, "{asked:?}");
     }
 
     #[test]
@@ -649,7 +802,7 @@ mod tests {
 
     #[test]
     fn the_worker_keeps_waiting_for_an_engine_that_never_comes() {
-        let (tx, rx) = crossbeam_channel::unbounded::<()>();
+        let (tx, rx) = crossbeam_channel::unbounded();
         let polls = Arc::new(AtomicUsize::new(0));
         let syncs = Arc::new(AtomicUsize::new(0));
         let (seen_polls, seen_syncs) = (polls.clone(), syncs.clone());
@@ -661,12 +814,14 @@ mod tests {
                 },
                 move |_| {
                     seen_syncs.fetch_add(1, Ordering::SeqCst);
+                    None
                 },
                 Duration::from_millis(5),
+                WAITS,
                 rx,
             )
         });
-        tx.send(()).unwrap();
+        tx.send(Signal::Saved).unwrap();
         // It polls past the debounce instead of giving up on the signal.
         wait_until("the worker polling for the engine", || {
             polls.load(Ordering::SeqCst) >= 3
@@ -679,19 +834,23 @@ mod tests {
 
     #[test]
     fn the_worker_syncs_once_when_the_engine_appears_late() {
-        let (tx, rx) = crossbeam_channel::unbounded::<()>();
+        let (tx, rx) = crossbeam_channel::unbounded();
         let polls = Arc::new(AtomicUsize::new(0));
         let synced = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (seen_polls, seen_synced) = (polls.clone(), synced.clone());
         let worker = thread::spawn(move || {
             worker_loop(
                 move || ready_after(&seen_polls, 3, 7u32),
-                move |core| seen_synced.lock().unwrap().push(*core),
+                move |core| {
+                    seen_synced.lock().unwrap().push(*core);
+                    None
+                },
                 Duration::from_millis(5),
+                WAITS,
                 rx,
             )
         });
-        tx.send(()).unwrap();
+        tx.send(Signal::Saved).unwrap();
         wait_until("the sync", || !synced.lock().unwrap().is_empty());
         drop(tx);
         worker.join().unwrap();
@@ -705,8 +864,12 @@ mod tests {
         let (seen_polls, seen_synced) = (polls.clone(), synced.clone());
         let (worker, thread) = NoteSyncWorker::start(
             move || ready_after(&seen_polls, 2, 9u32),
-            move |core| seen_synced.lock().unwrap().push(*core),
+            move |core| {
+                seen_synced.lock().unwrap().push(*core);
+                None
+            },
             Duration::from_millis(20),
+            WAITS,
         );
         // A burst of saves collapses into one sync, on an engine that
         // appears late.
@@ -736,8 +899,10 @@ mod tests {
             },
             move |_core| {
                 seen_synced.fetch_add(1, Ordering::SeqCst);
+                None
             },
             Duration::from_millis(5),
+            WAITS,
         );
         worker.notify();
         // Past the debounce and waiting for the engine: asked, and asked
@@ -779,8 +944,10 @@ mod tests {
                     },
                     move |_core: &Core| {
                         synced.fetch_add(1, Ordering::SeqCst);
+                        None
                     },
                     Duration::ZERO,
+                    WAITS,
                 );
                 *started.lock().unwrap() = thread;
                 worker
@@ -810,7 +977,7 @@ mod tests {
 
     #[test]
     fn combines_successful_note_and_transcript_progress() {
-        let attempt = combine_sync_results("alice/notes".into(), report(2, 1), report(3, 2));
+        let attempt = combine_sync_results("alice/notes".into(), report(2, 1), || report(3, 2));
         assert_eq!(attempt.repo, "alice/notes");
         assert_eq!(attempt.report.synced_notes, 5);
         assert_eq!(attempt.report.files_written, 3);
@@ -821,11 +988,229 @@ mod tests {
     fn keeps_partial_progress_and_first_error() {
         let attempt = combine_sync_results(
             "alice/notes".into(),
-            Err(CommandError::new("notes_failed", "notes failed")),
-            report(3, 2),
+            Err(CommandError::new("notes_failed", "notes failed").into()),
+            || report(3, 2),
         );
         assert_eq!(attempt.report.synced_notes, 3);
         assert_eq!(attempt.report.files_written, 2);
         assert_eq!(attempt.error.unwrap().code, "notes_failed");
+        assert_eq!(attempt.retry, None);
+    }
+
+    fn failed(code: &str, retry: Option<Retry>) -> Result<SyncReport, SyncError> {
+        Err(SyncError {
+            error: CommandError::new(code, code),
+            retry,
+        })
+    }
+
+    #[test]
+    fn a_refused_notes_backup_leaves_the_dictations_for_later() {
+        let refused = Some(Retry::Refused(Some(Duration::from_secs(90))));
+        let attempt = combine_sync_results("alice/notes".into(), failed("no", refused), || {
+            panic!("GitHub asked for no more requests")
+        });
+        assert_eq!(attempt.retry, refused);
+
+        // A failure that is not one does not hold them back, and either of
+        // the two is reason to try again.
+        for (notes, dictations, retry) in [
+            (Some(Retry::Failed), refused, refused),
+            (None, Some(Retry::Failed), Some(Retry::Failed)),
+            (Some(Retry::Failed), None, Some(Retry::Failed)),
+        ] {
+            let attempt = combine_sync_results("alice/notes".into(), failed("a", notes), || {
+                failed("b", dictations)
+            });
+            assert_eq!(attempt.error.unwrap().code, "a");
+            assert_eq!(attempt.retry, retry);
+        }
+    }
+
+    #[test]
+    fn the_wait_grows_to_its_cap_and_follows_github_when_it_says() {
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        let grown = [1, 2, 3, 4, 5, 6, 7, u32::MAX].map(|n| WAITS.after(Retry::Failed, n));
+        assert_eq!(grown, [1, 2, 4, 8, 16, 30, 30, 30].map(minutes));
+        assert_eq!(WAITS.after(Retry::Refused(None), 2), minutes(2));
+        // What GitHub says counts, past the cap too, but never a fast loop.
+        assert_eq!(
+            WAITS.after(Retry::Refused(Some(minutes(50))), 1),
+            minutes(50)
+        );
+        assert_eq!(
+            WAITS.after(Retry::Refused(Some(Duration::ZERO)), 9),
+            minutes(1)
+        );
+    }
+
+    #[test]
+    fn backup_is_on_while_either_of_its_switches_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        for (notes, all) in [(false, false), (true, false), (false, true)] {
+            let mut settings = state.db().unwrap().get_settings().unwrap();
+            settings.github_repo = "alice/notes".into();
+            settings.github_sync_enabled = notes;
+            settings.github_sync_all_transcripts = all;
+            state.db().unwrap().save_settings(&settings).unwrap();
+            assert_eq!(backup_on(&state), notes || all);
+        }
+    }
+
+    /// A retry that finds the backup turned off sends nothing, plans nothing
+    /// and leaves the page's "last backup" line alone.
+    #[test]
+    fn a_retry_after_backup_was_turned_off_does_nothing() {
+        let core = crate::core::test_core::TestCore::new();
+        assert_eq!(sync_if_on(&core.core), None);
+        let activity = core.core.backend().db().unwrap().get_github_sync_activity();
+        assert_eq!(activity.unwrap(), None);
+    }
+
+    /// A worker whose syncs end as `outcomes` says, one after the other, then
+    /// well; and when each ran.
+    fn scripted_worker(
+        outcomes: Vec<Option<Retry>>,
+        waits: Waits,
+    ) -> (
+        NoteSyncWorker,
+        thread::JoinHandle<()>,
+        crossbeam_channel::Receiver<Instant>,
+    ) {
+        let (ran, runs) = crossbeam_channel::unbounded();
+        let outcomes = std::sync::Mutex::new(outcomes.into_iter());
+        let (worker, thread) = NoteSyncWorker::start(
+            || CoreLookup::Ready(()),
+            move |_| {
+                let _ = ran.send(Instant::now());
+                outcomes.lock().unwrap().next().flatten()
+            },
+            Duration::ZERO,
+            waits,
+        );
+        (worker, thread.expect("the thread started"), runs)
+    }
+
+    const SHORT: Waits = Waits {
+        first: Duration::from_millis(40),
+        longest: Duration::from_millis(100),
+    };
+    /// Longer than a test runs.
+    const NEVER: Waits = Waits {
+        first: Duration::from_secs(3600),
+        longest: Duration::from_secs(3600),
+    };
+    /// Long enough for a sync that should not come to show.
+    const QUIET: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn a_failed_sync_runs_again_without_a_new_dictation_and_waits_longer_each_time() {
+        let failed = Some(Retry::Failed);
+        let (worker, thread, runs) = scripted_worker(vec![failed, failed, failed], SHORT);
+        worker.notify();
+        let at: Vec<Instant> = (0..4)
+            .map(|_| runs.recv_timeout(TEST_DEADLINE).expect("a sync"))
+            .collect();
+        for (pair, wait) in at.windows(2).zip([40, 80, 100]) {
+            assert!(pair[1] - pair[0] >= Duration::from_millis(wait), "{at:?}");
+        }
+        // The fourth went well, so it was the last.
+        assert!(runs.recv_timeout(QUIET).is_err());
+        drop(worker);
+        join_within_deadline(thread);
+    }
+
+    #[test]
+    fn an_error_only_the_person_can_fix_is_not_tried_again() {
+        let (worker, thread, runs) = scripted_worker(vec![None], SHORT);
+        worker.notify();
+        runs.recv_timeout(TEST_DEADLINE).expect("the sync");
+        assert!(runs.recv_timeout(QUIET).is_err());
+        drop(worker);
+        join_within_deadline(thread);
+    }
+
+    /// While GitHub refuses, a new dictation waits with the rest; after a
+    /// failure that was not a refusal it syncs at once, as ever. Waiting
+    /// keeps the thread from ending in neither case.
+    #[test]
+    fn a_dictation_waits_out_a_refusal_only() {
+        for (retry, syncs_at_once) in [(Retry::Refused(None), false), (Retry::Failed, true)] {
+            let (worker, thread, runs) = scripted_worker(vec![Some(retry)], NEVER);
+            worker.notify();
+            runs.recv_timeout(TEST_DEADLINE).expect("the first sync");
+            worker.notify();
+            let next = if syncs_at_once { TEST_DEADLINE } else { QUIET };
+            assert_eq!(runs.recv_timeout(next).is_ok(), syncs_at_once, "{retry:?}");
+            drop(worker);
+            join_within_deadline(thread);
+        }
+    }
+
+    /// "Sync now" that failed is tried again by the worker, and one that went
+    /// well ends the wait, so what was saved meanwhile goes at once.
+    #[test]
+    fn the_worker_follows_up_on_sync_now() {
+        let (worker, thread, runs) = scripted_worker(vec![], SHORT);
+        worker.synced(Some(Retry::Failed));
+        runs.recv_timeout(TEST_DEADLINE).expect("the retry");
+        assert!(runs.recv_timeout(QUIET).is_err());
+        drop(worker);
+        join_within_deadline(thread);
+
+        let (worker, thread, runs) = scripted_worker(vec![Some(Retry::Refused(None))], NEVER);
+        worker.notify();
+        runs.recv_timeout(TEST_DEADLINE).expect("the first sync");
+        worker.notify();
+        worker.synced(None);
+        runs.recv_timeout(TEST_DEADLINE).expect("the waiting save");
+        drop(worker);
+        join_within_deadline(thread);
+    }
+
+    /// The whole way: GitHub takes two of five days and refuses, today's is
+    /// among the two, and the worker sends the other three by itself, each
+    /// day written once.
+    #[test]
+    fn a_refused_backup_is_finished_without_another_dictation() {
+        use crate::github_backup::fake_github::FakeGitHub;
+        let github = Arc::new(FakeGitHub::start());
+        github.refuse_after(2, 403, &[("Retry-After", "0")], "{}");
+        let today = chrono::Utc::now();
+        let rows: Vec<_> = (0..5)
+            .map(|day| {
+                let mut row =
+                    crate::transcript::Transcript::new_last_buffer("said", None, None, None)
+                        .unwrap();
+                row.created_at = today - chrono::Duration::days(day);
+                row
+            })
+            .collect();
+        let (ran, runs) = crossbeam_channel::unbounded();
+        let server = github.clone();
+        let seen = std::sync::Mutex::new(DaysSeen::default());
+        let (worker, thread) = NoteSyncWorker::start(
+            || CoreLookup::Ready(()),
+            move |_| {
+                let backup = GitHubBackup::with_base("tok", "alice", "notes", &server.base);
+                let result = backup.sync_all_transcripts(&rows, &[], &mut seen.lock().unwrap());
+                let _ = ran.send((server.paths(), server.asked()));
+                server.accept_again();
+                result.err().and_then(|error| error.retry)
+            },
+            Duration::ZERO,
+            SHORT,
+        );
+        worker.notify();
+        let (first, _) = runs.recv_timeout(TEST_DEADLINE).expect("the first sync");
+        let (all, asked) = runs.recv_timeout(TEST_DEADLINE).expect("the retry");
+        assert_eq!((first.len(), all.len()), (2, 5));
+        assert_eq!(first, all[3..], "the newest two went first");
+        let writes = asked.iter().filter(|line| line.starts_with("PUT")).count();
+        assert_eq!(writes, 3, "{asked:?}");
+        assert!(runs.recv_timeout(QUIET).is_err());
+        drop(worker);
+        join_within_deadline(thread.expect("the thread started"));
     }
 }

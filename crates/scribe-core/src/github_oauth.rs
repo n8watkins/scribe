@@ -460,7 +460,13 @@ fn refresh_credential_at(
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(body)
         .send()
-        .map_err(|error| failure(format!("Could not refresh the GitHub connection. {error}")))?;
+        .map_err(|error| {
+            // Its own code: the sign-in is fine, so the backup tries again.
+            CommandError::new(
+                "github_unreachable",
+                format!("Could not refresh the GitHub connection. {error}"),
+            )
+        })?;
     let status = response.status();
     let text = response
         .text()
