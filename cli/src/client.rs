@@ -77,7 +77,11 @@ fn build_client(
     overall: Option<Duration>,
     keepalive: Option<Duration>,
 ) -> reqwest::Result<reqwest::blocking::Client> {
-    let mut b = reqwest::blocking::Client::builder().connect_timeout(connect_timeout);
+    let mut b = reqwest::blocking::Client::builder()
+        .connect_timeout(connect_timeout)
+        // Scribe only answers on this PC. A proxy would get the read token,
+        // and would answer for a Scribe that is running.
+        .no_proxy();
     b = match overall {
         Some(d) => b.timeout(d),
         // Streaming: no overall cap, or a healthy long-lived stream would be cut.

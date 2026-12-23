@@ -70,7 +70,11 @@ impl GrantStore for FileGrantStore {
             }
         }
         serde_json::from_str(&text).unwrap_or_else(|error| {
-            log::warn!("Ignoring unreadable {}: {error}", self.path.display());
+            log::warn!(
+                "Ignoring unreadable {}: {}",
+                self.path.display(),
+                crate::error::CommandError::json_problem(&error)
+            );
             PortalGrants::default()
         })
     }

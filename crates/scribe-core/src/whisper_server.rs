@@ -966,11 +966,9 @@ impl WarmTranscriber {
             .map_err(|error| format!("Could not read whisper-server response. {}", error))?;
 
         if !status.is_success() {
-            return Err(format!(
-                "whisper-server returned HTTP {}. {}",
-                status,
-                body.trim()
-            ));
+            // Not its answer, which is logged. What went wrong is in its
+            // error output, which reaches the log on its own (engine_log.rs).
+            return Err(format!("whisper-server answered with HTTP {}.", status));
         }
 
         // FILLER: with a config, drop pause-bracketed fillers using the per-word
@@ -983,8 +981,12 @@ impl WarmTranscriber {
             }
         }
 
-        let parsed: InferenceResponse = serde_json::from_str(&body)
-            .map_err(|error| format!("Could not parse whisper-server response. {}", error))?;
+        let parsed: InferenceResponse = serde_json::from_str(&body).map_err(|error| {
+            format!(
+                "Could not parse whisper-server response: {}.",
+                CommandError::json_problem(&error)
+            )
+        })?;
 
         Ok(whisper::normalize_transcript_text(&parsed.text))
     }
@@ -1488,6 +1490,9 @@ fn http_client(inner: &mut Inner) -> Result<reqwest::blocking::Client, String> {
     if inner.http.is_none() {
         let client = reqwest::blocking::Client::builder()
             .timeout(INFERENCE_TIMEOUT)
+            // It only ever talks to whisper-server on this PC. A proxy would
+            // get the recordings.
+            .no_proxy()
             .build()
             .map_err(|error| {
                 format!("Could not initialize whisper-server HTTP client. {}", error)
@@ -2309,6 +2314,102 @@ mod tests {
             }
         );
         assert_eq!(with_known_gpu(fresh, None), fresh);
+    }
+
+    /// A transcriber whose whisper-server is `engine`, already loaded, and
+    /// a request for it.
+    fn with_a_stand_in_engine(
+        root: &Path,
+        engine: &crate::test_http::Server,
+    ) -> (WarmTranscriber, EngineConfig, WhisperRequest) {
+        let warm = parakeet_engine(root, recording_host(root), false);
+        let request = WhisperRequest {
+            engine: EngineKind::Whisper,
+            model_id: "small.en-q5_1".into(),
+            model_path: "model.bin".into(),
+            wav_path: "clip.wav".into(),
+            wav: Some(whisper::WavBytes(Arc::new(b"RIFF made-up audio".to_vec()))),
+            language: "en".into(),
+            translate: false,
+            vocabulary_prompt: String::new(),
+            filler: None,
+            gpu: crate::settings::GpuAcceleration::Off,
+            gpu_device_index: None,
+        };
+        let config = EngineConfig::for_request(&request);
+        let mut command = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+        if cfg!(windows) {
+            command.args(["-n", "600", "127.0.0.1"]);
+        } else {
+            command.arg("600");
+        }
+        let server = ServerProcess {
+            child: command.stdout(Stdio::null()).spawn().unwrap(),
+            port: engine.addr.port(),
+            request_path: new_request_path(),
+            config: config.clone(),
+        };
+        lock(&warm.inner)
+            .slot
+            .ensure(&config, |_| Ok::<_, String>(EngineProcess::Whisper(server)))
+            .unwrap();
+        (warm, config, request)
+    }
+
+    /// With a proxy set for everything, the readiness check, the secret path
+    /// it asks and the recording go straight to whisper-server.
+    #[test]
+    fn a_recording_never_goes_to_a_proxy() {
+        use crate::test_http::{behind_a_proxy, run_behind, Server};
+        if !behind_a_proxy() {
+            let proxy = Server::start("200 OK", |_| r#"{"text":"from the proxy"}"#.into());
+            run_behind(
+                &proxy,
+                "whisper_server::tests::a_recording_never_goes_to_a_proxy",
+            );
+            assert_eq!(proxy.seen(), Vec::<String>::new());
+            return;
+        }
+        let engine = Server::start("200 OK", |_| r#"{"text":"from the engine"}"#.into());
+        let root = std::env::temp_dir().join(format!("scribe-warm-proxy-{}", std::process::id()));
+        let (warm, config, request) = with_a_stand_in_engine(&root, &engine);
+        let mut inner = lock(&warm.inner);
+        let client = http_client(&mut inner).unwrap();
+        let Some(EngineProcess::Whisper(server)) = inner.slot.resident_mut() else {
+            panic!("the stand-in is loaded");
+        };
+        wait_until_healthy(&client, server).unwrap();
+        let text = warm.transcribe_via_server(&mut inner, &config, &request);
+        assert_eq!(text.unwrap(), "from the engine");
+        let seen = engine.seen();
+        assert!(seen[0].starts_with("GET "));
+        assert!(seen[1].contains("RIFF made-up audio"));
+        drop(inner);
+        warm.shutdown();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An answer whisper-server's client cannot use may hold dictated words:
+    /// the error, which is logged, says what was wrong without them.
+    #[test]
+    fn an_answer_that_cannot_be_used_is_not_repeated() {
+        for (status, body, said) in [
+            ("500 Oops", r#"{"error":"my dictated words"}"#, "HTTP 500"),
+            ("200 OK", r#"{"text":["my dictated words"]}"#, "line 1"),
+            ("200 OK", r#""my dictated words""#, "line 1"),
+        ] {
+            let engine = crate::test_http::Server::start(status, |_| body.to_string());
+            let root =
+                std::env::temp_dir().join(format!("scribe-warm-answer-{}", std::process::id()));
+            let (warm, config, request) = with_a_stand_in_engine(&root, &engine);
+            let error = warm
+                .transcribe_via_server(&mut lock(&warm.inner), &config, &request)
+                .unwrap_err();
+            assert!(!error.contains("dictated"), "{error}");
+            assert!(error.contains(said), "{error}");
+            warm.shutdown();
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]

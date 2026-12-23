@@ -152,8 +152,8 @@ impl ParakeetProcess {
             model_load_ms: 0,
         };
         // On failure `process` is dropped, which stops the child.
-        let ready: Ready = serde_json::from_str(&process.next_line(LOAD_TIMEOUT)?)
-            .map_err(|error| format!("scribe-parakeet said something unexpected. {}", error))?;
+        let ready: Ready =
+            serde_json::from_str(&process.next_line(LOAD_TIMEOUT)?).map_err(unexpected_answer)?;
         if !ready.ready {
             return Err(ready
                 .error
@@ -185,8 +185,8 @@ impl ParakeetProcess {
         writeln!(stdin, "{request}")
             .and_then(|_| stdin.flush())
             .map_err(|error| format!("Could not send audio to scribe-parakeet. {}", error))?;
-        let reply: Reply = serde_json::from_str(&self.next_line(REQUEST_TIMEOUT)?)
-            .map_err(|error| format!("scribe-parakeet said something unexpected. {}", error))?;
+        let reply: Reply =
+            serde_json::from_str(&self.next_line(REQUEST_TIMEOUT)?).map_err(unexpected_answer)?;
         if !reply.ok {
             return Err(reply
                 .error
@@ -257,6 +257,14 @@ fn sidecar_args(config: &EngineConfig, threads: usize, parent_pid: u32) -> Vec<S
         args.push("--no-gpu".to_string());
     }
     args
+}
+
+/// The answer itself can hold dictated words, so it is not repeated.
+fn unexpected_answer(error: serde_json::Error) -> String {
+    format!(
+        "scribe-parakeet said something unexpected: {}.",
+        crate::error::CommandError::json_problem(&error)
+    )
 }
 
 #[cfg(test)]

@@ -173,11 +173,12 @@ pub(crate) fn transcribe_with_output_prefix(
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim()
+        // Never its other output, which is the words it heard.
+        let kept: Vec<&str> = stderr.lines().filter_map(crate::engine_log::keep).collect();
+        let detail = if kept.is_empty() {
+            format!("whisper-cli ended with {}.", output.status)
         } else {
-            stdout.trim()
+            kept.join("\n")
         };
         let _ = fs::remove_file(&output_txt_path);
         let _ = fs::remove_file(&json_path);
@@ -631,6 +632,61 @@ mod tests {
         assert!(host.events().is_empty());
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// whisper-cli prints the words to its output. A run that then fails
+    /// never puts them in its error, which is logged.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_run_does_not_repeat_the_words() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin").join(BUNDLED_BIN_DIR);
+        fs::create_dir_all(&bin).unwrap();
+        for file in ["model.bin", "clip.wav"] {
+            fs::write(root.path().join(file), b"made up").unwrap();
+        }
+        let executable = bin.join(platform_executable_name("whisper-cli.exe"));
+        let host = crate::host::RecordingHost::new(
+            crate::paths::Paths::from_parts(
+                root.path().join("data"),
+                root.path().join("cache"),
+                root.path().join("logs"),
+                Some(root.path().to_path_buf()),
+                None,
+            ),
+            crate::host::Flavor::Stable,
+        );
+        let run = |script: &str| {
+            // Moved in whole: a file still open for writing cannot be run.
+            let draft = bin.join("draft");
+            fs::write(&draft, format!("#!/bin/sh\n{script}\nexit 3\n")).unwrap();
+            fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::rename(&draft, &executable).unwrap();
+            let request = WhisperRequest {
+                engine: crate::models::EngineKind::Whisper,
+                model_id: "tiny.en".into(),
+                model_path: root.path().join("model.bin"),
+                wav_path: root.path().join("clip.wav"),
+                wav: None,
+                language: "en".into(),
+                translate: false,
+                vocabulary_prompt: String::new(),
+                filler: None,
+                gpu: crate::settings::GpuAcceleration::Off,
+                gpu_device_index: None,
+            };
+            transcribe(&host, request).unwrap_err().message
+        };
+
+        let words = "echo '[00:00:00.000 --> 00:00:03.000]   my dictated words'";
+        let silent = run(words);
+        assert!(!silent.contains("dictated"), "{silent}");
+        assert!(silent.contains('3'), "the exit code: {silent}");
+        let loud = run(&format!("{words}; {words} >&2; echo 'device lost' >&2"));
+        assert!(!loud.contains("dictated"), "{loud}");
+        assert!(loud.contains("device lost"), "{loud}");
     }
 
     #[test]

@@ -18,7 +18,12 @@ use chrono::Utc;
 use serde_json::Value;
 
 use crate::{
-    backend::BackendState, core::Core, error::CommandError, host::Host, settings::AppSettings,
+    ai_address::{self, Place},
+    backend::BackendState,
+    core::Core,
+    error::CommandError,
+    host::Host,
+    settings::AppSettings,
 };
 
 /// How much of the newest log file is read (its end).
@@ -180,10 +185,8 @@ fn collect_from(
     }
 
     let log = read_newest_log(host.paths().log_dir());
-    let lines: Vec<String> = log
-        .as_deref()
-        .unwrap_or("")
-        .lines()
+    let lines: Vec<String> = without_old_leaks(log.as_deref().unwrap_or(""))
+        .iter()
         .map(|text| redactor.apply(text))
         .collect();
 
@@ -293,21 +296,69 @@ fn compact(value: &Value) -> String {
     }
 }
 
-/// "empty", "local" (loopback) or "remote", never the address itself.
+/// "empty", "local" (this PC), "remote" or "not a web address", never the
+/// address itself. By the same rule as the requests (`ai_address`).
 fn endpoint_kind(endpoint: &str) -> &'static str {
-    let endpoint = endpoint.trim().to_ascii_lowercase();
-    if endpoint.is_empty() {
-        return "empty";
+    match ai_address::place(endpoint) {
+        Place::Empty => "empty",
+        Place::ThisPc => "local",
+        Place::Elsewhere { .. } => "remote",
+        Place::Unusable => "not a web address",
     }
-    let authority = endpoint.split("://").nth(1).unwrap_or(&endpoint);
-    let loopback = ["localhost", "127.", "[::1]"]
-        .iter()
-        .any(|prefix| authority.starts_with(prefix));
-    if loopback {
-        "local"
-    } else {
-        "remote"
+}
+
+/// What log lines of versions up to 0.21 could be followed by: dictated or
+/// selected text, settings, a microphone's name or a repository's. The log
+/// file outlives an update, so the report leaves the rest of those out.
+const OLD_LEAKS: &[&str] = &[
+    "Selection transform failed: ",
+    "Stored settings could not be read as a whole (",
+    "Ignoring corrupt GitHub sync activity: ",
+    "whisper-server returned HTTP ",
+    "Could not parse whisper-server response. ",
+    "scribe-parakeet said something unexpected. ",
+    "(mic '",
+    "Microphone '",
+    "Selected microphone ",
+    "still not connected; recording with ",
+    "Automatic GitHub backup failed after ",
+];
+
+/// The log's lines without what older versions put in them (see
+/// [`OLD_LEAKS`]), the lines such a text ran on to included.
+fn without_old_leaks(log: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut leaving_out = false;
+    for line in log.lines() {
+        if starts_a_record(line) {
+            leaving_out = false;
+        } else if leaving_out {
+            continue;
+        }
+        // whisper-cli's timed lines are the words it heard.
+        let cut = OLD_LEAKS
+            .iter()
+            .filter_map(|mark| line.find(mark).map(|at| at + mark.len()))
+            .chain(line.find("-->"))
+            .min();
+        if let Some(cut) = cut {
+            leaving_out = true;
+            lines.push(format!("{}[left out]", &line[..cut]));
+        } else {
+            lines.push(line.to_string());
+        }
     }
+    lines
+}
+
+/// Whether the logger began a record with this line ("[2026-12-22][...").
+fn starts_a_record(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    bytes.len() > 11
+        && bytes[0] == b'['
+        && bytes[1..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b'-'
+        && bytes[11] == b']'
 }
 
 /// The last `count` warning or error lines, oldest first.
@@ -356,7 +407,7 @@ fn newest_log_file(dir: &Path) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-/// Masks the user's home folder and name, and anything shaped like a token.
+/// Masks the user's home folder and name, logins in addresses and anything shaped like a token.
 pub struct Redactor {
     homes: Vec<String>,
     user: Option<String>,
@@ -403,8 +454,29 @@ impl Redactor {
         if let Some(user) = &self.user {
             text = replace_ignore_ascii_case(&text, user, "<user>");
         }
-        mask_tokens(&text)
+        mask_tokens(&mask_logins(&text))
     }
+}
+
+/// Masks the user name and password of every web address
+/// ("http://[redacted]@host").
+fn mask_logins(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find("://") {
+        let (before, after) = rest.split_at(index + 3);
+        out.push_str(before);
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '/'))
+            .unwrap_or(after.len());
+        rest = after;
+        if let Some(at) = after[..end].rfind('@') {
+            out.push_str("[redacted]");
+            rest = &after[at..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn replace_ignore_ascii_case(text: &str, needle: &str, replacement: &str) -> String {
@@ -515,6 +587,46 @@ mod tests {
         assert_eq!(endpoint_kind("http://127.0.0.1:11434"), "local");
         assert_eq!(endpoint_kind("http://[::1]:8080"), "local");
         assert_eq!(endpoint_kind("https://api.example.com/v1"), "remote");
+        // Names that only start like this PC, and a login that does.
+        assert_eq!(endpoint_kind("http://localhost.example.com"), "remote");
+        assert_eq!(endpoint_kind("http://127.example.com"), "remote");
+        assert_eq!(endpoint_kind("http://localhost@example.com"), "remote");
+        assert_eq!(endpoint_kind("http://dana:pw@localhost:1234"), "local");
+        assert_eq!(endpoint_kind("localhost:1234"), "not a web address");
+    }
+
+    /// A log written before an update still holds what older versions put
+    /// there; the report does not.
+    #[test]
+    fn what_older_versions_logged_is_left_out() {
+        let log = "\
+[2026-12-01][10:00:00][INFO][scribe_core] Recording started: session 1 (mic 'Dana secret headset', 48000 Hz)
+[2026-12-01][10:00:01][WARN][scribe_core] Selection transform failed: The LLM server returned HTTP 422. {\"input\":
+  \"secret selection\"
+[secret, too]
+[2026-12-01][10:00:02][ERROR][scribe_core] Stored settings could not be read as a whole (secret). Raw value: {secret}
+[2026-12-01][10:00:03][WARN][scribe_core] Automatic GitHub backup failed after syncing 0 item(s) into 0 file(s): secret/secret
+[2026-12-01][10:00:04][ERROR][scribe_core] Whisper transcription failed.
+[00:00:00.000 --> 00:00:03.000]  secret words
+[2026-12-01][10:00:05][WARN][scribe_core] Selected microphone Some(\"secret\") is not connected; recording with secret
+[2026-12-01][10:00:06][INFO][scribe_core] Selection transform failed (note_analysis_failed)
+[2026-12-01][10:00:07][INFO][scribe_core] all well";
+        let lines = without_old_leaks(log);
+        let text = lines.join("\n");
+        assert!(!text.contains("secret"), "{text}");
+        assert!(text.contains("Recording started: session 1 (mic '[left out]"));
+        assert!(text.contains("Selection transform failed (note_analysis_failed)"));
+        assert!(text.ends_with("all well"));
+        assert_eq!(lines.len(), 9, "{text}");
+    }
+
+    #[test]
+    fn logins_in_addresses_are_masked() {
+        let redactor = Redactor::new(None, None);
+        assert_eq!(
+            redactor.apply("asked http://dana:pw@host:1/v1 and https://host/a@b, dana@host"),
+            "asked http://[redacted]@host:1/v1 and https://host/a@b, dana@host"
+        );
     }
 
     #[test]

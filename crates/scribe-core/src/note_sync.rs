@@ -442,12 +442,7 @@ fn sync_automatically(core: &Core) {
     let attempt = collect_sync_attempt(core);
     record_sync_attempt(core, SyncSource::Automatic, &attempt);
     if let Some(error) = &attempt.error {
-        log::warn!(
-            "Automatic GitHub backup failed after syncing {} item(s) into {} file(s): {}",
-            attempt.report.synced_notes,
-            attempt.report.files_written,
-            error.message
-        );
+        log::warn!("{}", automatic_failure(&attempt.report, error));
     } else {
         log::info!(
             "Automatically backed up {} item(s) into {} GitHub file(s)",
@@ -455,6 +450,15 @@ fn sync_automatically(core: &Core) {
             attempt.report.files_written
         );
     }
+}
+
+/// The log's line for a failed automatic backup. By the error's code only:
+/// its message can name the GitHub account and the repository.
+fn automatic_failure(report: &SyncReport, error: &CommandError) -> String {
+    format!(
+        "Automatic GitHub backup failed ({}) after syncing {} item(s) into {} file(s)",
+        error.code, report.synced_notes, report.files_written
+    )
 }
 
 #[cfg(test)]
@@ -515,6 +519,18 @@ mod tests {
         assert_eq!(activity.source, SyncSource::Manual);
         assert_eq!(activity.synced_items, 2);
         assert_eq!(activity.error_code.as_deref(), Some("github_unauthorized"));
+    }
+
+    #[test]
+    fn a_failed_backups_log_line_names_no_repository() {
+        let error = CommandError::new(
+            "github_repo_public",
+            "The repository alice/diary is public.",
+        );
+        assert_eq!(
+            automatic_failure(&report(2, 1).unwrap(), &error),
+            "Automatic GitHub backup failed (github_repo_public) after syncing 2 item(s) into 1 file(s)"
+        );
     }
 
     #[test]

@@ -239,3 +239,33 @@ fn end_to_end_discovery_then_status() {
     let fetched = client::fetch_status(&target).expect("status ok");
     assert!(fetched.snapshot.dictating);
 }
+
+/// `scribe` run with every proxy variable set and no exception for this PC:
+/// the read token goes straight to Scribe, never to the proxy.
+#[test]
+fn requests_never_go_to_a_proxy() {
+    let server = MockServer::builder()
+        .token("abc")
+        .event_connection(vec![frame("state", r#"{"dictating":true,"busy":true}"#)])
+        .start();
+    let proxy = MockServer::builder().token("abc").start();
+    let run = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_scribe"));
+        command
+            .args(["--base-url", &server.base_url, "--token", "abc"])
+            .args(args)
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .env_remove("REQUEST_METHOD");
+        for variable in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            command.env(variable, &proxy.base_url);
+            command.env(variable.to_ascii_lowercase(), &proxy.base_url);
+        }
+        let output = command.output().unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    assert!(run(&["status", "--json"]).contains("\"pid\":1234"));
+    assert!(run(&["watch", "--no-reconnect"]).contains("\"dictating\":true"));
+    assert_eq!(proxy.connection_count(), 0, "the proxy was asked");
+}

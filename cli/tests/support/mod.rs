@@ -31,6 +31,8 @@ pub struct MockServer {
     shutdown: Arc<AtomicBool>,
     /// Number of `/v1/events` connections accepted.
     event_conns: Arc<AtomicUsize>,
+    /// Number of connections of any kind accepted.
+    conns: Arc<AtomicUsize>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -46,6 +48,11 @@ impl MockServer {
     /// How many `/v1/events` connections have been accepted so far.
     pub fn event_connection_count(&self) -> usize {
         self.event_conns.load(Ordering::SeqCst)
+    }
+
+    /// How many connections of any kind have been accepted so far.
+    pub fn connection_count(&self) -> usize {
+        self.conns.load(Ordering::SeqCst)
     }
 }
 
@@ -95,11 +102,13 @@ impl Builder {
         });
         let shutdown = Arc::new(AtomicBool::new(false));
         let event_conns = Arc::new(AtomicUsize::new(0));
+        let conns = Arc::new(AtomicUsize::new(0));
 
         let handle = {
             let cfg = cfg.clone();
             let shutdown = shutdown.clone();
             let event_conns = event_conns.clone();
+            let conns = conns.clone();
             let conn_threads: Arc<Mutex<Vec<thread::JoinHandle<()>>>> =
                 Arc::new(Mutex::new(Vec::new()));
             thread::spawn(move || {
@@ -109,6 +118,7 @@ impl Builder {
                     }
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            conns.fetch_add(1, Ordering::SeqCst);
                             let cfg = cfg.clone();
                             let event_conns = event_conns.clone();
                             let t = thread::spawn(move || {
@@ -133,6 +143,7 @@ impl Builder {
             token,
             shutdown,
             event_conns,
+            conns,
             handle: Some(handle),
         }
     }
