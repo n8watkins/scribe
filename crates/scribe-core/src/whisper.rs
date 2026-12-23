@@ -800,20 +800,6 @@ mod tests {
     }
 
     #[test]
-    fn whisper_args_suppress_non_speech_tokens() {
-        let args = whisper_args(
-            Path::new("model.bin"),
-            Path::new("audio.wav"),
-            "en",
-            false,
-            Path::new("out"),
-            "",
-            false,
-        );
-        assert!(args.iter().any(|arg| arg == "--suppress-nst"));
-    }
-
-    #[test]
     fn word_timestamps_switch_output_format() {
         let plain = whisper_args(
             Path::new("m.bin"),

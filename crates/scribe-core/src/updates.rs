@@ -2307,46 +2307,29 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_same_or_an_older_feed_is_not_an_update() {
-        let latest = feed(r#"{"version":"0.16.3","platforms":{}}"#);
-        assert!(
-            !result_from_feed(&latest, Channel::Stable, "0.16.3", UpdateOs::Windows)
-                .unwrap()
-                .update_available
-        );
-        assert!(
-            !result_from_feed(&latest, Channel::Stable, "0.17.0", UpdateOs::Windows)
-                .unwrap()
-                .update_available
-        );
-    }
-
-    /// Dev versions are numbered pre-releases (`release.yml`), compared as
+    /// The same or an older version in the feed is not an update. Dev
+    /// versions are numbered pre-releases (`release.yml`), compared as
     /// SemVer, so a Dev copy sees the next Dev build and the plain release.
     #[test]
-    fn dev_versions_compare_as_semver() {
-        let dev = feed(r#"{"version":"0.16.4-70","platforms":{}}"#);
-        assert!(
-            result_from_feed(&dev, Channel::Stable, "0.16.4-57", UpdateOs::Windows)
-                .unwrap()
-                .update_available
-        );
-        assert!(
-            !result_from_feed(&dev, Channel::Stable, "0.16.4-70", UpdateOs::Windows)
-                .unwrap()
-                .update_available
-        );
-        assert!(
-            !result_from_feed(&dev, Channel::Stable, "0.16.4", UpdateOs::Windows)
-                .unwrap()
-                .update_available
-        );
-        assert!(
-            result_from_feed(&dev, Channel::Stable, "0.16.3", UpdateOs::Windows)
-                .unwrap()
-                .update_available
-        );
+    fn versions_compare_as_semver() {
+        let release = r#"{"version":"0.16.3","platforms":{}}"#;
+        let dev = r#"{"version":"0.16.4-70","platforms":{}}"#;
+        for (latest, running, update) in [
+            (release, "0.16.3", false),
+            (release, "0.17.0", false),
+            (dev, "0.16.4-57", true),
+            (dev, "0.16.4-70", false),
+            (dev, "0.16.4", false),
+            (dev, "0.16.3", true),
+        ] {
+            let result =
+                result_from_feed(&feed(latest), Channel::Stable, running, UpdateOs::Windows);
+            assert_eq!(
+                result.unwrap().update_available,
+                update,
+                "{running} running, {latest} in the feed"
+            );
+        }
     }
 
     #[test]

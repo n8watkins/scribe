@@ -1078,6 +1078,8 @@ mod tests {
         ] {
             let none = run_from_output(stderr, true);
             assert!(none.conclusive && none.probe.probed && !none.probe.available);
+            assert!(none.probe.devices.is_empty(), "{stderr:?}");
+            assert_eq!(none.probe.recommended_index, None, "{stderr:?}");
         }
         for (stderr, succeeded) in [("", true), ("", false), ("whisper_init: loading", true)] {
             let unclear = run_from_output(stderr, succeeded);
@@ -1125,15 +1127,6 @@ ggml_vulkan: 0 = Intel Integrated (foo) | uma: 1 | fp16: 1
 ggml_vulkan: 1 = NVIDIA GeForce RTX 4080 (bar) | uma: 0 | fp16: 1";
         let probe = probe_from_stderr(stderr, true);
         assert_eq!(probe.recommended_index, Some(1));
-    }
-
-    #[test]
-    fn no_devices_found_is_available_false_but_probed_true() {
-        let probe = probe_from_stderr("ggml_vulkan: No devices found.", true);
-        assert!(!probe.available);
-        assert!(probe.probed);
-        assert!(probe.devices.is_empty());
-        assert_eq!(probe.recommended_index, None);
     }
 
     #[test]

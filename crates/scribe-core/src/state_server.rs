@@ -102,6 +102,9 @@ struct Hub {
     /// The running app's version ([`Host::app_version`]), read once when the
     /// server starts: every snapshot's `appVersion`.
     app_version: String,
+    /// How long a client has to send its request head: [`HEAD_DEADLINE`]
+    /// (a test shortens it).
+    head_deadline: Duration,
 }
 
 impl Hub {
@@ -119,6 +122,7 @@ impl Hub {
             pid,
             read_token,
             app_version,
+            head_deadline: HEAD_DEADLINE,
         }
     }
 
@@ -445,10 +449,10 @@ struct RequestHead {
     authorization: Option<String>,
 }
 
-/// Reads the request line and headers from `stream`, within
-/// [`HEAD_DEADLINE`] in all.
-fn read_head(stream: &mut TcpStream) -> Option<RequestHead> {
-    let deadline = std::time::Instant::now() + HEAD_DEADLINE;
+/// Reads the request line and headers from `stream`, within `limit`
+/// ([`HEAD_DEADLINE`]) in all.
+fn read_head(stream: &mut TcpStream, limit: Duration) -> Option<RequestHead> {
+    let deadline = std::time::Instant::now() + limit;
     let mut timed = TimedReader { stream, deadline };
     read_head_from(&mut timed)
 }
@@ -583,7 +587,7 @@ fn drain(stream: &mut TcpStream, linger: Duration) -> std::io::Result<()> {
 /// Route one connection's request. Every route requires the read token.
 fn handle_connection(mut stream: TcpStream, hub: Arc<Hub>) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    let Some(request) = read_head(&mut stream) else {
+    let Some(request) = read_head(&mut stream, hub.head_deadline) else {
         let _ = respond(&mut stream, 400, "Bad Request", TEXT, "Bad Request");
         return;
     };
@@ -1055,21 +1059,27 @@ mod tests {
     /// unread still reaches the client as the status, not a reset.
     #[test]
     fn slow_heads_time_out_and_refusals_arrive_whole() {
-        let (base, _token, hub, server) = test_server();
+        let mut hub = Hub::new(4242, "token".to_string(), DEV_VERSION.to_string());
+        assert_eq!(hub.head_deadline, Duration::from_secs(5), "as shipped");
+        hub.head_deadline = Duration::from_millis(500);
+        let hub = Arc::new(hub);
+        let server = spawn_http(hub.clone()).expect("bind test server");
+        let base = format!("http://{}", server.addr);
 
         // A client that never finishes its head is answered 400 (without
-        // the deadline this read would wait for ever), after the 5 s
-        // deadline: the bound (20 s, room for a busy runner) tells it from
-        // the 30 s the server used to wait.
-        let mut slow = TcpStream::connect(server.addr).unwrap();
+        // the deadline this read would wait for ever), after the deadline:
+        // the bound (4 s, room for a busy runner) tells it from the 5 s of
+        // a deadline that is not the hub's. The clock starts before the
+        // connection, since the deadline starts when the server accepts it.
         let sent = std::time::Instant::now();
+        let mut slow = TcpStream::connect(server.addr).unwrap();
         slow.write_all(b"GET /v1/status HTTP/1.1\r\n").unwrap();
         let mut answer = String::new();
         slow.read_to_string(&mut answer).unwrap();
         let took = sent.elapsed();
         assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         assert!(
-            took < std::time::Duration::from_secs(20),
+            (hub.head_deadline..Duration::from_secs(4)).contains(&took),
             "answered after {took:?}"
         );
 

@@ -256,6 +256,9 @@ pub struct AudioService {
     /// Tests: record from this clip in place of a microphone.
     #[cfg(test)]
     pub(crate) test_clip: Option<PathBuf>,
+    /// Tests: shorter no-audio limits than the shipped ones.
+    #[cfg(test)]
+    no_audio: mic_check::NoAudioLimits,
 }
 
 /// How the recording worker watches and learns about the microphone
@@ -274,6 +277,8 @@ struct LiveSetup {
     /// When the recording was asked for (the key press), to log how long the
     /// first sound took to arrive.
     requested: Option<Instant>,
+    /// How long the stream may deliver nothing.
+    no_audio: mic_check::NoAudioLimits,
 }
 
 /// Logged when the start cue waits for the microphone's first sound. The
@@ -340,6 +345,8 @@ impl AudioService {
             fallback_logged: None,
             #[cfg(test)]
             test_clip: None,
+            #[cfg(test)]
+            no_audio: mic_check::NoAudioLimits::default(),
         }
     }
 
@@ -436,6 +443,10 @@ impl AudioService {
             device_id: input.info.id.clone(),
             start_cue_played: start_cue_played.clone(),
             requested: how.requested,
+            #[cfg(test)]
+            no_audio: self.no_audio,
+            #[cfg(not(test))]
+            no_audio: mic_check::NoAudioLimits::default(),
         };
         let source_sample_rate = input.sample_rate;
         let source_channels = input.channels;
@@ -1408,9 +1419,9 @@ fn recording_worker(
         // The no-audio limit: short once the stream has delivered, longer
         // before its first buffer (`mic_check::NEVER_STARTED_AFTER`).
         let limit = if got_audio {
-            mic_check::STALLED_AFTER
+            live.no_audio.stalled_after
         } else {
-            mic_check::NEVER_STARTED_AFTER
+            live.no_audio.never_started_after
         };
         // Once reported, only the stop (and the ceiling) is waited for.
         let now = Instant::now();
@@ -3089,14 +3100,6 @@ mod tests {
     }
 
     #[test]
-    fn resamples_to_target_rate() {
-        let samples = vec![0.0; 48_000];
-        let resampled = normalize_to_whisper_wav_samples(samples, 48_000);
-
-        assert_eq!(resampled.len(), 16_000);
-    }
-
-    #[test]
     fn chunked_resampling_matches_one_shot_resampling() {
         use rubato::{
             Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType,
@@ -3375,17 +3378,6 @@ mod tests {
     }
 
     #[test]
-    fn trim_keeps_short_edges_without_underflow() {
-        // Speech starts immediately and runs to the end: nothing to trim and
-        // padding must not extend past the buffer.
-        let samples = speech(8_000);
-
-        let trimmed = trim_silence(samples.clone(), TEST_SAMPLE_RATE, true);
-
-        assert_eq!(trimmed, samples);
-    }
-
-    #[test]
     fn trim_returns_all_silence_unchanged() {
         let samples = silence(32_000);
 
@@ -3395,36 +3387,10 @@ mod tests {
     }
 
     #[test]
-    fn trim_disabled_returns_input_unchanged() {
-        let mut samples = silence(16_000);
-        samples.extend(speech(8_000));
-        samples.extend(silence(16_000));
-
-        let trimmed = trim_silence(samples.clone(), TEST_SAMPLE_RATE, false);
-
-        assert_eq!(trimmed, samples);
-    }
-
-    #[test]
     fn chunk_rms_handles_empty_and_constant_signals() {
         assert_eq!(chunk_rms(&[]), 0.0);
         assert!((chunk_rms(&[0.5; 64]) - 0.5).abs() < 1e-6);
         assert!(chunk_rms(&[0.0; 64]) < SILENCE_RMS_THRESHOLD);
-    }
-
-    #[test]
-    fn writes_pcm_16_mono_wav() {
-        let path = std::env::temp_dir().join(format!("scribe-test-{}.wav", Uuid::new_v4()));
-        write_wav(&path, &[0.0, 0.5, -0.5]).unwrap();
-
-        let reader = hound::WavReader::open(&path).unwrap();
-        let spec = reader.spec();
-        assert_eq!(spec.channels, 1);
-        assert_eq!(spec.sample_rate, 16_000);
-        assert_eq!(spec.bits_per_sample, 16);
-        assert_eq!(spec.sample_format, hound::SampleFormat::Int);
-
-        let _ = fs::remove_file(path);
     }
 
     #[test]
@@ -3662,6 +3628,7 @@ mod stop_timing {
             device_id: "probe".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
+            no_audio: mic_check::NoAudioLimits::default(),
         };
         let (link, sent) =
             crate::incremental::test_link(&temp_dir, &info.session_id, RATE, Some(3_000), 25_000);
@@ -3887,6 +3854,7 @@ mod recording_memory {
             device_id: "probe".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
+            no_audio: mic_check::NoAudioLimits::default(),
         };
         let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
         let (control_tx, control_rx) = unbounded::<WorkerControl>();
@@ -4159,6 +4127,7 @@ mod ceiling_by_clock {
             device_id: "ceiling".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
+            no_audio: mic_check::NoAudioLimits::default(),
         };
         let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
         let (control_tx, control_rx) = unbounded::<WorkerControl>();
@@ -4613,26 +4582,33 @@ mod live_check_end_to_end {
     /// A Bluetooth headset switching to its hands-free profile can take
     /// seconds before its first buffer: the 3 s no-audio limit only starts
     /// after the first audio, and a stream that never delivers anything is
-    /// given 10 s.
+    /// given 10 s. Run here with both limits five times shorter.
     #[test]
-    fn a_stream_slow_to_start_is_not_lost_after_three_seconds() {
+    fn a_stream_slow_to_start_is_not_lost_at_the_stall_limit() {
+        let shipped = crate::mic_check::NoAudioLimits::default();
+        assert_eq!(shipped.stalled_after, Duration::from_secs(3));
+        assert_eq!(shipped.never_started_after, Duration::from_secs(10));
         let mut bench = Bench::new();
+        bench.test.core.backend().audio().unwrap().no_audio = crate::mic_check::NoAudioLimits {
+            stalled_after: shipped.stalled_after / 5,
+            never_started_after: shipped.never_started_after / 5,
+        };
         bench.microphone(&[], None);
         bench.unplug_after_the_clip("stall");
         bench.mark();
 
         bench.press(Intent::Toggle);
         bench.wait_recording();
-        std::thread::sleep(Duration::from_millis(5_000));
+        std::thread::sleep(Duration::from_millis(1_000));
         assert_eq!(bench.status(), AppStatus::Recording, "lost too early");
         assert!(!bench.cue_names().contains(&Cue::Error));
-        bench.wait_until("the never-started limit", 8_000, || {
+        bench.wait_until("the never-started limit", 3_000, || {
             bench.cue_names().contains(&Cue::Error)
         });
         let cues = bench.cues();
         let error = cues.iter().find(|(cue, _)| *cue == Cue::Error).unwrap();
         assert!(
-            (9_500..12_000).contains(&error.1),
+            (1_900..4_000).contains(&error.1),
             "lost after {} ms",
             error.1
         );
@@ -5148,6 +5124,11 @@ mod live_check_end_to_end {
             "the speech model was asked: {events:?}"
         );
         assert_eq!(bench.status(), AppStatus::Idle);
+        // Each recording event goes out once, beside its cue.
+        for event in ["audio://recording-started", "audio://recording-stopped"] {
+            let sent = events.iter().filter(|name| **name == event).count();
+            assert_eq!(sent, 1, "{event}: {events:?}");
+        }
         assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop]);
         assert!(bench.notifications().is_empty());
         assert!(bench

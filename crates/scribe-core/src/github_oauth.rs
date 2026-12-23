@@ -226,7 +226,26 @@ pub fn poll_for_token(
     cancelled: &AtomicBool,
 ) -> Result<StoredCredential, CommandError> {
     ensure_attempt_active(cancelled)?;
-    let client_id = client_id()?;
+    poll_token_endpoint(
+        ACCESS_TOKEN_URI,
+        client_id()?,
+        device_code,
+        interval_secs,
+        cancelled,
+        std::thread::sleep,
+    )
+}
+
+/// [`poll_for_token`] with the endpoint, the client id and the wait between
+/// polls given, so a test needs neither GitHub nor real waits.
+fn poll_token_endpoint(
+    token_uri: &str,
+    client_id: &str,
+    device_code: &str,
+    interval_secs: u64,
+    cancelled: &AtomicBool,
+    mut wait: impl FnMut(Duration),
+) -> Result<StoredCredential, CommandError> {
     let client = http_client()?;
     let deadline = Instant::now() + POLL_TIMEOUT;
     let mut interval = interval_secs.max(1);
@@ -238,7 +257,7 @@ pub fn poll_for_token(
                 "Timed out waiting for GitHub authorization. Please try again.",
             ));
         }
-        std::thread::sleep(Duration::from_secs(interval));
+        wait(Duration::from_secs(interval));
         ensure_attempt_active(cancelled)?;
 
         let body = format!(
@@ -247,7 +266,7 @@ pub fn poll_for_token(
             form_encode(device_code),
         );
         let response = client
-            .post(ACCESS_TOKEN_URI)
+            .post(token_uri)
             .timeout(HTTP_TIMEOUT)
             .header("Accept", "application/json")
             .header("Content-Type", "application/x-www-form-urlencoded")
@@ -1042,95 +1061,114 @@ mod tests {
         (base, handle)
     }
 
-    // The device-flow endpoints are module constants, so these tests exercise
-    // the parsing/branching logic against a local mock by posting directly. We
-    // reuse the same JSON-shape parsing the real functions use.
+    const PENDING: &str = r#"{"error":"authorization_pending"}"#;
 
-    #[test]
-    fn device_code_response_parses() {
-        let (base, handle) = mock_server(vec![(
-            200,
-            serde_json::json!({
-                "device_code": "dev123",
-                "user_code": "ABCD-1234",
-                "verification_uri": "https://github.com/login/device",
-                "expires_in": 900,
-                "interval": 5,
-            })
-            .to_string(),
-        )]);
-
-        let client = reqwest::blocking::Client::new();
-        let text = client
-            .post(&base)
-            .header("Accept", "application/json")
-            .body("client_id=Iv123")
-            .send()
-            .unwrap()
-            .text()
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(json_str(&json, "device_code").unwrap(), "dev123");
-        assert_eq!(json_str(&json, "user_code").unwrap(), "ABCD-1234");
-        assert_eq!(
-            json_str(&json, "verification_uri").unwrap(),
-            "https://github.com/login/device"
+    /// Runs the real poll against a stand-in for GitHub that gives `answers`
+    /// in order (all HTTP 200, as GitHub's are): what it returned, the waits
+    /// it asked for in seconds (none is really waited), and the requests.
+    fn poll(
+        answers: &[&str],
+    ) -> (
+        Result<StoredCredential, CommandError>,
+        Vec<u64>,
+        Vec<String>,
+    ) {
+        let bodies = answers.iter().map(|body| (200, body.to_string())).collect();
+        let (base, handle) = mock_server(bodies);
+        let mut waits = Vec::new();
+        let result = poll_token_endpoint(
+            &base,
+            "Iv123",
+            "dev/123",
+            5,
+            &AtomicBool::new(false),
+            |wait| waits.push(wait.as_secs()),
         );
-
-        let requests = handle.join().unwrap();
-        assert_eq!(requests.len(), 1);
-        // Header names are case-insensitive on the wire; match lowercased.
-        assert!(requests[0]
-            .to_ascii_lowercase()
-            .contains("accept: application/json"));
+        // Checked before the join: with an answer left, the server would wait
+        // for a request that never comes.
+        assert_eq!(
+            waits.len(),
+            answers.len(),
+            "one poll for each answer; it ended with {:?}",
+            result.as_ref().err()
+        );
+        (result, waits, handle.join().unwrap())
     }
 
     #[test]
-    fn poll_treats_authorization_pending_then_access_token() {
-        // First poll: HTTP 200 with `authorization_pending` (must continue);
-        // second poll: HTTP 200 with the token (must succeed). This mirrors the
-        // exact branch in poll_for_token; here we drive a tiny copy of its loop
-        // against the mock to prove the error-field branching, since the real
-        // function hard-codes the github.com URL.
-        let (base, handle) = mock_server(vec![
+    fn a_pending_poll_goes_on_until_the_token() {
+        let token = r#"{"access_token":"made-up","token_type":"bearer"}"#;
+        let (result, waits, requests) = poll(&[PENDING, PENDING, token]);
+
+        assert!(result.is_ok_and(|credential| credential.access_token == "made-up"));
+        assert_eq!(waits, [5, 5, 5], "GitHub's interval before each poll");
+        for request in requests {
+            let (head, body) = request.split_once("\r\n\r\n").unwrap();
+            assert!(head
+                .to_ascii_lowercase()
+                .contains("accept: application/json"));
+            assert_eq!(
+                body,
+                "client_id=Iv123&device_code=dev%2F123\
+                 &grant_type=urn:ietf:params:oauth:grant-type:device_code"
+            );
+        }
+    }
+
+    /// Each `slow_down` adds five seconds, kept for the polls after it.
+    #[test]
+    fn slow_down_adds_five_seconds_for_good() {
+        let slow_down = r#"{"error":"slow_down"}"#;
+        let token = r#"{"access_token":"made-up"}"#;
+        let (result, waits, _) = poll(&[slow_down, PENDING, slow_down, token]);
+
+        assert!(result.is_ok());
+        assert_eq!(waits, [5, 10, 10, 15]);
+    }
+
+    /// Any other error ends the poll at once and says why, without the
+    /// device code.
+    #[test]
+    fn a_final_error_ends_the_poll_and_says_why() {
+        for (answer, said) in [
+            (r#"{"error":"expired_token"}"#, "code expired"),
+            (r#"{"error":"access_denied"}"#, "was denied"),
             (
-                200,
-                serde_json::json!({ "error": "authorization_pending" }).to_string(),
+                r#"{"error":"incorrect_device_code"}"#,
+                "incorrect_device_code",
             ),
             (
-                200,
-                serde_json::json!({ "access_token": "ghs_secret", "token_type": "bearer" })
-                    .to_string(),
+                r#"{"error":"device_flow_disabled","error_description":"Turned off for this app."}"#,
+                "Turned off for this app.",
             ),
-        ]);
+            (r#"{"unexpected":true}"#, "unexpected response"),
+        ] {
+            let (result, waits, _) = poll(&[PENDING, answer]);
+            let Err(error) = result else {
+                panic!("{answer} gave a token");
+            };
+            assert_eq!(error.code, "github_auth_failed", "{answer}");
+            assert!(error.message.contains(said), "{answer}: {}", error.message);
+            assert!(!error.message.contains("dev/123"), "{}", error.message);
+            assert_eq!(waits, [5, 5], "{answer}");
+        }
+    }
 
-        let client = reqwest::blocking::Client::new();
-        let token = loop {
-            let text = client
-                .post(&base)
-                .header("Accept", "application/json")
-                .body("grant_type=urn:ietf:params:oauth:grant-type:device_code")
-                .send()
-                .unwrap()
-                .text()
-                .unwrap();
-            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-            if let Some(t) = json
-                .get("access_token")
-                .and_then(|v| v.as_str())
-                .filter(|v| !v.is_empty())
-            {
-                break t.to_string();
-            }
-            match json.get("error").and_then(|v| v.as_str()) {
-                Some("authorization_pending") | Some("slow_down") => continue,
-                other => panic!("unexpected error branch: {other:?}"),
-            }
-        };
-        assert_eq!(token, "ghs_secret");
+    /// A cancel during the wait stops before the next request: the server
+    /// answers one poll only, and a second would fail to connect.
+    #[test]
+    fn a_cancel_while_waiting_sends_no_further_poll() {
+        let (base, handle) = mock_server(vec![(200, PENDING.to_string())]);
+        let cancelled = AtomicBool::new(false);
+        let mut waits = 0;
+        let result = poll_token_endpoint(&base, "Iv123", "dev123", 5, &cancelled, |_| {
+            waits += 1;
+            cancelled.store(waits == 2, Ordering::SeqCst);
+        });
 
-        let requests = handle.join().unwrap();
-        assert_eq!(requests.len(), 2, "polled twice: pending then success");
+        assert!(result.is_err_and(|error| error.code == "github_auth_cancelled"));
+        assert_eq!(waits, 2);
+        assert_eq!(handle.join().unwrap().len(), 1);
     }
 
     #[test]
@@ -1146,14 +1184,6 @@ mod tests {
         assert_eq!(validate_client_id(Some("Iv")), None);
         assert_eq!(validate_client_id(Some("Iv123 abc")), None);
         assert_eq!(validate_client_id(None), None);
-    }
-
-    #[test]
-    fn device_request_omits_classic_oauth_scope() {
-        let body = format!("client_id={}", form_encode("Iv123"));
-        assert_eq!(body, "client_id=Iv123");
-        assert!(!body.contains("scope"));
-        assert!(!body.contains("repo"));
     }
 
     #[test]
