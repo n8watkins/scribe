@@ -265,8 +265,41 @@ fn truncate(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// A server address nobody answers, for the tests here and in
+/// `selection_transform`.
+#[cfg(test)]
+pub(crate) mod test_unreachable {
+    use std::net::{TcpListener, TcpStream};
+
+    /// A port that refuses connections for as long as this lives. It is the
+    /// near end of an open connection: nothing listens on it, and the system
+    /// hands it to no other test. A fixed port like 9 can be dropped silently
+    /// instead of refused (WSL does), and then a test waits out the request's
+    /// whole time limit.
+    pub(crate) struct Unreachable {
+        near_end: TcpStream,
+        _far_end: TcpListener,
+    }
+
+    impl Unreachable {
+        pub(crate) fn new() -> Self {
+            let far_end = TcpListener::bind("127.0.0.1:0").unwrap();
+            let near_end = TcpStream::connect(far_end.local_addr().unwrap()).unwrap();
+            Self {
+                near_end,
+                _far_end: far_end,
+            }
+        }
+
+        pub(crate) fn endpoint(&self) -> String {
+            format!("http://{}/v1", self.near_end.local_addr().unwrap())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_unreachable::Unreachable;
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -388,10 +421,15 @@ mod tests {
 
     #[test]
     fn unreachable_server_mentions_the_endpoint() {
-        // A port with nothing listening, below the dynamic range so another
-        // test's listener can never be handed it.
-        let error = analyze_text("http://127.0.0.1:9/v1", "m", "p", "n").unwrap_err();
-        assert!(error.to_string().contains("127.0.0.1:9/v1"));
+        let server = Unreachable::new();
+        let endpoint = server.endpoint();
+        let error = analyze_text(&endpoint, "m", "p", "n").unwrap_err();
+        assert!(
+            error.to_string().contains(&format!(
+                "Could not reach the local LLM server at {endpoint}."
+            )),
+            "{error}"
+        );
     }
 
     #[test]
@@ -427,13 +465,13 @@ mod tests {
 
     #[test]
     fn check_status_unreachable_is_not_an_error() {
-        // A port with nothing listening, below the dynamic range so another
-        // test's listener can never be handed it.
-        let status = check_status("http://127.0.0.1:9/v1");
+        let server = Unreachable::new();
+        let endpoint = server.endpoint();
+        let status = check_status(&endpoint);
         assert!(!status.reachable);
         assert!(status.models.is_empty());
-        assert_eq!(status.endpoint, "http://127.0.0.1:9/v1");
-        assert!(status.error.as_deref().unwrap().contains("127.0.0.1:9/v1"));
+        assert_eq!(status.endpoint, endpoint);
+        assert!(status.error.as_deref().unwrap().contains(&endpoint));
     }
 
     #[test]
