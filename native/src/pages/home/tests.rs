@@ -385,6 +385,27 @@ fn events_move_the_page() {
     assert!(!page.model().dictating());
 }
 
+/// The Last transcript card's badge tells where the text went: a Copy moves
+/// it, a Copy audio (the recording) does not.
+#[test]
+fn copy_audio_leaves_the_last_transcripts_badge() {
+    use scribe_core::{events::CoreEvent, output::OutputAction};
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    let copied = |id: &str, action| {
+        let mut result = fixture.copy_last().unwrap();
+        result.transcript_id = id.into();
+        result.action = action;
+        CoreEvent::OutputCompleted(result)
+    };
+    let last_output = || page.model().last_output.map(|output| output.transcript_id);
+
+    page.on_event(&copied("text", OutputAction::CopyClipboard));
+    assert_eq!(last_output().as_deref(), Some("text"));
+    page.on_event(&copied("audio", OutputAction::CopyAudio));
+    assert_eq!(last_output().as_deref(), Some("text"));
+}
+
 #[test]
 fn a_burst_of_events_reads_the_dashboard_once_without_a_thread_each() {
     use scribe_core::app_state::AppStateSnapshot;

@@ -121,10 +121,11 @@ Your audio is recorded and transcribed on your PC and is never uploaded.
 By default Scribe keeps each recording with its transcript so you can play it back, and deletes both automatically after 30 days.
 Notes keep their text until you delete them, but their recordings are deleted after the same 30 days.
 Recordings that no transcript points at any more move to the `clips-set-aside` folder in the data folder, and are deleted after 30 days or with **Clear history**.
+**Copy audio** in History makes a copy of the recording for other apps to paste: it is deleted at once when you delete the entry, and when the recording is deleted automatically it goes with the next dictation or start of Scribe, though never within an hour of being copied.
 Recordings that fail to transcribe are kept (up to 20) so you can retry them, and are deleted on the same schedule.
 The **Your data** page sets how long history is kept, and turning off **Save audio clips** stops Scribe keeping new recordings once they are transcribed.
 Transcripts live in a local SQLite database under `%APPDATA%\com.natkins.scribe\`.
-**Your data** can also open the folder, turn history off, or clear history, which deletes every dictation with its audio, failed recordings and copies opened in an editor, and keeps your notes.
+**Your data** can also open the folder, turn history off, or clear history, which deletes every dictation with its audio and the copies **Copy audio** made of it, failed recordings and copies opened in an editor, and keeps your notes.
 
 Dictated text reaches the app you're typing in through the clipboard.
 Scribe restores what you had copied afterwards, and marks the text it borrows the clipboard for so Windows clipboard history and cloud clipboard sync skip it.

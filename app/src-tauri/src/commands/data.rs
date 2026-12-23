@@ -121,7 +121,7 @@ pub async fn update_transcript(
     text: String,
 ) -> Result<Transcript, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        core.backend().db()?.update_transcript(&id, &text)
+        data_hygiene::update_transcript(core.backend(), &id, &text)
     })
     .await
 }

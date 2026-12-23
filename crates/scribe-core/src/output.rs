@@ -572,11 +572,21 @@ pub fn copy_transcript_audio(core: &Core, id: &str) -> Result<OutputResult, Comm
 }
 
 /// Makes the entry's voice file, unless the entry is deleted meanwhile.
-fn voice_file_of(state: &BackendState, id: &str) -> Result<(Transcript, PathBuf), CommandError> {
+///
+/// `before_copy` runs between the lookup and the copy: a test deletes there.
+fn voice_file_of(
+    state: &BackendState,
+    id: &str,
+    before_copy: impl FnOnce(),
+) -> Result<(Transcript, PathBuf), CommandError> {
     let (entry, was_saved) = with_recording(state, id)?.ok_or_else(transcript_audio_missing)?;
+    crate::data_hygiene::sweep_voice_files(state);
+    before_copy();
     let file = crate::voice_files::make(state.dirs(), &entry)?;
     // Deleted while the file was being made: the delete may have looked for
-    // voice files before this one was there. From here on it finds it.
+    // voice files before this one was there, and the copy still found a
+    // recording that could not be deleted (Play had it open). From here on a
+    // delete finds this file.
     let still_there = with_recording(state, id).map(|now| {
         now.is_some_and(|(entry, saved)| {
             saved == was_saved
@@ -600,7 +610,7 @@ fn copy_audio_in(
     id: &str,
 ) -> Result<OutputResult, CommandError> {
     system.can_copy_files()?;
-    let (entry, file) = voice_file_of(state, id)?;
+    let (entry, file) = voice_file_of(state, id, || ())?;
 
     emit_output_started(
         host,
@@ -2912,24 +2922,27 @@ mod tests {
         test.core.shutdown();
     }
 
-    /// Copies and deletes of the same entry at the same time, many times
-    /// over: whoever is first, a deleted entry leaves no voice file.
+    /// An entry deleted between the lookup and the copy leaves no voice file
+    /// and is not handed out, even when its recording could not be deleted
+    /// (something had it open), so that the copy still finds it. The Last
+    /// Transcript Buffer still has the dictation in the first round, and in
+    /// the second another one is in it.
     #[test]
     fn a_delete_during_a_copy_leaves_no_voice_file() {
         let test = TestCore::new();
         let state = test.core.backend();
-        for round in 0..200 {
-            let entry = recorded(&test, &format!("words {round}"), true);
-            let start = std::sync::Barrier::new(2);
-            thread::scope(|scope| {
-                scope.spawn(|| {
-                    start.wait();
-                    let _ = voice_file_of(state, &entry.id);
-                });
-                start.wait();
+        for replaced in [false, true] {
+            let entry = recorded(&test, "words", true);
+            if replaced {
+                recorded(&test, "the next one", true);
+            }
+            let clip = entry.audio_path.clone().unwrap();
+            let copied = voice_file_of(state, &entry.id, || {
                 crate::data_hygiene::delete_transcript(state, &entry.id).unwrap();
+                std::fs::write(&clip, b"RIFF still open").unwrap();
             });
-            assert_eq!(voice_files(&test), 0, "round {round}");
+            assert_eq!(copied.unwrap_err().code, "transcript_audio_missing");
+            assert_eq!(voice_files(&test), 0, "replaced: {replaced}");
         }
         test.core.shutdown();
     }

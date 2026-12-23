@@ -770,6 +770,9 @@ fn save_and_announce(
     };
 
     host.emit(CoreEvent::DictationTranscribed(result.clone()));
+    // The save may have deleted recordings: past the window, or with History
+    // off the last dictation's. Also the next try at a copy that was open.
+    crate::data_hygiene::sweep_voice_files(state);
     result
 }
 
@@ -2700,6 +2703,66 @@ mod kept_recording_tests {
         save("past the window");
         assert!(last(&dirs).is_none());
         test.core.shutdown();
+    }
+
+    /// Every saved dictation cleans up the copies "Copy audio" made: with
+    /// History off it deletes the last one's recording, and an hour after
+    /// the copy the copy goes too.
+    #[test]
+    fn saving_a_dictation_takes_the_voice_file_of_a_recording_that_is_gone() {
+        for history_enabled in [true, false] {
+            let test = TestCore::new();
+            let state = test.core.backend();
+            let settings = AppSettings {
+                history_enabled,
+                history_retention_days: Some(30),
+                ..AppSettings::default()
+            };
+            // The save reads the window from the stored settings.
+            state.db().unwrap().save_settings(&settings).unwrap();
+            // Past the window, for the round with History on.
+            let mut before = Transcript::new_last_buffer("before", None, None, None).unwrap();
+            before.created_at -= chrono::Duration::days(40);
+            let clip = clip_path(state.dirs(), &before.id);
+            fs::create_dir_all(state.dirs().clips()).unwrap();
+            fs::write(&clip, b"RIFF").unwrap();
+            before.audio_path = Some(clip.to_string_lossy().into_owned());
+            if history_enabled {
+                state.db().unwrap().save_note_transcript(&before).unwrap();
+            } else {
+                let db = state.db().unwrap();
+                db.save_last_transcript_with_history(&before, false)
+                    .unwrap();
+            }
+            let copy = crate::voice_files::make(state.dirs(), &before).unwrap();
+            let hours_ago = |hours: u64| {
+                let open = fs::File::options().write(true).open(&copy).unwrap();
+                let then = std::time::SystemTime::now() - Duration::from_secs(hours * 60 * 60);
+                open.set_modified(then).unwrap();
+            };
+            let save = || {
+                save_and_announce(
+                    state,
+                    test.core.host().as_ref(),
+                    || {},
+                    &settings,
+                    &recording_at(&test.dir.path().join("x.wav"), false),
+                    Transcript::new_last_buffer("next", None, None, None).unwrap(),
+                    None,
+                    None,
+                    "base.en".to_string(),
+                    5,
+                )
+            };
+
+            save();
+            assert!(!clip.exists());
+            assert!(copy.exists(), "just copied");
+            hours_ago(2);
+            save();
+            assert!(!copy.exists(), "history: {history_enabled}");
+            test.core.shutdown();
+        }
     }
 }
 

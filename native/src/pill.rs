@@ -666,6 +666,7 @@ mod tests {
             ),
             (OutputAction::Paste, failed(), "Not pasted"),
             (OutputAction::CopyClipboard, failed(), "Not copied"),
+            (OutputAction::CopyAudio, failed(), "Not copied"),
         ] {
             let mut model = shown(PillDisplayMode::Visualizer);
             model.event(&started(action.clone()));
