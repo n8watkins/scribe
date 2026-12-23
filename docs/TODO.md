@@ -1,5 +1,7 @@
 # Scribe to-do (as of 2026-10-29)
 
+> **History:** the working list of 2026-10-29 (v0.11.0), not kept up; an unticked box here does not mean the work is still open.
+
 The working list for picking the project back up in a fresh session.
 Released: v0.11.0 (Windows).
 Merged on `main` since v0.11.0: Phase 4 batch 1 (#70-#73, #75, #76), all Linux/macOS work that leaves Windows behavior unchanged.

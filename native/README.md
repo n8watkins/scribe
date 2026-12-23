@@ -1,17 +1,18 @@
 # Scribe's native shell
 
-Scribe's Windows interface is moving from the Tauri web view to a native Slint app.
-This folder is that app's shell: a binary that implements the engine's `Host` (`crates/scribe-core/src/host.rs`), starts the real engine with the desktop pieces of `crates/scribe-desktop`, and opens a Slint window.
+This is Scribe's native Windows app, built with Slint, which takes the place of the Tauri app and its web view.
+This folder is the app's shell: a binary that implements the engine's `Host` (`crates/scribe-core/src/host.rs`), starts the real engine with the desktop pieces of `crates/scribe-desktop`, and opens a Slint window.
 There is no Tauri and no web view in it.
 
-Stage 1a of Phase 3 (`docs/NATIVE-PHASE2.md` names the phases) made it: the proof that the engine runs under a native shell, with one window that shows live engine state.
-Stage 2 added the floating pill and the tray icon with its menu, both on the real engine (`docs/NATIVE-PHASE3.md`, "Stage 2 results").
-Stage 3 added the main window's frame: the title bar, the sidebar, the settings search, the pop-up dialogs, closing to the tray and the saved place and size ("Stage 3 results").
-Stage 4 builds the pages, History first ("Stage 4, History"); every other page is still an empty, titled placeholder.
-Nothing here ships to users, and `release.yml` does not build it.
+It has every page, the floating pill, the tray icon and the update screens, all on the real engine; what differs from the Tauri app is in `docs/PARITY.md`, and how it was built is in `docs/NATIVE-PHASE3.md`.
 
-macOS and Linux keep the Tauri app.
-The native shell is for Windows only; it compiles on Linux so that its tests run there.
+**It ships as a beta.**
+`0.22.0-rc.1` is the first published native build, for copies with "Get beta versions" on (`docs/BETA.md`).
+The stable release (`v0.21.2`) is still the Tauri app, and `release.yml` and `beta.yml` build that one unless they are started with `windows_shell=native`.
+What making the native app the default takes is in `docs/NATIVE-PHASE4.md`.
+
+It is for Windows only, and compiles on Linux so that its tests run there.
+The macOS and Linux versions are the Tauri app, and are paused.
 
 ## Layout
 
@@ -133,7 +134,7 @@ Stub means a clearly named function that does nothing or refuses.
 | 4 | `update_tray_status` | Real | The tray tooltip's status word ("Scribe Dev - Recording"), also shown in the window. |
 | 5 | `update_engine_summary` | Real | The tray tooltip's speech-model line, also shown in the window. |
 | 6 | `sync_settings` | Real | The tray menu's "Launch at startup" check mark follows the stored setting. |
-| 7 | `open_dashboard` | Real | Opens the main window in front, on the route's page (Home when none is named). The pages are placeholders until Stage 4. |
+| 7 | `open_dashboard` | Real | Opens the main window in front, on the route's page (Home when none is named). |
 | 8 | `toggle_dashboard` | Real | Closes the main window to the tray when it is in front, else opens it in front on Home. |
 | 9 | `main_window_logical_size` | Real | The open window's inner size, kept up to date by the window itself; none while it is closed. |
 | 10 | `app_version` | Real | Fixed at build time: `SCRIBE_NATIVE_VERSION`, else the engine crate's version. |
@@ -175,7 +176,8 @@ Switch checklist for this entry (not built yet, to do at the switch):
   A user who goes back to the Tauri app and then updates to the native one again gets no second backup (the state file and the native marker say so).
   A user whose only data is a pre-rebrand folder has no database at the first start, so nothing is backed up; the migration copies the old folder rather than moving it.
   If an attempt fails and the engine then starts, no later attempt is made: it would back up data the native app has already written.
-- The main window's pages but History are empty until Stage 4; a settings search lands on the page and says which setting it went to, but cannot show the setting yet.
+- A settings search lands on the page and says which setting it went to, but does not scroll to the setting.
+- History does not show the kept "Nothing heard" recording; "Transcribe anyway" is only on its notice (`docs/PARITY.md`).
 - History's Notes tab has no "Sync to GitHub" yet, and its clips play through the shell's own player (`src/pages/history/player.rs`), since the engine plays only its cues.
 - The main window remembers its place and size only while the shell runs, as today's (which hides its window and keeps it); a new start opens it at the size saved in Appearance, centered, as today.
 - Ticking the tray's "Launch at startup" (or General's switch, the same `settings_store::set_launch_at_startup`) is refused in any copy that is not the installed Scribe, and the tick goes back.
@@ -187,7 +189,7 @@ Switch checklist for this entry (not built yet, to do at the switch):
 - When the engine cannot copy a transcript, the Tauri pill writes the text with the web view's clipboard; this one logs the failure.
 - While the tray menu is open, the UI thread is in the menu's own loop, so a dictation started then (a hotkey, `toggle`) shows the pill only once the menu closes; the dictation itself runs.
   Today's app was not checked for the same.
-- The exe is still named `scribe-native.exe`; an installer must put it in place as `Scribe.exe` (today's `mainBinaryName`, which the sign-in entry, the shortcuts and an update's restart name).
+- Cargo builds `scribe-native.exe`; `installer/stage.ps1` stages it as `Scribe.exe` (the `mainBinaryName`, which the sign-in entry, the shortcuts and an update's restart name).
 - The session watch is tested with fakes and on Linux only (`scribe-desktop`'s `start` tests, `tests/start_and_exit.rs`): no run has survived a real Restart Manager close.
   The start guard, safe mode, the launch update check and the setup hand-off run on a real Windows install in `.github/workflows/native-updater.yml` (`.github/scripts/updater/native.ps1`), which builds this shell with `--features test-updates`; `updater.yml` does the same for the Tauri app.
   An update that arrives during a dictation is not run on a real install for this shell.
@@ -290,6 +292,7 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
   They are the memory job's second pass (`round_trips.ps1 -Reader`) and the High Contrast round on every page (`stage6.ps1 -ContrastEveryPage`).
   On other runs the High Contrast round is on one page: History, which has the most kinds of controls, or, on a pull request for other pages only, the first of those.
   Stage 6's report lists every page left out as "nightly", left to the nightly run, never as passed.
+  Both jobs then read their own report, and the "Native checks" job fails the run when either report does not show that its repeat ran (`native-ci.mjs extra`, `NIGHTLY_EXTRAS`).
   The nightly run waits for no other run and cancels none, and any failure in it fails the run.
 - A manual run (`workflow_dispatch`): the same as the nightly run, on the branch it is started on, drafts included.
   Use it to try a fix for a nightly failure before the fix lands.
@@ -547,4 +550,4 @@ Two independent code reviews of the seven pages found these faults more than onc
 Build-time settings: `SCRIBE_NATIVE_FLAVOR` (`dev` or `stable`) and `SCRIBE_NATIVE_VERSION` (a Dev build's own version).
 
 No build feature decides where a copy runs: the installed copy, found at run time, runs in the installed Scribe's own folders (`src/this_copy.rs`, `src/data_folder.rs`, `docs/NATIVE-PHASE4.md`).
-The native installer's files are in `installer/`: the hooks the native setup adds to today's (`hooks.nsh`), the staging for `tauri bundle` (`stage.ps1`) and the scenarios over the newest release (`bridge.ps1`).
+The native installer's files are in `installer/`: the hooks the native setup adds to today's (`hooks.nsh`), the staging for `tauri bundle` (`stage.ps1`) and the scenarios over the published releases (`bridge.ps1`).

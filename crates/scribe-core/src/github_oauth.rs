@@ -200,8 +200,12 @@ pub fn request_device_code() -> Result<DeviceCode, CommandError> {
             truncate(&text, 300)
         )));
     }
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| failure(format!("Could not parse GitHub's response. {error}")))?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        failure(format!(
+            "Could not parse GitHub's response: {}.",
+            CommandError::json_problem(&error)
+        ))
+    })?;
 
     Ok(DeviceCode {
         device_code: json_str(&json, "device_code")?,
@@ -279,8 +283,12 @@ fn poll_token_endpoint(
         let text = response
             .text()
             .map_err(|error| failure(format!("Could not read GitHub's response. {error}")))?;
-        let json: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|error| failure(format!("Could not parse GitHub's response. {error}")))?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+            failure(format!(
+                "Could not parse GitHub's response: {}.",
+                CommandError::json_problem(&error)
+            ))
+        })?;
 
         if json.get("access_token").is_some() {
             ensure_attempt_active(cancelled)?;
@@ -428,8 +436,12 @@ pub fn fetch_login(service: &str) -> Result<String, CommandError> {
             truncate(&text, 300)
         )));
     }
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| failure(format!("Could not parse GitHub's response. {error}")))?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        failure(format!(
+            "Could not parse GitHub's response: {}.",
+            CommandError::json_problem(&error)
+        ))
+    })?;
     Ok(json
         .get("login")
         .and_then(|v| v.as_str())
@@ -471,8 +483,12 @@ pub(crate) fn refresh_credential_at(
     let text = response
         .text()
         .map_err(|error| failure(format!("Could not read GitHub's response. {error}")))?;
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| failure(format!("Could not parse GitHub's response. {error}")))?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        failure(format!(
+            "Could not parse GitHub's response: {}.",
+            CommandError::json_problem(&error)
+        ))
+    })?;
 
     if matches!(
         json.get("error").and_then(|value| value.as_str()),
@@ -569,8 +585,12 @@ fn decode_credential(encoded: &str) -> Result<StoredCredential, CommandError> {
     if !encoded.trim_start().starts_with('{') {
         return Ok(StoredCredential::legacy(encoded.to_string()));
     }
-    let credential: StoredCredential = serde_json::from_str(encoded)
-        .map_err(|error| failure(format!("The saved GitHub credential is invalid. {error}")))?;
+    let credential: StoredCredential = serde_json::from_str(encoded).map_err(|error| {
+        failure(format!(
+            "The saved GitHub credential is invalid: {}.",
+            CommandError::json_problem(&error)
+        ))
+    })?;
     if credential.version != CREDENTIAL_VERSION || credential.access_token.is_empty() {
         return Err(failure("The saved GitHub credential is invalid."));
     }

@@ -83,6 +83,8 @@ pub fn server(name: &str) -> Option<Server> {
 pub struct Scene {
     pub name: &'static str,
     pub enabled: bool,
+    /// The saved address; `None` for the engine's own (this PC).
+    pub endpoint: Option<&'static str>,
     /// The server's answer, and whether "Test connection" was pressed.
     pub server: Server,
     pub tested: bool,
@@ -92,12 +94,14 @@ pub struct Scene {
 
 /// The scenes, by name: `on` (today's capture: Local AI on, a model set),
 /// `off`, `connected` and `empty` (tested, a reachable server with and
-/// without models), `down` (tested, nothing answered), and `error` (a
-/// refused save and the error line).
+/// without models), `down` (tested, nothing answered), `error` (a refused
+/// save and the error line), and `remote` and `remote-https` (a server on
+/// another computer, without and with encryption).
 pub fn scene(name: &str) -> Option<Scene> {
     let scene = |name, enabled, server, tested, fail| Scene {
         name,
         enabled,
+        endpoint: None,
         server,
         tested,
         fail,
@@ -115,6 +119,14 @@ pub fn scene(name: &str) -> Option<Scene> {
             false,
             Some("notesAnalysisEndpoint must be an http(s) URL when notes analysis is enabled."),
         ),
+        "remote" => Scene {
+            endpoint: Some("http://192.168.1.20:1234/v1"),
+            ..scene("remote", true, Server::Models, true, None)
+        },
+        "remote-https" => Scene {
+            endpoint: Some("https://ai.example.com/v1"),
+            ..scene("remote-https", true, Server::Models, true, None)
+        },
         _ => return None,
     })
 }
@@ -168,7 +180,11 @@ impl FixtureLocalAi {
     /// A scene's settings and server (its refusal is set apart, with
     /// [`FixtureLocalAi::fail_next`], when the scene asks for it).
     pub fn set_scene(&self, scene: &Scene) {
-        *lock(&self.settings) = app_settings(scene.enabled);
+        let mut settings = app_settings(scene.enabled);
+        if let Some(endpoint) = scene.endpoint {
+            settings.notes_analysis_endpoint = endpoint.to_string();
+        }
+        *lock(&self.settings) = settings;
         *lock(&self.server) = scene.server;
     }
 

@@ -123,7 +123,7 @@ pub const START_COUNT_FILE: &str = "start-count";
 pub const SAFE_MODE_MEMO: &str = "safe-mode-tried.txt";
 
 /// The MSI's upgrade code, which the bundler derives from the product name
-/// (`spikes/bundle-bridge/RESULTS.md`). Only stable Scribe ships an MSI.
+/// (`docs/BUNDLE-BRIDGE.md`). Only stable Scribe ships an MSI.
 pub const MSI_UPGRADE_CODE: &str = "ADADDFC5-2E78-5900-BB3A-8E41A1CFDD54";
 
 impl Flavor {

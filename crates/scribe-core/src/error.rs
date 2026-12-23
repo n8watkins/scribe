@@ -26,6 +26,23 @@ impl CommandError {
         Self::new("invalid_settings", error.to_string())
     }
 
+    /// What was wrong with some JSON, for a message or the log. Never the
+    /// parser's own words: they repeat the value that did not fit, which can
+    /// be dictated text, a prompt or a token.
+    pub fn json_problem(error: &serde_json::Error) -> String {
+        use serde_json::error::Category;
+        let what = match error.classify() {
+            Category::Io => "it could not be read",
+            Category::Syntax => "it is not valid JSON",
+            Category::Data => "a value is not what was expected",
+            Category::Eof => "it ends too early",
+        };
+        match error.line() {
+            0 => what.to_string(),
+            line => format!("{what} (line {line}, column {})", error.column()),
+        }
+    }
+
     /// The OS error ("HotKey already registered: HotKey { mods: ... }") is
     /// for the log only; users see which shortcut failed and what to do.
     pub fn hotkey_registration_failed(shortcut: &str) -> Self {
@@ -54,7 +71,7 @@ impl From<rusqlite::Error> for CommandError {
 
 impl From<serde_json::Error> for CommandError {
     fn from(value: serde_json::Error) -> Self {
-        Self::new("serialization_error", value.to_string())
+        Self::new("serialization_error", Self::json_problem(&value))
     }
 }
 

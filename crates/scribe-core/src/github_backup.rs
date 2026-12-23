@@ -1374,6 +1374,7 @@ mod tests {
     /// every sync, only an hour later or when the person asks.
     #[test]
     fn a_rejected_day_holds_up_no_other_and_is_left_alone_for_an_hour() {
+        crate::test_log::start();
         let github = FakeGitHub::start();
         let backup = backup_to(&github);
         let mut rows = thirty_days(false);
@@ -1394,8 +1395,11 @@ mod tests {
         assert_eq!(rest.days_left, ["2026-06-20"]);
         let message = failed.error.message;
         assert!(message.contains(&day_path(20)), "{message}");
+        let logged = crate::test_log::lines_with("GitHub backup leaves out").join("\n");
+        assert!(logged.contains(&day_path(20)), "{logged}");
         for private in ["alice", "said", "too large"] {
             assert!(!message.contains(private), "{message}");
+            assert!(!logged.contains(private), "{logged}");
         }
 
         // More said on that day: no write, and still no word that all is well.

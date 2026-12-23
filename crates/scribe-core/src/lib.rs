@@ -7,6 +7,7 @@
 //! through the [`host::Host`] its shell hands to [`core::Core`], and reports
 //! what happens through the events the host receives.
 
+pub mod ai_address;
 pub mod app_state;
 pub mod audio;
 pub mod autostart;
@@ -67,6 +68,12 @@ pub mod sync_history;
 pub mod test_audio;
 #[cfg(test)]
 mod test_heap;
+#[cfg(test)]
+mod test_http;
+#[cfg(test)]
+mod test_log;
+#[cfg(all(test, unix))]
+mod test_script;
 /// The test binary counts its allocations, for the recording memory proof.
 #[cfg(test)]
 #[global_allocator]

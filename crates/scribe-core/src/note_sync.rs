@@ -706,21 +706,27 @@ fn sync_automatically(core: &Core) -> Ended {
     // clean. Both configured paths run even if one fails.
     let attempt = collect_sync_attempt(core, &mut seen);
     record_sync_attempt(core, SyncSource::Automatic, &attempt);
+    log_automatic_attempt(&attempt);
+    Ended::now(attempt.retry)
+}
+
+/// The log's line for an automatic backup. A failure is named by its code
+/// only: its message can name the GitHub account and the repository.
+fn log_automatic_attempt(attempt: &SyncAttempt) {
+    let SyncReport {
+        synced_notes,
+        files_written,
+    } = attempt.report;
     if let Some(error) = &attempt.error {
         log::warn!(
-            "Automatic GitHub backup failed after syncing {} item(s) into {} file(s): {}",
-            attempt.report.synced_notes,
-            attempt.report.files_written,
-            error.message
+            "Automatic GitHub backup failed ({}) after syncing {synced_notes} item(s) into {files_written} file(s)",
+            error.code
         );
     } else {
         log::info!(
-            "Automatically backed up {} item(s) into {} GitHub file(s)",
-            attempt.report.synced_notes,
-            attempt.report.files_written
+            "Automatically backed up {synced_notes} item(s) into {files_written} GitHub file(s)"
         );
     }
-    Ended::now(attempt.retry)
 }
 
 #[cfg(test)]
@@ -784,6 +790,23 @@ mod tests {
         assert_eq!(activity.source, SyncSource::Manual);
         assert_eq!(activity.synced_items, 2);
         assert_eq!(activity.error_code.as_deref(), Some("github_unauthorized"));
+    }
+
+    #[test]
+    fn a_failed_backups_log_line_names_no_repository() {
+        crate::test_log::start();
+        let refused = Err(CommandError::new(
+            "github_repo_public",
+            "The repository heron/heron-diary is public.",
+        )
+        .into());
+        let attempt = combine_sync_results("heron/heron-diary".into(), report(2, 1), || refused);
+        log_automatic_attempt(&attempt);
+        assert_eq!(crate::test_log::lines_with("heron"), Vec::<String>::new());
+        assert_eq!(
+            crate::test_log::lines_with("(github_repo_public)"),
+            ["[WARN] Automatic GitHub backup failed (github_repo_public) after syncing 2 item(s) into 1 file(s)"]
+        );
     }
 
     #[test]

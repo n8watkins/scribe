@@ -166,6 +166,17 @@ pub struct CapturedSelection {
     source: Option<PasteTarget>,
 }
 
+#[cfg(test)]
+impl CapturedSelection {
+    pub(crate) fn of(selection: &str) -> Self {
+        Self {
+            selection: selection.into(),
+            source_window: 0,
+            source: None,
+        }
+    }
+}
+
 /// Copies the current selection out of the focused app and puts the user's
 /// clipboard back. Returns None when nothing was selected: the copy left the
 /// clipboard sequence number unchanged, so the clipboard was never touched and

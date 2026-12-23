@@ -294,6 +294,37 @@ impl Logger {
     }
 }
 
+/// A panic's message for the log. A fixed message is whole. A made-up one is
+/// cut where it starts to quote a value: a failed `unwrap` prints the error
+/// and a bad text index prints the text itself, which can be dictated. A
+/// list is a value too: a `FromUtf8Error` prints the text's bytes. (Text
+/// put in a panic without quotes would pass, so no panic may do that.)
+pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(fixed) = payload.downcast_ref::<&'static str>() {
+        return (*fixed).to_string();
+    }
+    let Some(message) = payload.downcast_ref::<String>() else {
+        return "<non-string panic payload>".to_string();
+    };
+    const UNWRAP: &str = "called `Result::unwrap()` on an `Err` value";
+    let start = if message.starts_with(UNWRAP) {
+        UNWRAP.len()
+    } else {
+        0
+    };
+    let quote = ["\"", "`", " '", "["]
+        .iter()
+        .filter_map(|quote| message[start..].find(quote))
+        .min();
+    match quote {
+        Some(at) => format!(
+            "{} [the rest is left out]",
+            message[..start + at].trim_end()
+        ),
+        None => message.clone(),
+    }
+}
+
 /// One log line, with its line end: `[2026-11-30][17:31:12][INFO][app_lib]
 /// Scribe setup complete\n`.
 fn format_line(now: NaiveDateTime, record: &Record) -> String {
@@ -1193,5 +1224,31 @@ mod tests {
         assert!(fs::read_to_string(dir.path().join("Scribe.log"))
             .unwrap()
             .ends_with("] line 19\n"));
+    }
+
+    #[test]
+    fn a_panics_message_does_not_quote_text() {
+        let of = |panics: fn()| {
+            let payload = std::panic::catch_unwind(panics).unwrap_err();
+            panic_text(payload.as_ref())
+        };
+        assert_eq!(of(|| panic!("the \"fixed\" words")), "the \"fixed\" words");
+        let count = of(|| panic!("{} of them", std::hint::black_box(3)));
+        assert_eq!(count, "3 of them");
+        let cut = of(|| {
+            let text = std::hint::black_box("na\u{ef}ve dictated words");
+            let _ = &text[..std::hint::black_box(3)];
+        });
+        assert!(cut.contains("3") && !cut.contains("dictated"), "{cut}");
+        let error = of(|| {
+            std::hint::black_box(Err::<(), _>("dictated words")).unwrap();
+        });
+        assert!(error.contains("`Err` value"), "{error}");
+        assert!(!error.contains("dictated"), "{error}");
+        let bytes = of(|| {
+            String::from_utf8(std::hint::black_box(vec![100, 105, 255])).unwrap();
+        });
+        assert!(bytes.contains("FromUtf8Error"), "{bytes}");
+        assert!(!bytes.contains("105"), "{bytes}");
     }
 }

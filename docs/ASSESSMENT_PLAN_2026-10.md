@@ -1,5 +1,7 @@
 # Scribe: full assessment (plan for a fresh session)
 
+> **History:** this assessment was done in October 2026; its results are in [`assessment-2026-10/`](assessment-2026-10/README.md).
+
 Written 2026-10-27.
 Start a new Claude Code session in `~/projects/desktop/scribe/scribe-app`, run `git fetch && git switch main && git pull`, and read this file there (`docs/ASSESSMENT_PLAN_2026-10.md`).
 

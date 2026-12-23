@@ -353,18 +353,18 @@ impl AudioService {
     /// Logs once per saved choice that it isn't connected. The dashboard
     /// says so once too (`microphoneFallback` on the start event). The choice
     /// is kept, not replaced by the stand-in: a headset that is only
-    /// unplugged for now is used again as soon as it is back.
-    fn note_fallback(&mut self, selected_mic_id: Option<&str>, used: &str) {
+    /// unplugged for now is used again as soon as it is back. Neither
+    /// microphone is named: people's names are in them, and saved ids can
+    /// hold the name.
+    fn note_fallback(&mut self, selected_mic_id: Option<&str>) {
         let selected = format!("{selected_mic_id:?}");
         if self.fallback_logged.as_deref() == Some(selected.as_str()) {
-            log::debug!("The selected microphone is still not connected; recording with {used}");
+            log::debug!("The selected microphone is still not connected; using another");
             return;
         }
         self.fallback_logged = Some(selected);
         log::warn!(
-            "Selected microphone {:?} is not connected; recording with {} instead (logged once until it is back)",
-            selected_mic_id,
-            used
+            "The selected microphone is not connected; recording with another instead (logged once until it is back)"
         );
     }
 
@@ -427,7 +427,7 @@ impl AudioService {
         }
         let microphone_fallback = input.fallback;
         if microphone_fallback {
-            self.note_fallback(selected_mic_id, &input.info.name);
+            self.note_fallback(selected_mic_id);
         } else {
             self.fallback_logged = None;
         }
@@ -549,9 +549,8 @@ impl AudioService {
         self.active = Some(session);
 
         log::info!(
-            "Recording started: session {} (mic '{}', {} Hz, test clip: {}, watched for a mute switch: {}, limits: {:?})",
+            "Recording started: session {} ({} Hz, test clip: {}, watched for a mute switch: {}, limits: {:?})",
             info.session_id,
-            info.microphone_name,
             info.sample_rate,
             is_test_clip,
             watched,
@@ -2524,7 +2523,7 @@ fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError
     let supported_config = candidate
         .device
         .default_input_config()
-        .map_err(|error| microphone_unavailable(candidate.info.name.as_str(), error))?;
+        .map_err(microphone_unavailable)?;
     let sample_format = supported_config.sample_format();
     let config: StreamConfig = supported_config.into();
     // Only a key that names one physical endpoint (a Windows endpoint id)
@@ -2568,10 +2567,11 @@ fn fallback_microphone_id(index: usize, name: &str) -> String {
     format!("cpal:{}:{}", index, name)
 }
 
-fn microphone_unavailable(name: &str, error: impl std::fmt::Display) -> CommandError {
+/// The message is logged, so it does not name the microphone.
+fn microphone_unavailable(error: impl std::fmt::Display) -> CommandError {
     CommandError::new(
         "microphone_unavailable",
-        format!("Microphone '{}' is unavailable. {}", name, error),
+        format!("The microphone is unavailable. {}", error),
     )
 }
 
@@ -3057,9 +3057,9 @@ mod tests {
     fn a_missing_microphone_is_logged_once_until_it_is_back() {
         let mut service = AudioService::new(std::env::temp_dir());
         // The first fallback is logged even with no saved choice.
-        service.note_fallback(None, "Laptop mic");
+        service.note_fallback(None);
         assert_eq!(service.fallback_logged.as_deref(), Some("None"));
-        service.note_fallback(Some("usb-mic"), "Laptop mic");
+        service.note_fallback(Some("usb-mic"));
         assert_eq!(
             service.fallback_logged.as_deref(),
             Some("Some(\"usb-mic\")")
@@ -4402,6 +4402,38 @@ mod live_check_end_to_end {
                 .backend()
                 .mic_memory()
                 .watches(&format!("e2e-test-audio:{DEVICE}")));
+        }
+    }
+
+    /// A microphone is often named after its owner. Neither its name nor its
+    /// saved id, which can hold the name, is logged.
+    #[test]
+    fn the_microphones_name_is_not_logged() {
+        crate::test_log::start();
+        let mut bench = Bench::new();
+        bench.clip = bench.test.dir.path().join("Gazelle's headset.wav");
+        bench.test.core.backend().audio().unwrap().test_clip = Some(bench.clip.clone());
+        bench.microphone(&room_noise(2_000), Some(DEVICE));
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        let named = bench.test.core.backend().audio().unwrap();
+        let name = named.active.as_ref().unwrap().info.microphone_name.clone();
+        drop(named);
+        assert!(name.contains("Gazelle"), "{name}");
+        bench.press(Intent::Cancel);
+        bench.wait_idle(3_000);
+
+        for _ in 0..2 {
+            let mut audio = bench.test.core.backend().audio().unwrap();
+            audio.note_fallback(Some("cpal:0:Gazelle's old headset"));
+        }
+        super::emit_recording_error(
+            bench.test.host.as_ref(),
+            super::microphone_unavailable("The device is in use."),
+        );
+        assert_eq!(crate::test_log::lines_with("Gazelle"), Vec::<String>::new());
+        for said in ["Recording started: session", "is not connected", "in use"] {
+            assert!(!crate::test_log::lines_with(said).is_empty(), "{said}");
         }
     }
 

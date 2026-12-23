@@ -7,8 +7,11 @@ Run with `python -I` on the throwaway runner only, with no Scribe running:
                                         in that release's own format
   snapshot  --data D --out F            what the data folder holds, as JSON
   expect    --plan P --snap F --label L every seeded value is in the snapshot
-  compare   --before A --after B --label L
-                                        nothing changed between two snapshots
+  compare   --before A --after B --label L [--newer]
+                                        nothing changed between two snapshots;
+                                        --newer: a newer version ran between
+                                        them, so what it added (a setting, a
+                                        later schema) is a note
   backup    --data D [--before A] --label L
                                         the installed native app's one-time
                                         backup (D\before-native) is there,
@@ -250,8 +253,13 @@ def expect(plan: dict, snap: dict, label: str) -> None:
     emit(not absent, f"{label}: replacements.txt has all {len(plan['replacements'])} replacements", "; ".join(absent))
 
 
-def compare(before: dict, after: dict, label: str) -> None:
+def compare(before: dict, after: dict, label: str, newer: bool = False) -> None:
     a, b = before["settings"], after["settings"]
+    if newer:
+        added = sorted(set(b) - set(a))
+        if added:
+            emit(None, f"{label}: settings the newer version added", ", ".join(added))
+        b = {k: v for k, v in b.items() if k in a}
     changed = [f"{k}: {short(a.get(k))} -> {short(b.get(k))}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
     emit(not changed, f"{label}: the settings are value for value as before", "; ".join(changed[:10]))
     ra, rb = before["settingsRows"], after["settingsRows"]
@@ -259,20 +267,27 @@ def compare(before: dict, after: dict, label: str) -> None:
         if ra.get(key) == rb.get(key):
             continue
         detail = f"{key}: {short(ra.get(key))} -> {short(rb.get(key))}"
-        if key in VOLATILE_ROWS:
+        if key in VOLATILE_ROWS or (newer and key not in ra):
             emit(None, f"{label}: the settings table's {key} changed", detail)
         else:
             emit(False, f"{label}: the settings table's {key} is as before", detail)
     ta = {t["id"]: t for t in before["transcripts"]}
     tb = {t["id"]: t for t in after["transcripts"]}
+    if newer:
+        # A later schema may add columns; those the older one had must hold.
+        columns = {name for row in ta.values() for name in row}
+        tb = {i: {k: v for k, v in row.items() if k in columns} for i, row in tb.items()}
     differ = [i for i in sorted(set(ta) | set(tb)) if ta.get(i) != tb.get(i)]
     emit(not differ,
          f"{label}: the history table is row for row as before ({len(tb)} rows)",
          f"{len(ta)} rows before; differing: {', '.join(differ[:6])}")
-    emit(before["schema"] == after["schema"] and before["userVersion"] == after["userVersion"],
-         f"{label}: the database schema is unchanged (version {after['userVersion']})",
-         f"version {before['userVersion']} -> {after['userVersion']}; "
-         f"{len(set(after['schema']) ^ set(before['schema']))} statements differ")
+    detail = (f"version {before['userVersion']} -> {after['userVersion']}; "
+              f"{len(set(after['schema']) ^ set(before['schema']))} statements differ")
+    if newer and after["userVersion"] > before["userVersion"]:
+        emit(None, f"{label}: the newer version upgraded the database schema", detail)
+    else:
+        emit(before["schema"] == after["schema"] and before["userVersion"] == after["userVersion"],
+             f"{label}: the database schema is unchanged (version {after['userVersion']})", detail)
     emit(before["replacements"] == after["replacements"], f"{label}: replacements.txt is byte for byte as before")
     emit(before["clips"] == after["clips"], f"{label}: the clips folder is byte for byte as before",
          f"{short(before['clips'])} -> {short(after['clips'])}")
@@ -287,6 +302,7 @@ def main() -> None:
     parser.add_argument("--snap")
     parser.add_argument("--before")
     parser.add_argument("--after")
+    parser.add_argument("--newer", action="store_true")
     parser.add_argument("--label", default="")
     args = parser.parse_args()
     load = lambda p: json.loads(Path(p).read_text(encoding="utf-8"))  # noqa: E731
@@ -299,7 +315,7 @@ def main() -> None:
     elif args.command == "backup":
         backup(Path(args.data), load(args.before) if args.before else None, args.label)
     else:
-        compare(load(args.before), load(args.after), args.label)
+        compare(load(args.before), load(args.after), args.label, args.newer)
 
 
 if __name__ == "__main__":
