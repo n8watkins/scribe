@@ -169,6 +169,9 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
 
     let db = Database::open(data_dir.join("scribe.sqlite3"))
         .map_err(|e| failed("The database", e.message))?;
+    // Before this start saves any settings (below), which would make a new
+    // install look used.
+    scribe_core::release_notes::note_new_install(&db, &host.app_version());
     let mut settings = db
         .get_settings()
         .map_err(|e| failed("The settings", e.message))?;
