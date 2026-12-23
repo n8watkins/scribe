@@ -16,11 +16,12 @@
 #   repair           0.99.0-rc.1 crashes at two starts in a row; the third
 #                    installs 0.99.0-rc.2 before Scribe opens, with "Get beta
 #                    versions" and automatic installs both off;
-#   going back       the steps docs/BETA.md gives a user: the switches off,
-#                    the beta uninstalled, the newest published release
-#                    installed, which stays, with the data kept. Always the
-#                    newest one, Tauri or native: a user goes back to that,
-#                    and an older one would update itself to it.
+#   going back       the switches off, the beta uninstalled, the newest
+#                    published release installed, which stays, with the data
+#                    kept. Always the newest one, Tauri or native: this checks
+#                    that it finds itself up to date, which an older one would
+#                    not. docs/BETA.md gives a user the same steps, but names
+#                    the last Tauri release.
 #
 # Keep this file ASCII.
 param(

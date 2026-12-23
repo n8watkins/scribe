@@ -69,7 +69,7 @@ param(
   [Parameter(Mandatory)] [string] $Staged
 )
 
-if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script installs and uninstalls Scribe and deletes its data" }
+if ($env:GITHUB_ACTIONS -ne "true" -or $env:RUNNER_ENVIRONMENT -ne "github-hosted") { throw "GitHub-hosted runner only: this script installs and uninstalls Scribe, deletes its data and edits the hosts file" }
 if ($NoMsi -and $Msi) { throw "-Msi and -NoMsi together: give one" }
 if (-not $NativeOldSetup -and -not $NativeOldSkipped) { throw "No native release to install over: give -NativeOldSetup, or -NativeOldSkipped with the reason" }
 if ([bool]$NativeOldSetup -ne [bool]$NativeOldVersion) { throw "-NativeOldSetup and -NativeOldVersion go together" }
