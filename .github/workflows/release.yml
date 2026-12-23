@@ -468,7 +468,7 @@ jobs:
         run: ./native/scripts/exe-resources.ps1 -Exe "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe" -Flavor stable -Version "${{ steps.metadata.outputs.version }}"
 
       # The Tauri CLI's packaging-only command (route A of
-      # spikes/bundle-bridge/RESULTS.md), without the updater key, as the
+      # docs/BUNDLE-BRIDGE.md), without the updater key, as the
       # Tauri build above. A beta builds the setup only, as there.
       - name: Build installers (native)
         if: steps.metadata.outputs.shell == 'native'

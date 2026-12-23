@@ -18,8 +18,13 @@
 #   S  screen reader, per page: every element named, live regions and
 #      headings read through the COM client; a live region's change heard as
 #      UI Automation's LiveRegionChanged event, as Narrator hears it.
-#   H  High Contrast Black, per page: opened by mouse, drawn, Tab round with
-#      the focus drawn, the dialog and Escape.
+#   H  High Contrast Black: opened by mouse, drawn, Tab round with the focus
+#      drawn, the dialog and Escape. On one page ($STAGE6_CONTRAST_PAGE), and
+#      with -ContrastEveryPage (the nightly run and a manual one) on every
+#      page of the run. The kit draws every page's controls and their focus,
+#      so one page with nearly every kind of control shows a broken focus
+#      ring or a window that does not draw. Each page left out is reported
+#      as "nightly": left to the nightly run, not passed.
 #
 # Every Tab and Shift+Tab of a round, and every Tab of the lost-keys check,
 # is sent once and judged by its effect (UI Automation's focus moved). Such
@@ -42,14 +47,16 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\stage6.ps1 `
 #     -Exe native\target\release\scribe-native.exe -Out stage6-out
 #
-# Writes to -Out: report.json (every check with pass, fail, known or not-run
-# and its evidence, and per page its stops, names, live regions and
+# Writes to -Out: report.json (every check with pass, fail, known, nightly
+# or not-run and its evidence, and per page its stops, names, live regions and
 # headings), pictures of any stop whose focus was not seen, accessibility
 # trees and the shell's logs. Exits 1 when a check failed.
 param(
   [Parameter(Mandatory)] [string]$Exe,
   [string]$Out = "stage6-out",
   [int]$LimitSeconds = 3600,
+  # The High Contrast round on every page of the run, not on one.
+  [switch]$ContrastEveryPage,
   # Comma-separated NATIVE_PAGES names (`proof` below): only those pages'
   # rounds run. Empty: every page. Untyped on purpose: PowerShell's names
   # ignore case, so this is the same variable as $PAGES (the sidebar's pages,
@@ -124,6 +131,16 @@ $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 $STAGE6_ASKED = @($STAGE6_PAGES_ARG -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $STAGE6_UNKNOWN = @($STAGE6_ASKED | Where-Object { $s6N = $_; -not ($STAGE6_PAGES | Where-Object { $_.proof -eq $s6N }) })
 $STAGE6_RUN = if ($STAGE6_ASKED.Count) { @($STAGE6_PAGES | Where-Object { $STAGE6_ASKED -contains $_.proof }) } else { $STAGE6_PAGES }
+# The page whose High Contrast round every run does: History has the most
+# kinds of controls of the 15 (buttons, check boxes, a drop-down, fields, list
+# rows and tabs, by tree-history.txt of run 51000657532; the next has three),
+# the most Tab stops, and a dialog. A run for other pages only (-Pages) does
+# the first of those instead, as the page the change touched.
+$STAGE6_CONTRAST_PAGE = "History"
+$STAGE6_CONTRAST = @(if ($ContrastEveryPage) { $STAGE6_RUN } else {
+  @(@($STAGE6_RUN | Where-Object { $_.page -eq $STAGE6_CONTRAST_PAGE }) + @($STAGE6_RUN)) | Select-Object -First 1
+})
+$STAGE6_CONTRAST_LEFT = @($STAGE6_RUN | Where-Object { $s6L = $_.page; -not @($STAGE6_CONTRAST | Where-Object { $_.page -eq $s6L }).Count })
 $STAGE6_PLACEHOLDERS = @($PAGES | Where-Object { $STAGE6_BUILT -notcontains $_ })
 # #236's sequence: Enter into the first, clicks into the other two.
 $STAGE6_LOST_KEYS = @("Models & language", "GitHub backup", "About")
@@ -799,8 +816,8 @@ function Run-Proofs {
   }
   Save-Report
 
-  # High Contrast Black: each page by mouse, drawn, the Tab round with the
-  # focus drawn, and its dialog with Escape.
+  # High Contrast Black: a page by mouse, drawn, the Tab round with the focus
+  # drawn, and its dialog with Escape ($STAGE6_CONTRAST).
   $s6Set = [W]::HighContrast($true); Start-Sleep -Seconds 3
   try {
     Note "High Contrast Black turned on: $([W]::HighContrastOn()) (asked: $s6Set)"
@@ -808,9 +825,20 @@ function Run-Proofs {
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
     [void](Bring-Front $h)
-    foreach ($s6Line in $STAGE6_RUN) { S6-Keyboard-Page $h $s6Line -contrast; Save-Report }
+    foreach ($s6Line in $STAGE6_CONTRAST) { S6-Keyboard-Page $h $s6Line -contrast; Save-Report }
     Stop-Shell
   } finally { [void][W]::HighContrast($false); Start-Sleep -Seconds 2 }
+  # Every page of the run is accounted for: its High Contrast round ran (its
+  # window was judged), or it is left to the nightly run and reported so.
+  foreach ($s6Line in $STAGE6_CONTRAST_LEFT) {
+    $s6Slug = $s6Line.page.ToLower() -replace '[^a-z]', '-'
+    Check "H" "contrast-$s6Slug" "$($s6Line.page) in High Contrast" "nightly" "not checked in this run: left to the nightly run (-ContrastEveryPage)"
+  }
+  $s6Ran = @($STAGE6_CONTRAST | ForEach-Object { $_.page } | Where-Object { $s6D = "drawn-" + ($_.ToLower() -replace '[^a-z]', '-') + "-hc"; @($report.checks | Where-Object { $_.id -eq $s6D }).Count })
+  S6-Check "contrast-pages" "Every page's High Contrast round ran or is left to the nightly run" ([ordered]@{
+    "at least one page was checked" = @(($s6Ran.Count -ge 1), "checked: $($s6Ran -join ', ')")
+    "checked and left add up to the run's $(@($STAGE6_RUN).Count) page(s)" = @((($s6Ran.Count + $STAGE6_CONTRAST_LEFT.Count) -eq @($STAGE6_RUN).Count), "$($s6Ran.Count) checked, $($STAGE6_CONTRAST_LEFT.Count) left to the nightly run$(if ($STAGE6_CONTRAST_LEFT.Count) { ': ' + (@($STAGE6_CONTRAST_LEFT | ForEach-Object { $_.page }) -join ', ') })")
+  }) "" "H"
   [S6]::Unhook()
 }
 
@@ -836,7 +864,8 @@ finally {
 $failed = @($report.checks | Where-Object { $_.result -eq "fail" })
 $known = @($report.checks | Where-Object { $_.result -eq "known" })
 $notRun = @($report.checks | Where-Object { $_.result -eq "not-run" })
-Log "$($report.checks.Count) checks: $(@($report.checks | Where-Object { $_.result -eq 'pass' }).Count) passed, $($failed.Count) failed, $($known.Count) known faults, $($notRun.Count) not run"
+$nightly = @($report.checks | Where-Object { $_.result -eq "nightly" })
+Log "$($report.checks.Count) checks: $(@($report.checks | Where-Object { $_.result -eq 'pass' }).Count) passed, $($failed.Count) failed, $($known.Count) known faults, $($notRun.Count) not run, $($nightly.Count) left to the nightly run"
 Log "keys: $($report.keys.sent) sent, $($report.keys.lost) lost, $($report.keys.resent) resent"
 foreach ($f in $known) { Log "KNOWN $($f.proof) $($f.id): $($f.evidence)" }
 foreach ($f in $failed) { Log "FAILED $($f.proof) $($f.id): $($f.evidence)" }

@@ -1,5 +1,5 @@
 # Lays out a folder that `tauri bundle` packages the native exe from (route A
-# of spikes/bundle-bridge/RESULTS.md): the exe as target/release/Scribe.exe
+# of docs/BUNDLE-BRIDGE.md): the exe as target/release/Scribe.exe
 # beside a stand-in Cargo.toml, the speech engine files under resources/, and
 # a tauri.conf.json derived from the real app/src-tauri/tauri.conf.json.
 #

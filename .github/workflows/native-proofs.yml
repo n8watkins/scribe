@@ -25,9 +25,9 @@ name: Native proofs (Windows)
 #           (native/scripts/frame.ps1).
 #   memory  memory over 40 round trips across every page, opened by proof
 #           request with no UI Automation: it must level off, and closing
-#           the window must give it back; then the same trips with a UI
-#           Automation walk each trip, report only
-#           (native/scripts/round_trips.ps1).
+#           the window must give it back (native/scripts/round_trips.ps1).
+#           Nightly also the same trips with a UI Automation walk each trip,
+#           whose memory is report only.
 #   page    one job per page of the main window (NATIVE_PAGES below), each
 #           Stage 4: the page with real keys and mouse on its fixture engine
 #           (native/scripts/<page>.ps1), then its look beside today's at
@@ -38,7 +38,8 @@ name: Native proofs (Windows)
 #           shell's idle memory (native/scripts/dictation.ps1). It builds
 #           its own exe: the test audio input is compiled in.
 #   stage6  Stage 6: every page by keyboard, what a screen reader reads, and
-#           High Contrast (native/scripts/stage6.ps1).
+#           High Contrast on one page, nightly on every page
+#           (native/scripts/stage6.ps1).
 #   e2e-native  Stage 6: the Windows end-to-end test (app/e2e/windows/run.py
 #           --native-data-dir) on the dictation job's exe.
 #   look    every kit control in every state, from today's app in WebView2
@@ -59,6 +60,12 @@ name: Native proofs (Windows)
 # failed. native/README.md, "How the native checks run", has the rules and
 # how to add a page.
 #
+# The nightly run on main does everything, and the two long repeats a pull
+# request and a push leave out (`nightly` below: the memory job's second
+# pass, High Contrast on every page). A manual run does the same, on any
+# branch, so a nightly failure can be tried again on its fix. A failure
+# fails the run ("Native checks").
+#
 # The pictures and results are artifacts; native/gallery/web/proofs-page.mjs
 # builds the owner's comparison page from them.
 on:
@@ -67,6 +74,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  schedule:
+    # Clear of the Windows end-to-end test's (06:23) and Auto-merge's (07:37).
+    - cron: "41 8 * * *"
   workflow_dispatch:
 
 permissions:
@@ -96,13 +106,18 @@ env:
   # Rust caches are saved from main only, one per system for all the native
   # jobs (`shared-key: native`): a pull request restores main's and saves
   # none of its own, so every new pull request starts warm and the repo's
-  # 10 GB of cache is not spent on one copy per pull request.
+  # 10 GB of cache is not spent on one copy per pull request. The nightly
+  # run is on main and saves too, when no cache matches the lock.
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 concurrency:
-  group: native-proofs-${{ github.event.pull_request.number || github.ref }}
-  # A newer push to a pull request replaces its run; every run on main
-  # finishes, so each merge gets its full set.
+  # The nightly run has a group of its own: in main's, a run that waits is
+  # cancelled when another one queues behind it, whatever
+  # cancel-in-progress says, so a push and the nightly run could each end
+  # the other.
+  group: native-proofs-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
+  # A newer push to a pull request replaces its run; a run on main that
+  # started finishes.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -117,6 +132,7 @@ jobs:
       shared: ${{ steps.changes.outputs.shared }}
       pages: ${{ steps.changes.outputs.pages }}
       all_themes: ${{ steps.changes.outputs.all_themes }}
+      nightly: ${{ steps.changes.outputs.nightly }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -513,9 +529,17 @@ jobs:
           name: native-release
           path: native/target/release
 
-      - name: Round trips across every page, with no UI Automation and with a walk each trip
+      # Nightly (-Reader), a second pass with a UI Automation walk each trip.
+      - name: Round trips across every page
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\round_trips.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-round-trips
+        env:
+          NIGHTLY: ${{ needs.changes.outputs.nightly }}
+        run: |
+          # @() around the if, or its one item comes out as a plain string and
+          # @more hands it on letter by letter.
+          $more = @(if ($env:NIGHTLY -eq "true") { "-Reader" })
+          powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\round_trips.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-round-trips @more
+          exit $LASTEXITCODE
 
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -801,7 +825,8 @@ jobs:
   # High Contrast Black, and the About lane's lost keys
   # (native/scripts/stage6.ps1). A pull request that changes one page's
   # files runs it for those pages (-Pages); a shared change and main run
-  # every page.
+  # every page. High Contrast runs on one page, and nightly on every page
+  # (-ContrastEveryPage); the report names the pages left to that run.
   stage6:
     name: Native proofs, Stage 6 keyboard, screen reader and High Contrast (Windows)
     needs: [changes, build]
@@ -823,6 +848,7 @@ jobs:
         env:
           SHARED: ${{ needs.changes.outputs.shared }}
           PAGES_JSON: ${{ needs.changes.outputs.pages }}
+          NIGHTLY: ${{ needs.changes.outputs.nightly }}
         run: |
           # Every page on a shared change; else the pages the change touched.
           # Windows PowerShell's ConvertFrom-Json writes a JSON array as one
@@ -833,6 +859,7 @@ jobs:
           # -Pages only with pages: powershell.exe -File drops an empty "" and
           # then refuses -Pages for a missing argument.
           $only = if ($pages) { @("-Pages", $pages) } else { @() }
+          if ($env:NIGHTLY -eq "true") { $only = @($only) + "-ContrastEveryPage" }
           powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\stage6.ps1 -Exe native\target\release\scribe-native.exe -Out proofs-stage6 @only
           exit $LASTEXITCODE
 
