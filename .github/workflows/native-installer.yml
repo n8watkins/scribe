@@ -3,7 +3,9 @@ name: Native installer
 # Phase 4 prep (docs/NATIVE-PHASE4.md): the native Windows exe packaged as
 # today's NSIS setup and MSI by route A of the bundle bridge spike
 # (`tauri bundle` on an exe Tauri did not build, docs/BUNDLE-BRIDGE.md),
-# then installed over the newest published Tauri release on this runner (native/installer/bridge.ps1): in place, the sign-in entry,
+# then installed over the last Tauri release and the newest native one
+# (.github/scripts/old-releases.mjs) on this runner
+# (native/installer/bridge.ps1): in place, the sign-in entry,
 # shortcuts and data kept, the old files the native build does not ship
 # gone, the leftover WebView2 data folder removed, the native app started
 # on the real data and answering, and an uninstall that leaves what today's
@@ -38,6 +40,7 @@ on:
       - "app/src-tauri/tauri.conf.json"
       - ".github/workflows/release.yml"
       - ".github/workflows/native-installer.yml"
+      - ".github/scripts/old-releases.mjs"
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -54,7 +57,7 @@ env:
 
 jobs:
   bridge:
-    name: Native installer over the newest release (Windows)
+    name: Native installer over the old releases (Windows)
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -126,34 +129,29 @@ jobs:
             Write-Host "Ran and passed: $($line[0])"
           }
 
-      - name: Download the newest published release's setup and MSI
+      # The last Tauri release (pinned, with its checksums) and the newest
+      # native release older than this build.
+      - name: Download the old releases' installers
         id: old
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_VERSION: ${{ env.TEST_VERSION }}
         run: |
-          $tag = gh release view --repo ${{ github.repository }} --json tagName --jq .tagName
-          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw "Could not read the newest release" }
-          $dir = "$env:RUNNER_TEMP\old"
-          gh release download $tag --repo ${{ github.repository }} --pattern "*_x64-setup.exe" --pattern "*_x64_en-US.msi" --dir $dir
-          if ($LASTEXITCODE -ne 0) { throw "Could not download the $tag installers" }
-          $setup = @(Get-ChildItem $dir -Filter "*_x64-setup.exe")
-          $msi = @(Get-ChildItem $dir -Filter "*.msi")
-          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "Expected one setup and one MSI for $tag" }
-          "tag=$tag" | Out-File $env:GITHUB_OUTPUT -Append
-          "setup=$($setup[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
-          "msi=$($msi[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+          node .github/scripts/old-releases.mjs --version $env:BUILD_VERSION --dir "$env:RUNNER_TEMP\old"
+          if ($LASTEXITCODE -ne 0) { throw "Could not get the old installers" }
 
       # The speech engine files the native build ships are the ones a
       # release builds (release.yml builds whisper.cpp with Vulkan and the
-      # Parakeet sidecar); here they are taken from the newest release's own
-      # setup, which was built from the same reviewed whisper.cpp commit, so
-      # the job need not build them. Extracted with 7-Zip; nothing runs.
+      # Parakeet sidecar); here they are taken from the newest native release's
+      # own setup (the last Tauri one's when there is none), which was built
+      # from the same reviewed whisper.cpp commit, so the job need not build
+      # them. Extracted with 7-Zip; nothing runs.
       - name: Take the engine files from the release's setup
         shell: pwsh
         run: |
           $out = "$env:RUNNER_TEMP\release-files"
-          7z x "${{ steps.old.outputs.setup }}" "-o$out" -y | Out-Null
+          7z x "${{ steps.old.outputs.native_setup || steps.old.outputs.tauri_setup }}" "-o$out" -y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "7-Zip could not read the setup" }
           Get-ChildItem $out -Recurse -File | ForEach-Object { $_.FullName.Substring($out.Length + 1) } | Write-Host
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\engine\bin\windows", "$env:RUNNER_TEMP\engine\models" | Out-Null
@@ -328,17 +326,22 @@ jobs:
 
       # Runs even when the script comparison above fails, so one run
       # reports both.
-      - name: Install over the newest release, launch, uninstall
+      - name: Install over the old releases, launch, uninstall
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         shell: pwsh
+        env:
+          NATIVE_OLD_NOTE: ${{ steps.old.outputs.native_note }}
         run: >-
           ./native/installer/bridge.ps1
           -Setup "${{ steps.bundle.outputs.setup }}"
           -Msi "${{ steps.bundle.outputs.msi }}"
           -NativeExe "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe"
-          -OldSetup "${{ steps.old.outputs.setup }}"
-          -OldMsi "${{ steps.old.outputs.msi }}"
-          -OldTag "${{ steps.old.outputs.tag }}"
+          -OldSetup "${{ steps.old.outputs.tauri_setup }}"
+          -OldMsi "${{ steps.old.outputs.tauri_msi }}"
+          -OldTag "${{ steps.old.outputs.tauri_tag }}"
+          -NativeOldSetup "${{ steps.old.outputs.native_setup }}"
+          -NativeOldVersion "${{ steps.old.outputs.native_version }}"
+          -NativeOldSkipped $env:NATIVE_OLD_NOTE
           -Version $env:TEST_VERSION
           -ResultsPath "$env:RUNNER_TEMP\native-installer-results.md"
           -Staged "$env:RUNNER_TEMP\native-bundle"

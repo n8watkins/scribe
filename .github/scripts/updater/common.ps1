@@ -51,6 +51,30 @@ function Feed([string] $version, [string] $file, [string] $signature) {
   }
 }
 
+# Starts the feed server and waits, up to a minute, until it hands out
+# $path: Python can take seconds to start on a busy runner. Throws when it
+# never does, since every scenario after it would fail for that reason.
+function Start-FeedServer([string] $path) {
+  $log = Join-Path $env:RUNNER_TEMP "updater-server.log"
+  $process = Start-Process python -ArgumentList @((Join-Path $PSScriptRoot "server.py"), $Work, $Port) -PassThru -NoNewWindow -RedirectStandardError $log
+  [void]$process.Handle # keeps ExitCode readable after exit
+  $started = Get-Date
+  $last = ""
+  while (((Get-Date) - $started).TotalSeconds -lt 60) {
+    if ($process.HasExited) { $last = "it exited with $($process.ExitCode)"; break }
+    try {
+      if ((Invoke-WebRequest "$base/$path" -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200) {
+        Check "the feed server answers" $true
+        Write-Host "        after $([int]((Get-Date) - $started).TotalMilliseconds) ms"
+        return $process
+      }
+    } catch { $last = $_.Exception.Message }
+    Start-Sleep -Milliseconds 250
+  }
+  if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+  throw "The feed server did not answer for $path within 60 s ($last): $(Get-Content $log -Raw -ErrorAction SilentlyContinue)"
+}
+
 function Scribe-Processes {
   @(Get-CimInstance Win32_Process -Filter "Name = 'Scribe.exe' OR Name = 'Scribe Dev.exe'")
 }

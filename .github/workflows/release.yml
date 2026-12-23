@@ -498,7 +498,7 @@ jobs:
           node "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles $bundles --no-sign
           if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
 
-      # What the bridge job installs over the newest release: the exe the
+      # What the bridge job installs over the old releases: the exe the
       # setup carries (to recognise it once installed) and the engine files
       # it ships.
       - name: Upload the staged native exe and engine files
@@ -786,7 +786,8 @@ jobs:
           retention-days: 14
 
   # The native app only: the candidate's own setup and MSI installed over the
-  # newest published release on a fresh runner (native/installer/bridge.ps1,
+  # last Tauri release (v0.21.2), and its setup over the newest native one, on
+  # a fresh runner (native/installer/bridge.ps1,
   # as native-installer.yml runs it on a test build): in place, the user's
   # settings, history and sign-in kept and shown, the Tauri app's leftovers
   # gone, the native app started on the real data and answering as Scribe,
@@ -796,7 +797,7 @@ jobs:
   # docs/NATIVE-PHASE3.md, risk 7). A beta has no MSI, so its MSI scenario
   # is skipped.
   bridge:
-    name: Native setup over the newest release
+    name: Native setup over the old releases
     needs: build-windows
     if: needs.build-windows.outputs.shell == 'native'
     runs-on: windows-latest
@@ -827,26 +828,22 @@ jobs:
             if ($actual -ne $Matches[1]) { throw "Checksum mismatch for $($Matches[2])" }
           }
 
-      - name: Download the newest published release's setup and MSI
+      # The last Tauri release (pinned, with its checksums) and the newest
+      # native release older than this build.
+      - name: Download the old releases' installers
         id: old
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_VERSION: ${{ needs.build-windows.outputs.version }}
         run: |
-          $tag = gh release view --repo ${{ github.repository }} --json tagName --jq .tagName
-          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw "Could not read the newest release" }
-          $dir = "$env:RUNNER_TEMP\old"
-          gh release download $tag --repo ${{ github.repository }} --pattern "*_x64-setup.exe" --pattern "*_x64_en-US.msi" --dir $dir
-          if ($LASTEXITCODE -ne 0) { throw "Could not download the $tag installers" }
-          $setup = @(Get-ChildItem $dir -Filter "*_x64-setup.exe")
-          $msi = @(Get-ChildItem $dir -Filter "*.msi")
-          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "Expected one setup and one MSI for $tag" }
-          "tag=$tag" | Out-File $env:GITHUB_OUTPUT -Append
-          "setup=$($setup[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
-          "msi=$($msi[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+          node .github/scripts/old-releases.mjs --version $env:BUILD_VERSION --dir "$env:RUNNER_TEMP\old"
+          if ($LASTEXITCODE -ne 0) { throw "Could not get the old installers" }
 
-      - name: Install over the newest release, launch, uninstall
+      - name: Install over the old releases, launch, uninstall
         shell: pwsh
+        env:
+          NATIVE_OLD_NOTE: ${{ steps.old.outputs.native_note }}
         run: |
           $candidate = (Resolve-Path candidate).Path
           $setup = @(Get-ChildItem $candidate -Filter "*-setup.exe")
@@ -861,9 +858,12 @@ jobs:
           ./native/installer/bridge.ps1 @msiArgs `
             -Setup $setup[0].FullName `
             -NativeExe "$staged\target\release\Scribe.exe" `
-            -OldSetup "${{ steps.old.outputs.setup }}" `
-            -OldMsi "${{ steps.old.outputs.msi }}" `
-            -OldTag "${{ steps.old.outputs.tag }}" `
+            -OldSetup "${{ steps.old.outputs.tauri_setup }}" `
+            -OldMsi "${{ steps.old.outputs.tauri_msi }}" `
+            -OldTag "${{ steps.old.outputs.tauri_tag }}" `
+            -NativeOldSetup "${{ steps.old.outputs.native_setup }}" `
+            -NativeOldVersion "${{ steps.old.outputs.native_version }}" `
+            -NativeOldSkipped $env:NATIVE_OLD_NOTE `
             -Version "${{ needs.build-windows.outputs.version }}" `
             -ResultsPath "$env:RUNNER_TEMP\native-bridge-results.md" `
             -Staged $staged
