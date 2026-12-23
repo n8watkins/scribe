@@ -49,8 +49,6 @@ fn wait_while(gate: &Gate) {
 /// The models the fixture's server lists (the same as today's capture's,
 /// `native/gallery/web/mock-ipc.js`).
 pub const MODELS: [&str; 2] = ["gemma-3-4b-it", "qwen2.5-7b-instruct"];
-/// The error a server that is down gives (today's capture's).
-pub const DOWN_ERROR: &str = "Connection refused (os error 10061)";
 /// What a finished transform says.
 pub const TRANSFORMED: &str = "Selection transformed.";
 
@@ -320,7 +318,10 @@ impl LocalAiEngine for FixtureLocalAi {
                 models: Vec::new(),
                 error: None,
             },
-            Server::Down => down(DOWN_ERROR.into()),
+            // The engine's words (`note_analysis::check_status`).
+            Server::Down => down(format!(
+                "Could not reach a local LLM server at {endpoint}. Is it running?"
+            )),
             Server::Nonsense => down(format!(
                 "The server at {endpoint} did not return an OpenAI-compatible model list."
             )),

@@ -288,8 +288,13 @@ export global Presets {
     }
 
     // `deriveCustomThemeVars`: the five core colors used directly, the rest
-    // stepped off them. The semantic colors are `:root`'s, as the custom
-    // theme inherits them, and its color-scheme stays dark.
+    // stepped off them. The semantic colors and what Chromium drew itself
+    // follow the background, as pastel words cannot be read on a light one:
+    // Midnight's on a dark background, Pewter's on one on which black
+    // contrasts more than white (a luminance over 0.179).
+    pure function is-light(c: CustomColors) -> bool {
+        return luminance(c.background) > 0.179;
+    }
     public pure function custom(c: CustomColors) -> Palette {
         return {
             bg: c.background,
@@ -319,11 +324,11 @@ export global Presets {
             text-secondary: mix(c.text, c.text-muted, 0.5),
             text-muted: c.text-muted,
             text-faint: mix(c.text-muted, c.background, 0.2),
-            danger: midnight.danger,
-            success: midnight.success,
-            warning: midnight.warning,
-            info: midnight.info,
-            light: false,
+            danger: is-light(c) ? daylight.danger : midnight.danger,
+            success: is-light(c) ? daylight.success : midnight.success,
+            warning: is-light(c) ? daylight.warning : midnight.warning,
+            info: is-light(c) ? daylight.info : midnight.info,
+            light: is-light(c),
         };
     }
 }

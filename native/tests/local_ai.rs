@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
 use scribe_native::{
     nav::Page,
-    pages::local_ai::fixtures::{DOWN_ERROR, FixtureLocalAi, Server},
+    pages::local_ai::fixtures::{FixtureLocalAi, Server},
     state::ShellState,
     ui::{LocalAiData, LocalAiMore},
     window::MainWindow,
@@ -333,9 +333,10 @@ fn the_local_ai_page_works_on_the_fixture_engine() {
     until("the second probe", || count(&engine, "status") == 2);
     pump(&main);
     assert!(says(&ui, "Not running"));
-    assert!(says(&ui, "No local AI server answered at"));
-    assert!(says(&ui, "http://127.0.0.1:1234/v1"));
-    assert!(says(&ui, &format!("). {DOWN_ERROR}")));
+    assert!(says(
+        &ui,
+        "Nothing answered at http://127.0.0.1:1234/v1. Start LM Studio or Ollama, load a model, and turn on its local server."
+    ));
 
     // ---- the mouse ----
     engine.set_server(Server::NoModels);

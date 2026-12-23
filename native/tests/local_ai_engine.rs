@@ -161,7 +161,14 @@ fn every_call_of_the_page_answers_on_the_real_engine() {
         "Test connection, nobody there",
         Box::new(move |p| {
             let probe = p.status(&closed);
-            format!("{} {}", probe.reachable, probe.error.is_some())
+            // The page tells "nothing answered" by these words
+            // (`LocalAiModel::down_line`).
+            let error = probe.error.unwrap_or_default();
+            format!(
+                "{} {}",
+                probe.reachable,
+                error.starts_with("Could not reach")
+            )
         }),
     );
     assert_eq!(down, "false true");

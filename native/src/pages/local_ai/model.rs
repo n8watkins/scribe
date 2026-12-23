@@ -339,6 +339,40 @@ impl LocalAiModel {
         )
     }
 
+    /// Why the last test found no usable server, and what to do: one
+    /// paragraph, in plain words. Most often nothing answered; a server
+    /// that did, wrongly, keeps the engine's reason. Empty otherwise.
+    pub fn down_line(&self) -> String {
+        const LM_STUDIO: &str = "http://127.0.0.1:1234/v1";
+        let Test::Done(probe) = &self.test else {
+            return String::new();
+        };
+        if probe.reachable {
+            return String::new();
+        }
+        let reason = probe.error.as_deref().unwrap_or_default();
+        if reason == "No server endpoint is set." {
+            return format!(
+                "No server address is set. Enter one above; LM Studio uses {LM_STUDIO}."
+            );
+        }
+        let endpoint = self.down_endpoint();
+        let (reason, advice) = if reason.is_empty() || reason.starts_with("Could not reach") {
+            (
+                format!("Nothing answered at {endpoint}."),
+                "Start LM Studio or Ollama, load a model, and turn on its local server.",
+            )
+        } else {
+            (reason.to_string(), "Check the server address above.")
+        };
+        let usual = if endpoint == LM_STUDIO {
+            String::new()
+        } else {
+            format!(" LM Studio uses {LM_STUDIO}.")
+        };
+        format!("{reason} {advice}{usual}")
+    }
+
     /// The line over the model list of a reachable server.
     pub fn models_hint(&self) -> String {
         match self.settings.model.trim() {

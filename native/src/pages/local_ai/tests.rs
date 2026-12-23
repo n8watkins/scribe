@@ -5,9 +5,7 @@ use std::time::{Duration, Instant};
 use scribe_core::{error::CommandError, events::CoreEvent, settings::AppSettings};
 
 use super::engine::{LocalAiEngine, LocalAiSettings, Patch, Probe};
-use super::fixtures::{
-    DOWN_ERROR, FixtureLocalAi, MODELS, Server, app_settings, describe, redact_address,
-};
+use super::fixtures::{FixtureLocalAi, MODELS, Server, app_settings, describe, redact_address};
 use super::model::{Field, LocalAiModel, Test, format_hotkey};
 use super::{Kept, LocalAiController};
 
@@ -220,6 +218,44 @@ fn the_connection_card_says_todays_words() {
     assert_eq!(model.down_endpoint(), "http://127.0.0.1:1234/v1");
     model.settings.endpoint.clear();
     assert_eq!(model.down_endpoint(), "the configured endpoint");
+}
+
+/// One paragraph in plain words for each way a test can fail. A server that
+/// answered badly is not said to be silent.
+#[test]
+fn the_failure_line_says_what_happened_and_what_to_do() {
+    let mut model = LocalAiModel::default();
+    assert_eq!(model.down_line(), "", "nothing was tested");
+    for (endpoint, error, line) in [
+        (
+            "http://127.0.0.1:1234/v1",
+            "Could not reach a local LLM server at http://127.0.0.1:1234/v1. Is it running?",
+            "Nothing answered at http://127.0.0.1:1234/v1. Start LM Studio or Ollama, load a model, and turn on its local server.",
+        ),
+        (
+            "http://localhost:11434/v1",
+            "Could not reach a local LLM server at http://localhost:11434/v1. Is it running?",
+            "Nothing answered at http://localhost:11434/v1. Start LM Studio or Ollama, load a model, and turn on its local server. LM Studio uses http://127.0.0.1:1234/v1.",
+        ),
+        (
+            "http://127.0.0.1:8080/v1",
+            "The server at http://127.0.0.1:8080/v1 returned HTTP 404 Not Found.",
+            "The server at http://127.0.0.1:8080/v1 returned HTTP 404 Not Found. Check the server address above. LM Studio uses http://127.0.0.1:1234/v1.",
+        ),
+        (
+            "",
+            "No server endpoint is set.",
+            "No server address is set. Enter one above; LM Studio uses http://127.0.0.1:1234/v1.",
+        ),
+    ] {
+        model.tested(Probe {
+            reachable: false,
+            endpoint: endpoint.into(),
+            models: Vec::new(),
+            error: Some(error.into()),
+        });
+        assert_eq!(model.down_line(), line);
+    }
 }
 
 #[test]
@@ -469,7 +505,15 @@ fn test_connection_reports_each_kind_of_server() {
     for (server, reachable, models, error) in [
         (Server::Models, true, 2, None),
         (Server::NoModels, true, 0, None),
-        (Server::Down, false, 0, Some(DOWN_ERROR.to_string())),
+        (
+            Server::Down,
+            false,
+            0,
+            Some(
+                "Could not reach a local LLM server at http://127.0.0.1:1234/v1. Is it running?"
+                    .to_string(),
+            ),
+        ),
         (
             Server::Nonsense,
             false,
