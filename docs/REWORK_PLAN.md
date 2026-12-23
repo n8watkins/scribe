@@ -382,7 +382,8 @@ atomic, clipboard-free UIA insert is reliable only for **empty value-backed edit
 controls**. Verdict: keep the hardened keystroke insert as the default; UIA would only
 be an opt-in with a keystroke fallback, worth shipping only if a Windows app-matrix
 shows a real win. Full report: `docs/EXPERIMENT_UIA_INSERT.md`. Prototype parked on
-branch `worktree-agent-a4954df2133cd0a2f` (NOT merged).
+branch `worktree-agent-a4954df2133cd0a2f` (NOT merged; keep it until the owner
+agrees to delete it).
 - **UI Automation atomic insert** (`TextPattern`/`ValuePattern`): a *true* atomic,
   clipboard-free, keystroke-free insert for **supported** controls (standard edits,
   many browser fields), with keystroke fallback. This is the only path that could

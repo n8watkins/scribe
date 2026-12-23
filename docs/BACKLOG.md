@@ -10,8 +10,14 @@ None of these is decided or scheduled.
 - Inserting text that is already certain before the dictation stops.
 - A short first-run guide.
 - Creating the private backup repository for the user: only if the owner approves the extra GitHub administration permission it needs, and how it looks to the user.
+- A sturdier clipboard restore on Windows: skip the formats Windows makes up from others and the OLE ones (`crates/scribe-core/src/platform/windows.rs` saves every format held in memory today), and give the restore a hidden owner window, as the paste already has (`clipboard_loan.rs`).
 
 [COMPETITIVE-ANALYSIS.md](COMPETITIVE-ANALYSIS.md) has the background of the first three.
+
+## Known and left alone
+
+- Windows Defender once flagged the unsigned installer of Scribe Dev, which is retired, as `Bearfoos.A!ml`, a guess by its machine learning.
+  The owner chose to ignore it; if it ever flags a release, report the file to Microsoft as a false positive.
 
 ## If macOS and Linux come back
 

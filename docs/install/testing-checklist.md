@@ -49,7 +49,7 @@ Use the default hotkeys from the guide (Mac `Control+Option+…`, Linux `Ctrl+Al
 12. **Other apps:** dictate into a browser text field and into a terminal (Mac: Terminal or iTerm; Linux: your terminal), and into Slack if you use it.
 13. **App switch:** start dictating, switch to another app before the text arrives; Scribe should not paste into the wrong app and should say the text is on the clipboard.
 14. **Paste last:** press the paste-last hotkey in another app; the last dictation is inserted again.
-    Then press it with Scribe's own window in front: the text goes to the app below it.
+    Then press it with Scribe's own window in front: on a Mac and on Linux with X11 the text goes to the app below it; on Wayland Scribe only copies it.
 15. **Type it out:** set **Insert method → Type it out** on the **Dictation** page and repeat 9.
 16. **Discard:** start a recording and press the discard hotkey; nothing is inserted.
 17. **Transform** (optional, needs a local AI server set up on **Local AI**): select a sentence in the editor, press the transform hotkey, speak an instruction; the selection is rewritten.
