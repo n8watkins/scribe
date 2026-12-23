@@ -344,6 +344,45 @@ fn row_buttons_reach_the_engine() {
 }
 
 #[test]
+fn copy_audio_reaches_the_engine_and_says_when_the_recording_is_gone() {
+    let (page, engine, _) = page(12);
+    page.toggle_select("fx00001");
+    page.copy_audio("fx00001");
+    page.wait_idle();
+    let m = page.model();
+    assert!(engine.calls().contains(&"copy-audio fx00001".to_string()));
+    assert!(m.error.is_none() && m.busy.is_none());
+    assert!(
+        m.selected.contains(&"fx00001".to_string()),
+        "the text was not used, so the row stays in the selection"
+    );
+
+    // fx00002 has none: the message Play gives, and the row is free again.
+    page.play("fx00002");
+    page.wait_idle();
+    let played = page.model().error;
+    assert!(played.is_some());
+    page.retry();
+    page.copy_audio("fx00002");
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!(m.error, played);
+    assert!(m.busy.is_none());
+
+    // Another app holds the clipboard; the next copy clears the line.
+    engine.fail_next("Could not open the clipboard; another app may be holding it.");
+    page.copy_audio("fx00001");
+    page.wait_idle();
+    assert_eq!(
+        page.model().view().error.as_deref(),
+        Some("Could not open the clipboard; another app may be holding it.")
+    );
+    page.copy_audio("fx00001");
+    page.wait_idle();
+    assert!(page.model().error.is_none());
+}
+
+#[test]
 fn clear_all_empties_the_tab() {
     let (page, engine, _) = page(12);
     assert_eq!(page.model().clear_confirm().confirm, "Clear history");

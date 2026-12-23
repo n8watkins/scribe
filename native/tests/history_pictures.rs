@@ -43,12 +43,13 @@ const PIXEL_SHARE: f64 = 0.001;
 
 /// The states pictured: the window opened on History, then what the scene
 /// does to it.
-pub const SCENES: [&str; 7] = [
+pub const SCENES: [&str; 8] = [
     "empty",
     "filled",
     "search",
     "search-none",
     "open",
+    "notes",
     "combine",
     "delete",
 ];
@@ -189,6 +190,8 @@ fn draw_all() -> Vec<(String, Picture)> {
                     page.wait_idle();
                     page.toggle_expanded("fx00007");
                 }
+                // The Notes tab: a note with a recording has every button.
+                "notes" => page.set_tab(Tab::Notes),
                 "combine" => {
                     page.toggle_select("fx00001");
                     page.toggle_select("fx00002");
@@ -198,7 +201,7 @@ fn draw_all() -> Vec<(String, Picture)> {
                 _ => {}
             }
             settle();
-            assert_eq!(page.model().tab, Tab::Dictations);
+            assert_eq!(page.model().tab == Tab::Notes, scene == "notes");
             render(&window, SIZE);
             advance(Duration::from_secs(1));
             pictures.push((format!("{scene}-{theme_name}"), render(&window, SIZE)));

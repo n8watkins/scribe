@@ -113,7 +113,30 @@ fn the_page_runs_on_the_real_engine() {
         "transcript_audio_missing"
     );
 
-    // Combine, oldest first, and save it as a new entry.
+    // Copy audio reaches the engine: an entry with no recording says what
+    // Play says. The copy itself is the Windows proof's (a real clipboard);
+    // here the engine says this system can't.
+    #[cfg(not(windows))]
+    assert_eq!(
+        page.copy_audio(&ids[0]).unwrap_err().code,
+        "file_clipboard_unsupported"
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        page.copy_audio(&ids[2]).unwrap_err().code,
+        "transcript_audio_missing"
+    );
+    let voice_file = |t: &Transcript| {
+        let mut t = t.clone();
+        t.audio_path = Some(clip.to_string_lossy().to_string());
+        scribe_core::voice_files::make(core.backend().dirs(), &t).unwrap()
+    };
+    let copies: Vec<_> = all.transcripts.iter().map(voice_file).collect();
+    assert_eq!(
+        copies[0].file_name().unwrap(),
+        "Water the fern on the windowsill.wav"
+    );
+
     let joined = page.combine(&[ids[0].clone(), ids[2].clone()]).unwrap();
     assert_eq!(joined, format!("{}\n\n{}", texts[2].0, texts[0].0));
     page.save_combined(&joined).unwrap();
@@ -121,11 +144,15 @@ fn the_page_runs_on_the_real_engine() {
     assert!(page.save_combined("  ").is_err());
 
     // Delete one; clear the notes; clear the history (notes are kept).
+    // Each takes the copies of its recordings that were made for pasting.
     page.delete(&ids[2]).unwrap();
+    assert_eq!([0, 1, 2].map(|n| copies[n].exists()), [true, true, false]);
     assert_eq!(page.search(&query(None, false)).unwrap().total, 3);
     page.clear_notes().unwrap();
+    assert_eq!([0, 1].map(|n| copies[n].exists()), [true, false]);
     assert_eq!(page.search(&query(None, true)).unwrap().total, 0);
     page.clear_history().unwrap();
+    assert!(!copies[0].exists());
     assert_eq!(page.search(&query(None, false)).unwrap().total, 0);
 
     // An entry that is gone cannot be analyzed, and the engine says which.

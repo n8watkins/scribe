@@ -67,6 +67,8 @@ pub trait HistoryEngine: Send + Sync + 'static {
     /// `get_transcript_audio`: the clip's WAV bytes (today's view gets them
     /// as base64 for the browser's player).
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError>;
+    /// The clip on the clipboard as a file. Not in the Tauri app.
+    fn copy_audio(&self, id: &str) -> Result<(), CommandError>;
     /// `combine_transcripts`, with today's separator.
     fn combine(&self, ids: &[String]) -> Result<String, CommandError>;
     /// `save_combined_transcript`.
@@ -119,12 +121,7 @@ impl HistoryEngine for CoreHistory {
     }
 
     fn delete(&self, id: &str) -> Result<(), CommandError> {
-        let state = self.0.backend();
-        state.db()?.delete_transcript(id)?;
-        // "Open in editor" may have left a plain-text copy; it goes with the
-        // transcript.
-        let _ = std::fs::remove_file(state.dirs().editor_copy(id));
-        Ok(())
+        data_hygiene::delete_transcript(self.0.backend(), id)
     }
 
     fn clear_history(&self) -> Result<(), CommandError> {
@@ -136,19 +133,11 @@ impl HistoryEngine for CoreHistory {
     }
 
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError> {
-        let path = {
-            let db = self.0.backend().db()?;
-            let transcript = match db.get_transcript_by_id(id)? {
-                Some(transcript) => Some(transcript),
-                // With history off the dictation lives only in the Last
-                // Transcript Buffer, which can still carry a clip.
-                None => db.get_last_transcript()?.filter(|last| last.id == id),
-            };
-            transcript
-                .and_then(|transcript| transcript.audio_path)
-                .ok_or_else(transcript_audio_missing)?
-        };
-        std::fs::read(&path).map_err(|_| transcript_audio_missing())
+        output::transcript_audio(&self.0, id)
+    }
+
+    fn copy_audio(&self, id: &str) -> Result<(), CommandError> {
+        output::copy_transcript_audio(&self.0, id).map(|_| ())
     }
 
     fn combine(&self, ids: &[String]) -> Result<String, CommandError> {

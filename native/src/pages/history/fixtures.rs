@@ -364,6 +364,14 @@ impl HistoryEngine for FixtureHistory {
         }
     }
 
+    fn copy_audio(&self, id: &str) -> Result<(), CommandError> {
+        self.record(format!("copy-audio {id}"))?;
+        let has = lock(&self.transcripts)
+            .iter()
+            .any(|t| t.id == id && t.audio_path.is_some());
+        has.then_some(()).ok_or_else(transcript_audio_missing)
+    }
+
     fn combine(&self, ids: &[String]) -> Result<String, CommandError> {
         self.record(format!("combine {}", ids.join(",")))?;
         let all = lock(&self.transcripts);
