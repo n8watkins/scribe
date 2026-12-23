@@ -125,7 +125,7 @@ the CPU-only binary fetch). Then:
 
 ## Housekeeping noted (not done — out of tonight's scope)
 
-- `docs/HANDOFF.md` and `docs/STATUS_AND_NEXT_STEPS.md` still say "0.5.22" — they
+- `docs/HANDOFF.md` and `docs/STATUS_AND_NEXT_STEPS.md` (both removed since) still say "0.5.22" — they
   predate 0.5.23/0.5.24 and want a refresh (on `main`).
 - **Decide on the branch:** `feat/gpu-vulkan-spike` holds the spike workflow + GPU
   docs. The workflow is exploratory; the docs are worth keeping. Merge the docs to

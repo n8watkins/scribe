@@ -1,6 +1,7 @@
 # Scribe: full assessment (plan for a fresh session)
 
 > **History:** this assessment was done in October 2026; its results are in [`assessment-2026-10/`](assessment-2026-10/README.md).
+> The site scribe.n8builds.dev and its repository `scribe-web`, which both mention, were retired in December 2026; Scribe's page is on n8builds.dev.
 
 Written 2026-10-27.
 Start a new Claude Code session in `~/projects/desktop/scribe/scribe-app`, run `git fetch && git switch main && git pull`, and read this file there (`docs/ASSESSMENT_PLAN_2026-10.md`).
@@ -15,7 +16,7 @@ The assessment comes first; changes come only after the owner has read the repor
 ## Read first
 
 1. This file.
-2. `README.md`, `SECURITY.md`, `docs/HANDOFF.md`, `docs/STATUS_AND_NEXT_STEPS.md`.
+2. `README.md`, `SECURITY.md`, [`docs/HANDOFF.md`](https://github.com/n8watkins/scribe/blob/6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6/docs/HANDOFF.md), [`docs/STATUS_AND_NEXT_STEPS.md`](https://github.com/n8watkins/scribe/blob/6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6/docs/STATUS_AND_NEXT_STEPS.md) (both removed since; the links are their last versions).
 3. Earlier UX thinking, so the assessment builds on it instead of repeating it: `docs/UX_REFINEMENT_BACKLOG.md` (2026-06-21: an Integrations view for GitHub and LM Studio, and more), `docs/FRONTEND_UX_REFINEMENT_PLAN.md`, `docs/COMPETITIVE-ANALYSIS.md`, `docs/PRD.md`.
 4. The landing page's own notes: `~/projects/desktop/scribe/scribe-web/docs/scribe-review-and-videos.md`.
 
