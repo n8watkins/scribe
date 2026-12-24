@@ -17,7 +17,7 @@
 ## CI: Windows only
 
 - Scribe is Windows-only (owner decision, 2026-12-12): pull requests and pushes to main build and test only the Windows app and the native Windows shell. No macOS or Linux app job runs on them.
-- `.github/workflows/macos.yml` and `linux.yml` stay only because `release.yml` calls them for a stable release; they have no pull request or push trigger. Do not add one back.
+- `.github/workflows/macos.yml` and `linux.yml` stay so the paused macOS and Linux versions can be built and tested by hand and come back later; `release.yml` does not call them (`v0.21.2` was the last release with their files), and they have no pull request or push trigger. Do not add one back.
 - Open pull requests as drafts while work is in progress, and mark them ready for review when you want the full checks: on a draft, the heavy workflows (Windows end-to-end, Updater, Installer upgrade, and the native proofs) skip, and the quick checks (commit messages, CI's lint, tests and Windows backend build, the native shell) still run.
 
 ## CI: the native checks
@@ -29,6 +29,6 @@
 
 ## Two user interfaces
 
-- Scribe has two UIs: the native Windows app (`native/`, Slint) and the Tauri app (`app/`), which is still what the published stable release ships. The native app leads on Windows, and the Tauri app may differ from it: a user-facing change is made in the native app, and nothing has to be copied to the other one or checked against it.
+- Scribe has two UIs: the native Windows app (`native/`, Slint), which a release builds from `0.22.0` on, and the Tauri app (`app/`), which the stable releases up to `v0.21.2` ship. The native app leads on Windows, and the Tauri app may differ from it: a user-facing change is made in the native app, and nothing has to be copied to the other one or checked against it.
 - The engine (`crates/scribe-core`, `crates/scribe-desktop`) and the data format stay common to both: a change there must keep both apps working on the same settings, history and files.
 - `docs/PARITY.md` is a feature inventory for anyone who picks the Tauri app up again, not a list the two must match. When a change adds, removes or alters a feature, update its row in the same pull request.

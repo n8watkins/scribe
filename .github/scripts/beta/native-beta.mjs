@@ -4,6 +4,11 @@
 // every copy on the native 0.22.0-rc.1 with the Tauri app, and use the
 // version up (docs/BETA.md, "Once a native beta is out").
 //
+// And refuses the native app under a version before FIRST_NATIVE: a tag push
+// builds the native app, and `npm run release` with no bump given picks a
+// patch while main has only fixes, so it would ship the new app to everyone
+// as 0.21.3.
+//
 //   node .github/scripts/beta/native-beta.mjs 0.22.0 tauri    # the version and the Windows app
 //   node .github/scripts/beta/native-beta.mjs --new-version   # npm's `preversion` script
 //
@@ -17,11 +22,13 @@
 // read refuses: guessing wrong cannot be undone once a version is out.
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { TAG_DEFAULT_SHELL } from "./release-inputs.mjs";
+import { SHELLS, TAG_DEFAULT_SHELL } from "./release-inputs.mjs";
 import { compare, parse } from "./semver-compare.mjs";
 
 const REPOSITORY = process.env.GITHUB_REPOSITORY || "n8watkins/scribe";
 const NATIVE_LOCK = "/native/Cargo.lock";
+/** The first version whose Windows app is the native one; v0.21.2 was the last Tauri one. */
+const FIRST_NATIVE = "0.22.0";
 const SETUP = /^Scribe_(\d+\.\d+\.\d+-rc\.\d+)_x64-setup\.exe$/;
 
 const core = (version) => parse(version).core.join(".");
@@ -46,12 +53,16 @@ export function betaVersions(names) {
  * and every newer minor are refused, and so is 0.22.1 while 0.22.0 itself
  * was never released. A Tauri 0.22.1 after 0.22.0 is the planned way back
  * from a native release (docs/NATIVE-PHASE4.md, "Rollback") and passes; so
- * does every version older than the beta's (0.21.3).
+ * does every version older than the beta's (0.21.3). The native app is
+ * refused below FIRST_NATIVE and passes from it on.
  * @param {{version: string, shell: string, nativeBetas: string[], released: string[]}} build
  *   nativeBetas: published native beta versions; released: published stable versions
  */
 export function refusal({ version, shell, nativeBetas, released }) {
-  if (shell === "native") return null;
+  if (shell === "native") {
+    if (compare(core(version), FIRST_NATIVE) >= 0) return null;
+    return `${version} may not be built as the native app: ${FIRST_NATIVE} is its first version. For the native release run npm run release with minor, not patch.`;
+  }
   const target = parse(version).core;
   for (const beta of nativeBetas) {
     const base = core(beta);
@@ -96,12 +107,18 @@ function main(args) {
   const version = hook ? process.env.npm_new_version : args[0];
   const shell = hook ? TAG_DEFAULT_SHELL : args[1];
   let problem;
-  try {
-    if (!version || !["tauri", "native"].includes(shell)) throw new Error("give the version and the Windows app, tauri or native");
-    parse(version);
-    problem = shell === "native" ? null : refusal({ version, shell, nativeBetas: publishedNativeBetas(version), released: releasedVersions() });
-  } catch (error) {
-    problem = `Could not tell whether a native beta stands in the way of ${version ?? "this version"}: ${(error.stderr || error.message).trim()}`;
+  if (!SHELLS.includes(shell)) {
+    problem = `The Windows app must be ${SHELLS.join(" or ")}, not '${shell ?? ""}'.`;
+  } else {
+    try {
+      if (!version) throw new Error("give the version");
+      parse(version);
+      // The published betas matter to a Tauri build only.
+      const published = shell === "native" ? { nativeBetas: [], released: [] } : { nativeBetas: publishedNativeBetas(version), released: releasedVersions() };
+      problem = refusal({ version, shell, ...published });
+    } catch (error) {
+      problem = `Could not tell whether ${version ?? "this version"} may be built as the ${shell} app: ${(error.stderr || error.message).trim()}`;
+    }
   }
   if (!problem) {
     console.log(`${version} may be built as the ${shell} app.`);
