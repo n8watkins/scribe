@@ -46,8 +46,11 @@ name: Native proofs (Windows)
 # gallery). The comparisons ended when the port was done
 # (docs/NATIVE-PHASE3.md, "The comparisons ended").
 #
-# What runs (the `changes` job, .github/scripts/native-ci.mjs): the shell,
-# build and kit jobs on every run; a page's job when that page's own files
+# What runs (the `changes` job, .github/scripts/native-ci.mjs): nothing on a
+# pull request that changes only documents no code reads (`docsOnly`), by a
+# job's `if` and never a path filter, since a skipped job passes a required
+# check and a skipped workflow leaves it waiting. Otherwise the shell, build
+# and kit jobs on every run; a page's job when that page's own files
 # change, also when they come with the few lines that wire a page in (the
 # registration files in native-ci.mjs) and a new name under NATIVE_PAGES;
 # everything when anything else shared changes (the kit, the frame,
@@ -126,6 +129,7 @@ jobs:
       contents: read
       pull-requests: read # the pull request's changed files
     outputs:
+      native: ${{ steps.changes.outputs.native }}
       shared: ${{ steps.changes.outputs.shared }}
       pages: ${{ steps.changes.outputs.pages }}
       nightly: ${{ steps.changes.outputs.nightly }}
@@ -157,6 +161,8 @@ jobs:
   # else. Nothing built here ships: release.yml and beta.yml build their own.
   shell:
     name: Native shell (Windows)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native == 'true') }}
     runs-on: windows-latest
     # Room for a run on main that starts with no cache: it builds the release
     # profile too, and one cut off there saves no cache for the next.
@@ -242,6 +248,8 @@ jobs:
   # native/Cargo.toml (fat LTO), which the memory proofs measure.
   build:
     name: Native shell, release build and smoke (Windows)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -305,6 +313,8 @@ jobs:
   # native/gallery builds the gallery alone.
   gallery:
     name: Native kit golden pictures
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

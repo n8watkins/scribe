@@ -164,6 +164,28 @@ embed-resource = "3"
 # The exe's product names and publisher, read from the Tauri configs.
 serde_json = "1"
 
+# The root Cargo.toml's debug profiles, for this workspace of its own: less
+# debug information, so the checks and tests build and link faster. A panic
+# still names its file and line; `--profile full-debug` is for a debugger.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = "none"
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = "none"
+
+[profile.full-debug]
+inherits = "dev"
+debug = "full"
+
+[profile.full-debug.package."*"]
+debug = "full"
+
 # The shell stays resident all day.
 [profile.release]
 codegen-units = 1
