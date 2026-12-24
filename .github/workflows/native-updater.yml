@@ -47,6 +47,8 @@ on:
       - "native/src/main.rs"
       - "native/src/shutdown.rs"
       - "native/src/this_copy.rs"
+      # Part of the cache's key, as the lock is: main refills the cache.
+      - "native/Cargo.toml"
       - "native/Cargo.lock"
       - "native/installer/hooks.nsh"
       - ".github/scripts/updater/**"
@@ -64,7 +66,10 @@ env:
   FEED_PORT: "47971"
   # The release profile without link-time optimization: the three versions
   # differ by one string, and each would otherwise link for many minutes.
-  # What a release's exe is built like is native-installer.yml's to prove.
+  # The fully optimized exe is proved by release.yml's `bridge` job, which
+  # beta.yml runs too: it installs the exact candidate over the old releases
+  # before anything is published. native-installer.yml sets the same two
+  # values, to share this job's cache.
   CARGO_PROFILE_RELEASE_LTO: "off"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
@@ -86,9 +91,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
-      # A cache of its own: the profile above differs from the native jobs'.
+      # Not the native jobs' cache: the profile above differs from theirs.
+      # Saved here on main, and read by native-installer.yml too.
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          shared-key: native-fast
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -179,7 +186,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           foreach ($version in "0.99.0-rc.1", "0.99.0-rc.2", "0.99.0") {
             $env:SCRIBE_NATIVE_VERSION = $version
-            cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --features test-updates
+            cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --bin scribe-native --features test-updates
             if ($LASTEXITCODE -ne 0) { throw "Building $version failed" }
             $bundle = "$env:RUNNER_TEMP\native-bundle"
             ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources "$env:RUNNER_TEMP\engine" -Version $version -Out $bundle
