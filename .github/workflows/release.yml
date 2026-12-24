@@ -291,6 +291,7 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           workspaces: ". -> target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Vulkan SDK
         uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2

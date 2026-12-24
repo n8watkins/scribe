@@ -91,27 +91,23 @@ jobs:
         with:
           workspaces: ". -> target"
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # The policy's own tests in each build the job relies on: with the test
-      # feature (its feed and key from the environment), without it (plain
-      # HTTP refused, the published feeds and key), and in the end-to-end
-      # build (never checks unless it is also a test-updates build). One
-      # command per step: a pwsh step fails only on its last command's exit
-      # code.
+      # The policy's own tests in the builds ci.yml does not test: with the
+      # test feature (its feed and key from the environment) and in the
+      # end-to-end build (never checks unless it is also a test-updates
+      # build). Without either feature (plain HTTP refused, the published
+      # feeds and key) they run in ci.yml's required backend job, as the
+      # start guard's do. One command per step: a pwsh step fails only on its
+      # last command's exit code.
       - name: Lint the test-updates feature
         run: cargo clippy --locked --workspace --all-targets --features app/test-updates -- -D warnings
 
       - name: Test the update policy with the test feature
         run: cargo test --locked -p scribe-core --lib --features test-updates updates
 
-      - name: Test the update policy without it
-        run: cargo test --locked -p scribe-core --lib updates
-
       - name: Test the update policy in the end-to-end build
         run: cargo test --locked -p scribe-core --lib --features e2e-audio updates
-
-      - name: Test the start guard
-        run: cargo test --locked -p scribe-desktop --lib start
 
       - name: Restore whisper.cpp build
         id: whisper-cache

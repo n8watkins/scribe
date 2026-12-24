@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { appDependencies, classify, decide, extraMissing, isNightly, NIGHTLY_EXTRAS, pagePatterns, problems, touchesNative } from "./native-ci.mjs";
+import { appDependencies, classify, decide, docsOnly, extraMissing, isNightly, NIGHTLY_EXTRAS, pagePatterns, problems, touchesNative } from "./native-ci.mjs";
 
 const pages = ["history", "words"];
 const run = (files) => classify(files, { pages });
@@ -121,6 +121,65 @@ test("Markdown under native/ and the native docs run no proof and skip the app",
   assert.equal(r.shared, false);
   assert.deepEqual(r.pages, []);
   assert.equal(r.app, false);
+});
+
+const documents = ["README.md", "FAQ.md", "AGENTS.md", "RELEASING.md", "SECURITY.md", "native/README.md", "docs/BETA.md", "docs/assessment-2026-10/README.md"];
+
+test("a pull request of documents only runs neither the app's jobs nor the native ones", () => {
+  for (const files of [...documents.map((f) => [f]), documents]) {
+    for (const draft of [false, true]) {
+      const r = decide("pull_request", { files, pages, draft });
+      const { app, native, rustAudit, shared } = r;
+      assert.deepEqual({ app, native, rustAudit, shared, pages: r.pages, full: r.full }, { app: false, native: false, rustAudit: false, shared: false, pages: [], full: false }, files.join());
+    }
+  }
+});
+
+test("a file that code reads is never documents only, alone or among documents", () => {
+  for (const f of [
+    "CHANGELOG.md", // the app and the native About and update pages
+    "docs/MICROPHONE-OFF.md", // a scribe-core test
+    "docs/media/slint/MadeWithSlint-logo-dark.svg", // the native About page
+    "app/README.md",
+    "app/src-tauri/resources/models/README.md", // shipped, and a test reads it
+    "native/tests/about-data/changelog-0.20.0.md",
+    "docs/README.md.png",
+    "xdocs/BETA.md",
+    "native/ui/pages/history.slint",
+    ".github/workflows/ci.yml",
+  ]) {
+    for (const files of [[f], [...documents, f]]) {
+      assert.equal(docsOnly(files), false, f);
+      assert.equal(decide("pull_request", { files, pages }).native, true, f);
+      assert.equal(decide("pull_request", { files, pages, draft: true }).native, true, f);
+    }
+  }
+  for (const f of ["CHANGELOG.md", "docs/MICROPHONE-OFF.md", "docs/media/slint/MadeWithSlint-logo-dark.svg"]) assert.equal(run([f]).app, true, f);
+});
+
+test("an unknown list, main, the nightly run and a manual one run the native jobs whatever the files", () => {
+  for (const files of [null, []]) {
+    assert.equal(docsOnly(files), false);
+    assert.equal(decide("pull_request", { files, pages }).native, true);
+  }
+  for (const event of ["push", "schedule", "workflow_dispatch"]) {
+    const r = decide(event, { files: event === "push" ? documents : null, pages });
+    assert.equal(r.native, true, event);
+    assert.equal(r.app, true, event);
+  }
+});
+
+// A string pin: the three jobs that otherwise always run go by `native`, and
+// run when the `changes` job itself failed.
+test("the native shell's own jobs go by the native output", () => {
+  const workflow = readFileSync(new URL("../workflows/native-proofs.yml", import.meta.url), "utf8");
+  assert.ok(workflow.includes("\n      native: ${{ steps.changes.outputs.native }}\n"));
+  for (const job of ["shell", "build", "gallery"]) {
+    const from = workflow.slice(workflow.indexOf(`\n  ${job}:\n`) + 1);
+    const text = from.slice(0, from.indexOf("\n    steps:\n"));
+    assert.ok(text.includes("\n    needs: changes\n"), job);
+    assert.ok(text.includes("\n    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native == 'true') }}\n"), job);
+  }
 });
 
 test("anything outside native/ runs the app's jobs", () => {

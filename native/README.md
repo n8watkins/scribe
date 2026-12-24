@@ -275,7 +275,11 @@ To have the open proof window told its scale changed, as a move to another monit
 
 A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`) reads the pull request's files and decides what runs.
 
-- Every run: the native shell (lock, formatting, clippy, tests, the no-Tauri check), the release build and smoke, and the kit's golden pictures.
+- A pull request that changes only documents no code reads: nothing, neither the native jobs nor the app's.
+  The list is `DOCUMENTS` in `native-ci.mjs`: `README.md`, `FAQ.md`, `AGENTS.md`, `RELEASING.md` and `SECURITY.md` at the root, this file, and the Markdown under `docs/`.
+  `CHANGELOG.md` and `docs/MICROPHONE-OFF.md` are not on it, because code compiles them in, and neither are the pictures under `docs/media/slint/`.
+  The web demo's workflow still runs for this file: it goes by path, and its path is all of `native/`.
+- Every other run: the native shell (lock, formatting, clippy, tests, the no-Tauri check), the release build and smoke, and the kit's golden pictures.
 - When a page's own files change: that page's job.
   A page's own files are `ui/pages/<page>.slint` or `ui/pages/<page>/`, `src/pages/<page>.rs` or `src/pages/<page>/`, `src/bin/scribe-<page>-*.rs`, `tests/<page>.rs`, `tests/<page>_*.rs`, `tests/<page>-*/` (its golden pictures) and `scripts/<page>.ps1`.
 - A page's own files may come with the lines that wire a page in, and still run only that page: the registration files (`REGISTRATION_FILES` in `native-ci.mjs`: `ui/pages/host.slint`, `ui/shell.slint`, `src/pages.rs`, `src/window.rs`, `gallery/web/icons.mjs`), and new names under `NATIVE_PAGES` with nothing else in the workflow changed.
@@ -283,7 +287,7 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
   The rule is by path, not by what the lines say: the registration files are trusted to hold only a page's wiring when a page's own files come with them.
 - When anything else under `native/` changes (the kit, its icons included, the frame, `src/` outside one page, the Cargo files, `scripts/proof-kit.ps1`, the rest of the gallery), the registration files without a page's own files beside them, a name removed from `NATIVE_PAGES`, any other change to the workflow, or `native-ci.mjs`: everything, every page included.
   A kit change can alter every page, the frame and the pill, so it runs everything; put the kit changes a page needs in a pull request of their own, landed first, and the page's pull request then runs only its page.
-  Markdown under `native/` runs no proof.
+  Other Markdown under `native/` runs no proof.
   The `changes` job's log says which files made everything run.
 - On main: everything, after any change to `native/` or `crates/`; a run on main that started is never cancelled, and the "Native checks" job fails the commit's check when any job failed or did not run.
   A push to main that touches neither runs the shell's jobs.
@@ -301,6 +305,13 @@ A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`
 - In CI (`ci.yml`), a pull request that changes only `native/`, the native workflow and the native documents skips the app's jobs (a skipped job passes its required check); the Rust audit still runs when `native/Cargo.lock` changes.
 
 Rust caches are one per system, `shared-key: native`, saved from main only (by the shell job on Windows, which on main also builds the release profile into it, and by the kit job on Linux), so a new pull request starts warm.
+
+Two workflows of their own install the app: "Native installer" (`native-installer.yml`) and "Native updater" (`native-updater.yml`).
+Both build it without link-time optimization, and only the app, not the proof programs.
+They share a second cache, `shared-key: native-fast`, which the updater saves on main and the installer only reads.
+Their `CARGO_PROFILE_RELEASE_*` values must stay the same, because those are part of the cache's key.
+So the installer job proves the setup and the MSI, the move from the old releases and the first start, but not the optimization users get.
+That is proved by the `bridge` job of `release.yml`, which `beta.yml` runs too: it installs the exact release candidate, fully optimized, over the old releases before anything is published (a beta has no MSI, so the MSI part is only in a stable release).
 
 To add a page's checks (one page per pull request):
 

@@ -108,6 +108,9 @@ pub enum DictationCommand {
     /// Transcribe the kept "Nothing heard" recording anyway and save it to
     /// History (`dictation::transcribe_nothing_heard`).
     TranscribeNothingHeard,
+    /// Stop this recording as [`DictationCommand::Stop`] does, unless it has
+    /// ended: the stops Scribe makes itself.
+    StopSession { session_id: String },
     /// The job before is done: take over the dictation that was started
     /// meanwhile (`next_dictation`), and finish it when it was stopped too.
     StartNext,
@@ -192,7 +195,9 @@ pub fn admits(status: &AppStatus, command: &DictationCommand) -> bool {
         DictationCommand::StartNote
         | DictationCommand::StartTransform
         | DictationCommand::TranscribeNothingHeard => startable,
-        DictationCommand::Stop => *status == AppStatus::Recording,
+        DictationCommand::Stop | DictationCommand::StopSession { .. } => {
+            *status == AppStatus::Recording
+        }
         // These check their own preconditions (an active session, a last
         // transcript) and no-op cleanly without one.
         DictationCommand::Cancel
@@ -469,17 +474,6 @@ impl DictationWorker {
         intent: Intent,
         status: impl FnOnce() -> Result<AppStatus, CommandError>,
     ) -> Result<(), CommandError> {
-        self.submit_intent_requested(intent, status, Some(Instant::now()))
-    }
-
-    /// [`Self::submit_intent`] for an intent asked for at `requested`
-    /// (`None`: Scribe acts on its own, as silence auto-stop does).
-    fn submit_intent_requested(
-        &self,
-        intent: Intent,
-        status: impl FnOnce() -> Result<AppStatus, CommandError>,
-        requested: Option<Instant>,
-    ) -> Result<(), CommandError> {
         // Read the pending count before the status: a start that finishes in
         // between has already moved the status to Recording.
         let start_pending = self.pending_starts.load(Ordering::SeqCst) > 0;
@@ -487,7 +481,7 @@ impl DictationWorker {
         match resolve(&status, start_pending, intent) {
             // A refusal (Scribe is closing for an update) goes back to the
             // caller, which shows it.
-            Some(command) => self.enqueue_requested(command, None, requested),
+            Some(command) => self.enqueue(command, None),
             None => {
                 log::debug!("Ignored {:?} while {:?}", intent, status);
                 Ok(())
@@ -510,6 +504,12 @@ impl DictationWorker {
     /// recording error, the same way hotkey errors always were.
     pub fn send(&self, command: DictationCommand) {
         let _ = self.enqueue(command, None);
+    }
+
+    /// [`Self::send`] for a command nobody asked for (silence auto-stop): it
+    /// is not timed as a request.
+    pub(crate) fn send_on_its_own(&self, command: DictationCommand) {
+        let _ = self.enqueue_requested(command, None, None);
     }
 
     /// Queues a command and blocks until it has run. Never call this on the
@@ -604,6 +604,7 @@ fn finishes_dictation(command: &DictationCommand) -> bool {
     matches!(
         command,
         DictationCommand::Stop
+            | DictationCommand::StopSession { .. }
             | DictationCommand::FinishTimedOut { .. }
             | DictationCommand::FinishDisconnected { .. }
             | DictationCommand::FinishSilent { .. }
@@ -765,26 +766,14 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 /// audio callback thread: it never waits for the command to run.
 pub fn submit(core: &Core, intent: Intent) {
     let worker = core.dictation_worker();
-    match next_dictation::takes(core, intent, worker.finishing(), Instant::now()) {
+    let now = core.backend().next_dictation().now();
+    match next_dictation::takes(core, intent, worker.finishing(), now) {
         Ok(true) => return,
         Ok(false) => {}
         Err(error) => return next_dictation::refuse(core, error),
     }
     let status = || Ok(core.backend().app_state()?.status().clone());
     if let Err(error) = core.dictation_worker().submit_intent(intent, status) {
-        audio::emit_recording_error(core.host().as_ref(), error);
-    }
-}
-
-/// [`submit`] for an intent Scribe acts on by itself, which nobody asked for
-/// (silence auto-stop): a stop it makes is timed from when its recording
-/// ended, not as a stop request.
-pub fn submit_on_its_own(core: &Core, intent: Intent) {
-    let status = || Ok(core.backend().app_state()?.status().clone());
-    if let Err(error) = core
-        .dictation_worker()
-        .submit_intent_requested(intent, status, None)
-    {
         audio::emit_recording_error(core.host().as_ref(), error);
     }
 }
@@ -891,6 +880,14 @@ fn execute(
             Outcome::Done
         }
         DictationCommand::Stop => {
+            stop_and_transcribe(core, requested)?;
+            Outcome::Done
+        }
+        DictationCommand::StopSession { session_id } => {
+            let active = core.backend().audio()?.active_session_id() == Some(&session_id);
+            if !active {
+                return Ok(Outcome::Skipped);
+            }
             stop_and_transcribe(core, requested)?;
             Outcome::Done
         }
@@ -1028,6 +1025,7 @@ mod tests {
             DictationCommand::FinishDisconnected { .. } => "disconnected",
             DictationCommand::FinishSilent { .. } => "silent",
             DictationCommand::TranscribeNothingHeard => "transcribe-nothing-heard",
+            DictationCommand::StopSession { .. } => "stop-session",
             DictationCommand::StartNext => "start-next",
         }
     }
@@ -1231,6 +1229,7 @@ mod tests {
                     return Err(CommandError::new("no_last_transcript", "Nothing to paste."))
                 }
                 DictationCommand::FinishTimedOut { .. }
+                | DictationCommand::StopSession { .. }
                 | DictationCommand::FinishDisconnected { .. }
                 | DictationCommand::FinishSilent { .. }
                 | DictationCommand::TranscribeNothingHeard
@@ -1839,9 +1838,9 @@ mod tests {
         let worker = DictationWorker::spawn_with_executor(times.clone()).unwrap();
         let recording = || Ok(AppStatus::Recording);
         worker.submit_intent(Intent::Stop, recording).unwrap();
-        worker
-            .submit_intent_requested(Intent::Stop, recording, None)
-            .unwrap();
+        worker.send_on_its_own(DictationCommand::StopSession {
+            session_id: "s".into(),
+        });
         wait_until("both stops ran", || times.0.lock().unwrap().len() == 2);
         assert_eq!(*times.0.lock().unwrap(), [true, false]);
     }

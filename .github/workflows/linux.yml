@@ -68,6 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           workspaces: ". -> target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # CPU only and statically linked, so the two binaries need no shared
       # whisper or ggml libraries next to them and no OpenMP runtime. The
