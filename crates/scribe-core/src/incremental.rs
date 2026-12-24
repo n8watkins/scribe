@@ -650,6 +650,8 @@ struct Segment {
     /// ([`Segmenter::taken_quiet`]): its text is dropped when it is only the
     /// model's words for silence.
     quiet: bool,
+    /// It ends in words much softer than the rest.
+    soft_ending: Option<SoftEnding>,
 }
 
 /// Live segments held in memory at once, queued or being transcribed: 2,
@@ -949,6 +951,7 @@ impl WorkerLink {
                     written: None,
                     near_silent,
                     quiet,
+                    soft_ending: soft_ending(&normalized),
                 });
             }
             self.spill(path, wav, near_silent, quiet)
@@ -1023,8 +1026,80 @@ impl WorkerLink {
             written: Some(written_rx),
             near_silent,
             quiet,
+            soft_ending: None,
         })
     }
+}
+
+/// The end of a segment, said much more softly than the rest of it after a
+/// short pause ("... on Friday evening. [a second] Please."). Beside the
+/// louder words the model leaves such an ending out.
+#[derive(Debug)]
+struct SoftEnding {
+    /// The ending alone, for the voice detector.
+    alone: WavBytes,
+    /// The whole segment with the ending as loud as the rest.
+    raised: WavBytes,
+}
+
+/// The window the level is measured in, at 16 kHz: 20 ms.
+const LEVEL_WINDOW: usize = 320;
+/// How much softer than the rest an ending is, to be raised: under 0.3 of
+/// its level (-10 dB). At -12 dB the model left out 2 of 15 last words after
+/// a second's pause, at -18 dB 8 and at -24 dB 13; at the same level none
+/// (`docs/VOICE-CHECK.md`).
+const SOFT_ENDING_LEVEL: f32 = 0.3;
+/// The pause before it, in windows: 400 ms, longer than the gaps inside and
+/// between words said in one go.
+const SOFT_ENDING_PAUSE: usize = 20;
+/// Softer than this it is not told from the room.
+const SOFT_ENDING_FAINTEST: f32 = 0.003;
+/// The most it is raised: 24 dB.
+const SOFT_ENDING_MAX_GAIN: f32 = 16.0;
+
+/// The soft ending of a segment (its 16 kHz samples, padded), if it has one.
+fn soft_ending(samples: &[f32]) -> Option<SoftEnding> {
+    let levels: Vec<f32> = samples.chunks(LEVEL_WINDOW).map(audio::chunk_rms).collect();
+    // The level of the rest: its loud windows, but not the loudest, which
+    // may be a cough.
+    let mut sound: Vec<f32> = levels
+        .iter()
+        .copied()
+        .filter(|level| *level >= SILENCE_RMS_THRESHOLD)
+        .collect();
+    sound.sort_by(f32::total_cmp);
+    let rest = *sound.get(sound.len() * 9 / 10)?;
+    let after = 1 + levels
+        .iter()
+        .rposition(|level| *level >= rest * SOFT_ENDING_LEVEL)?;
+    let (_, later) = levels[after..].split_at_checked(SOFT_ENDING_PAUSE)?;
+    let ending = later.iter().copied().fold(0.0, f32::max);
+    if ending < SOFT_ENDING_FAINTEST {
+        return None;
+    }
+    // It starts after the first pause that long; its lead-in goes with it.
+    let mut pause = 0;
+    let first = after
+        + levels[after..].iter().position(|level| {
+            let starts = *level >= ending * SOFT_ENDING_LEVEL;
+            if starts && pause >= SOFT_ENDING_PAUSE {
+                return true;
+            }
+            pause = if starts { 0 } else { pause + 1 };
+            false
+        })?;
+    let start = (first - SOFT_ENDING_PAUSE / 2) * LEVEL_WINDOW;
+    let gain = (rest / ending).min(SOFT_ENDING_MAX_GAIN);
+    let mut raised = samples.to_vec();
+    for (at, sample) in raised[start..].iter_mut().enumerate() {
+        // Raised over 20 ms, so it makes no click.
+        let ramp = (at as f32 / LEVEL_WINDOW as f32).min(1.0);
+        *sample = (*sample * (1.0 + (gain - 1.0) * ramp)).clamp(-1.0, 1.0);
+    }
+    Some(SoftEnding {
+        alone: WavBytes(Arc::new(audio::wav_bytes(&samples[start..]).ok()?)),
+        raised: WavBytes(Arc::new(audio::wav_bytes(&raised).ok()?)),
+    })
 }
 
 /// `samples` as the speech model reads them (16 kHz), with
@@ -1257,9 +1332,12 @@ impl SessionEngine {
 ///
 /// When the detector can't tell, everything is transcribed and kept but a
 /// quiet segment's classic words for silence ([`keeps_text`]).
+///
+/// A segment that ends in words much softer than the rest ([`SoftEnding`])
+/// is given to the model with them raised when there is a voice in them.
 fn add_segment(
     engine: &mut impl LiveEngine,
-    segment: &Segment,
+    segment: &mut Segment,
     joined: &mut String,
 ) -> Result<bool, String> {
     let unsure = segment.near_silent || segment.quiet;
@@ -1269,6 +1347,13 @@ fn add_segment(
         if voice == Some(false) {
             return Ok(false);
         }
+    }
+    if let Some(ending) = segment.soft_ending.take() {
+        if engine.hears_voice(&segment.path, Some(&ending.alone)) == Some(true) {
+            segment.wav = Some(ending.raised);
+        }
+        // The detector's copy; the segment itself is in memory.
+        let _ = fs::remove_file(&segment.path);
     }
     let text = engine.transcribe(segment, joined)?;
     if !unsure && !text.trim().is_empty() && crate::voice::is_silence_phrase(&text, true) {
@@ -1296,7 +1381,10 @@ fn add_segment(
 /// leaves such quiet words out of the whole recording's text. The whole
 /// recording decides when nothing was said before it (it then goes through
 /// the stop's speech check), when a word may be cut at its end, when the
-/// model writes nothing for it and when the detector can't tell.
+/// model writes nothing or only its words for silence ("Thank you.") for it,
+/// and when the detector can't tell. The model isn't given the text so far:
+/// for a word this faint it writes a variation of it ("Please read the
+/// book.").
 fn add_unheard(engine: &mut impl LiveEngine, unheard: Unheard, joined: &mut String) -> bool {
     let voice = engine.hears_voice(&unheard.path, Some(&unheard.wav));
     let added = match voice {
@@ -1308,14 +1396,15 @@ fn add_unheard(engine: &mut impl LiveEngine, unheard: Unheard, joined: &mut Stri
                 written: None,
                 near_silent: true,
                 quiet: true,
+                soft_ending: None,
             };
-            match engine.transcribe(&segment, joined) {
-                Ok(text) => {
+            match engine.transcribe(&segment, "") {
+                Ok(text) if !crate::voice::is_silence_phrase(&text, false) => {
                     let before = joined.len();
                     append_segment(joined, &text, false);
                     joined.len() > before
                 }
-                Err(_) => false,
+                _ => false,
             }
         }
         _ => false,
@@ -1371,7 +1460,7 @@ fn coordinate(
 
     loop {
         match msg_rx.recv() {
-            Ok(Msg::Segment(segment)) => {
+            Ok(Msg::Segment(mut segment)) => {
                 // A segment the spill thread writes: wait for its file (on
                 // this thread, never the recording worker's).
                 if !failed
@@ -1387,7 +1476,7 @@ fn coordinate(
                     failed = true;
                 }
                 if !failed {
-                    match add_segment(&mut engine, &segment, &mut joined) {
+                    match add_segment(&mut engine, &mut segment, &mut joined) {
                         Ok(added) => {
                             segments += 1;
                             if !added {
@@ -1900,6 +1989,8 @@ mod tests {
         prompted: bool,
         transcribed: Arc<AtomicUsize>,
         checked: Arc<AtomicUsize>,
+        /// The samples it was given, for each segment held in memory.
+        given: Arc<Mutex<Vec<Vec<f32>>>>,
     }
 
     impl Fake {
@@ -1911,20 +2002,22 @@ mod tests {
                 prompted: true,
                 transcribed: Arc::default(),
                 checked: Arc::default(),
+                given: Arc::default(),
             }
         }
 
         /// The text after `so_far`, for a segment marked so.
         fn adds(&mut self, near_silent: bool, quiet: bool, so_far: &str) -> String {
-            let segment = Segment {
+            let mut segment = Segment {
                 path: PathBuf::new(),
                 wav: None,
                 written: None,
                 near_silent,
                 quiet,
+                soft_ending: None,
             };
             let mut joined = so_far.to_string();
-            add_segment(self, &segment, &mut joined).unwrap();
+            add_segment(self, &mut segment, &mut joined).unwrap();
             joined
         }
     }
@@ -1932,6 +2025,12 @@ mod tests {
     impl LiveEngine for Fake {
         fn transcribe(&mut self, segment: &Segment, _: &str) -> Result<String, String> {
             self.transcribed.fetch_add(1, Ordering::SeqCst);
+            if let Some(wav) = &segment.wav {
+                let reader = hound::WavReader::new(std::io::Cursor::new(&wav.0[..])).unwrap();
+                let samples = reader.into_samples::<i16>();
+                let samples = samples.map(|s| f32::from(s.unwrap()) / f32::from(i16::MAX));
+                self.given.lock().unwrap().push(samples.collect());
+            }
             let text = self.quiet_text.filter(|_| segment.quiet);
             Ok(text.unwrap_or(self.text).to_string())
         }
@@ -2078,10 +2177,53 @@ mod tests {
         ] {
             let result = session(&audio, Fake::new("Words.", Some(true))).unwrap();
             assert_eq!(result.text, text);
-            // The model wrote nothing for it: the whole recording decides.
-            let mut engine = Fake::new("Words.", Some(true));
-            engine.quiet_text = Some("");
-            assert!(session(&audio, engine).is_err());
+            // The model wrote nothing for it, or only its words for silence:
+            // the whole recording decides.
+            for unsure in ["", "Thank you."] {
+                let mut engine = Fake::new("Words.", Some(true));
+                engine.quiet_text = Some(unsure);
+                assert!(session(&audio, engine).is_err(), "{unsure:?}");
+            }
+        }
+    }
+
+    /// The owner's "it's cutting off the last little bit": a last word said
+    /// softly a second after the rest is in the same phrase, where the model
+    /// leaves it out. With a voice in it, the model is given the phrase with
+    /// its ending as loud as the rest; a breath or a click there is not
+    /// raised.
+    #[test]
+    fn a_soft_word_at_the_end_of_a_phrase_is_raised() {
+        let spoken = speech(1_000);
+        let word = |level: f32| vec![level; RATE as usize * 300 / 1_000];
+        let phrase = |level: f32, pause: usize| {
+            [&spoken[..], &silence(pause), &word(level), &silence(100)].concat()
+        };
+        for (name, audio, voice, last) in [
+            ("a soft word", phrase(0.05, 500), Some(true), 0.5),
+            (
+                "very soft: 24 dB at most",
+                phrase(0.01, 500),
+                Some(true),
+                0.16,
+            ),
+            ("a breath", phrase(0.05, 500), Some(false), 0.05),
+            ("can't tell", phrase(0.05, 500), None, 0.05),
+            ("said in one go", phrase(0.05, 200), Some(true), 0.05),
+            ("nearly as loud", phrase(0.2, 500), Some(true), 0.2),
+        ] {
+            let engine = Fake::new("Words.", voice);
+            let given = engine.given.clone();
+            session(&audio, engine).unwrap();
+            let given = given.lock().unwrap();
+            assert_eq!(given.len(), 1, "{name}: one run of the model");
+            let word_starts = given[0].len() - RATE as usize * 700 / 1_000;
+            let middle = RATE as usize * 100 / 1_000;
+            let heard = audio::chunk_rms(&given[0][word_starts + middle..][..middle]);
+            assert!((heard - last).abs() < 0.01, "{name}: {heard}");
+            // The rest is as it was.
+            let before = audio::chunk_rms(&given[0][..RATE as usize]);
+            assert!((before - 0.5).abs() < 0.01, "{name}: {before}");
         }
     }
 
