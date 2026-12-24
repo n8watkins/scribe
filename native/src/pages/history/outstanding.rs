@@ -1,7 +1,9 @@
 //! What the user agreed to in a dialog and the engine has not finished: it
 //! outlives the page that asked for it. The window keeps one
-//! [`Outstanding`] for every opening of History and Your data; a quit waits
-//! for it (`shutdown::QuitWait`), closing the window never does.
+//! [`Outstanding`] for every opening of History and one for Your data; a
+//! quit waits for them (`shutdown::QuitWait`), closing the window never
+//! does. When the page that asked is gone, the one open by then is told how
+//! it ended ([`Outstanding::settled`]).
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -14,8 +16,23 @@ pub struct Outstanding(Arc<Shared>);
 struct Shared {
     running: Mutex<Vec<&'static str>>,
     settled: Condvar,
-    /// Why a delete failed after its page closed ([`Outstanding::leave`]).
-    left: Mutex<Option<String>>,
+    told: Mutex<Told>,
+    /// Another page that lists what these delete ([`Outstanding::telling`]).
+    also: Option<Outstanding>,
+}
+
+/// Takes how a delete ended (why it failed, if it did); false when the page
+/// is gone.
+type Page = Box<dyn Fn(Option<String>) -> bool + Send>;
+
+/// One lock for both, so that a page opening just then either is told or
+/// finds what was left.
+#[derive(Default)]
+struct Told {
+    /// The page opened last.
+    page: Option<Page>,
+    /// Why a delete failed with no page open.
+    left: Option<String>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -66,13 +83,39 @@ impl Outstanding {
         }
     }
 
-    /// A delete failed with nobody there to read why: History says so when
-    /// it opens next, so what is still there is never a silent surprise.
-    pub fn leave(&self, error: String) {
-        *lock(&self.0.left) = Some(error);
+    /// Deletes whose success also changes what `other`'s page lists.
+    pub fn telling(other: &Outstanding) -> Self {
+        Self(Arc::new(Shared {
+            also: Some(other.clone()),
+            ..Shared::default()
+        }))
+    }
+
+    /// `page` is the open one from now on. It only queues what it is told:
+    /// it is called with the lock held.
+    pub fn opened(&self, page: impl Fn(Option<String>) -> bool + Send + 'static) {
+        lock(&self.0.told).page = Some(Box::new(page));
+    }
+
+    /// A delete ended (`error`: why it failed) and the page that asked for
+    /// it is gone. The page open now reads again and shows the error; with
+    /// none open, the error waits for the next one, so what is still there
+    /// is never a silent surprise.
+    pub fn settled(&self, error: Option<String>) {
+        if let (None, Some(also)) = (&error, &self.0.also) {
+            also.settled(None);
+        }
+        let mut told = lock(&self.0.told);
+        let heard = told.page.as_ref().is_some_and(|page| page(error.clone()));
+        if !heard {
+            told.page = None;
+            if error.is_some() {
+                told.left = error;
+            }
+        }
     }
 
     pub fn take_left(&self) -> Option<String> {
-        lock(&self.0.left).take()
+        lock(&self.0.told).left.take()
     }
 }

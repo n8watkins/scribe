@@ -157,6 +157,24 @@ impl HistoryController {
         }
     }
 
+    /// A delete that an earlier opening asked for ended: the list is read
+    /// again, and a failure shown. False when this page cannot say it.
+    fn settled(&self, error: Option<String>) -> bool {
+        let weak = self.downgrade();
+        let deletes = self.inner.deletes.clone();
+        let show: Job = Box::new(move || match weak.upgrade() {
+            Some(this) => {
+                this.reload_now();
+                if error.is_some() {
+                    this.change(|m| m.error = error);
+                }
+            }
+            // Closed before its turn: the next opening is told.
+            None => deletes.settled(error),
+        });
+        lock(&self.inner.jobs).send(show).is_ok()
+    }
+
     /// A handle that does not keep the page alive (for callbacks the window
     /// keeps longer than the page).
     pub fn downgrade(&self) -> WeakHistory {
@@ -199,13 +217,15 @@ impl HistoryController {
     }
 
     /// Runs a delete the user confirmed, now, on a thread of its own that
-    /// holds the engine. Its answer goes to `then` on the page's thread; a
-    /// failure with the page closed is kept for the next opening. `done`
-    /// runs after either.
+    /// holds the engine. Its answer goes to `then` on the page's thread, a
+    /// failure as what to show (`refused` says what did not happen); with
+    /// the page closed, to the one open by then, or to the next
+    /// ([`Outstanding::settled`]). `done` runs after either.
     fn run_confirmed(
         &self,
+        refused: &'static str,
         act: impl FnOnce(&dyn HistoryEngine) -> Result<(), CommandError> + Send + 'static,
-        then: impl FnOnce(&HistoryController, Result<(), CommandError>) + Send + 'static,
+        then: impl FnOnce(&HistoryController, Result<(), String>) + Send + 'static,
         done: impl FnOnce() + Send + 'static,
     ) {
         let engine = self.inner.engine.clone();
@@ -220,14 +240,14 @@ impl HistoryController {
                 let message = crate::friendly_error::NOTHING_TO_SHOW;
                 Err(CommandError::new("internal_error", message))
             });
-            if let Err(error) = &result {
+            let result = result.map_err(|error| {
                 log::warn!("A confirmed History delete failed ({})", error.code);
-            }
+                format!("{refused} {}", error_text(&error))
+            });
             let answer: Job = Box::new(move || {
-                match (weak.upgrade(), result) {
-                    (Some(inner), result) => then(&HistoryController { inner }, result),
-                    (None, Err(error)) => deletes.leave(error_text(&error)),
-                    (None, Ok(())) => {}
+                match weak.upgrade() {
+                    Some(inner) => then(&HistoryController { inner }, result),
+                    None => deletes.settled(result.err()),
                 }
                 done();
             });
@@ -275,10 +295,14 @@ impl HistoryController {
             Ok(settings) => this.change(|m| m.settings = settings),
             Err(error) => log::warn!("History could not read the settings: {}", error.message),
         });
-        self.load(0);
-        // After the load, which clears the error line.
-        self.run(|this| {
-            if let Some(error) = this.inner.deletes.take_left() {
+        let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.run(move |this| {
+            // A delete that ends from here on is heard, after this load;
+            // one that ended before is in it, or left its failure.
+            let (weak, deletes) = (this.downgrade(), &this.inner.deletes);
+            deletes.opened(move |error| weak.upgrade().is_some_and(|page| page.settled(error)));
+            this.load_now(generation, 0);
+            if let Some(error) = deletes.take_left() {
                 this.change(|m| m.error = Some(error));
             }
         });
@@ -551,6 +575,7 @@ impl HistoryController {
         });
         let row = id.clone();
         self.run_confirmed(
+            "The entry could not be deleted.",
             move |engine| engine.delete(&id),
             move |this, result| {
                 match result {
@@ -558,7 +583,7 @@ impl HistoryController {
                         this.change(|m| m.deselect(&row));
                         this.reload_now();
                     }
-                    Err(error) => this.change(|m| m.error = Some(error_text(&error))),
+                    Err(error) => this.change(|m| m.error = Some(error)),
                 }
                 this.change(|m| m.free(&row));
             },
@@ -580,6 +605,11 @@ impl HistoryController {
             }
         });
         self.run_confirmed(
+            if notes {
+                "The notes could not be cleared."
+            } else {
+                "The transcript history could not be cleared."
+            },
             move |engine| {
                 if notes {
                     engine.clear_notes(confirmed)
@@ -596,7 +626,7 @@ impl HistoryController {
                         });
                         this.reload_now();
                     }
-                    Err(error) => this.change(|m| m.error = Some(error_text(&error))),
+                    Err(error) => this.change(|m| m.error = Some(error)),
                 }
                 this.change(|m| m.clearing = false);
             },

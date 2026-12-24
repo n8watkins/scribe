@@ -739,6 +739,9 @@ fn a_token_stored_as_cancel_was_pressed_shows_as_connected() {
     // GitHub's answer was already on its way: the token is stored.
     engine.give_the_token();
     wait_for("the token", || fixture.account() == Account::Connected);
+    // The canceled sign-in's thread tells the page after that, and
+    // `wait_idle` does not wait for a canceled sign-in.
+    wait_for("the page to show it", || page.model().connected());
     page.wait_idle();
     let m = page.model();
     assert!(m.connected(), "the page shows the account that is stored");

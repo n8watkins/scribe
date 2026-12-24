@@ -316,20 +316,20 @@ fn the_controller_reaches_the_engine_for_every_control() {
     page.wait_idle();
     assert_eq!(
         page.model().error.as_deref(),
-        Some("The database is locked.")
+        Some("The last transcript could not be cleared. The database is locked.")
     );
     assert!(!page.model().clearing_last);
     let (tx, rx) = std::sync::mpsc::channel();
     page.clear_history(move |ok| tx.send(ok).unwrap());
     assert!(rx.recv().unwrap());
     assert!(engine.calls().contains(&"clear-history".to_string()));
-    engine.fail_next("The history could not be cleared.");
+    engine.fail_next("The database is locked.");
     let (tx, rx) = std::sync::mpsc::channel();
     page.clear_history(move |ok| tx.send(ok).unwrap());
     assert!(!rx.recv().unwrap());
     assert_eq!(
         page.model().data_error.as_deref(),
-        Some("The history could not be cleared.")
+        Some("The transcript history could not be cleared. The database is locked.")
     );
 
     // Export: the scope and format chosen, the path said; a cancelled
@@ -510,6 +510,86 @@ fn a_quit_waits_for_a_confirmed_clear() {
     let bound = now() + std::time::Duration::from_secs(5);
     assert!(deletes.wait_until(bound).is_empty());
     assert!(engine.calls().contains(&"clear-history".to_string()));
+}
+
+/// The page closed on a clear and opened again before it is done: the open
+/// page reads again when it worked, and says why when it did not.
+#[test]
+fn a_page_opened_again_is_told_how_the_clear_ended() {
+    let engine = Arc::new(FixtureYourData::new(None));
+    let deletes = Outstanding::default();
+    let open = || {
+        let page = YourDataController::keeping(engine.clone(), deletes.clone());
+        page.start();
+        page.wait_idle();
+        page
+    };
+    let reads = || engine.calls().iter().filter(|c| *c == "settings").count();
+    let within = |done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() && std::time::Instant::now() < end {
+            std::thread::yield_now();
+        }
+        done()
+    };
+    let mut page = open();
+    let refused = "The transcript history could not be cleared. The database is busy.";
+    for fails in [false, true] {
+        engine.hold_clears(true);
+        page.clear_history(|_| ());
+        drop(page);
+        page = open();
+        let before = reads();
+        if fails {
+            engine.fail_next("The database is busy.");
+        }
+        engine.hold_clears(false);
+        assert!(within(&|| reads() > before), "it reads again");
+        page.wait_idle();
+        let shown = page.model().data_error;
+        assert_eq!(shown.as_deref(), fails.then_some(refused));
+    }
+    // Nobody there to read it: the next opening says it, once.
+    engine.hold_clears(true);
+    page.clear_history(|_| ());
+    drop(page);
+    engine.fail_next("The database is busy.");
+    engine.hold_clears(false);
+    let bound = crate::clock::Instant::now() + std::time::Duration::from_secs(5);
+    assert!(deletes.wait_until(bound).is_empty());
+    assert_eq!(open().model().data_error.as_deref(), Some(refused));
+    assert_eq!(open().model().data_error, None);
+}
+
+/// History opened while a clear asked for on Your data still waits: its
+/// list is read again when the clear is done.
+#[test]
+fn history_reads_again_after_a_clear_on_your_data() {
+    use crate::pages::history::{HistoryController, fixtures as history};
+    let engine = Arc::new(FixtureYourData::new(None));
+    let of_history = Outstanding::default();
+    let page = YourDataController::keeping(engine.clone(), Outstanding::telling(&of_history));
+    engine.hold_clears(true);
+    page.clear_history(|_| ());
+    drop(page);
+    let entries = Arc::new(history::FixtureHistory::new(12, None));
+    let listed = HistoryController::keeping(
+        entries.clone(),
+        Arc::new(history::FixturePlayer::new(None, true)),
+        crate::pages::history::model::Zone::Local,
+        std::time::Duration::ZERO,
+        of_history,
+    );
+    listed.start();
+    listed.wait_idle();
+    assert_eq!(listed.model().total, 12);
+    entries.set_transcripts(Vec::new());
+    engine.hold_clears(false);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while listed.model().total > 0 && std::time::Instant::now() < end {
+        std::thread::yield_now();
+    }
+    assert_eq!(listed.model().total, 0);
 }
 
 /// The fixture engine for everything but the settings, which it stores in

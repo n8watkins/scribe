@@ -106,7 +106,12 @@ impl Task {
 
     /// Stores the change and shows the answer.
     fn save(&self, save: Save) {
-        self.answer(save, self.engine.set(save.change));
+        self.saved(save, self.engine.set(save.change));
+    }
+
+    /// Shows what became of `save`, and what it changed besides.
+    fn saved(&self, save: Save, answer: Result<DataSettings, CommandError>) {
+        self.answer(save, answer);
         // History off, or a shorter window, can remove the backup.
         self.read_backup();
     }
@@ -215,12 +220,38 @@ impl YourDataController {
     }
 
     /// [`Self::run`] for a delete the user asked for: a quit waits for it.
-    fn run_delete(&self, job: impl FnOnce(&Task) + Send + 'static) {
-        let running = self.inner.deletes.begin("a delete on Your data");
+    /// `job` answers what to say when it failed; with the page closed
+    /// meanwhile, the one open by then is told ([`Outstanding::settled`]).
+    fn run_delete(&self, job: impl FnOnce(&Task) -> Option<String> + Send + 'static) {
+        let deletes = self.inner.deletes.clone();
+        let running = deletes.begin("a delete on Your data");
         self.run(move |task| {
             let _running = running;
-            job(task);
+            let error = job(task);
+            if task.page.upgrade().is_none() {
+                deletes.settled(error);
+            }
         });
+    }
+
+    /// A delete that an earlier opening asked for ended: what the page
+    /// shows is read again, and a failure shown. False when this page
+    /// cannot say it.
+    fn settled(&self, error: Option<String>) -> bool {
+        let task = self.task();
+        let deletes = self.inner.deletes.clone();
+        let show: Job = Box::new(move || {
+            if task.page.upgrade().is_none() {
+                // Closed before its turn: the next opening is told.
+                return deletes.settled(error);
+            }
+            task.refresh();
+            task.read_backup();
+            if error.is_some() {
+                task.change(|m| m.data_error = error);
+            }
+        });
+        lock(&self.inner.jobs).send(show).is_ok()
     }
 
     /// Runs `job`, which shows a file dialog, on a thread of its own.
@@ -264,8 +295,15 @@ impl YourDataController {
     /// (`loadDataDir`; a logs or failed-recordings folder that cannot be
     /// read only leaves its row without a path).
     pub fn start(&self) {
+        let (weak, deletes) = (self.downgrade(), self.inner.deletes.clone());
+        self.run(move |_| {
+            // A delete that ends from here on is heard, after these reads;
+            // one that ended before is in them, or left its failure.
+            deletes.opened(move |error| weak.upgrade().is_some_and(|page| page.settled(error)));
+        });
         self.refresh();
-        self.run(|task| {
+        let deletes = self.inner.deletes.clone();
+        self.run(move |task| {
             let engine = &task.engine;
             let data = engine.data_dir();
             let logs = engine.logs_dir().ok();
@@ -285,6 +323,9 @@ impl YourDataController {
                 m.failed_dir = failed;
             });
             task.read_backup();
+            if let Some(error) = deletes.take_left() {
+                task.change(|m| m.data_error = Some(error));
+            }
         });
     }
 
@@ -313,14 +354,17 @@ impl YourDataController {
                     error.message
                 );
             }
+            // The engine's own message already says what was not removed.
+            let error = result.err().map(|error| error_text(&error));
             task.change(|m| {
                 m.removing_backup = false;
-                if let Err(error) = result {
-                    m.data_error = Some(error_text(&error));
+                if error.is_some() {
+                    m.data_error = error.clone();
                 }
             });
             task.read_backup();
             done();
+            error
         });
     }
 
@@ -376,8 +420,17 @@ impl YourDataController {
             return;
         };
         self.run_delete(move |task| {
-            task.save(save);
+            let answer = task.engine.set(save.change);
+            let error = answer.as_ref().err().map(|error| {
+                let why = error_text(error);
+                format!("The shorter time to keep entries could not be saved. {why}")
+            });
+            task.saved(save, answer);
+            if error.is_some() {
+                task.change(|m| m.error = error.clone());
+            }
             done();
+            error
         });
     }
 
@@ -433,13 +486,18 @@ impl YourDataController {
             if let Err(error) = &result {
                 log::warn!("Could not clear the last transcript. {}", error.message);
             }
+            let error = result.err().map(|error| {
+                let why = error_text(&error);
+                format!("The last transcript could not be cleared. {why}")
+            });
             task.change(|m| {
                 m.clearing_last = false;
-                if let Err(error) = result {
-                    m.error = Some(error_text(&error));
+                if error.is_some() {
+                    m.error = error.clone();
                 }
             });
             task.read_backup();
+            error
         });
     }
 
@@ -459,10 +517,14 @@ impl YourDataController {
                 log::warn!("Could not clear the history. {}", error.message);
             }
             let ok = result.is_ok();
+            let error = result.err().map(|error| {
+                let why = error_text(&error);
+                format!("The transcript history could not be cleared. {why}")
+            });
             task.change(|m| {
                 m.clearing_history = false;
-                if let Err(error) = result {
-                    m.data_error = Some(error_text(&error));
+                if error.is_some() {
+                    m.data_error = error.clone();
                 }
             });
             if ok {
@@ -474,6 +536,7 @@ impl YourDataController {
             // native switch, which holds it too.
             task.read_backup();
             done(ok);
+            error
         });
     }
 

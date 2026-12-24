@@ -1229,6 +1229,11 @@ mod tests {
         state.db().unwrap().save_note_transcript(&ahead).unwrap();
         write_aged(&dirs.failed_recordings().join("old.wav"), DAY);
         write_aged(&dirs.editor_copy("old"), DAY);
+        // A file dated in the future (a mistaken clock) goes too.
+        let ahead_file = dirs.failed_recordings().join("ahead.wav");
+        write(&ahead_file, b"x");
+        let file = fs::File::options().write(true).open(&ahead_file).unwrap();
+        file.set_modified(SystemTime::now() + DAY).unwrap();
 
         let confirmed = Utc::now();
         // Past a file system's coarse clock.
@@ -1249,6 +1254,7 @@ mod tests {
         let saved = state.db().unwrap().get_last_transcript().unwrap();
         assert_eq!(saved.unwrap().id, new[0]);
         assert!(!dirs.failed_recordings().join("old.wav").exists());
+        assert!(!ahead_file.exists());
         assert!(dirs.failed_recordings().join("new.wav").exists());
         assert!(!dirs.editor_copy("old").exists() && dirs.editor_copy("new").exists());
         assert!(last(&dirs).is_some());

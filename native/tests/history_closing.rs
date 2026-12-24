@@ -205,15 +205,32 @@ fn start_analysis(slow: &Slow, ui: &ScribeWindow) -> String {
     note
 }
 
-/// Enter on the dialog's focused confirm button.
+/// The dialog opens on Cancel: Tab, then Enter on its confirm button.
 fn confirm(ui: &ScribeWindow, title: &str) {
     assert!(soon(|| ui.get_dialog_open()), "the dialog for {title}");
     assert_eq!(ui.get_dialog().title, title);
-    let key: slint::SharedString = Key::Return.into();
-    ui.window()
-        .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
-    ui.window()
-        .dispatch_event(WindowEvent::KeyReleased { text: key });
+    for key in [Key::Tab, Key::Return] {
+        let key: slint::SharedString = key.into();
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+        slint::platform::update_timers_and_animations();
+    }
+}
+
+/// A delete confirmed, the window closed on it, and History open again
+/// before it is done: the entry is still listed. The window now.
+fn reopen_during_a_delete(main: &MainWindow, slow: &Slow, ui: &ScribeWindow) -> ScribeWindow {
+    slow.deletes.shut(true);
+    ui.global::<HistoryData>().invoke_delete("fx00001".into());
+    confirm(ui, "Delete this transcript?");
+    close(main, ui);
+    main.open(Some(Page::History)).unwrap();
+    assert!(soon(|| main
+        .history()
+        .is_some_and(|p| p.model().transcript("fx00001").is_some())));
+    main.window().unwrap()
 }
 
 /// Alt+F4, or Close window on the taskbar.
@@ -360,22 +377,52 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         slow.deletes.shut(false);
         let tried = || slow.fixture.calls().contains(&"delete fx00001".to_string());
         assert!(soon(tried));
-        // The answer lands a moment after the call.
-        let said = || {
-            show(&main);
-            let error = main.history().unwrap().model().error;
-            let said = error.as_deref() == Some("The database is busy.");
-            if !said {
-                close(&main, &main.window().unwrap());
-            }
-            said
-        };
-        assert!(soon(said));
+        show(&main);
+        assert!(soon(|| error_shown(&main).as_deref() == Some(REFUSED)));
         assert!(slow.has("fx00001"));
         close(&main, &main.window().unwrap());
         show(&main);
         assert_eq!(main.history().unwrap().model().error, None);
         close(&main, &main.window().unwrap());
+    });
+
+    // History opened again before the delete is done: that page is told.
+    case("reopened, and the entry goes", &|_| {
+        let (slow, ui) = open(&main, false);
+        reopen_during_a_delete(&main, &slow, &ui);
+        slow.deletes.shut(false);
+        let page = main.history().unwrap();
+        let gone = || page.model().transcript("fx00001").is_none();
+        assert!(soon(gone), "the deleted entry leaves the list");
+        assert_eq!(page.model().error, None);
+    });
+
+    case("reopened, and the delete fails", &|_| {
+        let (slow, ui) = open(&main, false);
+        reopen_during_a_delete(&main, &slow, &ui);
+        slow.fixture.fail_next("The database is busy.");
+        slow.deletes.shut(false);
+        assert!(soon(|| error_shown(&main).is_some()), "the failure shows");
+        assert_eq!(error_shown(&main).as_deref(), Some(REFUSED));
+        assert!(slow.has("fx00001"));
+    });
+
+    // A late answer closes its own dialog only.
+    case("reopened, with another dialog open", &|_| {
+        let (slow, ui) = open(&main, false);
+        let ui = reopen_during_a_delete(&main, &slow, &ui);
+        ui.global::<HistoryData>().invoke_delete("fx00002".into());
+        assert!(soon(|| ui.get_dialog_open()));
+        slow.deletes.shut(false);
+        assert!(soon(|| !slow.has("fx00001")));
+        let end = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < end {
+            spin();
+            assert!(ui.get_dialog_open(), "the other dialog stays");
+        }
+        confirm(&ui, "Delete this transcript?");
+        assert!(soon(|| !ui.get_dialog_open()), "its own answer closes it");
+        assert!(!slow.has("fx00002"));
     });
 
     // With the page open: a delete runs beside an analysis, whose row goes
@@ -393,6 +440,7 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         assert!(page.model().transcript(&other).is_none(), "off the list");
         assert!(soon(|| button(&ui, "Analyzing...").is_some()));
         data.invoke_tab_changed(0);
+        assert!(soon(|| button(&ui, "Analyzing...").is_none()));
         data.invoke_tab_changed(1);
         assert!(soon(|| button(&ui, "Analyzing...").is_some()));
         slow.analysis.shut(false);
@@ -428,6 +476,13 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
     });
 
     assert!(lost.is_empty(), "lost: {lost:?}");
+}
+
+/// What History says when the disk refuses to delete one entry.
+const REFUSED: &str = "The entry could not be deleted. The database is busy.";
+
+fn error_shown(main: &MainWindow) -> Option<String> {
+    main.history()?.model().error
 }
 
 /// Opens History, on the engine set last, and waits for its first page.

@@ -117,7 +117,7 @@ Every behavior of today's History page (`HistoryPage` in `views/pages.tsx`, `His
 | Copy to clipboard (the row leaves the selection) | Done | H row-buttons |
 | Open in external editor | Done | H row-buttons, engine (the copy's file is the engine's) |
 | Insert into focused app | Done; as today, a clipboard that could not be put back is said and then cleared by the reload that follows | H row-buttons |
-| Delete with its dialog ("Delete this transcript?" or "…note?", the clip named when there is one), Working… until done | Done; it runs at once beside an analysis, also when the window closes, and a quit waits for it (`native/tests/history_closing.rs`) | H delete, headless, engine |
+| Delete with its dialog ("Delete this transcript?" or "…note?", the clip named when there is one), Working… until done | Done; it runs at once beside an analysis, also when the window closes, and a quit waits for it; a failure says "The entry could not be deleted." first, on whichever History page is open by then (`native/tests/history_closing.rs`) | H delete, headless, engine |
 | Clear all (Dictations), off with nothing listed, its dialog; notes are kept | Done, as Delete; it takes what was there at the confirm, never a dictation made after it | H clear-all, headless, engine |
 | Notes tab: "Dictate notes: hold ~ and tap Q", no Clear all | Done | H notes |
 | Sync to GitHub (Notes, with GitHub backup on) | Left out: not built yet (a test copy's GitHub sign-in is an entry of its own; the installed copy uses the Tauri app's, `native/README.md`, "Switching over: the GitHub sign-in") | |
