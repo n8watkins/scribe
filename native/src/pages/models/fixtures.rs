@@ -444,6 +444,11 @@ impl FixtureModels {
     fn record(&self, call: String) -> Result<(), CommandError> {
         let command = call.split(' ').next().unwrap_or_default().to_owned();
         self.note(call);
+        self.refused(&command)
+    }
+
+    /// The failure [`Self::fail_next`] set for `command`, once.
+    fn refused(&self, command: &str) -> Result<(), CommandError> {
         let mut fail = lock(&self.fail_next);
         match fail.take() {
             Some((named, message)) if named == command => {
@@ -651,11 +656,17 @@ impl ModelsEngine for FixtureModels {
     }
 
     fn cancel(&self, model_id: &str) -> Result<(), CommandError> {
-        self.record(format!("cancel {model_id}"))?;
-        if let Some(flag) = lock(&self.active).get(model_id) {
+        // Written down only once the download is told to stop: a test that
+        // sees the cancel in the calls lets the held download go, which
+        // must not finish before it is told.
+        let answer = self.refused("cancel");
+        if answer.is_ok()
+            && let Some(flag) = lock(&self.active).get(model_id)
+        {
             flag.store(true, Ordering::SeqCst);
         }
-        Ok(())
+        self.note(format!("cancel {model_id}"));
+        answer
     }
 
     fn delete(&self, model_id: &str) -> Result<ModelInfo, CommandError> {

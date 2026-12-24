@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use scribe_core::{
@@ -11,9 +11,10 @@ use scribe_core::{
 };
 
 use super::engine::{Change, ModelsEngine, ModelsSettings};
-use super::fixtures::{FixtureModels, engine_status};
-use super::model::{self, ModelsModel, Pill};
+use super::fixtures::{FixtureModels, engine_status, models_for};
+use super::model::{self, ListRead, ModelsModel, Pill};
 use super::{ModelsController, WeakModels};
+use crate::pages::settings_sync::pause::{Pause, stopped};
 
 /// A page on a fixture whose events reach the page that is open, as the
 /// window routes the engine's events.
@@ -335,6 +336,104 @@ fn cancel_really_stops_the_download_and_leaves_no_model() {
     // The user's own Cancel is no error, as today's (since #262).
     assert_eq!(view.error, "");
     assert_eq!(view.storage_count, "3 models downloaded");
+}
+
+#[test]
+fn a_list_read_before_the_download_stopped_does_not_bring_it_back() {
+    // Cancel reads the list on its own thread while the download still
+    // winds down, so its list says Downloading; the answer comes only after
+    // the lists read once the download had stopped.
+    let page = Page::new();
+    page.engine.hold("download tiny.en");
+    let engine = Arc::new(Meddled::new(page.engine.clone(), &[]));
+    let p = ModelsController::new(engine.clone(), false);
+    *page.open.lock().unwrap() = Some(p.downgrade());
+    p.start();
+    p.wait_idle();
+    p.download("tiny.en");
+    until(&p, "Cancel", |m| row(&m.view(), "tiny.en").show_cancel);
+    let (cancel_read, answer_cancel) = engine.listed.arm();
+    p.cancel("tiny.en");
+    stopped(&cancel_read);
+
+    // The download stops: its event's refresh and its own command each read
+    // the list and show it.
+    page.engine.release("download tiny.en");
+    until(&p, "the download's own answer", |m| m.busy.is_none());
+    p.wait_idle();
+    assert!(row(&p.model().view(), "tiny.en").show_download);
+
+    // Now the older list arrives, the only answer still out.
+    let (changed, change) = mpsc::channel();
+    p.on_change(move || {
+        let _ = changed.send(());
+    });
+    answer_cancel.send(()).unwrap();
+    change
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the cancel's answer");
+    let view = p.model().view();
+    let tiny = row(&view, "tiny.en");
+    assert!(
+        tiny.show_download && !tiny.downloading && !tiny.busy,
+        "the row went back to Downloading"
+    );
+    assert_eq!(view.error, "");
+    assert!(!view.loading);
+}
+
+#[test]
+fn a_refresh_that_waited_its_turn_still_counts_as_the_newer_read() {
+    // Refresh is asked for first but reads last: what counts is when a list
+    // is read, not when it was asked for.
+    let page = Page::new();
+    let p = page.open();
+    page.engine.hold("set");
+    p.set(Change::Translate(true));
+    p.refresh();
+    p.cancel("tiny.en");
+    until(&p, "the cancel", |m| m.busy.is_none());
+    page.engine.set_scene("none", None);
+    page.engine.release("set");
+    p.wait_idle();
+    let view = p.model().view();
+    assert_eq!(view.storage_count, "0 models downloaded");
+    assert!(!view.loading);
+}
+
+#[test]
+fn an_older_list_never_replaces_a_newer_one() {
+    let list = |scene: &str| Ok(models_for(scene, None));
+    let failed = || Err(CommandError::new("fixture_failure", "No list."));
+    let downloaded = |m: &ModelsModel| m.view().storage_count;
+    let listed = |m: &mut ModelsModel, number, answer| {
+        m.loading = true;
+        m.listed(ListRead { number, answer });
+        assert!(
+            !m.loading,
+            "no answer, a dropped one included, leaves it on"
+        );
+    };
+
+    // An older list, or an older failure, after a newer list: dropped.
+    let mut m = ModelsModel::default();
+    listed(&mut m, 2, list("models"));
+    listed(&mut m, 1, list("none"));
+    assert_eq!(downloaded(&m), "3 models downloaded");
+    listed(&mut m, 1, failed());
+    assert_eq!(m.error, None, "the list shown is newer than the failure");
+    listed(&mut m, 3, list("none"));
+    assert_eq!(downloaded(&m), "0 models downloaded");
+
+    // A newer read that failed says so and hides no list: neither the one
+    // shown nor an older one still on its way.
+    let mut m = ModelsModel::default();
+    listed(&mut m, 2, failed());
+    listed(&mut m, 1, list("models"));
+    assert_eq!(downloaded(&m), "3 models downloaded");
+    assert_eq!(m.error.as_deref(), Some("No list."));
+    listed(&mut m, 3, failed());
+    assert_eq!(downloaded(&m), "3 models downloaded");
 }
 
 #[test]
@@ -666,24 +765,34 @@ fn the_page_reads_the_settings_again_after_a_refused_save() {
     assert!(!p.model().settings.translate, "rolled back");
 }
 
-/// The fixture, but its first save and first selection panic.
-struct Panicking {
+/// The fixture, but the first of each call named in `panics` panics, and a
+/// list can be stopped between its read and its answer (`listed`).
+struct Meddled {
     engine: Arc<FixtureModels>,
-    panicked: Mutex<Vec<&'static str>>,
+    panics: Mutex<Vec<&'static str>>,
+    listed: Pause,
 }
 
-impl Panicking {
+impl Meddled {
+    fn new(engine: Arc<FixtureModels>, panics: &[&'static str]) -> Self {
+        Self {
+            engine,
+            panics: Mutex::new(panics.to_vec()),
+            listed: Pause::default(),
+        }
+    }
+
     fn once(&self, what: &'static str) {
-        let mut done = self.panicked.lock().unwrap();
-        if !done.contains(&what) {
-            done.push(what);
-            drop(done);
+        let mut panics = self.panics.lock().unwrap();
+        if let Some(at) = panics.iter().position(|p| *p == what) {
+            panics.remove(at);
+            drop(panics);
             panic!("a test panic in {what}");
         }
     }
 }
 
-impl ModelsEngine for Panicking {
+impl ModelsEngine for Meddled {
     fn settings(&self) -> Result<ModelsSettings, CommandError> {
         self.engine.settings()
     }
@@ -692,7 +801,9 @@ impl ModelsEngine for Panicking {
         self.engine.change(change)
     }
     fn models(&self) -> Result<Vec<scribe_core::models::ModelInfo>, CommandError> {
-        self.engine.models()
+        let read = self.engine.models();
+        self.listed.here();
+        read
     }
     fn download(&self, id: &str) -> Result<scribe_core::models::ModelInfo, CommandError> {
         self.engine.download(id)
@@ -728,10 +839,7 @@ impl ModelsEngine for Panicking {
 fn a_panicking_engine_call_ends_its_job_and_the_page_goes_on() {
     let fixture = Arc::new(FixtureModels::new(None));
     let p = ModelsController::new(
-        Arc::new(Panicking {
-            engine: fixture.clone(),
-            panicked: Mutex::default(),
-        }),
+        Arc::new(Meddled::new(fixture.clone(), &["change", "select"])),
         false,
     );
     p.start();

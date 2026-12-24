@@ -501,6 +501,16 @@ pub struct ModelsModel {
     /// The settings events heard, against stale reads and save answers
     /// (`pages::settings_sync`).
     sync: SettingsSync<ModelsSettings>,
+    /// The number of the read `models` came from ([`ListRead::number`]).
+    list_shown: u64,
+}
+
+/// A read of the list, numbered just before it started, so it saw every
+/// change made before it was numbered. Each change is followed by a read,
+/// and that read or a higher number always wins.
+pub struct ListRead {
+    pub number: u64,
+    pub answer: Result<Vec<ModelInfo>, CommandError>,
 }
 
 impl Default for ModelsModel {
@@ -525,6 +535,7 @@ impl Default for ModelsModel {
             },
             dictating: false,
             sync: SettingsSync::default(),
+            list_shown: 0,
         }
     }
 }
@@ -565,11 +576,19 @@ impl ModelsModel {
         self.error = None;
     }
 
-    /// `loadModels` answered.
-    pub fn listed(&mut self, answer: Result<Vec<ModelInfo>, CommandError>) {
+    /// `loadModels` answered. A read older than the list shown changes
+    /// nothing, its failure included: that list is newer than what it says.
+    /// A read that failed does not count as shown, so an older list that
+    /// arrives after it is still taken, beside its error.
+    pub fn listed(&mut self, read: ListRead) {
+        // Whatever the answer: "loading" never waits for a dropped read.
         self.loading = false;
-        match answer {
+        if read.number < self.list_shown {
+            return;
+        }
+        match read.answer {
             Ok(models) => {
+                self.list_shown = read.number;
                 self.models = models;
                 // The catalog opens by itself once, when nothing is
                 // downloaded yet; the user's own toggles win after.
