@@ -2825,8 +2825,12 @@ mod kept_recording_tests {
 #[cfg(test)]
 mod voice_wait_tests {
     use super::*;
-    use crate::core::test_core::TestCore;
+    use crate::core::{test_core::TestCore, CoreParts};
+    use crate::dictation_worker::Intent;
+    use crate::host::RecordingHost;
+    use crate::send_voice::{self, NoVoice, VoiceSendEvent};
     use crate::settings::OutputMode;
+    use global_hotkey::hotkey::HotKey;
     use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 
     struct Held {
@@ -2915,20 +2919,17 @@ mod voice_wait_tests {
         dictate_prepared(text, detector, clips, held_open, note, kill, |_, _| {})
     }
 
-    /// [`dictate_as`], with `prepare` given the settings to change and the
-    /// database before the dictation starts.
-    fn dictate_prepared(
+    /// A finished recording (of a note when `note`) whose model wrote `text`,
+    /// with "Save audio clips" at `clips`, and `prepare` given the settings to
+    /// change and the database.
+    fn recorded(
         text: &str,
-        detector: Duration,
         clips: bool,
-        held_open: bool,
         note: bool,
-        kill: Option<KillAt>,
         prepare: impl FnOnce(&mut AppSettings, &crate::db::Database),
-    ) -> Held {
+    ) -> (TestCore, RecordingResult) {
         let test = TestCore::new();
-        *test.core.backend().test_kill_at.lock().unwrap() = kill;
-        let core = test.core.clone();
+        let core = &test.core;
         {
             let db = core.backend().db().unwrap();
             let mut settings = db.get_settings().unwrap();
@@ -2968,7 +2969,6 @@ mod voice_wait_tests {
                 .unwrap();
         }
         writer.finalize().unwrap();
-        let bytes = fs::read(&wav).unwrap();
         // Marked as the recording writer marks a dictation's recording.
         fs::write(
             crate::recording_file::pending_marker(&recordings, "recording"),
@@ -2980,13 +2980,6 @@ mod voice_wait_tests {
         core.backend()
             .incremental()
             .insert_finished(&session_id, text);
-        *core.backend().test_voice_detector.lock().unwrap() = Some(Ok(detector));
-        let (release, released) = channel();
-        let (answer, answered) = channel();
-        *core.backend().test_voice_detector_hold.lock().unwrap() = Some(DetectorHold {
-            release: released,
-            answered: answer,
-        });
 
         let recording = RecordingResult {
             session_id,
@@ -3007,6 +3000,32 @@ mod voice_wait_tests {
             forced: false,
             start_cue_played: true,
         };
+        (test, recording)
+    }
+
+    /// [`dictate_as`], with `prepare` given the settings to change and the
+    /// database before the dictation starts.
+    fn dictate_prepared(
+        text: &str,
+        detector: Duration,
+        clips: bool,
+        held_open: bool,
+        note: bool,
+        kill: Option<KillAt>,
+        prepare: impl FnOnce(&mut AppSettings, &crate::db::Database),
+    ) -> Held {
+        let (test, recording) = recorded(text, clips, note, prepare);
+        let core = test.core.clone();
+        *core.backend().test_kill_at.lock().unwrap() = kill;
+        *core.backend().test_voice_detector.lock().unwrap() = Some(Ok(detector));
+        let (release, released) = channel();
+        let (answer, answered) = channel();
+        *core.backend().test_voice_detector_hold.lock().unwrap() = Some(DetectorHold {
+            release: released,
+            answered: answer,
+        });
+        let wav = PathBuf::from(recording.wav_path.as_deref().unwrap());
+        let bytes = fs::read(&wav).unwrap();
         let open = if held_open {
             HeldOpen::hold(&wav)
         } else {
@@ -3794,5 +3813,150 @@ mod voice_wait_tests {
         );
         worker.reopen();
         held.test.core.shutdown();
+    }
+
+    /// The test's host, up to the moment a text goes out: what the output says
+    /// first is heard, and nothing reaches this machine's clipboard or keys.
+    struct NoTextOut(Arc<RecordingHost>);
+
+    impl Host for NoTextOut {
+        fn emit(&self, event: CoreEvent) {
+            let goes_out = matches!(event, CoreEvent::OutputStarted(_));
+            self.0.emit(event);
+            assert!(!goes_out, "stopped before the paste (test)");
+        }
+
+        fn paths(&self) -> &crate::paths::Paths {
+            self.0.paths()
+        }
+
+        fn flavor(&self) -> crate::host::Flavor {
+            self.0.flavor()
+        }
+
+        fn update_tray_status(&self, status: AppStatus) {
+            self.0.update_tray_status(status);
+        }
+
+        fn update_engine_summary(&self, summary: String) {
+            self.0.update_engine_summary(summary);
+        }
+
+        fn sync_settings(&self, settings: &AppSettings) {
+            self.0.sync_settings(settings);
+        }
+
+        fn open_dashboard(&self, route: Option<&str>) -> Result<(), CommandError> {
+            self.0.open_dashboard(route)
+        }
+
+        fn toggle_dashboard(&self) -> Result<(), CommandError> {
+            self.0.toggle_dashboard()
+        }
+
+        fn main_window_logical_size(&self) -> Option<(u32, u32)> {
+            self.0.main_window_logical_size()
+        }
+
+        fn app_version(&self) -> String {
+            self.0.app_version()
+        }
+
+        fn exit(&self, code: i32) {
+            self.0.exit(code);
+        }
+
+        fn open_path(&self, path: &Path) -> Result<(), String> {
+            self.0.open_path(path)
+        }
+
+        fn open_url(&self, url: &str) -> Result<(), String> {
+            self.0.open_url(url)
+        }
+
+        fn notify(&self, title: &str, body: &str) -> Result<(), String> {
+            self.0.notify(title, body)
+        }
+
+        fn register_shortcut(&self, shortcut: HotKey) -> Result<(), String> {
+            self.0.register_shortcut(shortcut)
+        }
+
+        fn unregister_shortcut(&self, shortcut: HotKey) -> Result<(), String> {
+            self.0.unregister_shortcut(shortcut)
+        }
+
+        fn is_shortcut_registered(&self, shortcut: HotKey) -> bool {
+            self.0.is_shortcut_registered(shortcut)
+        }
+
+        fn launch_at_login(&self) -> Result<bool, String> {
+            self.0.launch_at_login()
+        }
+
+        fn set_launch_at_login(&self, enabled: bool) -> Result<(), String> {
+            self.0.set_launch_at_login(enabled)
+        }
+    }
+
+    /// The choice made with Shift reaches the output, with the recording when
+    /// it is kept. Without one, and where files can't be pasted, the output
+    /// says why it sends the text instead.
+    #[test]
+    fn the_output_gets_the_voice_only_when_shift_chose_it() {
+        let cases: [(bool, bool, &[&str]); 4] = [
+            (false, false, &["text"]),
+            (false, true, &["text"]),
+            (true, false, &["no recording", "text"]),
+            (true, true, &["recording not pasted", "text"]),
+        ];
+        for (voice, kept, expected) in cases {
+            // Windows would start to paste the file.
+            if voice && kept && cfg!(windows) {
+                continue;
+            }
+            let (test, recording) =
+                recorded("Turn left at the light.", kept, false, |settings, _| {
+                    settings.output_mode = OutputMode::AutoPaste;
+                });
+            let core = &test.core;
+            let state = core.backend();
+            *state.test_voice_detector.lock().unwrap() = Some(Ok(Duration::from_secs(1)));
+            test.host.turn_voice(true);
+            let mut keys = send_voice::Keys::default();
+            if voice {
+                keys.press(0xA0);
+            }
+            *state.send_voice().test_keys.lock().unwrap() = Some(keys);
+            send_voice::asked(core, Intent::StartHold);
+            send_voice::began(core, &recording.session_id);
+            send_voice::ended(core, &recording.session_id);
+
+            let parts = CoreParts {
+                backend: state.clone(),
+                warm_transcriber: core.warm_transcriber().clone(),
+                dictation_server: None,
+                note_sync: core.note_sync().clone(),
+                dictation_worker: core.dictation_worker().clone(),
+                hotkey_runtime: core.hotkey_runtime().clone(),
+                replacements: core.replacements().clone(),
+            };
+            let stops = Core::new(Arc::new(NoTextOut(test.host.clone())), parts);
+            let dictation = thread::spawn(move || transcribe_recording(&stops, recording));
+            dictation.join().expect_err("stopped before the paste");
+
+            let events = test.host.events();
+            let said = events.iter().filter_map(|event| match event {
+                CoreEvent::VoiceSend(VoiceSendEvent::TextInstead { why, .. }) => Some(match why {
+                    NoVoice::NotKept => "no recording",
+                    _ => "recording not pasted",
+                }),
+                CoreEvent::OutputStarted(_) => Some("text"),
+                _ => None,
+            });
+            let said: Vec<_> = said.collect();
+            assert_eq!(said, expected, "voice {voice}, kept {kept}");
+            test.core.shutdown();
+        }
     }
 }
