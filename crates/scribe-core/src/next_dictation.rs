@@ -15,9 +15,11 @@
 //! app state, which knows one dictation at a time, never goes backward.
 //!
 //! What the two recordings share is split at the press: the last word's
-//! grace of the first ends the moment the second one's microphone is open
-//! ([`NextDictation::grace`]), so no audio is lost between them and none is
-//! in both.
+//! grace of the first ends once it holds everything up to where the second
+//! one begins ([`NextDictation::grace`]). Not when the second one's
+//! microphone is open: a stream delivers nothing for a while after its
+//! start returned, and closing one loses what it had not delivered yet. So
+//! no audio is lost between them, and only a few buffers are in both.
 //!
 //! One dictation can wait this way. Another press on top of that, or a
 //! Transform Selection (which needs the selection of the app in front, and
@@ -30,7 +32,7 @@ use std::{
 
 use crate::{
     app_state::{AppEvent, AppStatus},
-    audio::{self, StartRecordingRequest, STOP_GRACE},
+    audio::{self, Heard, StartRecordingRequest, STOP_GRACE},
     core::Core,
     dictation_state::Parts,
     dictation_worker::{DictationCommand, Intent},
@@ -39,8 +41,26 @@ use crate::{
 };
 
 /// The longest a stop's grace waits for the next recording's microphone to
-/// open, from the stop.
-const OPENING_LIMIT: Duration = Duration::from_millis(1_500);
+/// open, from the stop. As long as a disk may stop answering without failing
+/// a recording (`recording_file::DISK_STALL_LIMIT`), which holds up opening
+/// the microphone too: the first recording has the words meanwhile, and they
+/// are in no other.
+const OPENING_LIMIT: Duration = Duration::from_secs(5);
+
+/// How far past the next recording's first sample the one before it must
+/// reach: the times come from the audio device, and each may be off by
+/// about a buffer.
+const HANDOVER_MARGIN: Duration = Duration::from_millis(20);
+
+/// How much longer than [`STOP_GRACE`] a stop waits for audio that is still
+/// on its way: a Bluetooth headset sends it a fraction of a second late, and
+/// a busy PC hands it over late. Also how long a grace waits for the next
+/// recording once its microphone is open, and once its audio arrives: one
+/// that went quiet for good holds up a finished text no longer than this.
+const LATE_AUDIO: Duration = Duration::from_millis(500);
+
+/// How often a grace looks how far its recording reaches by now.
+const LOOK_AT_AUDIO: Duration = Duration::from_millis(5);
 
 /// The longest a finished text waits for a held key to come up
 /// ([`NextDictation::wait_while_held`]).
@@ -74,6 +94,17 @@ struct State {
     stop: Option<Instant>,
     /// The person discarded it.
     cancel: bool,
+    /// What its recording has heard so far.
+    heard: Heard,
+}
+
+impl State {
+    /// It is on its way or records, and nobody ended it yet.
+    fn stoppable(&self) -> bool {
+        matches!(self.phase, Phase::Opening | Phase::Recording)
+            && self.stop.is_none()
+            && !self.cancel
+    }
 }
 
 /// The dictation waiting for the one before it, if any.
@@ -81,6 +112,9 @@ struct State {
 pub struct NextDictation {
     state: Mutex<State>,
     changed: Condvar,
+    /// Tests: the time everything here goes by.
+    #[cfg(test)]
+    pub(crate) test_clock: Mutex<Option<std::sync::Arc<crate::test_room::Clock>>>,
 }
 
 impl NextDictation {
@@ -90,7 +124,28 @@ impl NextDictation {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The time stops and graces go by.
+    pub(crate) fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(clock) = self.clock() {
+            return clock.now();
+        }
+        Instant::now()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clock(&self) -> Option<std::sync::Arc<crate::test_room::Clock>> {
+        self.test_clock.lock().unwrap().clone()
+    }
+
     fn wait<'a>(&self, state: MutexGuard<'a, State>, limit: Duration) -> MutexGuard<'a, State> {
+        #[cfg(test)]
+        if let Some(clock) = self.clock() {
+            return clock.look_after(|| {
+                let moment = Duration::from_millis(1);
+                self.changed.wait_timeout(state, moment).unwrap().0
+            });
+        }
         self.changed
             .wait_timeout(state, limit)
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -102,23 +157,65 @@ impl NextDictation {
         self.changed.notify_all();
     }
 
-    /// Keeps the recording that is stopping open for its last word: for
-    /// `grace`, or until the next dictation's microphone is open, which
-    /// hears everything from then on.
-    pub(crate) fn grace(&self, grace: Duration) {
-        let started = Instant::now();
+    /// How long to wait before looking again whether a recording stopped at
+    /// `stopped` holds its last word: everything heard until [`STOP_GRACE`]
+    /// after the stop, not only what arrived by then. `None` once it does,
+    /// or when that audio is not coming ([`LATE_AUDIO`], or its microphone
+    /// is gone).
+    fn last_word_in(&self, stopped: Instant, heard: &Heard) -> Option<Duration> {
+        let ends = stopped + STOP_GRACE;
+        let now = self.now();
+        let heard = heard.get();
+        if heard.over || heard.until.is_some_and(|until| until >= ends) {
+            return None;
+        }
+        if now < ends {
+            // Nothing wakes it when the microphone goes away.
+            return Some((ends - now).min(LOOK_AGAIN));
+        }
+        (now < ends + LATE_AUDIO).then_some(LOOK_AT_AUDIO)
+    }
+
+    /// Keeps the recording that was stopped at `stopped` open for its last
+    /// word ([`Self::last_word_in`]), or, once a next dictation is on its
+    /// way, until this recording holds everything up to where that one
+    /// begins. `heard` is what this one has heard so far.
+    pub(crate) fn grace(&self, stopped: Instant, heard: &Heard) {
+        // When the next one's microphone opened, then when its audio came.
+        let (mut opened, mut arrived) = (None, None);
         let mut state = self.lock();
         loop {
-            let limit = match state.phase {
-                Phase::None => grace,
-                Phase::Opening => OPENING_LIMIT.max(grace),
-                Phase::Recording | Phase::Stopped => return,
+            let now = self.now();
+            let this = heard.get();
+            let next = state.heard.get();
+            // Zeros are not hearing: a Bluetooth headset sends them until it
+            // is ready. Unless this microphone hears zeros too (a noise gate
+            // in a pause).
+            let begins = next.sound.or(next.begins.filter(|_| this.silent));
+            // None waits, or it will hear nothing: it was discarded, maybe
+            // while its microphone still opens, or its microphone is gone.
+            let none =
+                state.phase == Phase::None || state.cancel || (next.over && begins.is_none());
+            let look_in = if none {
+                (opened, arrived) = (None, None);
+                self.last_word_in(stopped, heard)
+            } else {
+                let limit = if next.begins.is_some() {
+                    *arrived.get_or_insert(now) + LATE_AUDIO
+                } else if state.phase == Phase::Opening {
+                    stopped + OPENING_LIMIT
+                } else {
+                    *opened.get_or_insert(now) + LATE_AUDIO
+                };
+                let holds_it = begins
+                    .zip(this.until)
+                    .is_some_and(|(begins, until)| until >= begins + HANDOVER_MARGIN);
+                (!this.over && !holds_it && now < limit).then(|| (limit - now).min(LOOK_AT_AUDIO))
             };
-            let left = limit.saturating_sub(started.elapsed());
-            if left.is_zero() {
+            let Some(look_in) = look_in else {
                 return;
-            }
-            state = self.wait(state, left);
+            };
+            state = self.wait(state, look_in);
         }
     }
 
@@ -127,18 +224,26 @@ impl NextDictation {
         self.lock().phase != Phase::None
     }
 
+    /// Stops the dictation that waits, as a press does, when this is what it
+    /// hears. `false` when it is another recording's, or it was stopped.
+    pub(crate) fn stop_waiting(&self, heard: &Heard) -> bool {
+        let now = self.now();
+        let mut state = self.lock();
+        let stops = state.stoppable() && state.heard.is(heard);
+        if stops {
+            state.stop = Some(now);
+            self.changed.notify_all();
+        }
+        stops
+    }
+
     /// Waits while the key of a waiting hold-to-talk dictation is down.
     /// Pasting presses Ctrl+V, which first lets go of every key that is
     /// held: that would end the recording under the person's finger.
     pub(crate) fn wait_while_held(&self) {
         let started = Instant::now();
         let mut state = self.lock();
-        while state.held
-            && matches!(state.phase, Phase::Opening | Phase::Recording)
-            && state.stop.is_none()
-            && !state.cancel
-            && started.elapsed() < HELD_LIMIT
-        {
+        while state.held && state.stoppable() && started.elapsed() < HELD_LIMIT {
             state = self.wait(state, LOOK_AGAIN);
         }
     }
@@ -161,9 +266,7 @@ pub(crate) fn takes(
         Intent::Toggle | Intent::ToggleNote | Intent::ToggleTransform
     );
     let starts = matches!(intent, Intent::StartHold | Intent::StartFromTray);
-    let stoppable = matches!(state.phase, Phase::Opening | Phase::Recording)
-        && state.stop.is_none()
-        && !state.cancel;
+    let stoppable = state.stoppable();
     match state.phase {
         Phase::None => {
             let status = core.backend().app_state()?.status().clone();
@@ -177,14 +280,16 @@ pub(crate) fn takes(
             // ahead of whatever the recording itself will ask for.
             core.dictation_worker().queue(DictationCommand::StartNext)?;
             let number = state.number + 1;
+            let heard = Heard::default();
             *state = State {
                 phase: Phase::Opening,
                 number,
                 held: intent == Intent::StartHold,
+                heard: heard.clone(),
                 ..State::default()
             };
             drop(state);
-            if let Err(error) = begin(core, intent, requested, number) {
+            if let Err(error) = begin(core, intent, requested, number, heard) {
                 next.set(Phase::None);
                 return Err(error);
             }
@@ -228,11 +333,17 @@ fn still_finishing() -> CommandError {
 
 /// Opens the microphone on a thread of its own, which then ends the
 /// recording when asked to while it waits.
-fn begin(core: &Core, intent: Intent, requested: Instant, number: u64) -> Result<(), CommandError> {
+fn begin(
+    core: &Core,
+    intent: Intent,
+    requested: Instant,
+    number: u64,
+    heard: Heard,
+) -> Result<(), CommandError> {
     let core = core.clone();
     std::thread::Builder::new()
         .name("scribe-next-dictation".to_string())
-        .spawn(move || run(&core, intent, requested, number))
+        .spawn(move || run(&core, intent, requested, number, heard))
         .map(drop)
         .map_err(|error| {
             CommandError::new(
@@ -242,24 +353,31 @@ fn begin(core: &Core, intent: Intent, requested: Instant, number: u64) -> Result
         })
 }
 
-fn run(core: &Core, intent: Intent, requested: Instant, number: u64) {
+fn run(core: &Core, intent: Intent, requested: Instant, number: u64, heard: Heard) {
     let next = core.backend().next_dictation();
+    #[cfg(test)]
+    let _watched = next.clock().map(|clock| clock.watch("next"));
     let request = StartRecordingRequest {
         is_note: intent == Intent::ToggleNote,
         ..Default::default()
     };
-    let session =
-        match audio::start_next_recording(core, request, intent != Intent::StartHold, requested) {
-            Ok(session) => session,
-            Err(error) => {
-                next.set(Phase::None);
-                // An off microphone was already announced.
-                if crate::mic_check::MicOff::from_code(&error.code).is_none() {
-                    audio::emit_recording_error(core.host().as_ref(), error);
-                }
-                return;
+    let session = match audio::start_next_recording(
+        core,
+        request,
+        intent != Intent::StartHold,
+        requested,
+        &heard,
+    ) {
+        Ok(session) => session,
+        Err(error) => {
+            next.set(Phase::None);
+            // An off microphone was already announced.
+            if crate::mic_check::MicOff::from_code(&error.code).is_none() {
+                audio::emit_recording_error(core.host().as_ref(), error);
             }
-        };
+            return;
+        }
+    };
     log::info!("Session {session} records while the last dictation is being finished");
     next.set(Phase::Recording);
 
@@ -278,13 +396,22 @@ fn run(core: &Core, intent: Intent, requested: Instant, number: u64) {
         next.set(Phase::None);
         return;
     }
-    let stop = state.stop.unwrap_or_else(Instant::now);
+    let stop = state.stop.unwrap_or_else(|| next.now());
     drop(state);
     // The app in front now is where its text goes.
     audio::stop_next_recording(core, &session, stop);
     next.set(Phase::Stopped);
-    std::thread::sleep((stop + STOP_GRACE).saturating_duration_since(Instant::now()));
-    audio::end_next_capture(core, &session);
+    let mut state = next.lock();
+    while state.phase == Phase::Stopped && state.number == number {
+        let Some(look_in) = next.last_word_in(stop, &heard) else {
+            drop(state);
+            audio::end_next_capture(core, &session);
+            return;
+        };
+        state = next.wait(state, look_in);
+    }
+    // Taken over meanwhile: its own stop closes the microphone, which may
+    // have to wait for yet another dictation's.
 }
 
 /// What the worker does with the dictation that waited.
@@ -309,7 +436,7 @@ pub(crate) fn take_over(core: &Core) -> Result<TakenOver, CommandError> {
         state = next.wait(state, LOOK_AGAIN);
     }
     let taken = match state.phase {
-        Phase::Stopped => TakenOver::Stopped(state.stop.unwrap_or_else(Instant::now)),
+        Phase::Stopped => TakenOver::Stopped(state.stop.unwrap_or_else(|| next.now())),
         Phase::Recording => TakenOver::Recording,
         Phase::None | Phase::Opening => return Ok(TakenOver::Nothing),
     };
@@ -358,4 +485,83 @@ pub(crate) fn refuse(core: &Core, error: CommandError) {
         sounds::play(core.backend(), Cue::Error);
     }
     audio::emit_recording_error(core.host().as_ref(), error);
+}
+
+/// On the real clock, where only a wake-up or the end of a wait makes
+/// anyone look again: the test clock (`test_room`) has everyone look all the
+/// time. What a wait must not last is seconds away from what it does last, so
+/// a slow machine changes nothing.
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::core::test_core::TestCore;
+
+    fn opening(core: &Core) {
+        core.backend().next_dictation().set(Phase::Opening);
+    }
+
+    fn discard(core: &Core) {
+        assert!(takes(core, Intent::Cancel, true, Instant::now()).unwrap());
+    }
+
+    #[test]
+    fn a_discard_wakes_whoever_waits() {
+        let test = TestCore::new();
+        opening(&test.core);
+        let (waits, waiting) = mpsc::channel();
+        let core = test.core.clone();
+        let waiter = std::thread::spawn(move || {
+            let next = core.backend().next_dictation();
+            let mut state = next.lock();
+            // The discard needs the lock, which only the wait gives up.
+            waits.send(()).unwrap();
+            let started = Instant::now();
+            while !state.cancel {
+                state = next.wait(state, Duration::from_secs(60));
+            }
+            started.elapsed()
+        });
+        waiting.recv().unwrap();
+        discard(&test.core);
+        let took = waiter.join().unwrap();
+        assert!(took < Duration::from_secs(30), "{took:?}");
+    }
+
+    #[test]
+    fn a_discard_ends_the_wait_for_a_microphone_that_opens() {
+        let test = TestCore::new();
+        opening(&test.core);
+        let stopped = Instant::now();
+        let core = test.core.clone();
+        let grace = std::thread::spawn(move || {
+            let next = core.backend().next_dictation();
+            next.grace(stopped, &Heard::default());
+            stopped.elapsed()
+        });
+        discard(&test.core);
+        let took = grace.join().unwrap();
+        assert!(took >= STOP_GRACE, "{took:?}");
+        assert!(took < OPENING_LIMIT, "{took:?}");
+    }
+
+    /// The microphone goes away in the grace of an ordinary stop. The stop
+    /// is put a minute ahead, so its grace is a long one.
+    #[test]
+    fn a_microphone_that_goes_away_ends_the_grace() {
+        let heard = Heard::default();
+        let gone = heard.clone();
+        let started = Instant::now();
+        let grace = std::thread::spawn(move || {
+            let stopped = started + Duration::from_secs(60);
+            NextDictation::default().grace(stopped, &heard);
+            started.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        gone.end();
+        let took = grace.join().unwrap();
+        assert!(took >= Duration::from_millis(200), "{took:?}");
+        assert!(took < Duration::from_secs(30), "{took:?}");
+    }
 }
