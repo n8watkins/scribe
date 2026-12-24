@@ -2570,9 +2570,11 @@ mod tests {
     fn shift_means_voice_only_when_the_shortcut_has_none() {
         let runtime = HotkeyRuntime::default();
         assert!(shift_is_free(&runtime, true), "nothing registered");
-        let mut hotkeys = HotkeySettings::default();
-        hotkeys.hold_to_talk = "Ctrl+Alt+Space".into();
-        hotkeys.toggle_dictation = "Ctrl+Shift+D".into();
+        let hotkeys = HotkeySettings {
+            hold_to_talk: "Ctrl+Alt+Space".into(),
+            toggle_dictation: "Ctrl+Shift+D".into(),
+            ..HotkeySettings::default()
+        };
         *runtime.registered_set.lock().unwrap() = Some(hotkeys);
         assert!(shift_is_free(&runtime, true));
         assert!(!shift_is_free(&runtime, false));

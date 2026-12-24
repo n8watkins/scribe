@@ -595,10 +595,8 @@ fn transcribe_recording_inner(
     // "Transcribe anyway" (`forced`) is not pasted either: the user is in
     // Scribe's own window, or long past where they meant to type it.
     let mut delivered = false;
-    let voice = crate::send_voice::take(core, &recording.session_id).then(|| match clip_source {
-        Some(recording) => output::Voice::Recording(recording),
-        None => output::Voice::NotKept,
-    });
+    let voice = crate::send_voice::take(core, &recording.session_id)
+        .then_some(clip_source.map_or(output::Voice::NotKept, output::Voice::Recording));
     if output_follows {
         let outcome = output::handle_transcription_output(core, &transcript, &settings, voice);
         if matches!(outcome, Ok(Some(_))) {
