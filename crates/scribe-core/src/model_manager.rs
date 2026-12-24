@@ -1,13 +1,14 @@
 use std::{
     collections::HashMap,
     fs,
+    future::Future,
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::Utc;
@@ -30,11 +31,22 @@ use crate::{
 
 #[derive(Default)]
 pub struct DownloadRegistry {
-    active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    active: Mutex<HashMap<String, Running>>,
     /// Set by [`DownloadRegistry::cancel_all`] (under `active`'s lock): no
     /// download starts once the shell has begun to quit.
     closing: AtomicBool,
 }
+
+/// A download from its start until its last progress event is out.
+struct Running {
+    cancel: Arc<AtomicBool>,
+    /// Over, but for that event: it no longer counts as downloading.
+    ended: bool,
+}
+
+/// How long a new download of a model waits for the cancelled one before it
+/// to end, which takes a moment ([`CANCEL_CHECK`]).
+const CANCELLED_ENDS_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 struct ResolvedModelFile {
@@ -44,31 +56,54 @@ struct ResolvedModelFile {
 }
 
 impl DownloadRegistry {
+    /// Counts the model as downloading. One whose download was just cancelled
+    /// is waited for first: both write the same `.part` file and record.
     fn start(&self, model_id: &str) -> Result<Arc<AtomicBool>, CommandError> {
-        let mut active = self.active.lock().map_err(|_| {
-            CommandError::new(
-                "model_download_state_unavailable",
-                "Could not access model download state.",
-            )
-        })?;
+        let deadline = Instant::now() + CANCELLED_ENDS_WITHIN;
+        loop {
+            let mut active = self.active.lock().map_err(|_| {
+                CommandError::new(
+                    "model_download_state_unavailable",
+                    "Could not access model download state.",
+                )
+            })?;
 
-        if self.closing.load(Ordering::SeqCst) {
-            return Err(CommandError::new(
-                "model_download_closing",
-                "Scribe is quitting, so the download did not start.",
-            ));
+            if self.closing.load(Ordering::SeqCst) {
+                return Err(CommandError::new(
+                    "model_download_closing",
+                    "Scribe is quitting, so the download did not start.",
+                ));
+            }
+
+            let Some(running) = active.get(model_id) else {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let running = Running {
+                    cancel: cancel.clone(),
+                    ended: false,
+                };
+                active.insert(model_id.to_string(), running);
+                return Ok(cancel);
+            };
+            let ending = running.ended || running.cancel.load(Ordering::SeqCst);
+            if !ending || Instant::now() >= deadline {
+                return Err(CommandError::new(
+                    "model_download_in_progress",
+                    format!("{} is already downloading.", model_id),
+                ));
+            }
+            drop(active);
+            std::thread::sleep(Duration::from_millis(10));
         }
+    }
 
-        if active.contains_key(model_id) {
-            return Err(CommandError::new(
-                "model_download_in_progress",
-                format!("{} is already downloading.", model_id),
-            ));
+    /// The model no longer counts as downloading; a new download of it still
+    /// waits for [`DownloadRegistry::finish`].
+    fn end(&self, model_id: &str) {
+        if let Ok(mut active) = self.active.lock() {
+            if let Some(running) = active.get_mut(model_id) {
+                running.ended = true;
+            }
         }
-
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        active.insert(model_id.to_string(), cancel_flag.clone());
-        Ok(cancel_flag)
     }
 
     fn finish(&self, model_id: &str) {
@@ -85,12 +120,13 @@ impl DownloadRegistry {
             )
         })?;
 
-        let Some(cancel_flag) = active.get(model_id) else {
-            return Ok(false);
-        };
-
-        cancel_flag.store(true, Ordering::SeqCst);
-        Ok(true)
+        match active.get(model_id) {
+            Some(running) if !running.ended => {
+                running.cancel.store(true, Ordering::SeqCst);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// At quit (the native shell's; today's app does not call it): from
@@ -106,8 +142,8 @@ impl DownloadRegistry {
             let running = match self.active.lock() {
                 Ok(active) => {
                     self.closing.store(true, Ordering::SeqCst);
-                    for flag in active.values() {
-                        flag.store(true, Ordering::SeqCst);
+                    for running in active.values() {
+                        running.cancel.store(true, Ordering::SeqCst);
                     }
                     active.len()
                 }
@@ -129,7 +165,7 @@ impl DownloadRegistry {
     fn is_downloading(&self, model_id: &str) -> bool {
         self.active
             .lock()
-            .map(|active| active.contains_key(model_id))
+            .map(|active| active.get(model_id).is_some_and(|running| !running.ended))
             .unwrap_or(false)
     }
 }
@@ -216,7 +252,8 @@ pub fn download_model(
 /// and how long the server may send nothing (a test gives its own). However
 /// it ends, one last `model://download-progress` says so, sent once the
 /// download no longer counts as running: a page that reads the list again on
-/// it never finds the model still downloading.
+/// it never finds the model still downloading. A new download of the model
+/// begins only after it, so what it says is never taken for the new one's.
 fn download_model_announced_in(
     folders: &ModelFolders,
     host: &dyn Host,
@@ -238,7 +275,7 @@ fn download_model_announced_in(
         stall,
         after,
     );
-    downloads.finish(catalog_model.id);
+    downloads.end(catalog_model.id);
     let (bytes, total, status) = match &result {
         Ok(info) => (
             info.size_bytes.unwrap_or_default(),
@@ -248,6 +285,7 @@ fn download_model_announced_in(
         Err(error) => (0, None, status_after(error)),
     };
     emit_progress(host, catalog_model.id, bytes, total, status);
+    downloads.finish(catalog_model.id);
     result
 }
 
@@ -646,6 +684,9 @@ fn session_model_path_in(
 /// it.)
 const DOWNLOAD_STALL_LIMIT: Duration = Duration::from_secs(60);
 
+/// How often a download that waits for the server looks for a Cancel.
+const CANCEL_CHECK: Duration = Duration::from_millis(50);
+
 /// The body of [`download_model_announced_in`]: whatever fails, no `.part`
 /// file is left and the model's record says how the download ended.
 #[allow(clippy::too_many_arguments)]
@@ -769,18 +810,72 @@ fn download_cancelled(catalog_model: CatalogModel) -> CommandError {
     )
 }
 
-/// Downloads `url` into `part_path` and checks it is the reviewed file, byte
-/// for byte. Returns its size.
+/// What `work`, a wait for the server, answers. It is dropped, and its
+/// connection closed, as soon as `cancel_flag` is set or once it took `stall`.
+async fn unless_cancelled<T>(
+    work: impl Future<Output = reqwest::Result<T>>,
+    cancel_flag: &AtomicBool,
+    stall: Duration,
+) -> Result<T, String> {
+    let mut work = std::pin::pin!(work);
+    let began = Instant::now();
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            return Err("It was cancelled.".to_string());
+        }
+        if let Ok(answer) = tokio::time::timeout(CANCEL_CHECK, work.as_mut()).await {
+            return answer.map_err(|error| error.to_string());
+        }
+        if began.elapsed() >= stall {
+            let seconds = stall.as_secs();
+            return Err(format!("The server sent nothing for {seconds} seconds."));
+        }
+    }
+}
+
+/// [`stream`], run to its end on this thread.
 fn stream_download(
     host: &dyn Host,
     catalog_model: CatalogModel,
     url: &str,
-    part_path: &PathBuf,
+    part_path: &Path,
     cancel_flag: &AtomicBool,
     stall: Duration,
 ) -> Result<u64, CommandError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(stall)
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| {
+            CommandError::new(
+                "model_download_failed",
+                format!("Could not initialize model downloader. {}", error),
+            )
+        })?;
+    let result = runtime.block_on(stream(
+        host,
+        catalog_model,
+        url,
+        part_path,
+        cancel_flag,
+        stall,
+    ));
+    // Dropping it would wait for a look-up of the server's name, which
+    // nothing can interrupt; it ends by itself and does nothing more.
+    runtime.shutdown_background();
+    result
+}
+
+/// Downloads `url` into `part_path` and checks it is the reviewed file, byte
+/// for byte. Returns its size.
+async fn stream(
+    host: &dyn Host,
+    catalog_model: CatalogModel,
+    url: &str,
+    part_path: &Path,
+    cancel_flag: &AtomicBool,
+    stall: Duration,
+) -> Result<u64, CommandError> {
+    let client = reqwest::Client::builder()
         .user_agent("Scribe/0.1")
         .build()
         .map_err(|error| {
@@ -789,9 +884,8 @@ fn stream_download(
                 format!("Could not initialize model downloader. {}", error),
             )
         })?;
-    let mut response = client
-        .get(url)
-        .send()
+    let mut response = unless_cancelled(client.get(url).send(), cancel_flag, stall)
+        .await
         .map_err(|error| {
             CommandError::new(
                 "model_download_failed",
@@ -826,7 +920,6 @@ fn stream_download(
     })?;
     let mut hasher = Sha256::new();
     let mut bytes_downloaded = 0_u64;
-    let mut buffer = [0_u8; 1024 * 128];
 
     emit_progress(
         host,
@@ -841,7 +934,8 @@ fn stream_download(
             return Err(download_cancelled(catalog_model));
         }
 
-        let bytes_read = response.read(&mut buffer).map_err(|error| {
+        let next = unless_cancelled(response.chunk(), cancel_flag, stall).await;
+        let next = next.map_err(|error| {
             CommandError::new(
                 "model_download_failed",
                 format!(
@@ -850,19 +944,18 @@ fn stream_download(
                 ),
             )
         })?;
-
-        if bytes_read == 0 {
+        let Some(bytes) = next else {
             break;
-        }
+        };
 
-        file.write_all(&buffer[..bytes_read]).map_err(|error| {
+        file.write_all(&bytes).map_err(|error| {
             CommandError::new(
                 "model_download_failed",
                 format!("Could not write partial model file. {}", error),
             )
         })?;
-        hasher.update(&buffer[..bytes_read]);
-        bytes_downloaded += bytes_read as u64;
+        hasher.update(&bytes);
+        bytes_downloaded += bytes.len() as u64;
         if bytes_downloaded > catalog_model.expected_size_bytes {
             return Err(CommandError::new(
                 "model_download_failed",
@@ -2101,6 +2194,120 @@ mod tests {
             assert_eq!(last, Some(ModelStatus::NotDownloaded), "{name}");
             let _ = fs::remove_dir_all(&root);
         }
+    }
+
+    /// A server that takes the request, answers with `answer` and then says
+    /// nothing. The second channel hears once it is silent, and the thread
+    /// answers whether Scribe hung up within 5 seconds of that.
+    fn fall_silent(
+        answer: Vec<u8>,
+    ) -> (
+        String,
+        std::sync::mpsc::Receiver<()>,
+        std::thread::JoinHandle<bool>,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/tiny-test.bin", listener.local_addr().unwrap());
+        let (silent, is_silent) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            stream.write_all(&answer).unwrap();
+            let _ = silent.send(());
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            match stream.read(&mut byte) {
+                Ok(read) => read == 0,
+                Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+            }
+        });
+        (url, is_silent, server)
+    }
+
+    /// The start of an answer with the first bytes of [`tiny_model`].
+    fn first_bytes() -> Vec<u8> {
+        let length = TINY_CONTENT.len();
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+        [head.as_bytes(), &TINY_CONTENT[..4]].concat()
+    }
+
+    /// Cancel does not wait for a silent server, before its answer or in the
+    /// middle of the file: the download ends at once, hangs up and leaves no
+    /// file.
+    #[test]
+    fn a_cancel_ends_a_silent_download_at_once() {
+        for (name, answer) in [
+            ("cancel-no-answer", Vec::new()),
+            ("cancel-in-the-middle", first_bytes()),
+        ] {
+            let (host, root) = temp_host(name);
+            let state = backend_in(&root);
+            let (url, silent, server) = fall_silent(answer);
+            let (error, took) = std::thread::scope(|scope| {
+                let download = scope.spawn(|| download_from(&host, &state, &url, |_| ()));
+                silent.recv().unwrap();
+                // Into the wait for more.
+                std::thread::sleep(Duration::from_millis(100));
+                let cancelled = std::time::Instant::now();
+                cancel_download(&state, "tiny-test").unwrap();
+                let error = download.join().unwrap().unwrap_err();
+                (error, cancelled.elapsed())
+            });
+            assert!(took < Duration::from_secs(2), "{name}: {took:?}");
+            assert_eq!(error.code, "model_download_cancelled", "{name}");
+            assert_eq!(last_progress(&host), Some(ModelStatus::NotDownloaded));
+            assert!(!state.model_downloads().is_downloading("tiny-test"));
+            assert!(server.join().unwrap(), "{name}: the download runs on");
+            assert!(file_names(&root.join("data").join("models")).is_empty());
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Cancel, then Download again before the first one has ended: the new
+    /// one waits for it and is whole, and nothing the first one says comes
+    /// after the new one began.
+    #[test]
+    fn a_new_download_right_after_a_cancel_is_whole() {
+        let (host, root) = temp_host("cancel-then-again");
+        let state = backend_in(&root);
+        let (silent_url, silent, silent_server) = fall_silent(first_bytes());
+        let (url, server) = serve_once(TINY_CONTENT, None);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| download_from(&host, &state, &silent_url, |_| ()));
+            silent.recv().unwrap();
+            cancel_download(&state, "tiny-test").unwrap();
+            let info = download_from(&host, &state, &url, |_| ()).unwrap();
+            assert_eq!(info.status, ModelStatus::Selected);
+            let error = first.join().unwrap().unwrap_err();
+            assert_eq!(error.code, "model_download_cancelled");
+        });
+        server.join().unwrap().unwrap();
+        assert!(silent_server.join().unwrap(), "the first one runs on");
+        let models = root.join("data").join("models");
+        assert_eq!(file_names(&models), ["tiny-test.bin"]);
+        let installed = fs::read(models.join("tiny-test.bin")).unwrap();
+        assert_eq!(installed, TINY_CONTENT);
+        let told: Vec<ModelStatus> = host
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                CoreEvent::ModelDownloadProgress(progress) => Some(progress.status),
+                _ => None,
+            })
+            .collect();
+        let ended = told
+            .iter()
+            .position(|status| *status == ModelStatus::NotDownloaded)
+            .unwrap();
+        assert_eq!(told[ended + 1], ModelStatus::Downloading, "{told:?}");
+        assert_eq!(told.last(), Some(&ModelStatus::Selected), "{told:?}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn file_names(folder: &Path) -> Vec<String> {

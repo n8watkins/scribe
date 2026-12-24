@@ -4921,6 +4921,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
  "unicode-segmentation",
  "uuid",
  "windows 0.58.0",
