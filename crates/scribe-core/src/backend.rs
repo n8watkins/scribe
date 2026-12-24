@@ -65,6 +65,8 @@ pub struct Backend {
     /// The dictation started while the one before it is still being
     /// finished.
     next_dictation: crate::next_dictation::NextDictation,
+    /// Which dictations go out as voice instead of text.
+    send_voice: crate::send_voice::SendVoice,
     /// The latest dictation when saving it to the database failed. It was
     /// still pasted; this keeps it reachable for Paste last until the next
     /// successful save.
@@ -138,6 +140,7 @@ impl BackendState {
             pending_transform: Mutex::new(None),
             paste_target: Mutex::new(None),
             next_dictation: Default::default(),
+            send_voice: Default::default(),
             unsaved_last_transcript: Mutex::new(None),
         }))
     }
@@ -146,6 +149,10 @@ impl BackendState {
 impl Backend {
     pub(crate) fn next_dictation(&self) -> &crate::next_dictation::NextDictation {
         &self.next_dictation
+    }
+
+    pub(crate) fn send_voice(&self) -> &crate::send_voice::SendVoice {
+        &self.send_voice
     }
 
     /// Records where the dictation that is stopping should paste. `None`

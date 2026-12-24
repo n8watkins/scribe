@@ -466,7 +466,8 @@ fn quietest_cut(samples: &[f32], sample_rate: u32) -> usize {
 /// - a contraction a segment starts with ("'re", "'t") is attached to the
 ///   word before it with no space ("they're");
 /// - `echo_droppable`: the segment was near-silent (see
-///   [`NEAR_SILENT_SPEECH_MS`]) and was transcribed by Whisper, which was
+///   [`NEAR_SILENT_SPEECH_MS`]), the voice detector couldn't tell whether
+///   there is a voice in it, and it was transcribed by Whisper, which was
 ///   prompted with the text so far. Whisper given near-silence tends to echo
 ///   that prompt, so such a segment's text is dropped when it only repeats
 ///   the 2 or more words the text ends with ("J. Dyer."). A segment with
@@ -1258,7 +1259,9 @@ fn add_segment(
     if voice != Some(true) && !keeps_text(segment.quiet, &text) {
         return Ok(false);
     }
-    let droppable = segment.near_silent && engine.is_prompted();
+    // Words the detector heard were said, also when they repeat the ones
+    // before ("I told him no, no." "No, no.").
+    let droppable = segment.near_silent && voice != Some(true) && engine.is_prompted();
     append_segment(joined, &text, droppable);
     Ok(true)
 }
@@ -1897,12 +1900,26 @@ mod tests {
     fn only_a_near_silent_whisper_segment_may_be_dropped() {
         let so_far = "Best regards, J. Dyer.";
         let twice = "Best regards, J. Dyer. J. Dyer.";
-        let mut whisper = Fake::new("J. Dyer.", Some(true));
+        let mut whisper = Fake::new("J. Dyer.", None);
         assert_eq!(whisper.adds(true, false, so_far), so_far);
         assert_eq!(whisper.adds(false, false, so_far), twice);
-        let mut parakeet = Fake::new("J. Dyer.", Some(true));
+        let mut parakeet = Fake::new("J. Dyer.", None);
         parakeet.prompted = false;
         assert_eq!(parakeet.adds(true, false, so_far), twice);
+    }
+
+    /// A last phrase that repeats the one before ("I told him no, no." and,
+    /// after a pause, "No, no.") was said when the detector hears a voice:
+    /// it is no echo of the prompt.
+    #[test]
+    fn a_repeat_said_after_a_pause_is_not_an_echo() {
+        for quiet in [false, true] {
+            let mut engine = Fake::new("No, no.", Some(true));
+            assert_eq!(
+                engine.adds(true, quiet, "I told him no, no."),
+                "I told him no, no. No, no."
+            );
+        }
     }
 
     /// The owner's "it types words I never said": a stop key, a click or a

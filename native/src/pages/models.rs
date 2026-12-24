@@ -29,14 +29,18 @@ pub mod show;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
 use std::time::Duration;
 
 use scribe_core::{app_state::AppStatus, error::CommandError, events::CoreEvent};
 
 use crate::friendly_error::friendly_message;
 use engine::{Change, ModelsEngine, ModelsSettings};
-use model::{Filter, ModelsModel, Save};
+use model::{Filter, ListRead, ModelsModel, Save};
 
 /// Logs a failed engine command by its name and error code. Never the
 /// error's message: a model command's can carry the models folder's path.
@@ -72,11 +76,30 @@ type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
 type Shown = Box<dyn FnOnce(&ModelsController) + Send>;
 
+/// The one way the page reads the list. The reads run on several threads
+/// (the page's own, each command's) and their answers can arrive in any
+/// order, so each is numbered just before it starts, and the page never
+/// shows an older one over a newer ([`ModelsModel::listed`]).
+#[derive(Default)]
+struct ListReads(AtomicU64);
+
+impl ListReads {
+    fn read(&self, engine: &dyn ModelsEngine) -> ListRead {
+        let number = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        let answer = call("list_models", || engine.models());
+        if let Err(error) = &answer {
+            log_failed("list_models", error);
+        }
+        ListRead { number, answer }
+    }
+}
+
 struct Inner {
     engine: Arc<dyn ModelsEngine>,
     model: Mutex<ModelsModel>,
     changed: Mutex<Option<Hook>>,
     jobs: Mutex<crate::jobs::Sender<Job>>,
+    reads: Arc<ListReads>,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -125,6 +148,7 @@ impl ModelsController {
                 model: Mutex::new(model),
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
+                reads: Arc::default(),
             }),
         }
     }
@@ -246,12 +270,10 @@ impl ModelsController {
     /// The models are read again (`loadModels`; the Refresh buttons).
     pub fn refresh(&self) {
         self.change_model(ModelsModel::loading);
-        self.run(|engine| {
-            let answer = call("list_models", || engine.models());
-            if let Err(error) = &answer {
-                log_failed("list_models", error);
-            }
-            Box::new(move |this| this.change_model(|m| m.listed(answer)))
+        let reads = self.inner.reads.clone();
+        self.run(move |engine| {
+            let models = reads.read(engine);
+            Box::new(move |this| this.change_model(|m| m.listed(models)))
         });
     }
 
@@ -280,6 +302,7 @@ impl ModelsController {
         self.change_model(|m| m.begin(id));
         let id = id.to_string();
         let what = name.to_string();
+        let reads = self.inner.reads.clone();
         self.spawn(name, move |engine| {
             let answer = call(&what, || action(engine));
             if let Err(error) = &answer
@@ -289,7 +312,7 @@ impl ModelsController {
             }
             // The list is read again whatever the answer, so a download
             // that failed or was cancelled shows its row as it now is.
-            let models = call("list_models", || engine.models());
+            let models = reads.read(engine);
             Box::new(move |this| {
                 this.change_model(|m| {
                     m.ended(&id, answer);
@@ -343,13 +366,14 @@ impl ModelsController {
         self.change_model(|m| m.begin(id));
         let model = id.to_string();
         let engine = self.inner.engine.clone();
+        let reads = self.inner.reads.clone();
         let weak = Arc::downgrade(&self.inner);
         let spawned = crate::jobs::spawn("models-delete", move || {
             let answer = call("delete_model", || engine.delete(&model).map(|_| ()));
             if let Err(error) = &answer {
                 log_failed("delete_model", error);
             }
-            let models = call("list_models", || engine.models());
+            let models = reads.read(engine.as_ref());
             if let Some(inner) = weak.upgrade() {
                 contained("showing a delete", || {
                     ModelsController { inner }.change_model(|m| {

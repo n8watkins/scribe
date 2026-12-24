@@ -674,8 +674,11 @@ The History page is built in the native main window: today's `HistoryPage` (`app
 - `native/ui/pages/history.slint`: the page and the `HistoryData` global it draws from and calls back through; `ui/pages/host.slint` shows it in the frame's page area by `PageKind`, and its combine preview over the whole window (`PageOverlays`: Slint draws nothing of an element outside its parent's box, so a page cannot cover the window itself).
 - `native/src/pages/history.rs`: `HistoryController`, the model and one engine thread per open page that runs every engine call in order, so the interface never waits on the database; a newer search makes an older answer moot; typing waits today's 180 ms.
   `engine.rs` (the trait, `CoreHistory`), `model.rs` (today's words: dates, counts, durations, the details line, the dialogs' text), `show.rs` (onto Slint; the rows are one `VecModel` updated in place, so a row keeps its element and its focus across a reload), `player.rs` (clips on cpal and hound, the engine's libraries), `fixtures.rs` (invented transcripts, a fixture engine and player that write what they hear to `history-calls.txt`).
+- Since 2026-12-22 a row with a recording also has "Copy audio", between Play and Copy, which today's app does not have: the recording on the clipboard as a file (`output::copy_transcript_audio`, `voice_files.rs` and `platform::set_clipboard_file` in the engine; Windows only).
+  Analyze then has a column of its own, so the buttons every row has stand in the same place in all of them.
+  Its files go with their entry when the user deletes it (`docs/PARITY.md`, "History, behavior by behavior"), and it is proven on a real clipboard by `native/scripts/dictation.ps1`, group A.
 - `window.rs` builds the controller when History opens and drops it when another page opens or the window closes; a confirm dialog can now stay open showing "Working…" until the page's action is done, as today's.
-- The engine gave everything the page needs; nothing in `crates/` changed.
+- For the page as it was first built the engine gave everything it needs; only "Copy audio" added to `crates/`.
   The clip player is the shell's because the engine's sound path plays only its cues.
 
 ### Proofs

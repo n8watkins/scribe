@@ -18,7 +18,9 @@ pub mod liveness;
 pub mod output;
 pub mod snapshot;
 
-pub use client::{fetch_status, watch, ClientError, FetchedSnapshot, WatchItem, WatchOptions};
+pub use client::{
+    fetch_status, follow, watch, ClientError, FetchedSnapshot, WatchItem, WatchOptions,
+};
 pub use config::{resolve, Offline, Resolution, ResolveOptions, Target};
 pub use discovery::Channel;
 pub use snapshot::Snapshot;

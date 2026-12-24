@@ -54,12 +54,12 @@ impl Offline {
     /// A short human phrase for the reason.
     pub fn reason(&self) -> String {
         match self {
-            Offline::NoControlFile => "not running (no control file)".to_string(),
+            Offline::NoControlFile => "Scribe is not running (no control file)".to_string(),
             Offline::UnreadableControlFile(e) => format!("control file unreadable ({e})"),
             Offline::UnsupportedControlVersion(v) => {
                 format!("control file schemaVersion {v} is newer than supported")
             }
-            Offline::ProcessDead(pid) => format!("process {pid} is not alive (stale file)"),
+            Offline::ProcessDead(pid) => format!("Scribe is not running (process {pid} has ended)"),
             Offline::NoHomeDirectory => "no home directory to locate control file".to_string(),
         }
     }

@@ -95,7 +95,7 @@ use crate::pages::{
         fixtures::FixtureModels,
     },
     transcribe::{
-        TranscribeController,
+        FileDrag, TranscribeController,
         engine::{CoreTranscribe, TranscribeEngine},
         fixtures::FixtureTranscribe,
     },
@@ -1220,6 +1220,12 @@ impl MainWindow {
         self.inner.transcribe.borrow().clone()
     }
 
+    /// Files dragged over the window, as winit says it on Windows (Slint's
+    /// test platform has no drags of its own).
+    pub fn file_drag(&self, drag: FileDrag) {
+        self.inner.file_drag(drag);
+    }
+
     /// The Microphone page runs on `engine` and `player` from its next
     /// opening on (a test's), instead of the real engine.
     pub fn use_microphone(&self, engine: Arc<dyn MicrophoneEngine>, player: Arc<dyn ClipPlayer>) {
@@ -1909,6 +1915,28 @@ impl Inner {
             self.transcribe_shown.set(true);
         } else if !wanted {
             self.transcribe_shown.set(false);
+        }
+    }
+
+    /// Files dragged over the window go to the Transcribe a file page, while
+    /// it is open with nothing over it. The page takes only a drop it saw
+    /// come in, so one that began anywhere else does nothing; one let go
+    /// after the page went only ends the drag.
+    fn file_drag(&self, mut drag: FileDrag) {
+        if drag != FileDrag::Left {
+            let covered = self.window.borrow().as_ref().is_none_or(|ui| {
+                ui.get_dialog_open() || ui.global::<crate::ui::FrameSlots>().get_overlay_shown()
+            });
+            if covered || !self.transcribe_shown.get() {
+                if matches!(drag, FileDrag::Over(_)) {
+                    return;
+                }
+                drag = FileDrag::Left;
+            }
+        }
+        let page = self.transcribe.borrow().clone();
+        if let Some(page) = page {
+            page.drag(drag);
         }
     }
 
@@ -3522,6 +3550,9 @@ fn watch_window_events(ui: &ScribeWindow) {
         // The Hotkeys page names keys by their place and ends a recording
         // on a press elsewhere.
         pages::hotkeys::show::observe(event);
+        if let Some(drag) = FileDrag::of(event) {
+            with_frame(|inner| inner.file_drag(drag));
+        }
         match event {
             WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
             WindowEvent::Focused(true) => with_frame(|inner| {

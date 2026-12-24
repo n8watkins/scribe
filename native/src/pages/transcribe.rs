@@ -29,12 +29,15 @@ pub mod show;
 mod tests;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use engine::TranscribeEngine;
 use model::TranscribeModel;
 use scribe_core::error::CommandError;
+use slint::winit_030::winit::event::WindowEvent;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
@@ -49,6 +52,33 @@ struct Inner {
     /// of the same file writes the same `<file>.txt`; two truncate-then-write
     /// calls at once could leave a longer text's tail under "Saved to".
     saving: Mutex<()>,
+    /// Browse's dialog is open: a second click opens no second one.
+    picking: AtomicBool,
+}
+
+/// A drag of files over the window, as winit reports it on Windows: every
+/// file by name as the drag comes in, and again as it is let go. It says no
+/// place, so the whole window is the target while the page is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileDrag {
+    Over(PathBuf),
+    Left,
+    Dropped(PathBuf),
+}
+
+impl FileDrag {
+    /// What a window event says of a drag, if anything. A mouse move says
+    /// none is under way: during one, Windows sends the mouse to the app the
+    /// files come from. That app can close without Windows saying the drag
+    /// left, and the sign would stay.
+    pub fn of(event: &WindowEvent) -> Option<Self> {
+        match event {
+            WindowEvent::HoveredFile(path) => Some(Self::Over(path.clone())),
+            WindowEvent::DroppedFile(path) => Some(Self::Dropped(path.clone())),
+            WindowEvent::HoveredFileCancelled | WindowEvent::CursorMoved { .. } => Some(Self::Left),
+            _ => None,
+        }
+    }
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -71,6 +101,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn no_dialog() -> CommandError {
+    CommandError::new(
+        "open_dialog_failed",
+        "The file dialog could not be opened. Try again, or type the path.",
+    )
+}
+
 impl TranscribeController {
     pub fn new(engine: Arc<dyn TranscribeEngine>) -> Self {
         Self {
@@ -81,6 +118,7 @@ impl TranscribeController {
                 running: Mutex::new(0),
                 idle: Condvar::new(),
                 saving: Mutex::new(()),
+                picking: AtomicBool::new(false),
             }),
         }
     }
@@ -113,12 +151,13 @@ impl TranscribeController {
     /// that panics gets `recover` instead, which answers the page with an
     /// error, so nothing waits on it forever (the controller lives as
     /// long as the shell); either way the call stops counting as running.
+    /// False when no thread could be started, so nothing will answer.
     fn spawn(
         &self,
         name: &str,
         job: impl FnOnce(&TranscribeController) + Send + 'static,
         recover: impl FnOnce(&TranscribeController) + Send + 'static,
-    ) {
+    ) -> bool {
         *lock(&self.inner.running) += 1;
         let this = self.clone();
         let label = name.to_string();
@@ -137,11 +176,12 @@ impl TranscribeController {
                 *lock(&this.inner.running) -= 1;
                 this.inner.idle.notify_all();
             });
-        if let Err(error) = spawned {
+        if let Err(error) = &spawned {
             *lock(&self.inner.running) -= 1;
             self.inner.idle.notify_all();
             log::warn!("Transcribe a file could not start a thread: {error}");
         }
+        spawned.is_ok()
     }
 
     /// Waits until every call asked for so far has answered, at most
@@ -167,6 +207,68 @@ impl TranscribeController {
     /// The path field changed.
     pub fn edit(&self, path: &str) {
         self.change(|m| m.edit(path));
+    }
+
+    /// Browse: the file dialog over the window `parent`; the file chosen
+    /// there goes in the field.
+    pub fn browse(&self, parent: Option<isize>) {
+        let model = self.model();
+        if model.busy || self.inner.picking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let started = self.spawn(
+            "transcribe-browse",
+            move |this| {
+                let folder = model.folder.as_deref();
+                this.browsed(this.inner.engine.pick_file(parent, folder));
+            },
+            |this| this.browsed(Err(no_dialog())),
+        );
+        if !started {
+            self.browsed(Err(no_dialog()));
+        }
+    }
+
+    fn browsed(&self, answer: Result<Option<PathBuf>, CommandError>) {
+        self.inner.picking.store(false, Ordering::SeqCst);
+        if let Err(error) = &answer {
+            log::warn!("Transcribe a file could not browse: {}", error.code);
+        }
+        self.change(|m| m.picked(answer));
+    }
+
+    /// A drag of files over the window while the page is open. Files come
+    /// one by one, thousands of them perhaps, so the page is drawn again
+    /// only when what it shows changed.
+    pub fn drag(&self, drag: FileDrag) {
+        let changed = match drag {
+            FileDrag::Over(path) => lock(&self.inner.model).drag_over(&path),
+            FileDrag::Left => lock(&self.inner.model).drag_left(),
+            FileDrag::Dropped(path) => {
+                // The rest of a drop of several has no drag left to end.
+                let dragged = self.model().dragged.is_some();
+                if dragged && let Some(choice) = self.change(TranscribeModel::drop_first) {
+                    self.look_at(choice, path);
+                }
+                false
+            }
+        };
+        if changed {
+            self.change(|_| ());
+        }
+    }
+
+    /// Asks the disk about a dropped file away from the interface thread: a
+    /// network drive may take its time.
+    fn look_at(&self, choice: u64, path: PathBuf) {
+        self.spawn(
+            "transcribe-drop",
+            move |this| {
+                let is_folder = path.is_dir();
+                this.change(|m| m.dropped(choice, &path, is_folder));
+            },
+            |_| (),
+        );
     }
 
     /// Transcribe, or Enter in the field. Does nothing while one runs or

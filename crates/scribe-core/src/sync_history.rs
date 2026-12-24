@@ -67,6 +67,7 @@ mod tests {
         let report = SyncReport {
             synced_notes: 3,
             files_written: 2,
+            ..SyncReport::default()
         };
         let error = CommandError::new("x".repeat(150), "detail".repeat(200));
         let activity = GitHubSyncActivity::from_attempt(
@@ -91,6 +92,7 @@ mod tests {
             &SyncReport {
                 synced_notes: 1,
                 files_written: 1,
+                ..SyncReport::default()
             },
             None,
         );

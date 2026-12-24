@@ -71,8 +71,10 @@ Loudness can't tell a breath from a soft "Thank you.", so the detector is asked 
 | | no voice | left out, without running the speech model: a stop key, a mouse click, a breath |
 | | can't tell | transcribed and added; only when it never reached the speech level are the classic silence phrases left out |
 | Any other phrase | not asked, unless its text is only a silence phrase or a noise word; then "no voice" leaves it out | |
-| Audio in no phrase (all of it under the silence level) with a faint sound in it (`audio::FaintSound`) | voice, or can't tell | the live text is given up and the whole recording is transcribed at the stop, so no words are left out |
+| Audio in no phrase (all of it under the silence level) with a faint sound in it (`audio::FaintSound`) | voice, or can't tell | the live text is given up and the whole recording is transcribed at the stop |
 | | no voice | nothing |
+
+A phrase under 500 ms of sound that only repeats the words before it is left out as the model's echo of its prompt only when the detector can't tell: with a voice, the person said it twice.
 
 What is left out here is left out of the text only: the recording is whole, and goes where every dictation's recording goes.
 The detector looks for a voice at a threshold of 0.35 here (0.5, the tool's default, for a whole recording), since a miss would leave words out without a notice.
@@ -81,8 +83,36 @@ It gets at most 3 s, and one failure ends the asking for that dictation.
 
 Ordinary speech never waits for it.
 A last phrase that is short or soft waits for one run of the tool before it is transcribed, and a click at the stop is done sooner than before, because the speech model no longer runs for it.
-Falling back to the whole recording costs one transcription of all of it after the stop: on a long dictation and a slow PC that is long, and it is the price of not losing the quiet words.
-`incremental::tests::a_click_after_a_pause_adds_no_words`, `a_soft_thank_you_after_a_pause_is_kept`, `without_the_detector_no_words_are_lost`, `ordinary_speech_is_not_checked`, `speech_too_quiet_for_a_segment_goes_to_the_whole_recording` and `silence_between_phrases_is_not_checked` check this.
+Falling back to the whole recording costs one transcription of all of it after the stop: on a long dictation and a slow PC that is long.
+It is also not sure to have the quiet words: beside louder speech the model mostly leaves them out ("Last words" below).
+`incremental::tests::a_click_after_a_pause_adds_no_words`, `a_soft_thank_you_after_a_pause_is_kept`, `without_the_detector_no_words_are_lost`, `ordinary_speech_is_not_checked`, `speech_too_quiet_for_a_segment_goes_to_the_whole_recording`, `a_repeat_said_after_a_pause_is_not_an_echo` and `silence_between_phrases_is_not_checked` check this.
+
+### Last words
+
+What becomes of one more word after a sentence and a pause, through the trim, the live phrases, the detector and whisper-server (v1.9.1, small.en-q5_1, CPU, default settings).
+The sentences and most words are made speech (Kokoro, 3 voices) in a quiet made room; the real words are from Speech Commands.
+Lost means that nothing was typed for the word.
+
+| The last word | Lost |
+| --- | --- |
+| Said in one go with the sentence: as loud, 12, 18 or 24 dB softer, fading, cut at its end, with room noise | 0 of 120 |
+| 1 s later, 12 dB softer | 2 of 15 |
+| 1 s later, 18 dB softer | 8 of 15 |
+| 1 s later, 24 dB softer | 13 of 15 |
+| 3.5 s later, 12 dB softer | 0 of 15 |
+| 3.5 s later, 18 dB softer | 5 of 15 |
+| 3.5 s later, 24 dB softer | 14 of 15 |
+| 3.5 s later, 24 dB softer, a real word | 20 of 20 |
+| 3.5 s later, repeating the words before it | 0 of 36 (22 of 36 while it was taken for an echo) |
+
+With a click, a breath, typing, room noise or silence in place of the word, 2 of 72 got invented words, both in room noise at the speech level.
+
+So a word said softly after a pause is still often lost: beside louder speech the model leaves it out.
+One fix was tried and is not in: when the detector hears a voice in such an ending, give it to the model as loud as the rest.
+It was limited to endings 0.4 to 1.5 s after the rest, 10 to 16 dB softer and at most 1 s long, and measured with clips 1 s after and 11 to 15 dB softer.
+It kept the person's own words: 15 of 88 were lost without it, none with it (1 misheard).
+But a short remark by someone else nearby sounds the same: 31 of 48 were typed with it (8 speakers from LibriSpeech), 5 of 48 without.
+A missing word is better than someone else's.
 
 ## Cost
 

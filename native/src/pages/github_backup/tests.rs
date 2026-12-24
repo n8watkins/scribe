@@ -500,6 +500,29 @@ fn a_held_backup_does_not_hold_up_the_pages_jobs() {
     assert!(!page.model().busy);
 }
 
+/// Backup turned off elsewhere while "Sync now" runs: the page says it
+/// stopped, not that it failed or found nothing new.
+#[test]
+fn a_backup_turned_off_while_it_runs_says_it_stopped() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    engine.hold_sync(true);
+    page.sync_now();
+    wait_for("the backup to start", || {
+        engine.calls().iter().any(|c| c == "sync-now")
+    });
+    let off = [
+        ("githubSyncEnabled", false.into()),
+        ("githubSyncAllTranscripts", false.into()),
+    ];
+    engine.set(&Patch(off.to_vec())).unwrap();
+    engine.hold_sync(false);
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!(m.notice.as_deref(), Some("Backup stopped."));
+    assert_eq!(m.error, None);
+}
+
 #[test]
 fn saves_asked_for_before_the_page_closed_still_reach_the_engine() {
     let engine = Arc::new(FixtureGitHubBackup::new(None));

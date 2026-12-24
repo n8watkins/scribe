@@ -3,13 +3,15 @@
 
 mod clipboard_loan;
 mod foreground;
+mod key_events;
 mod mic_state;
 
-pub use self::clipboard_loan::{lend_clipboard_text, ClipboardLoan};
+pub use self::clipboard_loan::{lend_clipboard_file, lend_clipboard_text, ClipboardLoan};
+pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
 use super::{
-    app_process, choose_stop_target, in_front_for_the_paste, window_kind, PasteTarget, SeenWindow,
-    StackedWindow, StopTarget, WindowId, WindowKind, UWP_FRAME_CLASS,
+    app_process, choose_stop_target, file_drop::file_list, in_front_for_the_paste, window_kind,
+    PasteTarget, SeenWindow, StackedWindow, StopTarget, WindowId, WindowKind, UWP_FRAME_CLASS,
 };
 use crate::error::CommandError;
 use std::{collections::HashMap, ffi::c_void, mem::size_of, thread, time::Duration};
@@ -67,6 +69,16 @@ const CONSOLE_WINDOW_CLASSES: [&str; 3] = [
     "ConsoleWindowClass",
     "CASCADIA_HOSTING_WINDOW_CLASS",
     "mintty",
+];
+
+/// Window classes of the other terminals that can be told by theirs. They
+/// copy with keys of their own, so they are not in the list above.
+/// Alacritty's class is one that many other apps share.
+const OTHER_TERMINAL_WINDOW_CLASSES: [&str; 3] = [
+    "org.wezfurlong.wezterm",
+    "PuTTY",
+    // ConEmu and Cmder.
+    "VirtualConsoleClass",
 ];
 
 /// A full-fidelity copy of the clipboard: every captured format as raw bytes.
@@ -270,20 +282,22 @@ pub fn is_own_window(window: WindowId) -> bool {
 
 /// True when the window is a console host (see `CONSOLE_WINDOW_CLASSES`).
 pub fn is_console_window(window: WindowId) -> bool {
-    if window == 0 {
-        return false;
-    }
-    let mut buffer = [0u16; 128];
-    let length = unsafe { GetClassNameW(HWND(window as *mut _), &mut buffer) };
-    if length <= 0 {
-        return false;
-    }
-    let class_name = String::from_utf16_lossy(&buffer[..length as usize]);
-    is_console_window_class(&class_name)
+    window != 0 && is_console_window_class(&class_name(HWND(window as *mut _)))
+}
+
+/// True when the window is a terminal, where a line break can run a command:
+/// a console host or one of `OTHER_TERMINAL_WINDOW_CLASSES`. A terminal inside
+/// another app (an editor's panel) can't be told from the app.
+pub fn is_terminal_window(window: WindowId) -> bool {
+    window != 0 && is_terminal_window_class(&class_name(HWND(window as *mut _)))
 }
 
 fn is_console_window_class(class_name: &str) -> bool {
     CONSOLE_WINDOW_CLASSES.contains(&class_name)
+}
+
+fn is_terminal_window_class(class_name: &str) -> bool {
+    is_console_window_class(class_name) || OTHER_TERMINAL_WINDOW_CLASSES.contains(&class_name)
 }
 
 /// True when `process_id` runs at a higher integrity level than Scribe
@@ -379,6 +393,20 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
     (unsafe { GetAsyncKeyState(key.0 as i32) } as u16) & 0x8000 != 0
 }
 
+/// The keys and mouse buttons that are down, for `send_voice`. Not
+/// `VK_PACKET`, which is text another program types.
+pub fn keys_down() -> Option<crate::send_voice::Keys> {
+    const LAST: u8 = 0xFE;
+    const PACKET: u8 = 0xE7;
+    let mut keys = crate::send_voice::Keys::default();
+    for key in (1..=LAST).filter(|key| *key != PACKET) {
+        if is_down(VIRTUAL_KEY(key.into())) {
+            keys.press(key);
+        }
+    }
+    Some(keys)
+}
+
 /// Longest wait for a held Paste last hotkey (Ctrl+Alt+V) to be let go.
 const PASTE_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -405,7 +433,7 @@ pub fn paste_key_let_go() -> bool {
 /// with the held modifiers in the target app — terminals turn a typed
 /// "," into Ctrl+Alt+"," and open their settings JSON — so wait for
 /// every modifier to come back up before sending input.
-fn wait_for_modifier_release() {
+pub fn wait_for_modifier_release() {
     let deadline = std::time::Instant::now() + Duration::from_millis(1_500);
     loop {
         let held = MODIFIER_KEYS.iter().any(|key| is_down(*key));
@@ -768,6 +796,68 @@ fn global_copy(bytes: &[u8]) -> Result<HGLOBAL, CommandError> {
     Ok(block)
 }
 
+const CF_HDROP: u32 = 15;
+const DROPEFFECT_COPY: u32 = 1;
+
+fn clipboard_not_set(error: &dyn std::fmt::Display) -> CommandError {
+    CommandError::new(
+        "clipboard_write_failed",
+        format!("Could not write the clipboard. {error}"),
+    )
+}
+
+/// The clipboard format that says what a paste does with copied files.
+fn drop_effect_format() -> Result<u32, CommandError> {
+    let format = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+    if format == 0 {
+        return Err(clipboard_not_set(&windows::core::Error::from_win32()));
+    }
+    Ok(format)
+}
+
+/// The one file at `path`, as `CF_HDROP` holds it.
+fn file_list_of(path: &std::path::Path) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    file_list(&path)
+}
+
+/// Puts the file at `path` (absolute) on the clipboard, as Explorer's Copy
+/// does: the file list, and "copy" as what a paste should do, so no app moves
+/// the file away. It stays there like any copy: nothing is lent, and a
+/// dictation's paste saves and puts back both formats
+/// ([`try_save_clipboard_snapshot`]).
+pub fn set_clipboard_file(path: &std::path::Path) -> Result<(), CommandError> {
+    let not_set = |error: &dyn std::fmt::Display| clipboard_not_set(error);
+    let effect_format = drop_effect_format()?;
+
+    // The memory is ready before the clipboard is cleared, so running out of
+    // it loses nothing. A block Windows took is Windows' own to free.
+    let files = global_copy(&file_list_of(path))?;
+    let effect = match global_copy(&DROPEFFECT_COPY.to_le_bytes()) {
+        Ok(block) => block,
+        Err(error) => {
+            let _ = unsafe { GlobalFree(files) };
+            return Err(error);
+        }
+    };
+    let mut blocks = vec![(effect_format, effect), (CF_HDROP, files)];
+    let result = (|| {
+        let _guard = open_clipboard_with_retry()?;
+        unsafe { EmptyClipboard() }.map_err(|error| not_set(&error))?;
+        while let Some((format, block)) = blocks.first().copied() {
+            unsafe { SetClipboardData(format, HANDLE(block.0)) }
+                .map_err(|error| not_set(&error))?;
+            blocks.remove(0);
+        }
+        Ok(())
+    })();
+    for (_, block) in blocks {
+        let _ = unsafe { GlobalFree(block) };
+    }
+    result
+}
+
 /// Adds the formats that keep the current clipboard item out of Clipboard
 /// History, the cloud clipboard and clipboard managers. Needs the clipboard
 /// open. Best effort: a failure only means Windows may keep a copy.
@@ -1001,6 +1091,20 @@ mod tests {
         assert!(!is_console_window_class("Chrome_WidgetWin_1"));
         assert!(!is_console_window_class("Notepad"));
         assert!(!is_console_window_class(""));
+    }
+
+    #[test]
+    fn terminals_are_recognized_by_window_class() {
+        for class in CONSOLE_WINDOW_CLASSES
+            .iter()
+            .chain(&OTHER_TERMINAL_WINDOW_CLASSES)
+        {
+            assert!(is_terminal_window_class(class), "{class}");
+        }
+        assert!(!is_console_window_class("PuTTY"));
+        assert!(!is_terminal_window_class("Chrome_WidgetWin_1"));
+        assert!(!is_terminal_window_class("Notepad"));
+        assert!(!is_terminal_window_class(""));
     }
 
     /// The keys of a burst: (virtual key, up, extended).

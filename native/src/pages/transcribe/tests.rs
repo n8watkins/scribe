@@ -1,14 +1,316 @@
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use scribe_core::error::CommandError;
 
-use super::TranscribeController;
 use super::engine::{FileText, TranscribeEngine};
 use super::fixtures::{FixtureTranscribe, LATENCY_MS, PATH, TEXT};
-use super::model::{TranscribeModel, readable_ms};
+use super::model::{
+    DROP_BUSY, DROP_FOLDER, DROP_SEVERAL, Dragged, PICK_BUSY, TranscribeModel, readable_ms,
+    unknown_type,
+};
+use super::{FileDrag, TranscribeController};
 
 const WAIT: Duration = Duration::from_secs(10);
+
+type Picked = Result<Option<PathBuf>, CommandError>;
+
+/// What Windows says of `files` dragged in and let go: each by name coming
+/// in, then each by name again.
+fn drop_all(page: &TranscribeController, files: &[&Path]) {
+    for file in files {
+        page.drag(FileDrag::Over(file.to_path_buf()));
+    }
+    for file in files {
+        page.drag(FileDrag::Dropped(file.to_path_buf()));
+    }
+    assert!(page.wait_idle(WAIT));
+}
+
+#[test]
+fn a_dropped_file_goes_in_the_field_and_nothing_starts() {
+    let folder = tempfile::tempdir().unwrap();
+    let clip = folder.path().join("Team Meeting.MP3");
+    std::fs::write(&clip, b"not read").unwrap();
+    let engine = Arc::new(FixtureTranscribe::new(None));
+    let page = TranscribeController::new(engine.clone());
+
+    page.drag(FileDrag::Over(clip.clone()));
+    assert!(page.model().drop_sign().is_some_and(|sign| sign.welcome));
+    // The drag goes out of the window again.
+    page.drag(FileDrag::Left);
+    assert_eq!(page.model().drop_sign(), None);
+    assert_eq!(page.model().path, "");
+
+    drop_all(&page, &[&clip]);
+    let model = page.model();
+    assert_eq!(model.path, clip.to_string_lossy());
+    assert_eq!(model.drop_sign(), None);
+    assert_eq!(model.problem(), None);
+    assert!(model.can_start());
+    assert_eq!(model.folder.as_deref(), Some(folder.path()));
+    assert!(engine.calls().is_empty(), "the user presses Transcribe");
+}
+
+#[test]
+fn a_drop_scribe_cannot_take_says_why_and_leaves_the_field() {
+    let folder = tempfile::tempdir().unwrap();
+    // A folder may be named like a video.
+    let named = folder.path().join("holiday.mp4");
+    std::fs::create_dir(&named).unwrap();
+    let page = TranscribeController::new(Arc::new(FixtureTranscribe::new(None)));
+    page.edit("typed.wav");
+    let report = Path::new("/files/Report.DOCX");
+    let cases: [(&[&Path], String); 5] = [
+        (
+            &[Path::new("a.mp3"), Path::new("b.mp3")],
+            DROP_SEVERAL.into(),
+        ),
+        (&[folder.path()], DROP_FOLDER.into()),
+        (&[&named], DROP_FOLDER.into()),
+        (&[report], unknown_type(report)),
+        (
+            &[Path::new("/files/README")],
+            unknown_type(Path::new("README")),
+        ),
+    ];
+    for (files, why) in cases {
+        drop_all(&page, files);
+        assert_eq!(page.model().problem(), Some(why.as_str()), "{files:?}");
+        assert_eq!(page.model().path, "typed.wav", "{files:?}");
+        assert_eq!(page.model().dragged, None, "{files:?}");
+    }
+    // A typed path of any type is still tried, so neither line says no.
+    assert_eq!(
+        unknown_type(report),
+        "Scribe does not know .docx files. If this is audio or video, type its path or use Browse."
+    );
+    assert_eq!(
+        unknown_type(Path::new("README")),
+        "Scribe does not know this type of file. If this is audio or video, type its path or use Browse."
+    );
+    // Typing again clears the line.
+    page.edit("typed.mp3");
+    assert_eq!(page.model().problem(), None);
+}
+
+#[test]
+fn a_refused_drop_ends_the_error_before_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = Arc::new(FixtureTranscribe::new(None));
+    let page = TranscribeController::new(engine.clone());
+    let refused: [&[&Path]; 3] = [
+        &[Path::new("a.mp3"), Path::new("b.mp3")],
+        &[folder.path()],
+        &[Path::new("/files/report.docx")],
+    ];
+    for files in refused {
+        page.edit("talk.mkv");
+        engine.fail_next("ffmpeg_required", "This file format needs ffmpeg.");
+        page.start();
+        assert!(page.wait_idle(WAIT));
+        assert_eq!(
+            page.model().problem(),
+            Some("This file format needs ffmpeg.")
+        );
+        drop_all(&page, files);
+        assert_ne!(
+            page.model().problem(),
+            Some("This file format needs ffmpeg.")
+        );
+        page.edit("talk.mkvx");
+        assert_eq!(page.model().problem(), None, "{files:?}");
+    }
+}
+
+/// The app dragging a file can close or crash, and Windows then says no
+/// leave. The mouse moves in the window only when no drag is under way.
+#[test]
+fn a_mouse_move_ends_a_drag_that_never_left() {
+    use slint::winit_030::winit::{
+        dpi::PhysicalPosition,
+        event::{DeviceId, WindowEvent},
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let clip = folder.path().join("clip.mp3");
+    std::fs::write(&clip, b"not read").unwrap();
+    let page = TranscribeController::new(Arc::new(FixtureTranscribe::new(None)));
+    let hear = |event: WindowEvent| {
+        if let Some(drag) = FileDrag::of(&event) {
+            page.drag(drag);
+        }
+    };
+    hear(WindowEvent::HoveredFile(clip.clone()));
+    assert!(page.model().drop_sign().is_some());
+    hear(WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(10.0, 10.0),
+    });
+    assert_eq!(page.model().drop_sign(), None, "the sign went");
+    // The next file is one file, not the second of the drag that died.
+    hear(WindowEvent::HoveredFile(clip.clone()));
+    assert_eq!(page.model().dragged, Some(Dragged::Media));
+    hear(WindowEvent::DroppedFile(clip.clone()));
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(page.model().path, clip.to_string_lossy());
+}
+
+#[test]
+fn a_folder_that_does_not_answer_never_holds_up_browse() {
+    use super::engine::in_time;
+    assert!(in_time(WAIT, || true));
+    assert!(!in_time(WAIT, || false));
+    // An offline network drive: no answer until the test ends.
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let asked = std::time::Instant::now();
+    assert!(!in_time(Duration::from_millis(50), move || {
+        let _ = ended.recv_timeout(WAIT);
+        true
+    }));
+    assert!(asked.elapsed() < WAIT / 2, "it waited for the drive");
+    drop(end);
+}
+
+#[test]
+fn the_sign_says_what_letting_go_would_do() {
+    let mut model = TranscribeModel::default();
+    assert!(model.drag_over(Path::new("a.mp3")));
+    assert_eq!(model.dragged, Some(Dragged::Media));
+    assert!(model.drag_over(Path::new("b.mp3")));
+    assert_eq!(model.dragged, Some(Dragged::Several));
+    assert!(!model.drag_over(Path::new("c.mp3")), "nothing new to draw");
+    assert!(model.drop_sign().is_some_and(|sign| !sign.welcome));
+    assert!(model.drag_left());
+    assert!(!model.drag_left());
+    model.drag_over(Path::new("notes.txt"));
+    assert_eq!(model.dragged, Some(Dragged::Other));
+    assert!(model.drop_sign().is_some_and(|sign| !sign.welcome));
+}
+
+#[test]
+fn a_drop_the_page_did_not_see_come_in_does_nothing() {
+    let page = TranscribeController::new(Arc::new(FixtureTranscribe::new(None)));
+    page.drag(FileDrag::Dropped("a.mp3".into()));
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(page.model(), TranscribeModel::default());
+}
+
+#[test]
+fn a_file_being_transcribed_is_never_replaced() {
+    let engine = Arc::new(FixtureTranscribe::new(None));
+    let page = TranscribeController::new(engine.clone());
+    page.edit(PATH);
+    engine.hold();
+    page.start();
+    page.drag(FileDrag::Over("other.mp3".into()));
+    assert!(page.model().drop_sign().is_some_and(|sign| !sign.welcome));
+    page.drag(FileDrag::Dropped("other.mp3".into()));
+    page.browse(None);
+    let model = page.model();
+    assert_eq!(model.path, PATH);
+    assert_eq!(model.problem(), Some(DROP_BUSY));
+    // Browse's answer, had its dialog been open before.
+    let mut picked = model;
+    picked.picked(Ok(Some("other.mp3".into())));
+    assert_eq!(picked.path, PATH);
+    assert_eq!(picked.problem(), Some(PICK_BUSY));
+    engine.release();
+    assert!(page.wait_idle(WAIT));
+    let model = page.model();
+    assert_eq!(model.problem(), None, "the wait is over");
+    assert_eq!(model.result_path, PATH);
+    assert_eq!(engine.calls(), vec!["transcribe fixture path"]);
+}
+
+#[test]
+fn a_slow_look_at_a_dropped_file_never_replaces_what_was_typed_since() {
+    let mut model = TranscribeModel::default();
+    model.drag_over(Path::new("a.mp3"));
+    let choice = model.drop_first().expect("one file is looked at");
+    model.edit("typed.wav");
+    model.dropped(choice, Path::new("a.mp3"), false);
+    assert_eq!(model.path, "typed.wav");
+    model.dropped(choice, Path::new("a"), true);
+    assert_eq!(model.problem(), None);
+}
+
+#[test]
+fn browse_fills_the_field_and_starts_where_the_last_file_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let clip = folder.path().join("call.m4a");
+    let engine = Arc::new(FixtureTranscribe::new(None));
+    let page = TranscribeController::new(engine.clone());
+    page.edit("typed.wav");
+    // Closed with no file: nothing changes.
+    engine.pick(None);
+    page.browse(None);
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(page.model().path, "typed.wav");
+    assert_eq!(page.model().problem(), None);
+    // A file, and a second click while the dialog is open.
+    engine.pick(Some(&clip));
+    engine.hold();
+    page.browse(None);
+    page.browse(None);
+    engine.release();
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(page.model().path, clip.to_string_lossy());
+    assert_eq!(page.model().result, None);
+    // The next starts in its folder. A refusal is said, and Browse is back.
+    engine.fail_next("open_dialog_unsupported", "No dialog here.");
+    page.browse(None);
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(page.model().problem(), Some("No dialog here."));
+    page.browse(None);
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(page.model().problem(), None);
+    assert_eq!(
+        engine.calls(),
+        vec![
+            "browse from no folder",
+            "browse from no folder",
+            "browse from the last folder",
+            "browse from the last folder",
+        ]
+    );
+}
+
+#[test]
+fn a_typed_file_s_folder_is_remembered_once_it_is_transcribed() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut model = TranscribeModel::default();
+    model.edit(&format!("\"{}\"", folder.path().join("a.wav").display()));
+    assert_eq!(model.folder, None);
+    model.start();
+    assert_eq!(model.folder.as_deref(), Some(folder.path()));
+    model.finished("a.wav".into(), Ok(done()));
+    // A bare name says nothing about where it is.
+    model.edit("b.wav");
+    model.start();
+    assert_eq!(model.folder.as_deref(), Some(folder.path()));
+}
+
+#[test]
+fn a_dialog_that_panics_says_so_and_browse_works_again() {
+    let page = TranscribeController::new(Arc::new(Panicking {
+        inner: FixtureTranscribe::new(None),
+        transcribe: false,
+        copy: false,
+        save: false,
+    }));
+    for _ in 0..2 {
+        page.edit("a.wav");
+        page.browse(None);
+        assert!(page.wait_idle(WAIT));
+        assert_eq!(
+            page.model().problem(),
+            Some("The file dialog could not be opened. Try again, or type the path.")
+        );
+        page.start();
+        assert!(page.wait_idle(WAIT));
+    }
+}
 
 fn done() -> FileText {
     FileText {
@@ -285,6 +587,9 @@ impl TranscribeEngine for SlowClipboard {
         }
         self.inner.copy_text(text)
     }
+    fn pick_file(&self, parent: Option<isize>, folder: Option<&Path>) -> Picked {
+        self.inner.pick_file(parent, folder)
+    }
 }
 
 #[test]
@@ -345,6 +650,9 @@ impl TranscribeEngine for Panicking {
     fn copy_text(&self, text: &str) -> Result<(), CommandError> {
         assert!(!self.copy, "a test engine's copy panicked");
         self.inner.copy_text(text)
+    }
+    fn pick_file(&self, _parent: Option<isize>, _folder: Option<&Path>) -> Picked {
+        panic!("a test engine's dialog panicked");
     }
 }
 
@@ -464,6 +772,9 @@ impl TranscribeEngine for SlowSave {
     fn copy_text(&self, text: &str) -> Result<(), CommandError> {
         self.inner.copy_text(text)
     }
+    fn pick_file(&self, parent: Option<isize>, folder: Option<&Path>) -> Picked {
+        self.inner.pick_file(parent, folder)
+    }
 }
 
 /// Save result A, start B, B finishes, then the held Save of A answers:
@@ -535,6 +846,9 @@ impl TranscribeEngine for CountedSave {
     }
     fn copy_text(&self, text: &str) -> Result<(), CommandError> {
         self.inner.copy_text(text)
+    }
+    fn pick_file(&self, parent: Option<isize>, folder: Option<&Path>) -> Picked {
+        self.inner.pick_file(parent, folder)
     }
 }
 

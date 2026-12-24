@@ -21,6 +21,7 @@ use crate::{
     model_manager::ModelDownloadProgress,
     output::{OutputFailedPayload, OutputResult, OutputStartedPayload},
     replacements_file::ReplacementsInfo,
+    send_voice::VoiceSendEvent,
     settings::AppSettings,
     speech_engine::EngineStatus,
     updates::UpdateSnapshot,
@@ -99,6 +100,9 @@ pub enum CoreEvent {
     /// `scribe:microphone-off`: a dictation didn't record (or was dropped)
     /// because the microphone is muted, blocked, missing or silent.
     MicrophoneOff(MicrophoneOffPayload),
+    /// `scribe:voice-send`: whether the dictation goes out as text or as its
+    /// recording, and what came of the recording.
+    VoiceSend(VoiceSendEvent),
     /// `scribe:update-state`: the updater's state changed (a check answered,
     /// an install moved on).
     UpdateState(UpdateSnapshot),
@@ -131,6 +135,7 @@ impl CoreEvent {
             Self::Navigate(_) => "scribe:navigate",
             Self::ReplacementsChanged(_) => crate::replacements_file::REPLACEMENTS_CHANGED_EVENT,
             Self::MicrophoneOff(_) => "scribe:microphone-off",
+            Self::VoiceSend(_) => "scribe:voice-send",
             Self::UpdateState(_) => UPDATE_STATE_EVENT,
         }
     }
@@ -235,6 +240,7 @@ mod tests {
             CoreEvent::ReplacementsChanged(_) => 21,
             CoreEvent::MicrophoneOff(_) => 22,
             CoreEvent::UpdateState(_) => 23,
+            CoreEvent::VoiceSend(_) => 24,
         }
     }
 
@@ -589,13 +595,27 @@ mod tests {
                     "activity": {"kind": "installing", "version": "0.99.0", "automatic": true}
                 }),
             ),
+            (
+                CoreEvent::VoiceSend(VoiceSendEvent::Sent {
+                    transcript_id: "t1".into(),
+                    duration_ms: 12_000,
+                    bytes: 384_044,
+                }),
+                "scribe:voice-send",
+                json!({
+                    "state": "sent",
+                    "transcriptId": "t1",
+                    "durationMs": 12_000,
+                    "bytes": 384_044
+                }),
+            ),
         ]
     }
 
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 24);
+        assert_eq!(samples.len(), 25);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -610,7 +630,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 24);
+        assert_eq!(names.len(), 25);
     }
 
     /// The settings event carries the settings the windows read, key for key.
