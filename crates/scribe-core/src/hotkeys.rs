@@ -621,8 +621,57 @@ fn configure_toggle_watcher(core: &Core, vk: Option<i32>, trigger: TriggerEdge) 
     }
 }
 
+/// Whether a press of the toggle key is for Scribe while `held` is down with
+/// it. Its watcher runs only for a key without modifiers, so with one the key
+/// is something else: the default one types "~" with Shift and opens VS Code's
+/// terminal with Ctrl, and the app in front gets that press. The exception is
+/// Shift alone while it stops a recording as voice (`shift_stops`, see
+/// [`crate::send_voice::shift_stops`]): the app does not get the two then.
+pub(crate) fn toggle_press_is_ours(held: ModifierChord, shift_stops: bool) -> bool {
+    let shift = ModifierChord {
+        shift: true,
+        ..ModifierChord::default()
+    };
+    held.is_empty() || (shift_stops && held == shift)
+}
+
+/// The toggle key, as the looks at it go by.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ToggleKey {
+    /// While it is down: whether that press is for Scribe.
+    press: Option<bool>,
+}
+
+impl ToggleKey {
+    /// Takes in whether the key is `down` now. Returns its press or its
+    /// release when that is for Scribe. `ours` says whether it is
+    /// ([`toggle_press_is_ours`]) at the look that sees the key go down, and
+    /// that holds until the key is up again, whatever else is pressed or let
+    /// go by then.
+    pub(crate) fn look(&mut self, down: bool, ours: impl FnOnce() -> bool) -> Option<TriggerEdge> {
+        match (self.press, down) {
+            (None, true) => {
+                let ours = ours();
+                self.press = Some(ours);
+                ours.then_some(TriggerEdge::Press)
+            }
+            (Some(ours), false) => {
+                self.press = None;
+                ours.then_some(TriggerEdge::Release)
+            }
+            _ => None,
+        }
+    }
+
+    /// Down, with a press that is for Scribe.
+    pub(crate) fn is_held(self) -> bool {
+        self.press == Some(true)
+    }
+}
+
 /// Polls the toggle key while it is held or keys move, and rests otherwise
-/// (`key_watch`). A lasting thread, so it owns its handle.
+/// (`key_watch`). A press with a modifier held is left to the app in front
+/// ([`toggle_press_is_ours`]). A lasting thread, so it owns its handle.
 #[cfg(windows)]
 fn run_toggle_watcher(core: Core, vk: i32, trigger: TriggerEdge, stop: Arc<AtomicBool>) {
     use crate::{key_watch, platform};
@@ -630,18 +679,19 @@ fn run_toggle_watcher(core: Core, vk: i32, trigger: TriggerEdge, stop: Arc<Atomi
 
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
-    let mut was_down = false;
+    let mut key = ToggleKey::default();
     let look = || {
         let down = (unsafe { GetAsyncKeyState(vk) } as u16) & 0x8000 != 0;
-        if down && !was_down {
-            match trigger {
-                TriggerEdge::Release => on_toggle_key_down(&core),
-                TriggerEdge::Press => on_toggle_key_press(&core),
-            }
-        } else if !down && was_down && trigger == TriggerEdge::Release {
-            on_toggle_key_up(&core);
+        let edge = key.look(down, || {
+            let held = platform::keys_down().unwrap_or_default().modifiers();
+            toggle_press_is_ours(held, crate::send_voice::shift_stops(&core))
+        });
+        match (trigger, edge) {
+            (TriggerEdge::Release, Some(TriggerEdge::Press)) => on_toggle_key_down(&core),
+            (TriggerEdge::Release, Some(TriggerEdge::Release)) => on_toggle_key_up(&core),
+            (TriggerEdge::Press, Some(TriggerEdge::Press)) => on_toggle_key_press(&core),
+            _ => {}
         }
-        was_down = down;
         down
     };
     platform::listen_for_keys();
@@ -654,7 +704,7 @@ fn run_toggle_watcher(core: Core, vk: i32, trigger: TriggerEdge, stop: Arc<Atomi
     );
     // Never leave a Q grab behind when the watcher is being replaced (only the
     // Release path ever arms it).
-    if was_down && trigger == TriggerEdge::Release {
+    if key.is_held() && trigger == TriggerEdge::Release {
         disarm_note_chord(&core);
     }
 }
@@ -663,7 +713,6 @@ fn run_toggle_watcher(core: Core, vk: i32, trigger: TriggerEdge, stop: Arc<Atomi
 /// actual toggle waits for key up so a hold-and-tap-Q makes a note instead.
 #[cfg(windows)]
 fn on_toggle_key_down(core: &Core) {
-    crate::send_voice::toggle_key_down(core);
     let runtime = core.hotkey_runtime();
     core.emit(hotkey_action_event(
         HotkeyAction::ToggleDictation.event_name(),
@@ -1253,8 +1302,8 @@ fn register_bindings(
 }
 
 /// The toggle key and its virtual key, while its watcher acts on it (a key
-/// without modifiers, on Windows). Shift with it is free for Scribe to use
-/// (`send_voice`).
+/// without modifiers, on Windows). `send_voice` takes Shift with it while a
+/// recording runs.
 pub(crate) fn toggle_key(runtime: &HotkeyRuntime) -> Option<(HotKey, u8)> {
     if !runtime.toggle_watched.load(Ordering::SeqCst) {
         return None;
@@ -2620,6 +2669,63 @@ mod tests {
         assert_eq!(shifted.key, plain.key);
         assert_eq!(shifted.mods, Modifiers::SHIFT);
         assert_ne!(shifted.id(), plain.id());
+    }
+
+    #[test]
+    fn the_toggle_key_with_a_modifier_is_not_for_scribe() {
+        for bits in 0..16 {
+            let held = ModifierChord {
+                ctrl: bits & 1 != 0,
+                shift: bits & 2 != 0,
+                alt: bits & 4 != 0,
+                win: bits & 8 != 0,
+            };
+            let label = held.label();
+            let alone = label.is_empty();
+            assert_eq!(toggle_press_is_ours(held, false), alone, "{label}");
+            // While Shift with it stops a recording as voice.
+            let stops = alone || label == "Shift";
+            assert_eq!(toggle_press_is_ours(held, true), stops, "{label}");
+        }
+    }
+
+    /// Typing "~", or Ctrl with the default toggle key, never starts or stops
+    /// a dictation, in whatever order the two are let go.
+    #[test]
+    fn a_press_counts_by_what_is_held_as_the_toggle_key_goes_down() {
+        let none = ModifierChord::default();
+        let shift = ModifierChord {
+            shift: true,
+            ..none
+        };
+        let ctrl = ModifierChord { ctrl: true, ..none };
+        // What the watcher acts on, from what it finds at each look: whether
+        // the key is down, and the modifiers that are.
+        let edges = |shift_stops: bool, looks: &[(bool, ModifierChord)]| {
+            let mut key = ToggleKey::default();
+            let mut edges = Vec::new();
+            for (down, held) in looks {
+                edges.extend(key.look(*down, || toggle_press_is_ours(*held, shift_stops)));
+                assert!(*down || !key.is_held());
+            }
+            edges
+        };
+        let pressed = [TriggerEdge::Press, TriggerEdge::Release];
+
+        for shift_stops in [false, true] {
+            let alone = [(true, none), (true, none), (false, none)];
+            assert_eq!(edges(shift_stops, &alone), pressed);
+            let shift_joins = [(true, none), (true, shift), (false, shift)];
+            assert_eq!(edges(shift_stops, &shift_joins), pressed);
+            let terminal = [(true, ctrl), (true, none), (false, none)];
+            assert_eq!(edges(shift_stops, &terminal), []);
+        }
+        let tilde = [(false, shift), (true, shift), (true, none), (false, none)];
+        assert_eq!(edges(false, &tilde), []);
+        assert_eq!(edges(true, &tilde), pressed);
+        // The next press is a new one.
+        let tilde_then_alone = [&tilde[..], &[(true, none), (false, none)]].concat();
+        assert_eq!(edges(false, &tilde_then_alone), pressed);
     }
 
     #[test]
