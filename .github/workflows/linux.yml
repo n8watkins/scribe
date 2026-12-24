@@ -1,14 +1,13 @@
 # Scribe is Windows-only (owner, 2026-12-12): pull requests and pushes to main
-# no longer build or test the Linux app. This workflow is kept only because
-# release.yml calls it (release: true) for a stable release; whether a final
-# Linux release goes out is the owner's call. Remove it together with the
-# Tauri app, and the `linux` job in release.yml with it.
+# no longer build or test the Linux app, and releases carry no Linux files:
+# v0.21.2 was the last that did. The Linux version is paused, not ended, so
+# this workflow is kept to build and test it by hand, and for release.yml to
+# call again (release: true) if it comes back.
 
 name: Linux (beta)
 
 # The Linux build: an AppImage and a .deb, installed and launched on a fresh
-# runner before anything uses them. release.yml calls this workflow and
-# attaches the tested files to the GitHub Release. Windows bundles are
+# runner before anything uses them. Windows bundles are
 # unchanged because the Linux targets live in tauri.linux.conf.json, which
 # Tauri merges only when it builds on Linux.
 on:
