@@ -135,7 +135,7 @@ struct Segmenter {
     /// Audio that no segment holds, with a faint sound in it: it may be
     /// speech too quiet for a segment. Taken after each chunk
     /// ([`WorkerLink::push_chunk`]).
-    unheard: Option<Vec<f32>>,
+    unheard: Option<Skipped>,
     /// Pause length that finalizes a segment, or `None` to disable pause-based
     /// cutting (segments then end only at `max_ms`).
     pause_ms: Option<u64>,
@@ -256,7 +256,7 @@ impl Segmenter {
 
     /// Final flush at stop, of the audio no segment holds: `Some` when there
     /// is a faint sound in it.
-    fn take_unheard_tail(&mut self) -> Option<Vec<f32>> {
+    fn take_unheard_tail(&mut self) -> Option<Skipped> {
         std::mem::take(&mut self.between).split(0).0
     }
 
@@ -343,7 +343,7 @@ impl Between {
 
     /// Its last `lead` samples, and what comes before them when there is a
     /// faint sound in that.
-    fn split(mut self, lead: usize) -> (Option<Vec<f32>>, Between) {
+    fn split(mut self, lead: usize) -> (Option<Skipped>, Between) {
         let cut = self.samples.len().saturating_sub(lead);
         let rest = Between {
             samples: self.samples.split_off(cut),
@@ -354,8 +354,19 @@ impl Between {
                 .collect(),
         };
         let faint = self.faint.len() > rest.faint.len();
-        (faint.then_some(self.samples), rest)
+        let skipped = faint.then_some(Skipped {
+            samples: self.samples,
+            goes_on: !rest.faint.is_empty(),
+        });
+        (skipped, rest)
     }
+}
+
+/// Audio with a faint sound in it that no segment takes.
+struct Skipped {
+    samples: Vec<f32>,
+    /// The faint sound goes on after it: a word may be cut at its end.
+    goes_on: bool,
 }
 
 /// What is left in the segmenter at the stop.
@@ -466,7 +477,8 @@ fn quietest_cut(samples: &[f32], sample_rate: u32) -> usize {
 /// - a contraction a segment starts with ("'re", "'t") is attached to the
 ///   word before it with no space ("they're");
 /// - `echo_droppable`: the segment was near-silent (see
-///   [`NEAR_SILENT_SPEECH_MS`]) and was transcribed by Whisper, which was
+///   [`NEAR_SILENT_SPEECH_MS`]), the voice detector couldn't tell whether
+///   there is a voice in it, and it was transcribed by Whisper, which was
 ///   prompted with the text so far. Whisper given near-silence tends to echo
 ///   that prompt, so such a segment's text is dropped when it only repeats
 ///   the 2 or more words the text ends with ("J. Dyer."). A segment with
@@ -684,6 +696,8 @@ struct Unheard {
     /// Where it is written for the voice detector, which reads a file.
     path: PathBuf,
     wav: WavBytes,
+    /// [`Skipped::goes_on`].
+    goes_on: bool,
     /// Counts it as waiting ([`WorkerLink::unheard_waiting`]).
     _waiting: Arc<()>,
 }
@@ -867,7 +881,8 @@ impl WorkerLink {
     /// the stop's speech check.
     pub fn finish(mut self) {
         if !self.failed {
-            // First: when it holds a voice, the tail need not be transcribed.
+            // First: it was said before the tail, and when it sends the
+            // whole recording to the model, the tail need not be transcribed.
             if let Some(unheard) = self.segmenter.take_unheard_tail() {
                 self.send_unheard(unheard);
             }
@@ -886,8 +901,8 @@ impl WorkerLink {
     }
 
     /// Sends audio that no segment holds to be checked for a voice.
-    fn send_unheard(&mut self, samples: Vec<f32>) {
-        let samples = audio::normalize_to_whisper_wav_samples(samples, self.segmenter.sample_rate);
+    fn send_unheard(&mut self, skipped: Skipped) {
+        let samples = padded_samples(skipped.samples, self.segmenter.sample_rate);
         let waiting = Arc::strong_count(&self.unheard_waiting) - 1;
         let message = match audio::wav_bytes(&samples) {
             Ok(wav) if waiting < UNHEARD_IN_MEMORY => {
@@ -898,6 +913,7 @@ impl WorkerLink {
                         self.session_id, self.next_unheard
                     )),
                     wav: WavBytes(Arc::new(wav)),
+                    goes_on: skipped.goes_on,
                     _waiting: self.unheard_waiting.clone(),
                 })
             }
@@ -916,10 +932,7 @@ impl WorkerLink {
     /// `quiet`: the samples never reached the speech level
     /// ([`Segmenter::taken_quiet`]).
     fn send_segment(&mut self, samples: Vec<f32>, quiet: bool) {
-        let mut normalized =
-            audio::normalize_to_whisper_wav_samples(samples, self.segmenter.sample_rate);
-        let pad_samples = (audio::TARGET_SAMPLE_RATE as u64 * SEGMENT_TAIL_PAD_MS / 1_000) as usize;
-        normalized.extend(std::iter::repeat_n(0.0, pad_samples));
+        let normalized = padded_samples(samples, self.segmenter.sample_rate);
         let path = self.temp_dir.join(format!(
             "{}-segment-{}.wav",
             self.session_id, self.next_segment
@@ -1012,6 +1025,15 @@ impl WorkerLink {
             quiet,
         })
     }
+}
+
+/// `samples` as the speech model reads them (16 kHz), with
+/// [`SEGMENT_TAIL_PAD_MS`] of silence after them.
+fn padded_samples(samples: Vec<f32>, sample_rate: u32) -> Vec<f32> {
+    let mut normalized = audio::normalize_to_whisper_wav_samples(samples, sample_rate);
+    let pad_samples = (audio::TARGET_SAMPLE_RATE as u64 * SEGMENT_TAIL_PAD_MS / 1_000) as usize;
+    normalized.extend(std::iter::repeat_n(0.0, pad_samples));
+    normalized
 }
 
 /// Tests outside this module: a link with no coordinator, and what it sent,
@@ -1258,18 +1280,48 @@ fn add_segment(
     if voice != Some(true) && !keeps_text(segment.quiet, &text) {
         return Ok(false);
     }
-    let droppable = segment.near_silent && engine.is_prompted();
+    // Words the detector heard were said, also when they repeat the ones
+    // before ("I told him no, no." "No, no.").
+    let droppable = segment.near_silent && voice != Some(true) && engine.is_prompted();
     append_segment(joined, &text, droppable);
     Ok(true)
 }
 
-/// Whether the live transcript can still be used after `unheard`, audio
-/// that is in no segment: not when there is a voice in it, or may be. The
-/// whole recording is then transcribed, so no words are left out.
-fn nothing_said_in(engine: &mut impl LiveEngine, unheard: &Unheard) -> bool {
+/// Adds what was said in `unheard`, audio that is in no segment, to the
+/// text so far. False when the live transcript can't be used any more: there
+/// may be words in it that are not in the text. The whole recording is then
+/// transcribed.
+///
+/// A voice in it is transcribed on its own: beside louder speech the model
+/// leaves such quiet words out of the whole recording's text. The whole
+/// recording decides when nothing was said before it (it then goes through
+/// the stop's speech check), when a word may be cut at its end, when the
+/// model writes nothing for it and when the detector can't tell.
+fn add_unheard(engine: &mut impl LiveEngine, unheard: Unheard, joined: &mut String) -> bool {
     let voice = engine.hears_voice(&unheard.path, Some(&unheard.wav));
+    let added = match voice {
+        Some(false) => true,
+        Some(true) if !unheard.goes_on && !joined.is_empty() => {
+            let segment = Segment {
+                path: unheard.path.clone(),
+                wav: Some(unheard.wav),
+                written: None,
+                near_silent: true,
+                quiet: true,
+            };
+            match engine.transcribe(&segment, joined) {
+                Ok(text) => {
+                    let before = joined.len();
+                    append_segment(joined, &text, false);
+                    joined.len() > before
+                }
+                Err(_) => false,
+            }
+        }
+        _ => false,
+    };
     let _ = fs::remove_file(&unheard.path);
-    voice == Some(false)
+    added
 }
 
 fn run_coordinator(
@@ -1360,7 +1412,7 @@ fn coordinate(
                 done(segment);
             }
             Ok(Msg::Unheard(unheard)) => {
-                if !failed && !nothing_said_in(&mut engine, &unheard) {
+                if !failed && !add_unheard(&mut engine, unheard, &mut joined) {
                     log::info!(
                         "Session {session_id}: there may be speech too quiet for the live transcript; the whole recording will be transcribed"
                     );
@@ -1842,6 +1894,8 @@ mod tests {
     /// for every segment; the detector answers `voice`.
     struct Fake {
         text: &'static str,
+        /// What it writes for a quiet segment instead.
+        quiet_text: Option<&'static str>,
         voice: Option<bool>,
         prompted: bool,
         transcribed: Arc<AtomicUsize>,
@@ -1852,6 +1906,7 @@ mod tests {
         fn new(text: &'static str, voice: Option<bool>) -> Self {
             Self {
                 text,
+                quiet_text: None,
                 voice,
                 prompted: true,
                 transcribed: Arc::default(),
@@ -1875,9 +1930,10 @@ mod tests {
     }
 
     impl LiveEngine for Fake {
-        fn transcribe(&mut self, _: &Segment, _: &str) -> Result<String, String> {
+        fn transcribe(&mut self, segment: &Segment, _: &str) -> Result<String, String> {
             self.transcribed.fetch_add(1, Ordering::SeqCst);
-            Ok(self.text.to_string())
+            let text = self.quiet_text.filter(|_| segment.quiet);
+            Ok(text.unwrap_or(self.text).to_string())
         }
 
         fn is_prompted(&self) -> bool {
@@ -1897,12 +1953,26 @@ mod tests {
     fn only_a_near_silent_whisper_segment_may_be_dropped() {
         let so_far = "Best regards, J. Dyer.";
         let twice = "Best regards, J. Dyer. J. Dyer.";
-        let mut whisper = Fake::new("J. Dyer.", Some(true));
+        let mut whisper = Fake::new("J. Dyer.", None);
         assert_eq!(whisper.adds(true, false, so_far), so_far);
         assert_eq!(whisper.adds(false, false, so_far), twice);
-        let mut parakeet = Fake::new("J. Dyer.", Some(true));
+        let mut parakeet = Fake::new("J. Dyer.", None);
         parakeet.prompted = false;
         assert_eq!(parakeet.adds(true, false, so_far), twice);
+    }
+
+    /// A last phrase that repeats the one before ("I told him no, no." and,
+    /// after a pause, "No, no.") was said when the detector hears a voice:
+    /// it is no echo of the prompt.
+    #[test]
+    fn a_repeat_said_after_a_pause_is_not_an_echo() {
+        for quiet in [false, true] {
+            let mut engine = Fake::new("No, no.", Some(true));
+            assert_eq!(
+                engine.adds(true, quiet, "I told him no, no."),
+                "I told him no, no. No, no."
+            );
+        }
     }
 
     /// The owner's "it types words I never said": a stop key, a click or a
@@ -1992,9 +2062,33 @@ mod tests {
         vec![0.012; RATE as usize * ms / 1_000]
     }
 
-    /// Speech under the silence level never starts a segment. Wherever it
-    /// is, the live text is given up for the whole recording's, unless the
-    /// detector says that nobody spoke.
+    /// The owner's "it's cutting off the last little bit": a last word too
+    /// quiet to start a segment. Beside louder speech the model leaves it
+    /// out of the whole recording's text, so it is transcribed on its own.
+    /// The same between two phrases.
+    #[test]
+    fn a_very_quiet_word_after_a_pause_is_transcribed_on_its_own() {
+        let pause = TEST_PAUSE_MS as usize + 400;
+        let spoken = speech(1_000);
+        let at_the_end = [&spoken[..], &silence(pause), &very_quiet(300)].concat();
+        let in_the_middle = [&at_the_end[..], &silence(pause), &spoken].concat();
+        for (audio, text) in [
+            (at_the_end, "Words. Words."),
+            (in_the_middle, "Words. Words. Words."),
+        ] {
+            let result = session(&audio, Fake::new("Words.", Some(true))).unwrap();
+            assert_eq!(result.text, text);
+            // The model wrote nothing for it: the whole recording decides.
+            let mut engine = Fake::new("Words.", Some(true));
+            engine.quiet_text = Some("");
+            assert!(session(&audio, engine).is_err());
+        }
+    }
+
+    /// Speech under the silence level never starts a segment. Where it can't
+    /// be transcribed on its own (nothing came before it, it goes on for
+    /// long, or the detector can't tell), the live text is given up for the
+    /// whole recording's, unless the detector says that nobody spoke.
     #[test]
     fn speech_too_quiet_for_a_segment_goes_to_the_whole_recording() {
         let pause = TEST_PAUSE_MS as usize + 400;
@@ -2004,17 +2098,19 @@ mod tests {
         let in_the_middle = [&at_the_end[..], &silence(pause), &spoken].concat();
         // After a moment of the room, which every recording starts with.
         let at_the_start = [&silence(100)[..], &remark, &silence(pause), &spoken].concat();
-        let for_long = [&spoken[..], &silence(pause), &very_quiet(25_000)].concat();
-        for (name, audio) in [
-            ("end", at_the_end),
-            ("middle", in_the_middle),
-            ("start", at_the_start),
-            ("for long", for_long),
+        // Words with short gaps: a steady sound is the room's.
+        let sentence = [very_quiet(300), silence(200)].concat().repeat(50);
+        let for_long = [&spoken[..], &silence(pause), &sentence].concat();
+        for (name, audio, alone) in [
+            ("end", at_the_end, true),
+            ("middle", in_the_middle, true),
+            ("start", at_the_start, false),
+            ("for long", for_long, false),
         ] {
-            for voice in [Some(true), None] {
-                let result = session(&audio, Fake::new("Words.", voice));
-                assert!(result.is_err(), "{name}, voice {voice:?}");
-            }
+            let result = session(&audio, Fake::new("Words.", Some(true)));
+            assert_eq!(result.is_ok(), alone, "{name}, a voice");
+            let result = session(&audio, Fake::new("Words.", None));
+            assert!(result.is_err(), "{name}, can't tell");
             let result = session(&audio, Fake::new("Words.", Some(false)));
             assert!(result.is_ok(), "{name}, no voice");
         }
