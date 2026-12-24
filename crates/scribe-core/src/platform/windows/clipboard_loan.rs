@@ -654,6 +654,45 @@ mod tests {
         assert!(!reads_for_the_paste(200, &[EDITOR], |_| None));
     }
 
+    /// On the real clipboard, so on a CI machine only: never on the one of
+    /// whoever runs the tests. The test itself is the reader, which is no app
+    /// a paste is for.
+    #[test]
+    fn a_lent_file_is_served_after_the_keys_and_only_as_that_file() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            return;
+        }
+        let read = || super::super::try_save_clipboard_snapshot().map(|copy| copy.0);
+        let file = std::path::Path::new(r"C:\voice\Can you check.wav");
+        let list = super::super::file_list_of(file);
+        let is_list = |(format, bytes): &(u32, Vec<u8>)| {
+            *format == super::super::CF_HDROP && bytes.starts_with(&list)
+        };
+        let timeout = Duration::from_millis(300);
+
+        // Nobody reads it: the text can follow at once.
+        let loan = lend_clipboard_file(file).unwrap();
+        loan.keys_next();
+        assert_eq!(loan.wait_for_file_read(timeout), LoanOutcome::NotRead);
+
+        let loan = lend_clipboard_file(file).unwrap();
+        let early = read().unwrap();
+        assert!(!early.iter().any(is_list), "turned away before the keys");
+        let effect = super::super::drop_effect_format().unwrap();
+        assert!(early
+            .iter()
+            .any(|(format, bytes)| *format == effect && bytes.starts_with(&[1, 0, 0, 0])));
+        loan.keys_next();
+        assert!(read().unwrap().iter().any(is_list));
+        assert_eq!(loan.wait_for_file_read(timeout), LoanOutcome::ReadByAnother);
+
+        // Something newer is there: it is not the app's answer.
+        let loan = lend_clipboard_file(file).unwrap();
+        loan.keys_next();
+        crate::output::set_private_clipboard_text("newer").unwrap();
+        assert_eq!(loan.wait_for_file_read(timeout), LoanOutcome::Replaced);
+    }
+
     #[test]
     fn a_read_by_another_program_never_shortens_the_loan() {
         let timeout = Duration::from_secs(3);
