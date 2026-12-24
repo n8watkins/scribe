@@ -2,8 +2,14 @@
 //! its recording, decided by the Shift key while it records.
 //!
 //! - Shift held when the dictation key starts a recording: voice.
-//! - Shift held when the person stops it: voice.
-//! - Shift tapped in between: the other one of the two.
+//! - Shift held when the person stops it, or let go by itself just before
+//!   ([`LET_GO_TOGETHER`]): voice.
+//! - Shift tapped in between: the other one of the two, however soon the stop
+//!   follows. A tap is Shift down and up again within [`TAP`], with no other
+//!   key or mouse button down with it, nor down when it is seen up, apart from
+//!   the keys that started the recording.
+//! - Shift held longer by itself changes nothing once it is let go. Until then
+//!   it is voice, because a stop then would find it held.
 //!
 //! What the pill shows is what is sent ([`VoiceSendEvent::Recording`]), and
 //! nothing else is asked. Shift used for something else while a recording runs
@@ -35,8 +41,13 @@ use crate::{
 /// How often the keys are looked at while a recording runs.
 const POLL: Duration = Duration::from_millis(20);
 
-/// A Shift let go this shortly before a stop was held at the end: a chord's
-/// keys never come up at the same moment.
+/// The longest a tap of Shift takes, a slow one included. Held longer, it is
+/// used for something, maybe for something that can't be seen here: the mouse
+/// wheel is no key.
+const TAP: Duration = Duration::from_millis(400);
+
+/// A Shift held for longer than a tap and let go this shortly before a stop
+/// was held at the end: a chord's keys never come up at the same moment.
 const LET_GO_TOGETHER: Duration = Duration::from_millis(150);
 
 /// Choices kept for outputs that have not come yet. Two recordings can wait at
@@ -160,26 +171,26 @@ impl Keys {
 struct Choice {
     /// Voice, whatever Shift does now.
     voice: bool,
-    /// Shift was down at the last look.
-    shift: bool,
+    /// When Shift went down, while it is down.
+    down: Option<Instant>,
     /// This hold of Shift has done its work, or belongs to another key.
     used: bool,
     /// Keys down since the start: the ones that started the recording. They
     /// are no use of Shift, so a tap of it counts during a hold of Ctrl+Win.
     own: Keys,
-    /// When Shift was last tapped.
-    tapped: Option<Instant>,
+    /// When Shift was last let go after a hold of its own, too long for a tap.
+    let_go: Option<Instant>,
 }
 
 impl Choice {
     /// `voice`: Shift was held with the key that started the recording.
-    fn start(voice: bool, keys: Keys) -> Self {
+    fn start(voice: bool, keys: Keys, now: Instant) -> Self {
         Self {
             voice,
-            shift: keys.shift(),
+            down: keys.shift().then_some(now),
             used: true,
             own: keys.others(),
-            tapped: None,
+            let_go: None,
         }
     }
 
@@ -189,33 +200,44 @@ impl Choice {
         self.own = self.own.both(keys);
         let others = keys.others().without(self.own);
         let shift = keys.shift();
-        if shift && !self.shift {
+        if shift && self.down.is_none() {
+            self.down = Some(now);
             self.used = false;
+            self.let_go = None;
         }
+        let Some(down) = self.down else {
+            return;
+        };
+        // Also when Shift is up by now: a key first seen at that look went
+        // down before Shift came up, as far as anyone can tell.
+        if toggle.is_some_and(|key| others.holds(key)) && (shift || !self.used) {
+            self.voice = true;
+        }
+        self.used |= !others.is_empty();
         if shift {
-            if toggle.is_some_and(|key| others.holds(key)) {
-                self.voice = true;
-                self.used = true;
-            } else if !others.is_empty() {
-                self.used = true;
-            }
-        } else if self.shift && !self.used {
-            self.voice = !self.voice;
-            self.tapped = Some(now);
+            return;
         }
-        self.shift = shift;
+        self.down = None;
+        if self.used {
+            return;
+        }
+        if now.duration_since(down) < TAP {
+            self.voice = !self.voice;
+        } else {
+            self.let_go = Some(now);
+        }
     }
 
     /// What a stop now would send, and what the pill shows.
     fn is_voice(&self) -> bool {
-        self.voice || (self.shift && !self.used)
+        self.voice || (self.down.is_some() && !self.used)
     }
 
     /// What the stop at `now` sends.
     fn at_stop(&self, now: Instant) -> bool {
         self.is_voice()
             || self
-                .tapped
+                .let_go
                 .is_some_and(|at| now.duration_since(at) < LET_GO_TOGETHER)
     }
 }
@@ -421,7 +443,7 @@ pub(crate) fn began(core: &Core, session_id: &str) {
         let voice = std::mem::take(&mut state.start);
         state.open = pastes.then(|| Open {
             session_id: session_id.to_string(),
-            choice: Choice::start(voice, keys),
+            choice: Choice::start(voice, keys, Instant::now()),
             toggle: toggle.map(|(_, key)| key),
         });
         state.news(session_id, voice).filter(|_| voice)
@@ -546,14 +568,14 @@ mod tests {
     }
 
     /// What is sent when the recording starts with `down[0]` (as voice when
-    /// `voice`) and is stopped with the last of `down`, looks half a second
-    /// apart.
+    /// `voice`) and is stopped with the last of `down`, looks a tenth of a
+    /// second apart: Shift down for one to three of them is a tap.
     fn sent(voice: bool, down: &[&[u8]]) -> bool {
         let (first, rest) = down.split_first().unwrap();
         let mut now = Instant::now();
-        let mut choice = Choice::start(voice, keys(first));
+        let mut choice = Choice::start(voice, keys(first), now);
         for keys_down in rest {
-            now += Duration::from_millis(500);
+            now += Duration::from_millis(100);
             choice.look(keys(keys_down), Some(TOGGLE), now);
         }
         choice.at_stop(now)
@@ -608,17 +630,90 @@ mod tests {
         }
     }
 
+    /// Typed quickly, a capital's letter is down for the first time at the
+    /// look that sees Shift up.
     #[test]
-    fn shift_let_go_with_the_stop_was_held_at_the_end() {
+    fn a_key_first_seen_as_shift_comes_up_was_pressed_with_it() {
+        for voice in [false, true] {
+            for other in [A, MOUSE, CTRL] {
+                let capital: &[&[u8]] = &[&[], &[SHIFT_KEY], &[other], &[]];
+                assert_eq!(sent(voice, capital), voice, "{other}");
+                // Shift down again for the next one.
+                let two: &[&[u8]] = &[&[], &[SHIFT_KEY], &[other], &[SHIFT_KEY], &[other], &[]];
+                assert_eq!(sent(voice, two), voice, "{other}");
+            }
+            // The toggle key: a stop with Shift.
+            assert!(sent(voice, &[&[], &[SHIFT_KEY], &[TOGGLE], &[]]));
+            // Unless that Shift was for a letter.
+            let typed: &[&[u8]] = &[&[], &[SHIFT_KEY, A], &[TOGGLE], &[]];
+            assert_eq!(sent(voice, typed), voice);
+        }
+    }
+
+    /// Shift by itself for `held` ms during hold-to-talk: what the pill shows
+    /// while it is down and once it is up, and what a stop `after` ms later
+    /// sends.
+    fn shift_alone(voice: bool, held: u64, after: u64) -> [bool; 3] {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
-        let hold = keys(&[CTRL, WIN]);
-        let mut choice = Choice::start(true, hold);
+        let talk = keys(&[CTRL, WIN]);
+        let mut choice = Choice::start(voice, talk, start);
         choice.look(keys(&[CTRL, WIN, SHIFT_KEY]), None, at(1_000));
-        choice.look(hold, None, at(1_040));
-        assert!(!choice.is_voice(), "a tap, as far as anyone can tell");
-        assert!(choice.at_stop(at(1_060)));
-        assert!(!choice.at_stop(at(1_500)));
+        let down = choice.is_voice();
+        choice.look(talk, None, at(1_000 + held));
+        let up = choice.is_voice();
+        [down, up, choice.at_stop(at(1_000 + held + after))]
+    }
+
+    #[test]
+    fn a_tap_is_final_however_soon_the_stop_follows() {
+        for after in [0, 5, 140, 5_000] {
+            assert_eq!(shift_alone(true, 80, after), [true, false, false]);
+            assert_eq!(shift_alone(false, 80, after), [true, true, true]);
+        }
+    }
+
+    #[test]
+    fn a_long_hold_let_go_with_the_stop_was_held_at_the_end() {
+        for voice in [false, true] {
+            for after in [0, 5, 140] {
+                assert_eq!(shift_alone(voice, 2_000, after), [true, voice, true]);
+            }
+        }
+    }
+
+    /// Shift with the mouse wheel, which can't be seen.
+    #[test]
+    fn a_long_hold_let_go_before_the_end_changes_nothing() {
+        for voice in [false, true] {
+            for after in [150, 5_000] {
+                assert_eq!(shift_alone(voice, 2_000, after), [true, voice, voice]);
+            }
+        }
+    }
+
+    #[test]
+    fn shift_held_past_the_length_of_a_tap_is_no_tap() {
+        assert_eq!(shift_alone(false, 399, 5_000), [true, true, true]);
+        assert_eq!(shift_alone(false, 400, 5_000), [true, false, false]);
+    }
+
+    /// A long hold was not the end once Shift goes down again after it.
+    #[test]
+    fn what_shift_does_after_a_long_hold_decides() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // A tap back to text, and a capital during one that is text.
+        let after: [(bool, &[u8]); 2] = [(true, &[SHIFT_KEY]), (false, &[SHIFT_KEY, A])];
+        for (voice, again) in after {
+            let mut choice = Choice::start(voice, keys(&[]), start);
+            choice.look(keys(&[SHIFT_KEY]), None, at(1_000));
+            choice.look(keys(&[]), None, at(3_000));
+            assert!(choice.at_stop(at(3_020)));
+            choice.look(keys(again), None, at(3_040));
+            choice.look(keys(&[]), None, at(3_080));
+            assert!(!choice.at_stop(at(3_100)));
+        }
     }
 
     fn press(core: &Core, down: &[u8]) {
