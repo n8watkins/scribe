@@ -359,12 +359,15 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     assert!(heard(&engine, "clear-history"));
     assert!(!ui.get_dialog_open());
     // A refused clear: the dialog closes and the card says why.
-    engine.fail_next("The history could not be cleared.");
+    engine.fail_next("The database is locked.");
     click(&button(&ui, "Delete all history"));
     pump(&main);
     click(&button(&ui, "Clear history"));
     pump(&main);
-    assert!(says(&ui, "The history could not be cleared."));
+    assert!(says(
+        &ui,
+        "The transcript history could not be cleared. The database is locked."
+    ));
     assert!(!ui.get_dialog_open());
 
     // ---- export: the drop-downs by keyboard, the button by mouse ----

@@ -96,6 +96,8 @@ pub struct FixtureYourData {
     dialog_gate: Gate,
     /// Every command waits while held.
     call_gate: Gate,
+    /// "Clear history" waits while held; the other commands go on.
+    clear_gate: Gate,
     /// The backup has no transcript that is already here.
     no_conflicts: Mutex<bool>,
     /// How many of the backup's dictations are older than the window.
@@ -122,6 +124,7 @@ impl FixtureYourData {
             dialogs: Mutex::new(Dialogs::Choose),
             dialog_gate: Gate::default(),
             call_gate: Gate::default(),
+            clear_gate: Gate::default(),
             no_conflicts: Mutex::new(false),
             older: Mutex::new(0),
             past: Mutex::new(PastWindow::default()),
@@ -152,6 +155,11 @@ impl FixtureYourData {
     /// While true, every command waits before it is recorded.
     pub fn hold_calls(&self, on: bool) {
         self.call_gate.hold(on);
+    }
+
+    /// While true, "Clear history" waits before it is recorded.
+    pub fn hold_clears(&self, on: bool) {
+        self.clear_gate.hold(on);
     }
 
     pub fn set_no_conflicts(&self, none: bool) {
@@ -251,7 +259,8 @@ impl YourDataEngine for FixtureYourData {
         self.record("clear-last".into())
     }
 
-    fn clear_history(&self) -> Result<(), CommandError> {
+    fn clear_history(&self, _: chrono::DateTime<chrono::Utc>) -> Result<(), CommandError> {
+        self.clear_gate.pass();
         self.record("clear-history".into())
     }
 
