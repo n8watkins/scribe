@@ -85,24 +85,7 @@ pub(crate) fn hears_keys() -> bool {
 }
 
 fn run() {
-    // SAFETY: a message-only window (never on screen) of a class Windows has.
-    let window = unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("STATIC"),
-            PCWSTR::null(),
-            WINDOW_STYLE(0),
-            0,
-            0,
-            0,
-            0,
-            HWND_MESSAGE,
-            HMENU::default(),
-            HINSTANCE::default(),
-            None,
-        )
-    };
-    let window = match window {
+    let window = match hidden_window() {
         Ok(window) => window,
         Err(error) => {
             log::warn!("Could not listen for key events; the hotkeys are polled: {error}");
@@ -123,6 +106,27 @@ fn run() {
         unsafe { DispatchMessageW(&message) };
     }
     WINDOW.store(0, Ordering::SeqCst);
+}
+
+/// A message-only window: never on screen, there to be sent messages.
+fn hidden_window() -> windows::core::Result<HWND> {
+    // SAFETY: a class Windows has; no pointer outlives the call.
+    unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            HMENU::default(),
+            HINSTANCE::default(),
+            None,
+        )
+    }
 }
 
 fn register(window: HWND) {
@@ -261,6 +265,7 @@ mod tests {
         let rests = AtomicBool::new(false);
         let looks = AtomicUsize::new(0);
         let down = AtomicBool::new(false);
+        let other = AtomicIsize::new(0);
         let look = || {
             looks.fetch_add(1, Ordering::SeqCst);
             // SAFETY: takes a key's number.
@@ -312,26 +317,9 @@ mod tests {
 
                 // Another window of the process takes the raw input, as a
                 // toolkit's event loop does when it is made later.
-                let other = AtomicIsize::new(0);
                 scope.spawn(|| {
-                    // SAFETY: as in `run`; the window goes with its thread.
-                    let window = unsafe {
-                        CreateWindowExW(
-                            WINDOW_EX_STYLE(0),
-                            w!("STATIC"),
-                            PCWSTR::null(),
-                            WINDOW_STYLE(0),
-                            0,
-                            0,
-                            0,
-                            0,
-                            HWND_MESSAGE,
-                            HMENU::default(),
-                            HINSTANCE::default(),
-                            None,
-                        )
-                    }
-                    .expect("a window");
+                    // Gone with its thread.
+                    let window = hidden_window().expect("a window");
                     register(window);
                     other.store(window.0 as isize, Ordering::SeqCst);
                     thread::sleep(Duration::from_secs(4));
