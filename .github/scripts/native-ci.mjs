@@ -14,6 +14,10 @@
 // (no file list, too many files, an unknown event) runs everything.
 //
 // The rules (native/README.md, "How the native checks run"):
+// - a pull request of documents only (`docsOnly`: a fixed list of documents
+//   no code compiles in or reads) runs neither the app's jobs nor any native
+//   one (`native` false). In every other case the native shell's own jobs
+//   run (`native` true: the shell, the release build and the kit).
 // - app jobs (ci.yml) run unless every changed file is native-only: under
 //   native/, or this workflow and its docs. The Rust audit runs on any change
 //   to a lock file it reads, native/Cargo.lock included. The app's own
@@ -70,6 +74,21 @@ export const REGISTRATION_FILES = [
 // Native-only besides native/ itself: the native workflow and the native
 // documents, which nothing outside native/ reads.
 const NATIVE_ONLY_EXTRA = [/^\.github\/workflows\/native-proofs\.yml$/, /^docs\/NATIVE-[^/]*\.md$/, /^docs\/PARITY\.md$/];
+
+// The documents no code, test or script reads. A list of what is safe, so a
+// new document outside docs/ runs everything until it is added here. Before
+// adding one, search for its name in include_str!, build scripts, `?raw`
+// imports and scripts. CHANGELOG.md is not here: the app and the native
+// About and update pages compile it in.
+const DOCUMENTS = [/^(README|FAQ|AGENTS|RELEASING|SECURITY)\.md$/, /^native\/README\.md$/, /^docs\/(.+\/)?[^/]+\.md$/];
+// The one under docs/ that is read: a scribe-core test compiles it in
+// (crates/scribe-core/src/mic_check.rs).
+const READ_DOCUMENTS = ["docs/MICROPHONE-OFF.md"];
+
+/** Whether a change is to those documents alone: never when the files are not known. */
+export function docsOnly(files) {
+  return !!files && files.length > 0 && files.every((f) => DOCUMENTS.some((re) => re.test(f)) && !READ_DOCUMENTS.includes(f));
+}
 
 // Files outside native/ that native checks read: the end-to-end runner and
 // its fixtures (the `e2e-native` job). A change to them runs every native
@@ -143,6 +162,7 @@ export function pageListChange(before, after) {
 export function classify(files, { full = false, pages, pageList = null }) {
   const everything = {
     app: true,
+    native: true,
     rustAudit: true,
     shared: true,
     sharedBy: [],
@@ -150,6 +170,7 @@ export function classify(files, { full = false, pages, pageList = null }) {
     full: true,
   };
   if (full || !files || files.length === 0) return everything;
+  if (docsOnly(files)) return { app: false, native: false, rustAudit: false, shared: false, sharedBy: [], pages: [], full: false };
 
   const nativeOnly = files.every((f) => f.startsWith("native/") || NATIVE_ONLY_EXTRA.some((re) => re.test(f)));
   // The workflow steers like the script, unless all it gained is names in
@@ -182,6 +203,7 @@ export function classify(files, { full = false, pages, pageList = null }) {
   const shared = sharedBy.length > 0;
   return {
     app,
+    native: true,
     rustAudit,
     shared,
     sharedBy,
@@ -205,8 +227,9 @@ export function isNightly(event) {
 export function decide(event, { files, pages, pageList = null, draft = false }) {
   if (event === "pull_request") {
     const result = classify(files, { pages, pageList });
-    // A draft runs the quick checks only (the shell's jobs, which always
-    // run); the proofs run once it is marked ready for review.
+    if (!result.native) return { ...result, say: "Only documents no code reads: neither the app's jobs nor the native ones run" };
+    // A draft runs the quick checks only (the shell's own jobs); the proofs
+    // run once it is marked ready for review.
     if (draft) return { ...result, shared: false, pages: [], say: "A draft pull request: the proofs wait until it is marked ready for review" };
     if (result.full) return { ...result, say: "Every native check runs: the changed files are not known" };
     if (result.shared) return { ...result, say: `Every native check runs, for:\n  ${result.sharedBy.join("\n  ")}` };
@@ -292,6 +315,7 @@ function changes() {
   console.log(result.say);
   output({
     app: String(result.app),
+    native: String(result.native),
     rust_audit: String(result.rustAudit),
     app_dependencies: String(appDependencies(files)),
     shared: String(result.shared),
