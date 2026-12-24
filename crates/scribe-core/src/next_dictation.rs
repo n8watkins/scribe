@@ -262,6 +262,9 @@ fn run(core: &Core, intent: Intent, requested: Instant, number: u64) {
         };
     log::info!("Session {session} records while the last dictation is being finished");
     next.set(Phase::Recording);
+    if intent != Intent::ToggleNote {
+        crate::send_voice::began_unseen(core, &session);
+    }
 
     // Until the worker takes it over, or the person ends it.
     let mut state = next.lock();
@@ -338,6 +341,7 @@ pub(crate) fn take_over(core: &Core) -> Result<TakenOver, CommandError> {
                 parts.publish(snapshot);
             }
             audio::announce_next_recording(core)?;
+            crate::send_voice::shows(core);
             // One that already stopped goes straight on to Stopping.
             if taken == TakenOver::Recording {
                 parts.publish(&recording);

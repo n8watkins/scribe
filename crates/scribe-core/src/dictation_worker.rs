@@ -46,6 +46,7 @@ use crate::{
     error::CommandError,
     next_dictation::{self, TakenOver},
     output::{self, OutputResult},
+    send_voice,
 };
 
 /// What a hotkey, tray item, or button asks for, before it is checked against
@@ -765,6 +766,7 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 /// audio callback thread: it never waits for the command to run.
 pub fn submit(core: &Core, intent: Intent) {
     let worker = core.dictation_worker();
+    send_voice::asked(core, intent);
     match next_dictation::takes(core, intent, worker.finishing(), Instant::now()) {
         Ok(true) => return,
         Ok(false) => {}
@@ -864,16 +866,26 @@ fn execute(
     command: DictationCommand,
     requested: Option<Instant>,
 ) -> Result<Outcome, CommandError> {
+    // Final already when a key asked for the stop.
+    if let DictationCommand::Stop
+    | DictationCommand::FinishTimedOut { .. }
+    | DictationCommand::FinishDisconnected { .. }
+    | DictationCommand::FinishSilent { .. } = command
+    {
+        send_voice::ended(core);
+    }
     let outcome = match command {
         DictationCommand::Start {
             request,
             allow_auto_stop,
-        } => Outcome::Started(audio::start_requested_recording(
-            core,
-            request,
-            allow_auto_stop,
-            requested,
-        )?),
+        } => {
+            let session =
+                audio::start_requested_recording(core, request, allow_auto_stop, requested)?;
+            if !session.is_note && !session.is_test_clip && !session.is_transform {
+                send_voice::began(core, &session.session_id);
+            }
+            Outcome::Started(session)
+        }
         DictationCommand::StartNote => {
             let request = StartRecordingRequest {
                 is_note: true,

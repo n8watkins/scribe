@@ -14,6 +14,7 @@ use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},
     events::CoreEvent,
     output::{OutputAction, OutputStatus},
+    send_voice::VoiceSendEvent,
     settings::{AppSettings, PillDisplayMode},
 };
 
@@ -21,6 +22,8 @@ use scribe_core::{
 pub const READY_HIDE_DELAY: Duration = Duration::from_millis(2000);
 /// `CONFIRM_HIDE_DELAY_MS`: the "Transcribed" confirmation lingers this long.
 pub const CONFIRM_HIDE_DELAY: Duration = Duration::from_millis(8000);
+/// "Sent your voice" is short news: the file is there to see in the app.
+pub const SENT_HIDE_DELAY: Duration = Duration::from_millis(2000);
 /// `COPIED_RESET_MS`: "Copied" turns back into "Copy" after this long.
 pub const COPIED_RESET: Duration = Duration::from_millis(1500);
 /// `MOVE_PERSIST_DEBOUNCE_MS`: a dragged position is saved after this long.
@@ -47,6 +50,8 @@ pub fn browser_text_height(slint_height: f32) -> f32 {
 pub enum Layout {
     Dot,
     Bar,
+    /// The bar with room for what became of a voice.
+    Wide,
     Text,
 }
 
@@ -56,6 +61,7 @@ impl Layout {
         match self {
             Layout::Dot => (58.0, 56.0),
             Layout::Bar => (158.0, 56.0),
+            Layout::Wide => (320.0, 56.0),
             Layout::Text => (320.0, 80.0),
         }
     }
@@ -125,14 +131,16 @@ pub struct PillView {
     pub dot_mode: bool,
     pub with_text: bool,
     pub note_tone: bool,
+    /// The dictation goes out as voice: green, with "Voice" or a wave.
+    pub voice_tone: bool,
     /// The status line ("Transcribing...", "Done", an error's message).
     pub label: String,
     /// The live text, or "Listening..." before the first words.
     pub live_text: String,
     pub confirm_text: String,
-    /// What the confirmation says: "Transcribed", or why the text is not
-    /// where the user expects it.
-    pub confirm_label: &'static str,
+    /// What the confirmation says: "Transcribed", what became of a voice, or
+    /// why the text is not where the user expects it.
+    pub confirm_label: String,
     /// The text did not reach the app: a warning takes the check's place.
     pub undelivered: bool,
     /// Whether the waveform is mounted (recording with bars).
@@ -160,6 +168,49 @@ pub struct EffectKey {
     layout: Layout,
 }
 
+/// What became of a dictation meant as voice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VoiceResult {
+    transcript_id: String,
+    sent: bool,
+    label: String,
+}
+
+impl VoiceResult {
+    fn of(event: &VoiceSendEvent) -> Option<Self> {
+        match event {
+            VoiceSendEvent::Recording { .. } => None,
+            VoiceSendEvent::Sent {
+                transcript_id,
+                duration_ms,
+                bytes,
+            } => {
+                let seconds = (duration_ms + 500) / 1000;
+                let megabytes = (*bytes as f64 / 1_000_000.0).max(0.1);
+                Some(Self {
+                    transcript_id: transcript_id.clone(),
+                    sent: true,
+                    label: format!(
+                        "Sent your voice \u{b7} {}:{:02} \u{b7} {megabytes:.1} MB",
+                        seconds / 60,
+                        seconds % 60
+                    ),
+                })
+            }
+            VoiceSendEvent::TextInstead { transcript_id, why } => Some(Self {
+                transcript_id: transcript_id.clone(),
+                sent: false,
+                label: why.label().to_string(),
+            }),
+        }
+    }
+
+    /// The label without its details, for the narrow bar.
+    fn short(&self) -> &str {
+        self.label.split(" \u{b7} ").next().unwrap_or(&self.label)
+    }
+}
+
 /// The pill's state, as `PillApp`'s.
 #[derive(Debug, Default)]
 pub struct PillModel {
@@ -178,6 +229,10 @@ pub struct PillModel {
     /// The same for the dictation the confirmation shows, whatever its Copy
     /// button does later.
     confirm_undelivered: Option<&'static str>,
+    /// The dictation that records, or is being finished, goes out as voice.
+    voice: bool,
+    /// What became of the last voice, until its confirmation is over.
+    voice_result: Option<VoiceResult>,
     /// "Done" hid itself; any change of the effect's values shows it again.
     ready_hidden: bool,
 }
@@ -304,8 +359,16 @@ impl PillModel {
                 };
                 self.undelivered = Some((failed.transcript_id.clone(), problem));
             }
+            CoreEvent::VoiceSend(VoiceSendEvent::Recording { voice }) => self.voice = *voice,
+            CoreEvent::VoiceSend(event) => {
+                self.voice_result = VoiceResult::of(event);
+            }
             // Comes after its output, if it had one.
             CoreEvent::DictationTranscribed(result) => {
+                self.voice_result = self
+                    .voice_result
+                    .take()
+                    .filter(|voice| voice.transcript_id == result.transcript.id);
                 self.confirm_undelivered = self
                     .undelivered
                     .take()
@@ -326,6 +389,8 @@ impl PillModel {
                 self.confirmation = None;
                 self.copied = false;
                 self.undelivered = None;
+                self.voice = false;
+                self.voice_result = None;
                 self.note_session = info.is_note;
                 return Follow {
                     confirm_timer: false,
@@ -341,7 +406,25 @@ impl PillModel {
     /// again (usually Idle by then, which hides it).
     pub fn confirmation_expired(&mut self) {
         self.confirmation = None;
+        self.voice_result = None;
         self.copied = false;
+    }
+
+    /// How long the confirmation stays.
+    pub fn confirm_delay(&self) -> Duration {
+        match &self.voice_result {
+            Some(voice) if voice.sent => SENT_HIDE_DELAY,
+            _ => CONFIRM_HIDE_DELAY,
+        }
+    }
+
+    /// `pillLayout()`, with room for what became of a voice.
+    fn layout(&self, mode: &PillDisplayMode, status: Option<&AppStatus>) -> Layout {
+        let confirming = self.confirmation.is_some();
+        match layout_for(mode, status, confirming) {
+            Layout::Bar if confirming && self.voice_result.is_some() => Layout::Wide,
+            layout => layout,
+        }
     }
 
     /// Copy put the transcript on the clipboard.
@@ -366,7 +449,7 @@ impl PillModel {
         let status = self.app_state.as_ref().map(|state| state.status.clone());
         let confirming = self.confirmation.is_some();
         EffectKey {
-            layout: layout_for(&settings.mode, status.as_ref(), confirming),
+            layout: self.layout(&settings.mode, status.as_ref()),
             status,
             show: settings.show,
             saved: settings.saved,
@@ -392,7 +475,7 @@ impl PillModel {
         let status = self.app_state.as_ref().map(|state| state.status.clone());
         let confirming = self.confirmation.is_some();
         let recording = status == Some(AppStatus::Recording);
-        let layout = layout_for(&settings.mode, status.as_ref(), confirming);
+        let layout = self.layout(&settings.mode, status.as_ref());
         let visible = self.app_state.is_some()
             && settings.show
             && (confirming || status.as_ref().is_some_and(shows))
@@ -411,11 +494,19 @@ impl PillModel {
         };
         let label = match undelivered {
             Some(problem) if !confirming => problem.to_string(),
-            _ => self.app_state.as_ref().map(label_for).unwrap_or_default(),
+            _ => match (&self.voice_result, status.as_ref()) {
+                (Some(voice), Some(AppStatus::Ready)) => voice.short().to_string(),
+                (None, Some(AppStatus::Pasting)) if self.voice => "Sending...".to_string(),
+                _ => self.app_state.as_ref().map(label_for).unwrap_or_default(),
+            },
         };
-        let note_tone = self.note_session && !confirming && (recording || pending(status.as_ref()));
+        let running = !confirming && (recording || pending(status.as_ref()));
+        let note_tone = self.note_session && running;
+        let voice_tone = self.voice && running;
         let live = self.partial.trim();
-        let hint = if recording {
+        let hint = if recording && voice_tone {
+            "Click to stop and send your voice - drag to move".to_string()
+        } else if recording {
             "Click to stop - drag to move".to_string()
         } else if layout == Layout::Dot && !label.is_empty() {
             label.clone()
@@ -432,6 +523,7 @@ impl PillModel {
             dot_mode: settings.mode == PillDisplayMode::Dot,
             with_text: settings.mode == PillDisplayMode::VisualizerWithText,
             note_tone,
+            voice_tone,
             label,
             live_text: if live.is_empty() {
                 "Listening...".into()
@@ -443,7 +535,11 @@ impl PillModel {
                 .as_ref()
                 .map(|confirmation| confirmation.text.clone())
                 .unwrap_or_default(),
-            confirm_label: undelivered.unwrap_or("Transcribed"),
+            confirm_label: match (undelivered, &self.voice_result) {
+                (Some(problem), _) => problem.to_string(),
+                (None, Some(voice)) => voice.label.clone(),
+                (None, None) => "Transcribed".to_string(),
+            },
             undelivered: undelivered.is_some(),
             bars: visible && recording && !confirming && settings.mode != PillDisplayMode::Dot,
             ready_timer: visible && status == Some(AppStatus::Ready) && !confirming,
@@ -677,7 +773,10 @@ mod tests {
 
             model.event(&transcribed("t1", "Ask not."));
             let view = model.view();
-            assert_eq!((view.confirm_label, view.undelivered), (says, true));
+            assert_eq!(
+                (view.confirm_label.as_str(), view.undelivered),
+                (says, true)
+            );
             assert_eq!(view.confirm_text, "Ask not.");
 
             // Its Copy button changes nothing about the paste.
@@ -697,10 +796,117 @@ mod tests {
             model.event(&transcribed("t2", "Ask."));
             let view = model.view();
             assert_eq!(
-                (view.confirm_label, view.undelivered),
+                (view.confirm_label.as_str(), view.undelivered),
                 ("Transcribed", false)
             );
         }
+    }
+
+    fn voice(voice: bool) -> CoreEvent {
+        CoreEvent::VoiceSend(VoiceSendEvent::Recording { voice })
+    }
+
+    fn sent(id: &str) -> CoreEvent {
+        CoreEvent::VoiceSend(VoiceSendEvent::Sent {
+            transcript_id: id.into(),
+            duration_ms: 72_400,
+            bytes: 2_316_844,
+        })
+    }
+
+    fn typed(id: &str) -> CoreEvent {
+        CoreEvent::VoiceSend(VoiceSendEvent::TextInstead {
+            transcript_id: id.into(),
+            why: scribe_core::send_voice::NoVoice::NotTaken,
+        })
+    }
+
+    /// Shift turns the pill green at once, and back; the choice stays on
+    /// show until the voice is sent, which is short news.
+    #[test]
+    fn a_voice_is_shown_from_shift_to_sent() {
+        let mut model = shown(PillDisplayMode::Visualizer);
+        model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+        state(&mut model, AppStatus::Recording);
+        assert!(!model.view().voice_tone);
+        model.event(&voice(true));
+        let view = model.view();
+        assert!(view.voice_tone);
+        assert_eq!(
+            view.hint,
+            "Click to stop and send your voice - drag to move"
+        );
+        model.event(&voice(false));
+        assert!(!model.view().voice_tone);
+        model.event(&voice(true));
+
+        state(&mut model, AppStatus::Transcribing);
+        assert!(model.view().voice_tone);
+        state(&mut model, AppStatus::Pasting);
+        assert_eq!(model.view().label, "Sending...");
+        model.event(&sent("t1"));
+        model.event(&output(OutputStatus::Completed));
+        state(&mut model, AppStatus::Ready);
+        let view = model.view();
+        assert_eq!(
+            (view.label.as_str(), view.layout),
+            ("Sent your voice", Layout::Bar)
+        );
+
+        assert!(model.event(&transcribed("t1", "Ask not.")).confirm_timer);
+        let view = model.view();
+        assert_eq!(
+            view.confirm_label,
+            "Sent your voice \u{b7} 1:12 \u{b7} 2.3 MB"
+        );
+        assert_eq!(view.layout, Layout::Wide);
+        assert!(!view.voice_tone && !view.undelivered);
+        assert_eq!(model.confirm_delay(), SENT_HIDE_DELAY);
+        model.confirmation_expired();
+
+        // The next dictation is text again.
+        model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+        state(&mut model, AppStatus::Recording);
+        assert!(!model.view().voice_tone);
+        model.event(&transcribed("t2", "Ask."));
+        assert_eq!(model.view().confirm_label, "Transcribed");
+        assert_eq!(model.confirm_delay(), CONFIRM_HIDE_DELAY);
+    }
+
+    #[test]
+    fn text_in_place_of_a_voice_says_so_as_long_as_any_text() {
+        for (mode, layout) in [
+            (PillDisplayMode::Visualizer, Layout::Wide),
+            (PillDisplayMode::Dot, Layout::Wide),
+            (PillDisplayMode::VisualizerWithText, Layout::Text),
+        ] {
+            let mut model = shown(mode);
+            model.event(&typed("t1"));
+            model.event(&output(OutputStatus::Completed));
+            model.event(&transcribed("t1", "Ask not."));
+            let view = model.view();
+            assert_eq!(
+                view.confirm_label,
+                "Typed instead \u{b7} this app takes text"
+            );
+            assert_eq!(view.layout, layout);
+            assert_eq!(model.confirm_delay(), CONFIRM_HIDE_DELAY);
+        }
+
+        // The text did not arrive either: that is what matters.
+        let mut model = shown(PillDisplayMode::Visualizer);
+        model.event(&typed("t1"));
+        model.event(&output(OutputStatus::PasteSkipped));
+        model.event(&transcribed("t1", "Ask not."));
+        let view = model.view();
+        assert_eq!(view.confirm_label, "Not pasted");
+        assert!(view.undelivered);
+
+        // Another dictation's outcome says nothing about this one.
+        let mut model = shown(PillDisplayMode::Visualizer);
+        model.event(&sent("t1"));
+        model.event(&transcribed("t2", "Ask."));
+        assert_eq!(model.view().confirm_label, "Transcribed");
     }
 
     #[test]

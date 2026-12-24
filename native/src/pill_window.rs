@@ -38,9 +38,8 @@ use scribe_core::{
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::pill::{
-    CONFIRM_HIDE_DELAY, COPIED_RESET, DRAG_THRESHOLD_PX, EffectKey, Layout, MOVE_PERSIST_DEBOUNCE,
-    PillModel, PillSettings, PillView, READY_HIDE_DELAY, TEXT_MAX_HEIGHT, Tone,
-    browser_text_height, hex_rgb,
+    COPIED_RESET, DRAG_THRESHOLD_PX, EffectKey, Layout, MOVE_PERSIST_DEBOUNCE, PillModel,
+    PillSettings, PillView, READY_HIDE_DELAY, TEXT_MAX_HEIGHT, Tone, browser_text_height, hex_rgb,
 };
 use crate::place::{self, Rect};
 use crate::state::ShellState;
@@ -215,6 +214,7 @@ fn matters(event: &CoreEvent) -> bool {
             | CoreEvent::OutputStarted(_)
             | CoreEvent::OutputCompleted(_)
             | CoreEvent::OutputFailed(_)
+            | CoreEvent::VoiceSend(_)
     )
 }
 
@@ -341,7 +341,7 @@ impl Controller {
         }
         if follow.confirm_timer {
             self.confirm_timer
-                .start(TimerMode::SingleShot, CONFIRM_HIDE_DELAY, || {
+                .start(TimerMode::SingleShot, self.model.confirm_delay(), || {
                     with(|pill| {
                         pill.model.confirmation_expired();
                         pill.refresh();
@@ -504,7 +504,7 @@ impl Controller {
         let Some(ui) = &self.ui else { return };
         ui.set_layout(match view.layout {
             Layout::Dot => PillLayout::Dot,
-            Layout::Bar => PillLayout::Bar,
+            Layout::Bar | Layout::Wide => PillLayout::Bar,
             Layout::Text => PillLayout::Text,
         });
         ui.set_tone(match view.tone {
@@ -520,10 +520,11 @@ impl Controller {
         ui.set_dot_mode(view.dot_mode);
         ui.set_with_text(view.with_text);
         ui.set_note_tone(view.note_tone);
+        ui.set_voice_tone(view.voice_tone);
         ui.set_label(view.label.as_str().into());
         ui.set_live_text(view.live_text.as_str().into());
         ui.set_confirm_text(view.confirm_text.as_str().into());
-        ui.set_confirm_label(view.confirm_label.into());
+        ui.set_confirm_label(view.confirm_label.as_str().into());
         ui.set_undelivered(view.undelivered);
         ui.set_hint(hint(view).into());
         ui.set_bar_color(color(&view.color_normal, (0xfb, 0xbf, 0x24)));

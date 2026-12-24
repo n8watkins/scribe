@@ -8,7 +8,7 @@ use std::{
 };
 
 use global_hotkey::{
-    hotkey::{Code, HotKey},
+    hotkey::{Code, HotKey, Modifiers},
     GlobalHotKeyEvent, HotKeyState,
 };
 use serde::Serialize;
@@ -637,6 +637,7 @@ fn run_toggle_watcher(core: Core, vk: i32, trigger: TriggerEdge, stop: Arc<Atomi
 /// actual toggle waits for key up so a hold-and-tap-Q makes a note instead.
 #[cfg(windows)]
 fn on_toggle_key_down(core: &Core) {
+    crate::send_voice::toggle_key_down(core);
     let runtime = core.hotkey_runtime();
     core.emit(hotkey_action_event(
         HotkeyAction::ToggleDictation.event_name(),
@@ -1226,6 +1227,61 @@ fn register_bindings(
     }
 }
 
+/// The toggle key and its virtual key, while its watcher acts on it (a key
+/// without modifiers, on Windows). Shift with it is free for Scribe to use
+/// (`send_voice`).
+pub(crate) fn toggle_key(runtime: &HotkeyRuntime) -> Option<(HotKey, u8)> {
+    if !runtime.toggle_watched.load(Ordering::SeqCst) {
+        return None;
+    }
+    let set = lock_or_recover(&runtime.registered_set);
+    let shortcut = HotkeyAction::ToggleDictation.shortcut(set.as_ref()?);
+    let Ok(ParsedShortcut::Plugin(shortcut)) = parse_shortcut(shortcut) else {
+        return None;
+    };
+    Some((shortcut, u8::try_from(toggle_vk_for(shortcut)?).ok()?))
+}
+
+/// `shortcut` with Shift added.
+pub(crate) fn with_shift(shortcut: HotKey) -> HotKey {
+    HotKey::new(Some(shortcut.mods | Modifiers::SHIFT), shortcut.key)
+}
+
+/// Whether Shift is no part of the hold-to-talk shortcut (`hold`) or the
+/// toggle one, and so means something when it is held with it.
+pub(crate) fn shift_is_free(runtime: &HotkeyRuntime, hold: bool) -> bool {
+    let action = if hold {
+        HotkeyAction::HoldToTalk
+    } else {
+        HotkeyAction::ToggleDictation
+    };
+    let set = lock_or_recover(&runtime.registered_set);
+    let Some(shortcut) = set.as_ref().map(|set| action.shortcut(set)) else {
+        return true;
+    };
+    match parse_shortcut(shortcut) {
+        Ok(ParsedShortcut::Plugin(shortcut)) => !shortcut.mods.contains(Modifiers::SHIFT),
+        Ok(ParsedShortcut::ModifierChord(chord)) => !chord.shift,
+        Err(_) => true,
+    }
+}
+
+/// The chords that also start with Shift held: hold-to-talk, which then sends
+/// the voice, unless its Shift version is a shortcut of its own.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn starts_with_shift_too(
+    bindings: &[(ModifierChord, HotkeyAction)],
+    (chord, action): (ModifierChord, HotkeyAction),
+) -> bool {
+    let with_shift = ModifierChord {
+        shift: true,
+        ..chord
+    };
+    action == HotkeyAction::HoldToTalk
+        && !chord.shift
+        && bindings.iter().all(|(other, _)| *other != with_shift)
+}
+
 #[cfg(windows)]
 fn toggle_vk_for(shortcut: HotKey) -> Option<i32> {
     // Only modifier-less bindings can be polled as a single key.
@@ -1796,11 +1852,19 @@ mod windows_chord {
         stop: Arc<AtomicBool>,
     ) {
         let mut states = vec![ChordState::Idle; bindings.len()];
+        let voice = core.host().sends_voice();
+        let shift_too: Vec<bool> = bindings
+            .iter()
+            .map(|binding| voice && super::starts_with_shift_too(&bindings, *binding))
+            .collect();
 
         while !stop.load(Ordering::SeqCst) {
             let snapshot = ModifierSnapshot::capture();
 
             for (index, (chord, action)) in bindings.iter().enumerate() {
+                // Shift with hold-to-talk sends the voice (`send_voice`).
+                let mut snapshot = snapshot;
+                snapshot.shift &= !shift_too[index];
                 states[index] = step(&core, *chord, *action, states[index], snapshot);
             }
 
@@ -2474,6 +2538,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Ctrl+Win+Shift starts hold-to-talk on Ctrl+Win (and sends the voice),
+    /// unless it is a shortcut of its own. No other chord starts with an
+    /// extra key.
+    #[test]
+    fn only_hold_to_talk_starts_with_shift_too() {
+        let chord = ModifierChord {
+            ctrl: true,
+            win: true,
+            ..ModifierChord::default()
+        };
+        let shifted = ModifierChord {
+            shift: true,
+            ..chord
+        };
+        let hold = (chord, HotkeyAction::HoldToTalk);
+        assert!(starts_with_shift_too(&[hold], hold));
+
+        let other = (shifted, HotkeyAction::OpenDashboard);
+        assert!(!starts_with_shift_too(&[hold, other], hold));
+        let toggle = (chord, HotkeyAction::ToggleDictation);
+        assert!(!starts_with_shift_too(&[toggle], toggle));
+        // Shift is part of it already.
+        let hold = (shifted, HotkeyAction::HoldToTalk);
+        assert!(!starts_with_shift_too(&[hold], hold));
+    }
+
+    #[test]
+    fn shift_means_voice_only_when_the_shortcut_has_none() {
+        let runtime = HotkeyRuntime::default();
+        assert!(shift_is_free(&runtime, true), "nothing registered");
+        let mut hotkeys = HotkeySettings::default();
+        hotkeys.hold_to_talk = "Ctrl+Alt+Space".into();
+        hotkeys.toggle_dictation = "Ctrl+Shift+D".into();
+        *runtime.registered_set.lock().unwrap() = Some(hotkeys);
+        assert!(shift_is_free(&runtime, true));
+        assert!(!shift_is_free(&runtime, false));
+    }
+
+    #[test]
+    fn the_toggle_key_gets_shift_added() {
+        let Ok(ParsedShortcut::Plugin(plain)) = parse_shortcut("Backquote") else {
+            panic!("a plain key is a shortcut");
+        };
+        let shifted = with_shift(plain);
+        assert_eq!(shifted.key, plain.key);
+        assert_eq!(shifted.mods, Modifiers::SHIFT);
+        assert_ne!(shifted.id(), plain.id());
     }
 
     #[test]

@@ -248,7 +248,7 @@ impl Pill {
         let ui = &self.ui;
         ui.set_layout(match view.layout {
             Layout::Dot => PillLayout::Dot,
-            Layout::Bar => PillLayout::Bar,
+            Layout::Bar | Layout::Wide => PillLayout::Bar,
             Layout::Text => PillLayout::Text,
         });
         ui.set_tone(match view.tone {
@@ -264,10 +264,11 @@ impl Pill {
         ui.set_dot_mode(view.dot_mode);
         ui.set_with_text(view.with_text);
         ui.set_note_tone(view.note_tone);
+        ui.set_voice_tone(view.voice_tone);
         ui.set_label(view.label.as_str().into());
         ui.set_live_text(view.live_text.as_str().into());
         ui.set_confirm_text(view.confirm_text.as_str().into());
-        ui.set_confirm_label(view.confirm_label.into());
+        ui.set_confirm_label(view.confirm_label.as_str().into());
         ui.set_undelivered(view.undelivered);
         ui.set_hint(view.hint.as_str().into());
         ui.set_bar_color(color(&view.color_normal, (0xfb, 0xbf, 0x24)));
