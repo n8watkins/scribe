@@ -523,40 +523,31 @@ mod tests {
         assert!(speech > Duration::from_secs(120), "{speech:?}");
     }
 
-    /// A tool that runs past the limit is killed and counts as not run: it
-    /// never gets to finish its work.
+    /// A tool that runs past the limit is killed and counts as not run. The
+    /// tool runs a minute, so a busy PC can't make the return look late, and
+    /// the limit leaves it time to start and write its pid.
     #[test]
     fn a_tool_that_runs_too_long_is_killed() {
         let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("finished");
-        let mut command = if cfg!(windows) {
-            let mut command = Command::new("cmd");
-            command.arg("/C").arg(format!(
-                "ping -n 3 127.0.0.1 >nul & echo done> \"{}\"",
-                marker.display()
-            ));
-            command
-        } else {
-            let mut command = Command::new("sh");
-            command
-                .arg("-c")
-                .arg(format!("sleep 2; echo done > '{}'", marker.display()));
-            command
-        };
-        command.current_dir(dir.path());
+        let pid_file = dir.path().join("pid");
         let started = Instant::now();
-        let error = run_with_timeout(command, Duration::from_millis(200), &AtomicBool::new(false))
-            .unwrap_err();
+        let error = run_with_timeout(
+            long_tool(&pid_file),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
         assert!(error.contains("took longer than"), "{error}");
         assert!(
-            started.elapsed() < Duration::from_millis(1_500),
+            started.elapsed() < Duration::from_secs(30),
             "returned at the limit, not when the tool ended ({:?})",
             started.elapsed()
         );
-        // The tool would have finished two seconds in: a second past that,
-        // its mark is there unless it was killed.
-        std::thread::sleep(Duration::from_secs(3).saturating_sub(started.elapsed()));
-        assert!(!marker.exists(), "the tool was killed before it finished");
+        let pid = read_pid(&pid_file, Duration::ZERO);
+        assert!(
+            crate::process_info::identity(pid).is_none(),
+            "the tool was killed and waited for"
+        );
     }
 
     /// A tool that runs a minute and writes its pid to `pid_file` first.

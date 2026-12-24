@@ -1,7 +1,10 @@
 # Scribe assessment, October 2026
 
 A top-to-bottom assessment of Scribe at `main` `1d88fe9` (v0.8.0 plus 15 unreleased commits), run per [ASSESSMENT_PLAN_2026-10.md](../ASSESSMENT_PLAN_2026-10.md).
-The merged report, with the ranked top 10, the roadmap and the decisions for the owner, is a hosted page; the link is in the pull request that added this folder.
+The merged report, with the ranked top 10, the roadmap and the decisions for the owner, is a hosted page: [the assessment report](https://claude.ai/artifact/3sYEzCHfvR3pTWUDC4qPKL).
+The work that came out of it, in lanes, is in [the wave plan](https://claude.ai/artifact/53uSboHoDzAqHAofts9ek2).
+Both pages may open only for the owner.
+The lane files mention `HANDOFF.md`, a document removed since; [its last version](https://github.com/n8watkins/scribe/blob/6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6/docs/HANDOFF.md) is in the history.
 
 | File | Lane |
 | --- | --- |

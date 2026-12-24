@@ -811,6 +811,7 @@ pub(crate) fn start_requested_recording(
             let snapshot = state.transition_app_state(AppEvent::ResetError)?;
             parts.publish(&snapshot);
         }
+        refuse_without_model(core)?;
 
         let started = state.audio()?.start(
             core,
@@ -862,6 +863,29 @@ pub(crate) fn start_requested_recording(
             format!("Cannot start recording while app is {:?}.", snapshot.status),
         ))
     }
+}
+
+/// Before anything is recorded: a dictation whose speech model is surely not
+/// there is refused, as one with no microphone is, and the user told why
+/// (the error cue and a notification; the caller's report adds the notice in
+/// the app). It could only end as a failed recording. Never asked of a
+/// recording already made.
+pub(crate) fn refuse_without_model(core: &Core) -> Result<(), CommandError> {
+    let Some(error) = crate::model_manager::dictation_blocker(core) else {
+        return Ok(());
+    };
+    log::warn!("Not recording ({}): {}", error.code, error.message);
+    let state = core.backend();
+    crate::sounds::play(state, crate::sounds::Cue::Error);
+    if state
+        .mic_off_notifications()
+        .should_notify(&error.code, Instant::now())
+    {
+        if let Err(failed) = core.host().notify("Scribe didn't record", &error.message) {
+            log::warn!("Could not show why Scribe didn't record: {failed}");
+        }
+    }
+    Err(error)
 }
 
 /// Stops the active recording the way a toggle press does.
@@ -4272,13 +4296,28 @@ mod live_check_end_to_end {
             let test = TestCore::with_real_dictation();
             let clip = test.dir.path().join("microphone.wav");
             test.core.backend().audio().unwrap().test_clip = Some(clip.clone());
-            Self {
+            let bench = Self {
                 test,
                 clip,
                 since: Instant::now(),
                 calls_from: 0,
                 events_from: 0,
-            }
+            };
+            bench.download_model();
+            bench
+        }
+
+        /// The default speech model's file: it must be there for a
+        /// recording to start, and is never run.
+        fn model_file(&self) -> PathBuf {
+            let model = crate::models::catalog_model(crate::models::DEFAULT_MODEL_ID).unwrap();
+            crate::model_manager::models_dir(self.test.core.host().as_ref()).join(model.filename)
+        }
+
+        fn download_model(&self) {
+            let file = self.model_file();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"not a model").unwrap();
         }
 
         /// What the stand-in microphone sends from the next recording on.
@@ -4469,6 +4508,80 @@ mod live_check_end_to_end {
                 (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * 1e-3
             })
             .collect()
+    }
+
+    /// A new install, before any speech model is downloaded: every way to
+    /// start a dictation says what is needed instead of recording words that
+    /// could only be lost, and once the model is there the next press
+    /// records.
+    #[test]
+    fn a_press_without_a_speech_model_records_nothing_and_says_why() {
+        let mut bench = Bench::new();
+        std::fs::remove_file(bench.model_file()).unwrap();
+        bench.microphone(&room_noise(2_000), None);
+        for (n, intent) in [Intent::Toggle, Intent::ToggleNote, Intent::StartHold]
+            .into_iter()
+            .enumerate()
+        {
+            bench.mark();
+            bench.press(intent);
+            bench.wait_until("the reason", 2_000, || {
+                bench.events().contains(&"audio://recording-error")
+            });
+            bench.wait_idle(2_000);
+            assert!(!bench.events().contains(&"audio://recording-started"));
+            assert_eq!(bench.cue_names(), [Cue::Error]);
+            // One notification, not one per press.
+            let told: &[&str] = if n == 0 {
+                &["Scribe didn't record"]
+            } else {
+                &[]
+            };
+            assert_eq!(bench.notifications(), told);
+        }
+        let errors: Vec<(String, String)> = bench
+            .test
+            .host
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                CoreEvent::RecordingError(error) => {
+                    Some((error.code.clone(), error.message.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let needed = (
+            "speech_model_needed".to_string(),
+            "Scribe needs a speech model first. Download one on the Models & language page."
+                .to_string(),
+        );
+        assert_eq!(errors, vec![needed; 3]);
+
+        bench.download_model();
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        bench.press(Intent::Cancel);
+        bench.wait_idle(3_000);
+        bench.test.core.shutdown();
+    }
+
+    /// The model's file goes while a recording runs: the check is for starts
+    /// only, so what was said is kept, never dropped.
+    #[test]
+    fn a_model_that_goes_while_recording_loses_no_recording() {
+        let bench = Bench::new();
+        voice_detector_answers(&bench, Ok(Duration::from_secs(1)));
+        bench.microphone(&room_noise(3_000), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(900));
+        std::fs::remove_file(bench.model_file()).unwrap();
+        bench.press(Intent::Toggle);
+        bench.wait_settled(5_000);
+        let failed = bench.test.dir.path().join("data").join("failed");
+        assert_eq!(recording_files(&failed).len(), 1);
+        bench.test.core.shutdown();
     }
 
     /// The owner's report: a hardware mute switch on, he presses the toggle

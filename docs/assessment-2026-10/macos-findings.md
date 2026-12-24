@@ -1,5 +1,7 @@
 # Experimental macOS build: findings
 
+> **History:** recording, pasting, hotkeys, the keychain and the wording were built after this test (#63 to #66, #70 to #76); what is still open is in [BACKLOG.md](../BACKLOG.md#if-macos-and-linux-come-back).
+
 Tested 2026-10-28 in the "macOS (experimental)" workflow on PR #60, on GitHub's `macos-latest` runner (macOS 26.6.2, Apple M1 virtual machine with 3 cores and a paravirtual GPU).
 No Mac hardware was used: everything below comes from CI logs, and the last section lists what still needs a person on a real Mac.
 

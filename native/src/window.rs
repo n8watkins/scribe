@@ -2572,7 +2572,7 @@ impl Inner {
         let get = me.clone();
         ui.on_start(move || {
             if let Some(inner) = get() {
-                inner.dictate(Intent::StartFromTray);
+                inner.start();
             }
         });
         let get = me.clone();
@@ -2744,6 +2744,34 @@ impl Inner {
             Some(core) => dictation_worker::submit(&core, intent),
             None => log::warn!("The engine is not running yet; dropped {intent:?}"),
         }
+    }
+
+    /// The window's Start button. With no speech model to use, the page that
+    /// has them opens instead of a recording that could not be transcribed.
+    /// The engine reads its database and the models' files for the answer,
+    /// so it is asked on a thread of its own.
+    fn start(&self) {
+        let Some(core) = self.core() else {
+            log::warn!("The engine is not running yet; dropped the Start button");
+            return;
+        };
+        std::thread::spawn(move || {
+            let Some(blocker) = scribe_core::model_manager::dictation_blocker(&core) else {
+                dictation_worker::submit(&core, Intent::StartFromTray);
+                return;
+            };
+            log::info!("Start opened the models page. {}", blocker.message);
+            let shown = slint::invoke_from_event_loop(|| {
+                with_frame(|inner| {
+                    if let Err(error) = inner.open(true, Some(Page::ModelsLanguage)) {
+                        log::warn!("The main window could not be opened: {error}");
+                    }
+                });
+            });
+            if let Err(error) = shown {
+                log::warn!("The models page could not be opened: {error}");
+            }
+        });
     }
 
     fn close_requested(self: &Rc<Self>) {

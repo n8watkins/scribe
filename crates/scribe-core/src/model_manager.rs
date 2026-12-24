@@ -190,16 +190,74 @@ fn list_models_in(
 /// to `host`. Blocks for the whole download, so it takes the database lock
 /// only for each short read or write, never across the network transfer:
 /// dictation and every other command keep working meanwhile.
+///
+/// When the chosen model is not on this PC and no other one is, the first
+/// that finishes becomes the chosen one ([`becomes_the_chosen_one`]): the new
+/// settings are announced and `after` runs (the speech engine follows them).
 pub fn download_model(
     host: &dyn Host,
     state: &BackendState,
     model_id: &str,
+    after: impl FnOnce(&AppSettings),
+) -> Result<ModelInfo, CommandError> {
+    let catalog_model = catalog_model(model_id)?;
+    download_model_announced_in(
+        &ModelFolders::of(host),
+        host,
+        state,
+        catalog_model,
+        &catalog_model.download_url(),
+        DOWNLOAD_STALL_LIMIT,
+        after,
+    )
+}
+
+/// [`download_model`] for a catalog entry, the address its file comes from
+/// and how long the server may send nothing (a test gives its own). However
+/// it ends, one last `model://download-progress` says so, sent once the
+/// download no longer counts as running: a page that reads the list again on
+/// it never finds the model still downloading.
+fn download_model_announced_in(
+    folders: &ModelFolders,
+    host: &dyn Host,
+    state: &BackendState,
+    catalog_model: CatalogModel,
+    url: &str,
+    stall: Duration,
+    after: impl FnOnce(&AppSettings),
 ) -> Result<ModelInfo, CommandError> {
     let downloads = state.model_downloads();
-    let cancel_flag = downloads.start(model_id)?;
-    let result = download_model_inner(host, state, cancel_flag, model_id);
-    downloads.finish(model_id);
+    let cancel_flag = downloads.start(catalog_model.id)?;
+    let result = download_catalog_model(
+        folders,
+        host,
+        state,
+        cancel_flag,
+        catalog_model,
+        url,
+        stall,
+        after,
+    );
+    downloads.finish(catalog_model.id);
+    let (bytes, total, status) = match &result {
+        Ok(info) => (
+            info.size_bytes.unwrap_or_default(),
+            info.size_bytes,
+            info.status,
+        ),
+        Err(error) => (0, None, status_after(error)),
+    };
+    emit_progress(host, catalog_model.id, bytes, total, status);
     result
+}
+
+/// What a model is once its download ended with `error`.
+fn status_after(error: &CommandError) -> ModelStatus {
+    if error.code == "model_download_cancelled" {
+        ModelStatus::NotDownloaded
+    } else {
+        ModelStatus::Failed
+    }
 }
 
 /// Throws away a partial download, then downloads the model again.
@@ -207,10 +265,11 @@ pub fn retry_model_download(
     host: &dyn Host,
     state: &BackendState,
     model_id: &str,
+    after: impl FnOnce(&AppSettings),
 ) -> Result<ModelInfo, CommandError> {
     let catalog_model = catalog_model(model_id)?;
     let _ = fs::remove_file(ModelFolders::of(host).partial_path(catalog_model));
-    download_model(host, state, model_id)
+    download_model(host, state, model_id, after)
 }
 
 pub fn cancel_model_download(
@@ -257,12 +316,16 @@ pub fn list_models_now(core: &Core) -> Result<Vec<ModelInfo>, CommandError> {
 /// `download_model`: downloads the model, its progress sent as
 /// `model://download-progress` events. Returns when the download ended.
 pub fn download_model_now(core: &Core, model_id: &str) -> Result<ModelInfo, CommandError> {
-    download_model(core.host().as_ref(), core.backend(), model_id)
+    download_model(core.host().as_ref(), core.backend(), model_id, |settings| {
+        core.warm_transcriber().sync_with_settings(settings)
+    })
 }
 
 /// `retry_model_download`: throws the partial file away and downloads again.
 pub fn retry_model_download_now(core: &Core, model_id: &str) -> Result<ModelInfo, CommandError> {
-    retry_model_download(core.host().as_ref(), core.backend(), model_id)
+    retry_model_download(core.host().as_ref(), core.backend(), model_id, |settings| {
+        core.warm_transcriber().sync_with_settings(settings)
+    })
 }
 
 /// `cancel_model_download`: stops the model's running download without
@@ -351,27 +414,20 @@ fn select_catalog_model_in(
     catalog_model: CatalogModel,
 ) -> Result<ModelInfo, CommandError> {
     let model_id = catalog_model.id;
-    let resolved = resolve_model_file(folders, catalog_model);
-    let Some(resolved) = resolved else {
-        return Err(CommandError::new(
-            "whisper_model_missing",
-            format!(
-                "The selected speech model is missing. Re-download {} or place {} in a known model cache.",
-                catalog_model.name, catalog_model.filename
-            ),
-        ));
+    let resolved = match resolve_model_file(folders, catalog_model) {
+        Some(resolved) if resolved.path.is_file() => resolved,
+        _ => {
+            let record = state.db()?.get_model_record(model_id)?;
+            return Err(absent_model(
+                folders,
+                state.model_downloads(),
+                catalog_model,
+                record.as_ref(),
+                true,
+            ));
+        }
     };
     let path = resolved.path;
-
-    if !path.is_file() {
-        return Err(CommandError::new(
-            "whisper_model_missing",
-            format!(
-                "The selected speech model is missing. Re-download {} or choose another model.",
-                catalog_model.name
-            ),
-        ));
-    }
 
     // Verify before saving the selection: a file that fails the hash check must
     // never become the active model.
@@ -417,37 +473,146 @@ fn selected_model_path_in(
         .selected_model_id
         .as_deref()
         .unwrap_or(DEFAULT_MODEL_ID);
-    let catalog_model = catalog_model(model_id)?;
-    let resolved = resolve_model_file(folders, catalog_model);
-
-    let Some(resolved) = resolved else {
-        return Err(CommandError::new(
-            "whisper_model_missing",
-            format!(
-                "The selected speech model is missing. Re-download {} or place {} in a known model cache.",
-                catalog_model.name, catalog_model.filename
-            ),
-        ));
-    };
-
-    Ok((catalog_model.id.to_string(), resolved.path))
+    model_path_in(folders, db, model_id, settings.selected_model_id.is_some())
 }
 
-fn model_path_for_id_in(
+fn model_path_in(
     folders: &ModelFolders,
+    db: &Database,
     model_id: &str,
+    chosen: bool,
 ) -> Result<(String, PathBuf), CommandError> {
     let catalog_model = catalog_model(model_id)?;
     match resolve_model_file(folders, catalog_model) {
         Some(resolved) => Ok((catalog_model.id.to_string(), resolved.path)),
-        None => Err(CommandError::new(
-            "whisper_model_missing",
-            format!(
-                "{} is missing. Re-download it on the Models page.",
-                catalog_model.name
-            ),
+        None => Err(absent_model(
+            folders,
+            // The callers hold only the database; the file is absent either
+            // way.
+            &DownloadRegistry::default(),
+            catalog_model,
+            db.get_model_record(model_id)?.as_ref(),
+            chosen,
         )),
     }
+}
+
+/// The error for a model whose file is not there, in words that fit what is
+/// known: it is downloading now, or the only model on its way is (it becomes
+/// the chosen one, [`becomes_the_chosen_one`]); it was here before (only that
+/// is called missing); another model is here to choose; or no model ever was.
+/// `chosen` is false for the default model of a user who chose none.
+fn absent_model(
+    folders: &ModelFolders,
+    downloads: &DownloadRegistry,
+    catalog_model: CatalogModel,
+    record: Option<&ModelRecord>,
+    chosen: bool,
+) -> CommandError {
+    const WHERE: &str = "on the Models & language page";
+    let name = catalog_model.name;
+    let downloading = |name: &str| {
+        CommandError::new(
+            "speech_model_downloading",
+            format!("{name} is still downloading. You can dictate as soon as it's done."),
+        )
+    };
+    if downloads.is_downloading(catalog_model.id) {
+        return downloading(name);
+    }
+    let another_is_here = models::catalog()
+        .iter()
+        .any(|model| resolve_model_file(folders, *model).is_some());
+    let on_its_way = models::catalog()
+        .iter()
+        .find(|model| downloads.is_downloading(model.id));
+    if let Some(model) = on_its_way.filter(|_| !another_is_here) {
+        return downloading(model.name);
+    }
+    if record.is_some_and(|record| record.downloaded_at.is_some()) {
+        return CommandError::new(
+            "whisper_model_missing",
+            format!("{name} is missing. Download it again, or choose another model, {WHERE}."),
+        );
+    }
+    if another_is_here {
+        return CommandError::new(
+            "speech_model_needed",
+            if chosen {
+                format!(
+                    "{name} is not downloaded. Choose a model you have, or download it, {WHERE}."
+                )
+            } else {
+                format!("No speech model is chosen. Choose the one to use {WHERE}.")
+            },
+        );
+    }
+    CommandError::new(
+        "speech_model_needed",
+        format!("Scribe needs a speech model first. Download one {WHERE}."),
+    )
+}
+
+/// Why a dictation started now could not be transcribed for want of its
+/// speech model, or `None` when it can or when Scribe cannot tell. Asked
+/// before anything is recorded: only a file that is surely not there refuses
+/// (a folder that cannot be read does not), and a recording already made is
+/// never held to it.
+pub fn dictation_blocker(core: &Core) -> Option<CommandError> {
+    dictation_blocker_in(&ModelFolders::of(core.host().as_ref()), core.backend())
+}
+
+fn dictation_blocker_in(folders: &ModelFolders, state: &BackendState) -> Option<CommandError> {
+    let (chosen, record) = {
+        let db = state.db().ok()?;
+        let chosen = db.get_settings().ok()?.selected_model_id;
+        let id = chosen.as_deref().unwrap_or(DEFAULT_MODEL_ID);
+        (chosen.clone(), db.get_model_record(id).ok()?)
+    };
+    let model = models::catalog_model(chosen.as_deref().unwrap_or(DEFAULT_MODEL_ID))?;
+    surely_absent(folders, model).then(|| {
+        absent_model(
+            folders,
+            state.model_downloads(),
+            model,
+            record.as_ref(),
+            chosen.is_some(),
+        )
+    })
+}
+
+/// Whether `catalog_model`'s file is certainly nowhere: a folder that cannot
+/// be read leaves it open.
+fn surely_absent(folders: &ModelFolders, catalog_model: CatalogModel) -> bool {
+    model_file_candidates(folders, catalog_model)
+        .iter()
+        .all(|(path, _)| match fs::metadata(path) {
+            Ok(metadata) => !metadata.is_file(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        })
+}
+
+/// Whether `finished`, whose download is about to be put in place, becomes
+/// the chosen model: only when no model at all is on this PC, so there is no
+/// choice that works to change, and the chosen one is not on its way itself.
+/// Called with the settings write lock held, before the file gets its name,
+/// so of two downloads that end together one is chosen.
+fn becomes_the_chosen_one(
+    folders: &ModelFolders,
+    downloads: &DownloadRegistry,
+    settings: &AppSettings,
+    finished: CatalogModel,
+) -> bool {
+    let chosen = settings
+        .selected_model_id
+        .as_deref()
+        .unwrap_or(DEFAULT_MODEL_ID);
+    chosen != finished.id
+        && models::catalog_model(chosen).is_some()
+        && !downloads.is_downloading(chosen)
+        && models::catalog()
+            .iter()
+            .all(|model| surely_absent(folders, *model))
 }
 
 /// The model a dictation uses: the one it started with, else the selected one.
@@ -468,44 +633,34 @@ fn session_model_path_in(
     let selected = db.get_settings()?.selected_model_id;
     match crate::session_model::global().model_for(session_id, selected.as_deref()) {
         Some(model_id) if Some(model_id.as_str()) != selected.as_deref() => {
-            model_path_for_id_in(folders, &model_id)
+            model_path_in(folders, db, &model_id, true)
                 .or_else(|_| selected_model_path_in(folders, db))
         }
         _ => selected_model_path_in(folders, db),
     }
 }
 
-fn download_model_inner(
-    host: &dyn Host,
-    state: &BackendState,
-    cancel_flag: Arc<AtomicBool>,
-    model_id: &str,
-) -> Result<ModelInfo, CommandError> {
-    let catalog_model = catalog_model(model_id)?;
-    let url = catalog_model.download_url();
-    download_catalog_model(host, state, cancel_flag, catalog_model, &url)
-}
+/// How long the server may send nothing before a download fails: a
+/// connection that died says so instead of "downloading" for an hour. (The
+/// limit is on each wait, so a slow download that keeps moving never meets
+/// it.)
+const DOWNLOAD_STALL_LIMIT: Duration = Duration::from_secs(60);
 
-/// [`download_model_inner`] for a catalog entry and the address its file
-/// comes from (a test gives a tiny entry and a server of its own).
+/// The body of [`download_model_announced_in`]: whatever fails, no `.part`
+/// file is left and the model's record says how the download ended.
+#[allow(clippy::too_many_arguments)]
 fn download_catalog_model(
+    folders: &ModelFolders,
     host: &dyn Host,
     state: &BackendState,
     cancel_flag: Arc<AtomicBool>,
     catalog_model: CatalogModel,
     url: &str,
+    stall: Duration,
+    after: impl FnOnce(&AppSettings),
 ) -> Result<ModelInfo, CommandError> {
-    let folders = ModelFolders::of(host);
-    let model_dir = folders.app_data.clone();
-    fs::create_dir_all(&model_dir).map_err(|error| {
-        CommandError::new(
-            "model_download_failed",
-            format!("Could not create model directory. {}", error),
-        )
-    })?;
-
-    let final_path = model_dir.join(catalog_model.filename);
-    let part_path = model_dir.join(format!("{}.part", catalog_model.filename));
+    let final_path = folders.model_path(catalog_model);
+    let part_path = folders.partial_path(catalog_model);
     let mut record = ModelRecord {
         id: catalog_model.id.to_string(),
         name: catalog_model.name.to_string(),
@@ -520,66 +675,112 @@ fn download_catalog_model(
     };
     state.db()?.upsert_model_record(&record)?;
 
-    let download_result = stream_download(host, catalog_model, url, &part_path, cancel_flag);
-    match download_result {
-        Ok(downloaded) => {
-            fs::rename(&part_path, &final_path).map_err(|error| {
-                CommandError::new(
-                    "model_download_failed",
-                    format!("Could not finalize {}. {}", catalog_model.name, error),
-                )
-            })?;
-
-            record.size_bytes = Some(downloaded.bytes_downloaded);
-            record.status = if record.selected {
-                ModelStatus::Selected
-            } else {
-                ModelStatus::Downloaded
-            };
-            record.downloaded_at = Some(Utc::now());
-            state.db()?.upsert_model_record(&record)?;
-            emit_progress(
-                host,
-                catalog_model.id,
-                downloaded.bytes_downloaded,
-                downloaded.total_bytes,
-                record.status,
-            );
+    let installed = fs::create_dir_all(&folders.app_data)
+        .map_err(|error| {
+            CommandError::new(
+                "model_download_failed",
+                format!("Could not create model directory. {}", error),
+            )
+        })
+        .and_then(|()| {
+            stream_download(host, catalog_model, url, &part_path, &cancel_flag, stall).map_err(
+                // Cancelled while the server was silent or gone: the user
+                // stopped it, whatever the connection said afterwards.
+                |error| match cancel_flag.load(Ordering::SeqCst) {
+                    true => download_cancelled(catalog_model),
+                    false => error,
+                },
+            )
+        })
+        .and_then(|bytes| {
+            record.size_bytes = Some(bytes);
+            install_download(folders, host, state, catalog_model, &mut record, after)
+        });
+    match installed {
+        Ok(settings) => {
+            let registry = DownloadRegistry::default();
+            model_info_for_catalog(folders, catalog_model, Some(&record), &settings, &registry)
         }
         Err(error) => {
             let _ = fs::remove_file(&part_path);
-            record.status = if error.code == "model_download_cancelled" {
-                ModelStatus::NotDownloaded
-            } else {
-                ModelStatus::Failed
-            };
+            record.status = status_after(&error);
             record.local_path = None;
             record.size_bytes = None;
+            record.downloaded_at = None;
             state.db()?.upsert_model_record(&record)?;
-            return Err(error);
+            Err(error)
         }
     }
-
-    let settings = state.db()?.get_settings()?;
-    let registry = DownloadRegistry::default();
-    model_info_for_catalog(&folders, catalog_model, Some(&record), &settings, &registry)
 }
 
-#[derive(Debug)]
-struct DownloadedModel {
-    bytes_downloaded: u64,
-    total_bytes: Option<u64>,
+/// Gives a finished download its name, and makes it the chosen model when
+/// [`becomes_the_chosen_one`] says so. Holds the settings write lock
+/// throughout, as a selection does. Returns the settings after it.
+fn install_download(
+    folders: &ModelFolders,
+    host: &dyn Host,
+    state: &BackendState,
+    catalog_model: CatalogModel,
+    record: &mut ModelRecord,
+    after: impl FnOnce(&AppSettings),
+) -> Result<AppSettings, CommandError> {
+    let _writes = crate::settings_store::lock(state.settings_writes());
+    let mut settings = state.db()?.get_settings()?;
+    let choose = becomes_the_chosen_one(folders, state.model_downloads(), &settings, catalog_model);
+    fs::rename(
+        folders.partial_path(catalog_model),
+        folders.model_path(catalog_model),
+    )
+    .map_err(|error| {
+        CommandError::new(
+            "model_download_failed",
+            format!("Could not finalize {}. {}", catalog_model.name, error),
+        )
+    })?;
+    if choose {
+        settings.selected_model_id = Some(catalog_model.id.to_string());
+    }
+    record.selected = settings.selected_model_id.as_deref() == Some(catalog_model.id);
+    record.status = if record.selected {
+        ModelStatus::Selected
+    } else {
+        ModelStatus::Downloaded
+    };
+    record.downloaded_at = Some(Utc::now());
+    {
+        let db = state.db()?;
+        db.upsert_model_record(record)?;
+        if choose {
+            db.save_settings(&settings)?;
+            db.mark_model_selected(catalog_model.id)?;
+        }
+    }
+    if choose {
+        crate::settings_store::emit_changed(host, &settings);
+        after(&settings);
+    }
+    Ok(settings)
 }
 
+fn download_cancelled(catalog_model: CatalogModel) -> CommandError {
+    CommandError::new(
+        "model_download_cancelled",
+        format!("Download for {} was cancelled.", catalog_model.name),
+    )
+}
+
+/// Downloads `url` into `part_path` and checks it is the reviewed file, byte
+/// for byte. Returns its size.
 fn stream_download(
     host: &dyn Host,
     catalog_model: CatalogModel,
     url: &str,
     part_path: &PathBuf,
-    cancel_flag: Arc<AtomicBool>,
-) -> Result<DownloadedModel, CommandError> {
+    cancel_flag: &AtomicBool,
+    stall: Duration,
+) -> Result<u64, CommandError> {
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(60 * 60))
+        .timeout(stall)
         .user_agent("Scribe/0.1")
         .build()
         .map_err(|error| {
@@ -637,10 +838,7 @@ fn stream_download(
 
     loop {
         if cancel_flag.load(Ordering::SeqCst) {
-            return Err(CommandError::new(
-                "model_download_cancelled",
-                format!("Download for {} was cancelled.", catalog_model.name),
-            ));
+            return Err(download_cancelled(catalog_model));
         }
 
         let bytes_read = response.read(&mut buffer).map_err(|error| {
@@ -723,10 +921,7 @@ fn stream_download(
         ));
     }
 
-    Ok(DownloadedModel {
-        bytes_downloaded,
-        total_bytes,
-    })
+    Ok(bytes_downloaded)
 }
 
 fn verify_model_file_checksum(
@@ -1161,7 +1356,7 @@ mod tests {
             ("tiny.en".to_string(), file.clone())
         );
         assert_eq!(
-            model_path_for_id_in(&folders, "tiny.en").unwrap().1,
+            model_path_in(&folders, &db, "tiny.en", true).unwrap().1,
             file.clone()
         );
         // With no dictation pinning a model, a session uses the selected one.
@@ -1172,16 +1367,136 @@ mod tests {
             file
         );
         assert_eq!(
-            model_path_for_id_in(&folders, "base.en").unwrap_err().code,
-            "whisper_model_missing"
+            model_path_in(&folders, &db, "base.en", true)
+                .unwrap_err()
+                .code,
+            "speech_model_needed"
         );
 
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What a press of the hotkey is told, before anything is recorded, for
+    /// each way the speech model can be absent. A model that was never here
+    /// is not called missing.
+    #[test]
+    fn a_dictation_without_its_model_is_refused_with_what_to_do() {
+        let (host, root) = temp_host("blocker");
+        let state = backend_in(&root);
+        let folders = hosts_folders_only(&host);
+        let file = |id: &str| folders.model_path(models::catalog_model(id).unwrap());
+        let blocked =
+            || dictation_blocker_in(&folders, &state).map(|error| (error.code, error.message));
+        let answer = |code: &str, message: &str| Some((code.to_string(), message.to_string()));
+        let choose = |id: Option<&str>| {
+            let db = state.db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.selected_model_id = id.map(str::to_string);
+            db.save_settings(&settings).unwrap();
+        };
+
+        // A new install: no model, the default one chosen by the settings.
+        let first = answer(
+            "speech_model_needed",
+            "Scribe needs a speech model first. Download one on the Models & language page.",
+        );
+        assert_eq!(blocked(), first);
+        choose(None);
+        assert_eq!(blocked(), first);
+        let at_stop = selected_model_path_in(&folders, &state.db().unwrap()).unwrap_err();
+        assert_eq!(Some((at_stop.code, at_stop.message)), first);
+
+        // Its first model is downloading.
+        let _flag = state.model_downloads().start("tiny.en").unwrap();
+        assert_eq!(
+            blocked(),
+            answer(
+                "speech_model_downloading",
+                "Tiny English is still downloading. You can dictate as soon as it's done."
+            )
+        );
+        state.model_downloads().finish("tiny.en");
+
+        // Another model is here than the one chosen.
+        place(&file("tiny.en"));
+        assert_eq!(
+            blocked(),
+            answer(
+                "speech_model_needed",
+                "No speech model is chosen. Choose the one to use on the Models & language page."
+            )
+        );
+        choose(Some("base.en"));
+        assert_eq!(
+            blocked(),
+            answer(
+                "speech_model_needed",
+                "Base English is not downloaded. Choose a model you have, or download it, on the Models & language page."
+            )
+        );
+        let _flag = state.model_downloads().start("base.en").unwrap();
+        assert_eq!(blocked().unwrap().0, "speech_model_downloading");
+        state.model_downloads().finish("base.en");
+
+        // The chosen one is here: nothing is refused.
+        choose(Some("tiny.en"));
+        assert_eq!(blocked(), None);
+
+        // It was here and its file went: only now is it missing.
+        state
+            .db()
+            .unwrap()
+            .upsert_model_record(&ModelRecord {
+                id: "tiny.en".into(),
+                name: "Tiny English".into(),
+                filename: "ggml-tiny.en.bin".into(),
+                local_path: None,
+                size_bytes: None,
+                status: ModelStatus::Selected,
+                checksum: None,
+                selected: true,
+                downloaded_at: Some(Utc::now()),
+            })
+            .unwrap();
+        fs::remove_file(file("tiny.en")).unwrap();
+        assert_eq!(
+            blocked(),
+            answer(
+                "whisper_model_missing",
+                "Tiny English is missing. Download it again, or choose another model, on the Models & language page."
+            )
+        );
+        // The only model on its way becomes the chosen one.
+        let _flag = state.model_downloads().start("base.en").unwrap();
+        assert_eq!(
+            blocked(),
+            answer(
+                "speech_model_downloading",
+                "Base English is still downloading. You can dictate as soon as it's done."
+            )
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Scribe records when it cannot tell whether the model is there: a
+    /// models folder it may not read (here, a file in its place).
+    #[cfg(unix)]
+    #[test]
+    fn a_models_folder_that_cannot_be_read_refuses_nothing() {
+        let (host, root) = temp_host("blocker-unreadable");
+        let state = backend_in(&root);
+        let folders = hosts_folders_only(&host);
+        let models = &folders.app_data;
+        fs::create_dir_all(models.parent().unwrap()).unwrap();
+        fs::write(models, b"not a folder").unwrap();
+        assert!(dictation_blocker_in(&folders, &state).is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn an_external_model_folder_is_searched_after_the_hosts() {
         let (host, root) = temp_host("external");
+        let db = Database::in_memory().unwrap();
         let external = root.join("external");
         let folders = ModelFolders {
             external: vec![external.clone()],
@@ -1191,7 +1506,7 @@ mod tests {
         let outside = external.join(tiny.filename);
         place(&outside);
         assert_eq!(
-            model_path_for_id_in(&folders, "tiny.en").unwrap().1,
+            model_path_in(&folders, &db, "tiny.en", true).unwrap().1,
             outside
         );
         let info = model_info_for_catalog(
@@ -1207,7 +1522,10 @@ mod tests {
         // A copy in the app's own folder wins.
         let inside = root.join("data").join("models").join(tiny.filename);
         place(&inside);
-        assert_eq!(model_path_for_id_in(&folders, "tiny.en").unwrap().1, inside);
+        assert_eq!(
+            model_path_in(&folders, &db, "tiny.en", true).unwrap().1,
+            inside
+        );
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -1524,7 +1842,7 @@ mod tests {
             select_model_announced_in(&folders, &host, &state, "tiny.en", |_| followed += 1)
                 .unwrap_err();
 
-        assert_eq!(error.code, "whisper_model_missing");
+        assert_eq!(error.code, "speech_model_needed");
         assert_eq!(followed, 0);
         assert!(host.events().is_empty());
         let _ = fs::remove_dir_all(&root);
@@ -1584,9 +1902,204 @@ mod tests {
         let (host, root) = temp_host(name);
         let state = backend_in(&root);
         let (url, server) = serve_once(body, length);
-        let result = download_catalog_model(&host, &state, Arc::default(), tiny_model(), &url);
+        let result = download_from(&host, &state, &url, |_| ());
         server.join().unwrap().unwrap();
+        // However it ended, the last event says so, with the model no longer
+        // counted as downloading.
+        let ended = match &result {
+            Ok(info) => info.status,
+            Err(_) => ModelStatus::Failed,
+        };
+        assert_eq!(last_progress(&host), Some(ended), "{name}");
+        assert!(!state.model_downloads().is_downloading("tiny-test"));
         (result, state, root)
+    }
+
+    /// Downloads [`tiny_model`] from `url` in the folders of `host` only.
+    fn download_from(
+        host: &RecordingHost,
+        state: &BackendState,
+        url: &str,
+        after: impl FnOnce(&AppSettings),
+    ) -> Result<ModelInfo, CommandError> {
+        let folders = hosts_folders_only(host);
+        let stall = Duration::from_secs(30);
+        download_model_announced_in(&folders, host, state, tiny_model(), url, stall, after)
+    }
+
+    /// The status the last `model://download-progress` told.
+    fn last_progress(host: &RecordingHost) -> Option<ModelStatus> {
+        host.events().iter().rev().find_map(|event| match event {
+            CoreEvent::ModelDownloadProgress(progress) => Some(progress.status),
+            _ => None,
+        })
+    }
+
+    fn chosen(state: &BackendState) -> Option<String> {
+        let settings = state.db().unwrap().get_settings().unwrap();
+        settings.selected_model_id
+    }
+
+    /// A new user may download any model, not only the default one: the
+    /// first to finish is the one a dictation uses, as the hotkey's "You can
+    /// dictate as soon as it's done" says.
+    #[test]
+    fn the_first_model_downloaded_becomes_the_chosen_one() {
+        for before in [Some(DEFAULT_MODEL_ID), None, Some("base.en")] {
+            let (host, root) = temp_host("download-first");
+            let state = backend_in(&root);
+            {
+                let db = state.db().unwrap();
+                let mut settings = db.get_settings().unwrap();
+                settings.selected_model_id = before.map(str::to_string);
+                db.save_settings(&settings).unwrap();
+            }
+            let (url, server) = serve_once(TINY_CONTENT, None);
+            let mut followed = Vec::new();
+            let info = download_from(&host, &state, &url, |settings| {
+                followed.push(settings.selected_model_id.clone())
+            })
+            .unwrap();
+            server.join().unwrap().unwrap();
+
+            assert_eq!(chosen(&state).as_deref(), Some("tiny-test"), "{before:?}");
+            assert_eq!(info.status, ModelStatus::Selected);
+            assert_eq!(last_progress(&host), Some(ModelStatus::Selected));
+            // The settings are announced once and the speech engine follows.
+            assert_eq!(followed, [Some("tiny-test".to_string())]);
+            let events = host.events();
+            let announced = events
+                .iter()
+                .filter(|event| event.name() == "scribe:settings-changed");
+            assert_eq!(announced.count(), 1);
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A download never changes a choice that works, or one that may: the
+    /// chosen model is here or in another folder, another model is here (the
+    /// user picks), or the chosen one is on its way itself.
+    #[test]
+    fn a_download_leaves_a_choice_that_works_alone() {
+        for case in ["chosen-here", "another-here", "external", "on-its-way"] {
+            let (host, root) = temp_host(case);
+            let state = backend_in(&root);
+            let mut folders = hosts_folders_only(&host);
+            let file = |id: &str| models::catalog_model(id).unwrap().filename;
+            match case {
+                "chosen-here" => place(&folders.app_data.join(file(DEFAULT_MODEL_ID))),
+                "another-here" => place(&folders.app_data.join(file("base.en"))),
+                "external" => {
+                    folders.external.push(root.join("other"));
+                    place(&root.join("other").join(file(DEFAULT_MODEL_ID)));
+                }
+                _ => drop(state.model_downloads().start(DEFAULT_MODEL_ID).unwrap()),
+            }
+            let (url, server) = serve_once(TINY_CONTENT, None);
+            let info = download_model_announced_in(
+                &folders,
+                &host,
+                &state,
+                tiny_model(),
+                &url,
+                Duration::from_secs(30),
+                |_| panic!("{case}: the speech engine was told of a new choice"),
+            )
+            .unwrap();
+            server.join().unwrap().unwrap();
+            assert_eq!(info.status, ModelStatus::Downloaded, "{case}");
+            assert_eq!(chosen(&state).as_deref(), Some(DEFAULT_MODEL_ID), "{case}");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A folder that cannot be read may hold the chosen model.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_changes_no_choice() {
+        let (host, root) = temp_host("choose-unreadable");
+        let mut folders = hosts_folders_only(&host);
+        fs::create_dir_all(&root).unwrap();
+        let blocked = root.join("not-a-folder");
+        fs::write(&blocked, b"").unwrap();
+        let settings = AppSettings::default();
+        let downloads = DownloadRegistry::default();
+        let becomes = |folders: &ModelFolders| {
+            becomes_the_chosen_one(folders, &downloads, &settings, tiny_model())
+        };
+        assert!(becomes(&folders));
+        folders.external.push(blocked);
+        assert!(!becomes(&folders));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A server that goes quiet in the middle: the download fails and says
+    /// so, instead of "downloading" for as long as the connection stays open.
+    #[test]
+    fn a_download_that_stalls_fails_and_says_so() {
+        let (host, root) = temp_host("download-stalled");
+        let state = backend_in(&root);
+        let folders = hosts_folders_only(&host);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/tiny-test.bin", listener.local_addr().unwrap());
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                TINY_CONTENT.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&TINY_CONTENT[..4]).unwrap();
+            // Holds the connection open, silent, until the test is done.
+            let _ = ended.recv_timeout(Duration::from_secs(60));
+        });
+        let stall = Duration::from_secs(1);
+        let error =
+            download_model_announced_in(&folders, &host, &state, tiny_model(), &url, stall, |_| ())
+                .unwrap_err();
+        drop(done);
+        server.join().unwrap();
+        assert_eq!(error.code, "model_download_failed");
+        assert_eq!(last_progress(&host), Some(ModelStatus::Failed));
+        assert!(!state.model_downloads().is_downloading("tiny-test"));
+        assert!(file_names(&folders.app_data).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The user's own Cancel is told too: not downloaded, not failed, also
+    /// when the server hangs up before the download sees the Cancel.
+    #[test]
+    fn a_cancelled_download_says_so() {
+        for (name, answers) in [("cancelled-answered", true), ("cancelled-hung-up", false)] {
+            let (host, root) = temp_host(name);
+            let state = backend_in(&root);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/tiny-test.bin", listener.local_addr().unwrap());
+            let error = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    // The whole request first: an answer before it is refused.
+                    let mut request = Vec::new();
+                    let mut byte = [0_u8; 1];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    state.model_downloads().cancel("tiny-test").unwrap();
+                    if answers {
+                        let head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(head);
+                        let _ = stream.write_all(TINY_CONTENT);
+                    }
+                });
+                download_from(&host, &state, &url, |_| ()).unwrap_err()
+            });
+            assert_eq!(error.code, "model_download_cancelled", "{name}");
+            let last = last_progress(&host);
+            assert_eq!(last, Some(ModelStatus::NotDownloaded), "{name}");
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     fn file_names(folder: &Path) -> Vec<String> {
@@ -1604,13 +2117,14 @@ mod tests {
         ] {
             let (result, state, root) = download_tiny(name, TINY_CONTENT, length);
 
-            assert_eq!(result.unwrap().status, ModelStatus::Downloaded);
+            // The first model on this PC: it becomes the chosen one.
+            assert_eq!(result.unwrap().status, ModelStatus::Selected);
             let models = root.join("data").join("models");
             assert_eq!(file_names(&models), ["tiny-test.bin"]);
             let installed = fs::read(models.join("tiny-test.bin")).unwrap();
             assert_eq!(installed, TINY_CONTENT);
             let record = state.db().unwrap().get_model_record("tiny-test").unwrap();
-            assert_eq!(record.unwrap().status, ModelStatus::Downloaded);
+            assert_eq!(record.unwrap().status, ModelStatus::Selected);
             let _ = fs::remove_dir_all(&root);
         }
     }

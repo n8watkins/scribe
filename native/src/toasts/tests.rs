@@ -165,6 +165,10 @@ fn the_setting_turns_off_only_what_it_turns_off_today() {
     for event in [
         f::recording_started("Laptop Mic", true),
         f::output("paste_skipped", "Paste skipped."),
+        // A press that recorded nothing for want of a model.
+        f::recording_error("speech_model_needed", "Scribe needs a speech model."),
+        f::recording_error("speech_model_downloading", "Still downloading."),
+        f::recording_error("whisper_model_missing", "It is missing."),
         f::save_failed("Not saved."),
         f::nothing_heard("Nothing heard.", true),
         f::microphone_off(MicOff::Missing, "No microphone."),

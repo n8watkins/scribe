@@ -307,7 +307,7 @@ pub(crate) fn announce(parts: Parts, off: MicOff) {
     if !parts
         .backend
         .mic_off_notifications()
-        .should_notify(off, Instant::now())
+        .should_notify(off.code(), Instant::now())
     {
         log::info!("Not showing the \"{title}\" notification again so soon");
         return;
@@ -317,25 +317,27 @@ pub(crate) fn announce(parts: Parts, off: MicOff) {
     }
 }
 
-/// When each microphone-off notification was last shown, so one cause is
-/// shown once in [`NOTIFY_AGAIN_AFTER`]. Held by the backend.
+/// When each notification of a refused or ended recording was last shown (a
+/// microphone that is off, a speech model that is not there), so one cause
+/// is shown once in [`NOTIFY_AGAIN_AFTER`]. Held by the backend.
 #[derive(Debug, Default)]
-pub struct MicOffNotifications(Mutex<HashMap<&'static str, Instant>>);
+pub struct MicOffNotifications(Mutex<HashMap<String, Instant>>);
 
 impl MicOffNotifications {
-    /// Whether to show `off`'s notification `now`; remembers it when so.
-    pub(crate) fn should_notify(&self, off: MicOff, now: Instant) -> bool {
+    /// Whether to show the notification of the cause with this error code
+    /// `now`; remembers it when so.
+    pub(crate) fn should_notify(&self, code: &str, now: Instant) -> bool {
         let mut shown = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if shown
-            .get(off.code())
+            .get(code)
             .is_some_and(|last| now.saturating_duration_since(*last) < NOTIFY_AGAIN_AFTER)
         {
             return false;
         }
-        shown.insert(off.code(), now);
+        shown.insert(code.to_string(), now);
         true
     }
 }
@@ -1209,10 +1211,11 @@ mod tests {
     fn one_cause_is_notified_once_in_ten_seconds() {
         let shown = MicOffNotifications::default();
         let start = Instant::now();
-        assert!(shown.should_notify(MicOff::Silent, start));
-        assert!(!shown.should_notify(MicOff::Silent, start + Duration::from_secs(2)));
-        assert!(shown.should_notify(MicOff::Lost, start + Duration::from_secs(2)));
-        assert!(shown.should_notify(MicOff::Silent, start + NOTIFY_AGAIN_AFTER));
+        let (silent, lost) = (MicOff::Silent.code(), MicOff::Lost.code());
+        assert!(shown.should_notify(silent, start));
+        assert!(!shown.should_notify(silent, start + Duration::from_secs(2)));
+        assert!(shown.should_notify(lost, start + Duration::from_secs(2)));
+        assert!(shown.should_notify(silent, start + NOTIFY_AGAIN_AFTER));
     }
 
     #[test]

@@ -303,7 +303,7 @@ function Run-Proofs {
     Press Enter
     $askedAgain = Heard-Exactly "status *" ($probes + 2)
     $down = Wait-Shown $h { param($w) [bool](Shows $w "Not running") } "Not running"
-    $why = Shows $h "No local AI server answered at"
+    $why = Shows $h "Nothing answered at http://127.0.0.1:1234/v1. Start LM Studio or Ollama, load a model, and turn on its local server."
     $connectedGone = -not (Shows $h "Connected")
     Shot-Client $h "local-ai-down" | ForEach-Object { $_.Dispose() }
     Request "local-ai-server models"
