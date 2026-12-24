@@ -7,7 +7,7 @@
 //!
 //! - Focus and identity: `foreground_window`, `foreground_target`,
 //!   `paste_target_at_stop` (a [`StopTarget`]), `follow_foreground`,
-//!   `is_own_window`, `is_console_window`,
+//!   `is_own_window`, `is_console_window`, `is_terminal_window`,
 //!   `belongs_to`, `runs_elevated_above_us`, `ensure_foreign_focus`,
 //!   `paste_unavailable`, `prepare_paste`.
 //! - Keystrokes: `paste_key_let_go`, `send_paste_shortcut`,
@@ -94,6 +94,12 @@ pub fn lend_clipboard_text(text: &str) -> Result<ClipboardLoan, CommandError> {
 #[cfg(not(windows))]
 pub fn belongs_to(current: PasteTarget, target: PasteTarget) -> bool {
     target.process_id != 0 && current.process_id == target.process_id
+}
+
+/// Whether the window is a terminal, where a line break can run a command.
+#[cfg(not(windows))]
+pub fn is_terminal_window(window: WindowId) -> bool {
+    is_console_window(window)
 }
 
 /// Whether the paste shortcut can be sent now. Only Windows has to wait for a

@@ -43,6 +43,9 @@ pub fn synced_text(items: u32, files: u32) -> String {
     )
 }
 
+/// What "Sync now" says when the backup was turned off while it ran.
+pub const STOPPED: &str = "Backup stopped.";
+
 /// What Cancel says while a sign-in waits.
 pub const CANCELED: &str = "GitHub sign-in canceled.";
 

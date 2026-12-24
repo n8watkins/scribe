@@ -195,6 +195,9 @@ trait OutputPlatform {
     fn paste_key_let_go(&self) -> bool;
     fn ensure_foreign_focus(&self) -> Result<(), CommandError>;
     fn window_in_front(&self) -> Option<PasteTarget>;
+    /// Whether the window in front is a terminal, where a line break can run
+    /// what was pasted or typed before it.
+    fn terminal_in_front(&self) -> bool;
     fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock>;
     /// Types the text, checking [`Self::paste_block`] right before each burst
     /// of keys; returns the block that ended it.
@@ -241,6 +244,10 @@ impl OutputPlatform for SystemOutput {
 
     fn window_in_front(&self) -> Option<PasteTarget> {
         platform::foreground_target()
+    }
+
+    fn terminal_in_front(&self) -> bool {
+        platform::is_terminal_window(platform::foreground_window())
     }
 
     fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock> {
@@ -553,6 +560,8 @@ fn paste_transcript_text(
         // The user can still move on before the keys are sent: the window
         // just checked is the one they must go to.
         let hold_to = pinned.or_else(|| system.window_in_front().map(StopTarget::App));
+        let line = one_line_for_a_terminal(system, transcript);
+        let transcript = line.as_ref().unwrap_or(transcript);
         match paste_method {
             PasteMethod::DirectInsert => type_transcript(
                 system,
@@ -575,6 +584,30 @@ fn paste_transcript_text(
         PASTE_FAILED_TITLE,
     )
 }
+
+/// The transcript as one line, when it has line breaks and a terminal is in
+/// front: there each break can run what comes before it. Only text that was
+/// rewritten or edited has any; a dictation is always one line
+/// (`whisper::normalize_transcript_text`).
+fn one_line_for_a_terminal(
+    system: &impl OutputPlatform,
+    transcript: &Transcript,
+) -> Option<Transcript> {
+    if !transcript.text.contains(LINE_BREAKS) || !system.terminal_in_front() {
+        return None;
+    }
+    let lines = transcript.text.split(LINE_BREAKS).map(str::trim);
+    let lines: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+    Some(Transcript {
+        text: lines.join(" "),
+        ..transcript.clone()
+    })
+}
+
+/// What ends a line, in one app or another.
+const LINE_BREAKS: [char; 7] = [
+    '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+];
 
 /// Types the transcript into the app in front, without the clipboard.
 fn type_transcript(
@@ -720,6 +753,23 @@ fn copy_and_paste_transcript_text(
                 PasteMethod::ClipboardPaste,
                 block,
             ));
+        }
+        // The user can still move on while the line below settles: the
+        // window just checked is the one the keys must go to.
+        let hold_to = pinned.or_else(|| system.window_in_front().map(StopTarget::App));
+        if let Some(line) = one_line_for_a_terminal(system, transcript) {
+            system.set_clipboard_text(&line.text)?;
+            thread::sleep(Duration::from_millis(60));
+            if let Some(block) = system.paste_block(hold_to) {
+                // Left as it was written, as above.
+                system.set_clipboard_text(&transcript.text)?;
+                return Ok(paste_skipped_result(
+                    transcript,
+                    output_mode,
+                    PasteMethod::ClipboardPaste,
+                    block,
+                ));
+            }
         }
         system.send_paste_shortcut()?;
 
@@ -1698,6 +1748,8 @@ mod tests {
         passes: usize,
         /// The window in front.
         front: Option<PasteTarget>,
+        /// It is a terminal.
+        terminal: bool,
         /// What the app does with the paste.
         outcome: LoanOutcome,
         /// The Paste last hotkey is never let go.
@@ -1718,6 +1770,7 @@ mod tests {
                 block: None,
                 passes: 0,
                 front: None,
+                terminal: false,
                 outcome: LoanOutcome::Read,
                 key_held: false,
                 unavailable: None,
@@ -1787,6 +1840,10 @@ mod tests {
 
         fn window_in_front(&self) -> Option<PasteTarget> {
             self.front
+        }
+
+        fn terminal_in_front(&self) -> bool {
+            self.terminal
         }
 
         fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock> {
@@ -2282,6 +2339,112 @@ mod tests {
         let mode = OutputMode::AutoPaste;
         assert!(paste_without_the_clipboard(&system, &transcript, mode, None).is_err());
         assert_eq!(system.calls(), calls, "nothing was typed");
+        test.core.shutdown();
+    }
+
+    /// Everything the paths put on the clipboard or type for `text`, with a
+    /// terminal in front or not.
+    fn sent_texts(text: &str, terminal: bool, run: OutputRun) -> Vec<String> {
+        let test = TestCore::new();
+        to_ready(test.core.backend());
+        let system = FakeSystem {
+            terminal,
+            ..FakeSystem::new(&test.host)
+        };
+        run(&test.core, &system, text).unwrap();
+        let sent = system.calls().into_iter().filter_map(|call| match call {
+            Sys::TypeText(text) | Sys::LendClipboardText(text) | Sys::SetClipboardText(text) => {
+                Some(text)
+            }
+            _ => None,
+        });
+        let sent = sent.collect();
+        test.core.shutdown();
+        sent
+    }
+
+    type OutputRun = fn(&Core, &FakeSystem, &str) -> Result<OutputResult, CommandError>;
+
+    fn rewritten(
+        core: &Core,
+        system: &FakeSystem,
+        text: &str,
+    ) -> Result<OutputResult, CommandError> {
+        paste_text_in(core, system, text, None)
+    }
+
+    fn rewritten_typed(
+        core: &Core,
+        system: &FakeSystem,
+        text: &str,
+    ) -> Result<OutputResult, CommandError> {
+        let mut settings = core.backend().db()?.get_settings()?;
+        settings.paste_method = PasteMethod::DirectInsert;
+        core.backend().db()?.save_settings(&settings)?;
+        paste_text_in(core, system, text, None)
+    }
+
+    fn copied_and_pasted(
+        core: &Core,
+        system: &FakeSystem,
+        text: &str,
+    ) -> Result<OutputResult, CommandError> {
+        let transcript = Transcript::new_last_buffer(text, None, None, None).unwrap();
+        copy_and_paste_transcript_text(core, system, &transcript, None, true)
+    }
+
+    /// A line break pasted or typed into a terminal can run what came before
+    /// it, so the text goes in as one line there, as a dictation always is.
+    /// Every other app gets it as it was written.
+    #[test]
+    fn line_breaks_never_reach_a_terminal() {
+        let text = "cd /tmp\r\n  rm \"a  b\"\n\nls\r";
+        let line = "cd /tmp rm \"a  b\" ls";
+        let runs: [(&str, OutputRun); 2] = [("pasted", rewritten), ("typed", rewritten_typed)];
+        for (name, run) in runs {
+            assert_eq!(sent_texts(text, true, run), [line], "{name}");
+            assert_eq!(sent_texts(text, false, run), [text], "{name}");
+        }
+        // Copy + Paste keeps the text on the clipboard as it is until the
+        // paste, which goes to the window that is in front by then.
+        assert_eq!(sent_texts(text, true, copied_and_pasted), [text, line]);
+        assert_eq!(sent_texts(text, false, copied_and_pasted), [text]);
+        // Text of one line is not touched.
+        assert_eq!(sent_texts(" a  b ", true, rewritten), [" a  b "]);
+    }
+
+    /// The user moves on while the one line for the terminal settles on the
+    /// clipboard: no keys are sent, and the text stays there as it was
+    /// written, as when the paste is held back before.
+    #[test]
+    fn a_window_change_before_a_terminals_copy_and_paste_holds_it_back() {
+        let test = TestCore::new();
+        to_ready(test.core.backend());
+        let block = PasteBlock::FocusChanged;
+        let front = PasteTarget {
+            window: 7,
+            process_id: 70,
+        };
+        let system = FakeSystem {
+            terminal: true,
+            front: Some(front),
+            passes: 1,
+            ..FakeSystem::new(&test.host).blocking(block)
+        };
+        let result = copied_and_pasted(&test.core, &system, "one\ntwo").unwrap();
+        assert_eq!(result.status, OutputStatus::PasteSkipped);
+        assert!(!result.pasted);
+        assert_eq!(
+            system.calls(),
+            [
+                Sys::SetClipboardText("one\ntwo".into()),
+                Sys::EnsureForeignFocus,
+                Sys::PasteBlock(None),
+                Sys::SetClipboardText("one two".into()),
+                Sys::PasteBlock(Some(StopTarget::App(front))),
+                Sys::SetClipboardText("one\ntwo".into()),
+            ]
+        );
         test.core.shutdown();
     }
 

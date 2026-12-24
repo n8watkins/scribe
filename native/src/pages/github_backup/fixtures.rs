@@ -412,7 +412,15 @@ impl GitHubBackupEngine for FixtureGitHubBackup {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         drop(held);
-        let repo = self.stored().repo;
+        let stored = self.stored();
+        if !stored.notes && !stored.all_transcripts {
+            // Turned off while it was held, as the engine says it.
+            return Ok(SyncReport {
+                stopped: true,
+                ..SyncReport::default()
+            });
+        }
+        let repo = stored.repo;
         let (activity, result) = match recorded {
             Ok(()) => (
                 GitHubSyncActivity {
@@ -424,6 +432,7 @@ impl GitHubBackupEngine for FixtureGitHubBackup {
                 Ok(SyncReport {
                     synced_notes: 5,
                     files_written: 6,
+                    ..SyncReport::default()
                 }),
             ),
             Err(error) => (

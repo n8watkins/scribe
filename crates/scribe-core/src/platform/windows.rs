@@ -71,6 +71,16 @@ const CONSOLE_WINDOW_CLASSES: [&str; 3] = [
     "mintty",
 ];
 
+/// Window classes of the other terminals that can be told by theirs. They
+/// copy with keys of their own, so they are not in the list above.
+/// Alacritty's class is one that many other apps share.
+const OTHER_TERMINAL_WINDOW_CLASSES: [&str; 3] = [
+    "org.wezfurlong.wezterm",
+    "PuTTY",
+    // ConEmu and Cmder.
+    "VirtualConsoleClass",
+];
+
 /// A full-fidelity copy of the clipboard: every captured format as raw bytes.
 #[derive(Debug, Default)]
 pub struct ClipboardSnapshot(Vec<(u32, Vec<u8>)>);
@@ -272,20 +282,22 @@ pub fn is_own_window(window: WindowId) -> bool {
 
 /// True when the window is a console host (see `CONSOLE_WINDOW_CLASSES`).
 pub fn is_console_window(window: WindowId) -> bool {
-    if window == 0 {
-        return false;
-    }
-    let mut buffer = [0u16; 128];
-    let length = unsafe { GetClassNameW(HWND(window as *mut _), &mut buffer) };
-    if length <= 0 {
-        return false;
-    }
-    let class_name = String::from_utf16_lossy(&buffer[..length as usize]);
-    is_console_window_class(&class_name)
+    window != 0 && is_console_window_class(&class_name(HWND(window as *mut _)))
+}
+
+/// True when the window is a terminal, where a line break can run a command:
+/// a console host or one of `OTHER_TERMINAL_WINDOW_CLASSES`. A terminal inside
+/// another app (an editor's panel) can't be told from the app.
+pub fn is_terminal_window(window: WindowId) -> bool {
+    window != 0 && is_terminal_window_class(&class_name(HWND(window as *mut _)))
 }
 
 fn is_console_window_class(class_name: &str) -> bool {
     CONSOLE_WINDOW_CLASSES.contains(&class_name)
+}
+
+fn is_terminal_window_class(class_name: &str) -> bool {
+    is_console_window_class(class_name) || OTHER_TERMINAL_WINDOW_CLASSES.contains(&class_name)
 }
 
 /// True when `process_id` runs at a higher integrity level than Scribe
@@ -1003,6 +1015,20 @@ mod tests {
         assert!(!is_console_window_class("Chrome_WidgetWin_1"));
         assert!(!is_console_window_class("Notepad"));
         assert!(!is_console_window_class(""));
+    }
+
+    #[test]
+    fn terminals_are_recognized_by_window_class() {
+        for class in CONSOLE_WINDOW_CLASSES
+            .iter()
+            .chain(&OTHER_TERMINAL_WINDOW_CLASSES)
+        {
+            assert!(is_terminal_window_class(class), "{class}");
+        }
+        assert!(!is_console_window_class("PuTTY"));
+        assert!(!is_terminal_window_class("Chrome_WidgetWin_1"));
+        assert!(!is_terminal_window_class("Notepad"));
+        assert!(!is_terminal_window_class(""));
     }
 
     /// The keys of a burst: (virtual key, up, extended).

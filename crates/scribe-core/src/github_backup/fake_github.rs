@@ -24,6 +24,13 @@ pub(crate) struct State {
     rejected: BTreeMap<String, (u16, &'static str)>,
     /// Files someone else adds just before the next write to them.
     appears: BTreeMap<String, &'static str>,
+    during: Option<During>,
+}
+
+/// What happens here while GitHub takes the last of `writes` files.
+struct During {
+    writes: u32,
+    happens: Box<dyn FnOnce() + Send>,
 }
 
 /// What GitHub answers once it has taken `writes` more files.
@@ -124,6 +131,15 @@ impl FakeGitHub {
         self.state().appears.insert(path.to_owned(), text);
     }
 
+    /// Runs `happens` while the write number `writes` from now is on its way,
+    /// before it is answered.
+    pub(crate) fn during_write(&self, writes: u32, happens: impl FnOnce() + Send + 'static) {
+        self.state().during = Some(During {
+            writes,
+            happens: Box::new(happens),
+        });
+    }
+
     pub(crate) fn accept_files(&self) {
         self.state().rejected.clear();
     }
@@ -152,6 +168,12 @@ impl State {
         let asked = asked.trim_start_matches('/').to_owned();
         self.log.push(format!("{} {asked}", request.method()));
         let writing = *request.method() == Method::Put;
+        if let Some(during) = self.during.as_mut().filter(|_| writing) {
+            during.writes -= 1;
+            if during.writes == 0 {
+                (self.during.take().unwrap().happens)();
+            }
+        }
         if let Some(refusal) = &mut self.refusal {
             if refusal.writes == 0 {
                 let mut response =

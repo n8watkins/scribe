@@ -219,6 +219,7 @@ fn apply_settings_change(
     if previous.github_repo != settings.github_repo {
         core.note_sync().switched();
     }
+    core.note_sync().finish_stopped(&settings);
     Ok(settings)
 }
 
