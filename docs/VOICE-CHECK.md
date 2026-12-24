@@ -71,8 +71,13 @@ Loudness can't tell a breath from a soft "Thank you.", so the detector is asked 
 | | no voice | left out, without running the speech model: a stop key, a mouse click, a breath |
 | | can't tell | transcribed and added; only when it never reached the speech level are the classic silence phrases left out |
 | Any other phrase | not asked, unless its text is only a silence phrase or a noise word; then "no voice" leaves it out | |
-| Audio in no phrase (all of it under the silence level) with a faint sound in it (`audio::FaintSound`) | voice, or can't tell | the live text is given up and the whole recording is transcribed at the stop, so no words are left out |
+| Audio in no phrase (all of it under the silence level) with a faint sound in it (`audio::FaintSound`) | voice | transcribed on its own and added; when nothing was said before it, a word may be cut at its end, or the model writes nothing or only a classic silence phrase for it, as for "can't tell" |
+| | can't tell | the live text is given up and the whole recording is transcribed at the stop |
 | | no voice | nothing |
+| The end of a phrase, more than 10 dB softer than the rest and after a pause of 400 ms or more (`SoftEnding`) | voice | the model gets the phrase with that ending as loud as the rest (at most 24 dB louder) |
+| | no voice, or can't tell | the model gets the phrase as it is |
+
+A phrase under 500 ms of sound that only repeats the words before it is left out as the model's echo of its prompt only when the detector can't tell: with a voice, the person said it twice.
 
 What is left out here is left out of the text only: the recording is whole, and goes where every dictation's recording goes.
 The detector looks for a voice at a threshold of 0.35 here (0.5, the tool's default, for a whole recording), since a miss would leave words out without a notice.
@@ -81,8 +86,32 @@ It gets at most 3 s, and one failure ends the asking for that dictation.
 
 Ordinary speech never waits for it.
 A last phrase that is short or soft waits for one run of the tool before it is transcribed, and a click at the stop is done sooner than before, because the speech model no longer runs for it.
-Falling back to the whole recording costs one transcription of all of it after the stop: on a long dictation and a slow PC that is long, and it is the price of not losing the quiet words.
-`incremental::tests::a_click_after_a_pause_adds_no_words`, `a_soft_thank_you_after_a_pause_is_kept`, `without_the_detector_no_words_are_lost`, `ordinary_speech_is_not_checked`, `speech_too_quiet_for_a_segment_goes_to_the_whole_recording` and `silence_between_phrases_is_not_checked` check this.
+Falling back to the whole recording costs one transcription of all of it after the stop: on a long dictation and a slow PC that is long.
+It is also not sure to have the quiet words: beside louder speech the model leaves them out ("Last words" below), so it is only used when they can't be transcribed on their own.
+`incremental::tests::a_click_after_a_pause_adds_no_words`, `a_soft_thank_you_after_a_pause_is_kept`, `without_the_detector_no_words_are_lost`, `ordinary_speech_is_not_checked`, `a_very_quiet_word_after_a_pause_is_transcribed_on_its_own`, `speech_too_quiet_for_a_segment_goes_to_the_whole_recording`, `a_soft_word_at_the_end_of_a_phrase_is_raised`, `a_repeat_said_after_a_pause_is_not_an_echo` and `silence_between_phrases_is_not_checked` check this.
+
+### Last words
+
+A sentence, a pause and one more word, through the trim, the live phrases, the detector and whisper-server (v1.9.1, small.en-q5_1, CPU, default settings).
+The sentences and most words are made speech (Kokoro, 3 voices), in a quiet made room; the real words are from Speech Commands.
+Lost means that nothing was typed for the word; a word the model took for another one is not counted as lost.
+
+| The last word | Lost before | Lost now | Misheard before | Misheard now |
+| --- | --- | --- | --- | --- |
+| Said in one go with the sentence: 0, -12, -18 or -24 dB, fading, cut at its end, with room noise | 0 of 120 | 0 of 120 | 2 | 2 |
+| 1 s later, 12 dB softer | 2 of 15 | 1 of 15 | 0 | 1 |
+| 1 s later, 18 dB softer | 8 of 15 | 0 of 15 | 0 | 2 |
+| 1 s later, 24 dB softer | 13 of 15 | 0 of 15 | 0 | 2 |
+| 3.5 s later, 18 dB softer | 5 of 15 | 1 of 15 | 1 | 0 |
+| 3.5 s later, 24 dB softer | 14 of 15 | 2 of 15 | 0 | 2 |
+| 3.5 s later, 24 dB softer, a real word | 20 of 20 | 12 of 20 | 0 | 4 |
+| 3.5 s later, repeating the words before it | 22 of 36 | 0 of 36 | 0 | 0 |
+
+With a click, a breath, typing, room noise or silence in place of the word, 2 of 72 got invented words before and the same 2 now, both in room noise at the speech level.
+Very quiet breaths, typing and room noise, after 1 s and after 3.5 s, got none in 160 now; they were not measured before the change.
+
+"Before" is main at 5d6b24a.
+One short word on its own is often misheard at any level: 9 of the 20 real words at the level of the sentence before, 10 now.
 
 ## Cost
 
