@@ -224,6 +224,7 @@ Having release-kit bump `native/Cargo.lock` with the other version files (`.rele
 
 CI runs the same tests with [cargo-nextest](https://nexte.st), `cargo nextest run --locked` in `native/`, and the doctests with `cargo test --doc`.
 nextest runs tests of different files at the same time, each test in a process of its own, so a `static` lock does not keep two tests apart.
+It cannot list a program with a `main` of its own (`harness = false`: `pill_resolution` and `transcribe_drop`), so those are left out in `native/.config/nextest.toml` and run with `cargo test` in a step of their own; a new one needs both.
 A test that uses something the machine has once (the clipboard, the focus, a real hotkey, the sound system, the screen's resolution, a fixed port, a file outside its own temporary folder), or that asserts on a second or two of real time, needs an entry in `native/.config/nextest.toml`.
 Nothing is retried: a test that fails now and then gets its cause fixed.
 

@@ -16,6 +16,14 @@ nextest-version = "0.9.154"
 system = { max-threads = 1 }
 
 [profile.default]
+# Not these two: they have a `main` of their own (`harness = false`), so
+# nextest cannot list them. CI runs them with `cargo test`, in a step after
+# this one, with nothing beside them: both open a window, and one changes the
+# screen's resolution.
+default-filter = '''
+  not (binary_id(scribe-native::pill_resolution) or binary_id(scribe-native::transcribe_drop))
+'''
+
 # Say every failure of a run, not only the first.
 fail-fast = false
 

@@ -255,6 +255,11 @@ jobs:
         working-directory: native
         run: cargo nextest run --locked
 
+      # The two programs nextest cannot list (native/.config/nextest.toml):
+      # they open a window and need the process's first thread for it.
+      - name: Run the tests with a main of their own
+        run: cargo test --manifest-path native/Cargo.toml --locked --test pill_resolution --test transcribe_drop
+
       # nextest runs no doctests. There are none yet; one added later runs
       # here.
       - name: Run the native shell's doctests
