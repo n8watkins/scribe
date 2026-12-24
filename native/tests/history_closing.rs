@@ -94,6 +94,9 @@ impl HistoryEngine for Slow {
     fn copy(&self, id: &str) -> Result<(), CommandError> {
         self.fixture.copy(id)
     }
+    fn copy_audio(&self, id: &str) -> Result<(), CommandError> {
+        self.fixture.copy_audio(id)
+    }
     fn paste(&self, id: &str) -> Result<Option<String>, CommandError> {
         self.fixture.paste(id)
     }
