@@ -754,9 +754,22 @@ fn copy_and_paste_transcript_text(
                 block,
             ));
         }
+        // The user can still move on while the line below settles: the
+        // window just checked is the one the keys must go to.
+        let hold_to = pinned.or_else(|| system.window_in_front().map(StopTarget::App));
         if let Some(line) = one_line_for_a_terminal(system, transcript) {
             system.set_clipboard_text(&line.text)?;
             thread::sleep(Duration::from_millis(60));
+            if let Some(block) = system.paste_block(hold_to) {
+                // Left as it was written, as above.
+                system.set_clipboard_text(&transcript.text)?;
+                return Ok(paste_skipped_result(
+                    transcript,
+                    output_mode,
+                    PasteMethod::ClipboardPaste,
+                    block,
+                ));
+            }
         }
         system.send_paste_shortcut()?;
 
@@ -2398,6 +2411,41 @@ mod tests {
         assert_eq!(sent_texts(text, false, copied_and_pasted), [text]);
         // Text of one line is not touched.
         assert_eq!(sent_texts(" a  b ", true, rewritten), [" a  b "]);
+    }
+
+    /// The user moves on while the one line for the terminal settles on the
+    /// clipboard: no keys are sent, and the text stays there as it was
+    /// written, as when the paste is held back before.
+    #[test]
+    fn a_window_change_before_a_terminals_copy_and_paste_holds_it_back() {
+        let test = TestCore::new();
+        to_ready(test.core.backend());
+        let block = PasteBlock::FocusChanged;
+        let front = PasteTarget {
+            window: 7,
+            process_id: 70,
+        };
+        let system = FakeSystem {
+            terminal: true,
+            front: Some(front),
+            passes: 1,
+            ..FakeSystem::new(&test.host).blocking(block)
+        };
+        let result = copied_and_pasted(&test.core, &system, "one\ntwo").unwrap();
+        assert_eq!(result.status, OutputStatus::PasteSkipped);
+        assert!(!result.pasted);
+        assert_eq!(
+            system.calls(),
+            [
+                Sys::SetClipboardText("one\ntwo".into()),
+                Sys::EnsureForeignFocus,
+                Sys::PasteBlock(None),
+                Sys::SetClipboardText("one two".into()),
+                Sys::PasteBlock(Some(StopTarget::App(front))),
+                Sys::SetClipboardText("one\ntwo".into()),
+            ]
+        );
+        test.core.shutdown();
     }
 
     #[test]
