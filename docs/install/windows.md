@@ -16,8 +16,7 @@ Download from the [latest release](https://github.com/n8watkins/scribe/releases/
 
 1. Run the installer.
    Scribe is not Authenticode-signed, so SmartScreen warns about an unrecognized app: click **More info**, then **Run anyway**.
-2. The installer downloads Microsoft WebView2 if your PC doesn't have it yet.
-3. `SHA256SUMS.txt` on the release lists a checksum for every file, if you want to check your download (`Get-FileHash <file>` in PowerShell).
+2. `SHA256SUMS.txt` on the release lists a checksum for every file, if you want to check your download (`Get-FileHash <file>` in PowerShell).
 
 ## Update
 
@@ -27,6 +26,14 @@ With **Install updates automatically** on (**General**, under Updates), the next
 You can also use **General → Check for updates**, then **Install v...**.
 After two starts in a row that failed, a copy installed with the setup looks for a newer version before it opens and installs it, even with automatic checks and installs off.
 If an in-app update ever fails, run the new installer from the latest release over the old version; your settings and history stay.
+
+**Coming from 0.21 or older:** 0.22.0 is Scribe rebuilt as a native Windows app.
+It installs over the Scribe you have and keeps your settings, history, notes, words, recordings, models and GitHub sign-in.
+The first time it starts it also copies your history and replacements into `%APPDATA%\com.natkins.scribe\before-native`, and removes that copy after 30 days.
+To go back, reinstall 0.21.2: [the steps](../BETA.md#going-back-to-the-release).
+
+**An `.msi` install:** after updating to 0.22.0, the old WebView2 data folder (`%LOCALAPPDATA%\com.natkins.scribe\EBWebView`) stays behind.
+You can delete it.
 
 ## Uninstall
 

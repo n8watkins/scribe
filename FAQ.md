@@ -2,6 +2,14 @@
 
 Answers to questions that come up while using or building Scribe. Newest at the top.
 
+## Why does Scribe look a little different since 0.22.0?
+
+Scribe for Windows was rebuilt as a native app, without a web view.
+Every page, the floating pill and the tray menu were drawn anew, so small things can look or respond differently.
+Your settings, history, notes, words, models and GitHub sign-in are the same files as before.
+"Sync to GitHub" on the History page's Notes tab is not there yet; the GitHub backup page still backs notes up.
+If something you need is missing, [go back to 0.21.2](docs/BETA.md#going-back-to-the-release) and tell us in [an issue](https://github.com/n8watkins/scribe/issues).
+
 ## What happens to my GitHub backup when I delete something in Scribe?
 
 The backup is there to outlive this computer, so most of what leaves Scribe stays in it:
