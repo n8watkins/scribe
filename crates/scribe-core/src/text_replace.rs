@@ -3,6 +3,8 @@
 //! bias passed to whisper.cpp via `--prompt`), this layer is a literal
 //! find-and-replace the user controls exactly.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 /// One user-defined replacement: whenever `from` is spoken (matched
@@ -44,66 +46,82 @@ pub fn apply(text: &str, replacements: &[TextReplacement]) -> String {
         .collect();
     ordered.sort_by_key(|replacement| std::cmp::Reverse(replacement.from.chars().count()));
 
-    let mut result = text.to_string();
+    let mut text = IndexedText::new(text.chars().collect());
     for replacement in ordered {
-        result = replace_word_ci(&result, &replacement.from, &replacement.to);
+        text.replace(&replacement.from, &replacement.to);
     }
-    result
+    text.chars.into_iter().collect()
 }
 
-/// Replaces all case-insensitive, word-boundary-delimited occurrences of
-/// `needle` in `haystack` with `replacement`. `needle` is assumed non-empty
-/// (callers filter empties out).
-///
-/// The scan walks the ORIGINAL `haystack` one char at a time. At every position
-/// it tries to match `needle` char-by-char (lowercasing both sides per char)
-/// and, on a content match, verifies the word boundaries using
-/// `char::is_alphanumeric` (Unicode-aware): the char just before the match start
-/// and just after the match end must each be a string edge or non-alphanumeric.
-/// On a whole-word match it appends `replacement` verbatim and jumps past the
-/// matched region; otherwise it copies the single current char and advances by
-/// one char. Everything operates on the original chars and the chars themselves
-/// are pushed onto the output, so no byte offset is ever taken from a lowercased
-/// copy (which would be unsound — `to_lowercase` can change a char's byte width).
-fn replace_word_ci(haystack: &str, needle: &str, replacement: &str) -> String {
-    if needle.is_empty() {
-        return haystack.to_string();
-    }
+/// A text, with the places a replacement could start at by the word there. A
+/// list of thousands is mostly words the text does not have: those cost one
+/// lookup each, not a scan of the text.
+struct IndexedText {
+    chars: Vec<char>,
+    /// Every char index with no letter or digit before it, in order, by
+    /// [`first_word`] there.
+    starts: HashMap<String, Vec<usize>>,
+}
 
-    let mut out = String::with_capacity(haystack.len());
-    // The original chars, in order. Indexing by char position lets us look at
-    // the preceding char for the left-boundary check without ever slicing the
-    // string by a byte offset derived from a lowercased copy.
-    let chars: Vec<char> = haystack.chars().collect();
-    let needle_chars: Vec<char> = needle.chars().collect();
-
-    let mut i = 0usize; // current char index into `chars`
-    while i < chars.len() {
-        if let Some(match_end_char_idx) = match_needle_at(&chars, i, &needle_chars) {
-            // Left boundary: the char immediately before the match start.
-            let before_ok = match i.checked_sub(1) {
-                None => true,
-                Some(prev) => !chars[prev].is_alphanumeric(),
-            };
-            // Right boundary: the char immediately after the match end.
-            let after_ok = match chars.get(match_end_char_idx) {
-                None => true,
-                Some(ch) => !ch.is_alphanumeric(),
-            };
-
-            if before_ok && after_ok {
-                out.push_str(replacement);
-                i = match_end_char_idx; // jump past the matched run
-                continue;
+impl IndexedText {
+    fn new(chars: Vec<char>) -> Self {
+        let mut starts: HashMap<String, Vec<usize>> = HashMap::new();
+        for start in 0..chars.len() {
+            if start == 0 || !chars[start - 1].is_alphanumeric() {
+                let word = first_word(&chars[start..]);
+                starts.entry(word).or_default().push(start);
             }
         }
-
-        // No whole-word match here: copy the single current char and advance.
-        out.push(chars[i]);
-        i += 1;
+        Self { chars, starts }
     }
 
-    out
+    /// Replaces all case-insensitive, word-boundary-delimited occurrences of
+    /// `needle` with `replacement`, verbatim. `needle` is assumed non-empty
+    /// (callers filter empties out).
+    ///
+    /// The places that begin with the needle's first word are tried from left
+    /// to right, comparing char by char (lowercasing both sides per char); the
+    /// char just after a match must be the string's end or non-alphanumeric
+    /// (Unicode-aware), as the one before it is. A match that overlaps the one
+    /// before it is left. Everything is counted in the original chars, so no
+    /// byte offset is ever taken from a lowercased copy (which would be
+    /// unsound: `to_lowercase` can change a char's byte width).
+    fn replace(&mut self, needle: &str, replacement: &str) {
+        let needle: Vec<char> = needle.chars().collect();
+        let Some(starts) = self.starts.get(&first_word(&needle)) else {
+            return;
+        };
+        let chars = &self.chars;
+        let mut out = Vec::new();
+        let mut copied = 0; // the chars before it are in `out`
+        for &start in starts {
+            if start < copied {
+                continue;
+            }
+            let Some(end) = match_needle_at(chars, start, &needle) else {
+                continue;
+            };
+            if chars.get(end).is_none_or(|after| !after.is_alphanumeric()) {
+                out.extend_from_slice(&chars[copied..start]);
+                out.extend(replacement.chars());
+                copied = end;
+            }
+        }
+        if copied > 0 {
+            out.extend_from_slice(&chars[copied..]);
+            *self = Self::new(out);
+        }
+    }
+}
+
+/// The letters and digits `chars` begins with, or its first char when that is
+/// neither, in lower case. Where a needle matches as a whole word, the text
+/// has the same: chars that are equal but for their case are both letters or
+/// digits, or neither.
+fn first_word(chars: &[char]) -> String {
+    let word = chars.iter().take_while(|c| c.is_alphanumeric()).count();
+    let first = &chars[..word.max(1).min(chars.len())];
+    first.iter().flat_map(|c| c.to_lowercase()).collect()
 }
 
 /// If `needle_chars` matches the chars of `chars` starting at char index
@@ -232,5 +250,183 @@ mod tests {
             apply("naïve no façade", &[rep("no", "know")]),
             "naïve know façade"
         );
+    }
+
+    /// What `apply` did before it had an index: a scan of the whole text for
+    /// each replacement. Kept as the measure of what the result must be.
+    fn apply_one_by_one(text: &str, replacements: &[TextReplacement]) -> String {
+        // Longest `from` first; skip empty/whitespace-only entries. Sorting a
+        // clone of the references keeps the caller's Vec order untouched.
+        let mut ordered: Vec<&TextReplacement> = replacements
+            .iter()
+            .filter(|r| !r.from.trim().is_empty())
+            .collect();
+        ordered.sort_by_key(|replacement| std::cmp::Reverse(replacement.from.chars().count()));
+
+        let mut result = text.to_string();
+        for replacement in ordered {
+            result = replace_word_ci(&result, &replacement.from, &replacement.to);
+        }
+        result
+    }
+
+    fn replace_word_ci(haystack: &str, needle: &str, replacement: &str) -> String {
+        if needle.is_empty() {
+            return haystack.to_string();
+        }
+
+        let mut out = String::with_capacity(haystack.len());
+        // The original chars, in order. Indexing by char position lets us look at
+        // the preceding char for the left-boundary check without ever slicing the
+        // string by a byte offset derived from a lowercased copy.
+        let chars: Vec<char> = haystack.chars().collect();
+        let needle_chars: Vec<char> = needle.chars().collect();
+
+        let mut i = 0usize; // current char index into `chars`
+        while i < chars.len() {
+            if let Some(match_end_char_idx) = match_needle_at(&chars, i, &needle_chars) {
+                // Left boundary: the char immediately before the match start.
+                let before_ok = match i.checked_sub(1) {
+                    None => true,
+                    Some(prev) => !chars[prev].is_alphanumeric(),
+                };
+                // Right boundary: the char immediately after the match end.
+                let after_ok = match chars.get(match_end_char_idx) {
+                    None => true,
+                    Some(ch) => !ch.is_alphanumeric(),
+                };
+
+                if before_ok && after_ok {
+                    out.push_str(replacement);
+                    i = match_end_char_idx; // jump past the matched run
+                    continue;
+                }
+            }
+
+            // No whole-word match here: copy the single current char and advance.
+            out.push(chars[i]);
+            i += 1;
+        }
+
+        out
+    }
+
+    /// A small generator (xorshift), so a failure can be run again.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, end: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % end as u64) as usize
+        }
+
+        /// Up to `longest` of `parts`, one after the other.
+        fn text(&mut self, parts: &[&str], longest: usize) -> String {
+            let length = self.below(longest + 1);
+            (0..length)
+                .map(|_| parts[self.below(parts.len())])
+                .collect()
+        }
+    }
+
+    /// Few letters, so entries overlap, contain one another and turn into one
+    /// another; with letters whose lowercase is longer (`\u{130}`), is shared
+    /// (`\u{212a}` and `k`, both sigmas do not share theirs), or missing, marks
+    /// that join, and signs that end a word or do not.
+    const PARTS: [&str; 30] = [
+        "a",
+        "a",
+        "b",
+        "A",
+        "B",
+        "ab",
+        "ba",
+        " ",
+        " ",
+        " ",
+        "  ",
+        "-",
+        "'",
+        ".",
+        "_",
+        "1",
+        "\n",
+        "\u{130}",
+        "i",
+        "\u{307}",
+        "\u{df}",
+        "\u{1e9e}",
+        "\u{3a3}",
+        "\u{3c3}",
+        "\u{3c2}",
+        "k",
+        "\u{212a}",
+        "\u{e9}",
+        "\u{5b57}",
+        "\u{1f600}",
+    ];
+
+    #[test]
+    fn the_result_is_the_same_as_one_scan_per_replacement() {
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        let mut changed = 0;
+        for round in 0..60_000 {
+            // Half of the rounds with few parts, for more matches.
+            let parts = &PARTS[..if round % 2 == 0 { 14 } else { PARTS.len() }];
+            let list: Vec<TextReplacement> = (0..random.below(14))
+                .map(|_| rep(&random.text(parts, 4), &random.text(parts, 4)))
+                .collect();
+            let text = random.text(parts, 40);
+            let expected = apply_one_by_one(&text, &list);
+            assert_eq!(apply(&text, &list), expected, "{text:?} with {list:?}");
+            changed += usize::from(expected != text);
+        }
+        assert!(changed > 15_000, "only {changed} rounds replaced anything");
+    }
+
+    /// What [`first_word`] relies on.
+    #[test]
+    fn chars_that_differ_only_in_case_are_the_same_kind() {
+        let mut kinds: HashMap<String, bool> = HashMap::new();
+        for c in '\0'..=char::MAX {
+            let kind = c.is_alphanumeric();
+            let lower = c.to_lowercase().collect();
+            assert_eq!(*kinds.entry(lower).or_insert(kind), kind, "{c:?}");
+        }
+    }
+
+    /// 2,000 words, and `entries` replacements of which every fiftieth is for a
+    /// word, or two words, of the text.
+    fn long_dictation(entries: usize) -> (String, Vec<TextReplacement>) {
+        let mut random = Random(7);
+        let words: Vec<String> = (0..2_000)
+            .map(|_| format!("word{}", random.below(1_500)))
+            .collect();
+        let list = (0..entries)
+            .map(|entry| match entry % 100 {
+                0 => rep(&words[entry % 2_000], "Changed"),
+                50 => rep(&words[entry % 1_999..entry % 1_999 + 2].join(" "), "Both"),
+                _ => rep(&format!("word{entry} never said"), "Nothing"),
+            })
+            .collect();
+        (words.join(" "), list)
+    }
+
+    #[test]
+    fn a_long_list_does_not_slow_down_a_long_dictation() {
+        use std::time::Instant;
+        let (text, list) = long_dictation(1_000);
+        let began = Instant::now();
+        let expected = apply_one_by_one(&text, &list);
+        let before = began.elapsed();
+        let began = Instant::now();
+        let result = apply(&text, &list);
+        let now = began.elapsed();
+        println!("1,000 entries, 2,000 words: {before:?} before, {now:?} now");
+        assert_eq!(result, expected);
+        assert_ne!(result, text);
+        assert!(now * 5 < before, "{now:?} is not much less than {before:?}");
     }
 }
