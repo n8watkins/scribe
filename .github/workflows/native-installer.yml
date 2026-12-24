@@ -12,17 +12,20 @@ name: Native installer
 # leaves.
 #
 # It is never part of a release: nothing here signs, tags or publishes, and
-# no release workflow calls it. The exe is built as a release builds it:
-# it runs on the real data because the setup put it in place and it is
-# started plainly (native/src/this_copy.rs). It runs on draft pull
-# requests too, since only the files below start it.
+# no release workflow calls it. The exe is a release's in everything but its
+# optimization (`env` below): it runs on the real data because the setup put
+# it in place and it is started plainly (native/src/this_copy.rs). The fully
+# optimized exe goes through these same scenarios in release.yml's `bridge`
+# job, which installs the exact candidate of every beta and stable release
+# before anything is published. It runs on draft pull requests too, since
+# only the files below start it.
 #
 # The paths: what decides the installer (the hooks, the configs, the
 # engine lists in release.yml) and what decides whether the installed exe
 # starts on the real data and exits cleanly: the shell's own modules
 # (native/src/*.rs: start, arguments, data folder, host, engine, shutdown,
 # tray, windows), its build script and manifest, and scribe-core's paths.rs,
-# which picks the installed Scribe's folders. Left out, so the 10-minute
+# which picks the installed Scribe's folders. Left out, so this long
 # Windows job does not run on most native pull requests: the pages
 # (native/src/pages, native/src/update_view, native/ui), the goldens, and
 # native/Cargo.lock. A dependency bump or a page that breaks the start is
@@ -54,6 +57,12 @@ concurrency:
 env:
   # Above every published version, so each installer is an upgrade.
   TEST_VERSION: 0.99.0
+  # The release profile without link-time optimization, which takes most of
+  # the build and changes nothing the installer does. Exactly
+  # native-updater.yml's two values: rust-cache puts every CARGO_* variable
+  # in its key, so with any other this job would not find that one's cache.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
   bridge:
@@ -79,10 +88,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
-      # The native jobs' cache (saved from main by native-proofs.yml).
+      # The cache native-updater.yml saves on main; only read here.
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
-          shared-key: native
+          shared-key: native-fast
           workspaces: native
           save-if: false
 
@@ -97,9 +106,10 @@ jobs:
         run: cargo fetch --manifest-path native/Cargo.toml
 
       # Stable flavor (Scribe, com.natkins.scribe) and the test version,
-      # built exactly as a release builds it: no feature decides that the
-      # installed exe runs on the real data, the run-time rule does
-      # (native/src/this_copy.rs). The GitHub App's client id (a public
+      # with a release's features (none) but not its optimization: no feature
+      # decides that the installed exe runs on the real data, the run-time
+      # rule does (native/src/this_copy.rs). Only the app: nothing here uses
+      # the proof programs. The GitHub App's client id (a public
       # repository variable, as release.yml builds with), so the GitHub
       # backup page is the one a release shows and the carry-over scenario
       # can see the sign-in.
@@ -108,7 +118,7 @@ jobs:
           SCRIBE_NATIVE_FLAVOR: stable
           SCRIBE_NATIVE_VERSION: ${{ env.TEST_VERSION }}
           SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
-        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --bin scribe-native
 
       # The installed-copy rule's tests on Windows, in the build the
       # scenarios install; each must be among the passed ones.
@@ -328,6 +338,8 @@ jobs:
       # reports both.
       - name: Install over the old releases, launch, uninstall
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        # A setup that hangs ends here, not at the job's 90 minutes.
+        timeout-minutes: 15
         shell: pwsh
         env:
           NATIVE_OLD_NOTE: ${{ steps.old.outputs.native_note }}

@@ -4,8 +4,9 @@ name: CI
 # where its release build is made once and shared with its proofs.
 #
 # A pull request that changes only native/ (and the native workflow and
-# documents) cannot affect these jobs, so the `changes` job skips them; the
-# Rust audit still runs when native/Cargo.lock changes. A job skipped by its
+# documents), or only documents no code reads (`docsOnly` in native-ci.mjs),
+# cannot affect these jobs, so the `changes` job skips them; the Rust audit
+# still runs when native/Cargo.lock changes. A job skipped by its
 # `if:` counts as passed for a required check, so the pull request stays
 # mergeable. Should `changes` itself fail, every job runs. Pushes to main and
 # manual runs always run everything.
@@ -88,13 +89,10 @@ jobs:
         run: cargo test --locked --workspace
 
       # The test-only audio input of the end-to-end build (e2e-windows.yml).
-      # One command per step: a pwsh step fails only on its last command's
-      # exit code.
+      # Its own tests (test_audio) are in the run above: a test build
+      # compiles it without the feature too.
       - name: Lint the e2e-audio feature
         run: cargo clippy --locked --workspace --all-targets --features e2e-audio -- -D warnings
-
-      - name: Test the e2e-audio feature
-        run: cargo test --locked --workspace --features e2e-audio test_audio
 
       # `tauri build` checks things nothing above does (that the npm and Rust
       # halves of Tauri are the same version, the config, the bundler), and
