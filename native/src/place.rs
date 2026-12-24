@@ -2,6 +2,9 @@
 //! copied it (`spikes/slint-trial/src/place.rs`): a saved position when it is
 //! on some monitor, otherwise centered near the bottom of the fallback
 //! monitor. All numbers are physical pixels, as in the React code.
+//!
+//! Asked again at every show and when the monitors change, which the React
+//! code never did: its pill stayed off screen with its monitor gone.
 #![forbid(unsafe_code)]
 
 pub const BOTTOM_MARGIN_PX: i32 = 90;
@@ -22,18 +25,29 @@ pub fn on_screen(monitors: &[Rect], x: i32, y: i32) -> bool {
             .any(|m| x >= m.x && y >= m.y && x < m.x + m.w && y < m.y + m.h)
 }
 
-/// The first placement: the saved point if it is on a monitor, else centered
-/// horizontally on `fallback`, `BOTTOM_MARGIN_PX` above its bottom edge.
-pub fn first_position(
+/// Where a pill of `size` goes: the user's own place for its top left corner
+/// when its middle is on a monitor there, that place moved just inside the
+/// monitor when only an edge would show, else centered horizontally on
+/// `fallback`, `BOTTOM_MARGIN_PX` above its bottom edge.
+pub fn position(
     monitors: &[Rect],
-    saved: Option<(i32, i32)>,
+    own: Option<(i32, i32)>,
     fallback: Rect,
     size: (i32, i32),
 ) -> (i32, i32) {
-    if let Some((x, y)) = saved
-        && on_screen(monitors, x, y)
-    {
-        return (x, y);
+    if let Some((x, y)) = own {
+        if on_screen(monitors, x + size.0 / 2, y + size.1 / 2) {
+            return (x, y);
+        }
+        let edge = monitors
+            .iter()
+            .find(|m| on_screen(&[**m], x, y) || on_screen(&[**m], x, y + size.1 - 1));
+        if let Some(m) = edge {
+            return (
+                x.min(m.x + m.w - size.0).max(m.x),
+                y.min(m.y + m.h - size.1).max(m.y),
+            );
+        }
     }
     (
         fallback.x + (fallback.w - size.0) / 2,
@@ -65,13 +79,13 @@ mod tests {
 
     #[test]
     fn saved_position_on_the_second_monitor_is_kept() {
-        let p = first_position(&[PRIMARY, SECOND], Some((3000, 500)), PRIMARY, (237, 84));
+        let p = position(&[PRIMARY, SECOND], Some((3000, 500)), PRIMARY, (237, 84));
         assert_eq!(p, (3000, 500));
     }
 
     #[test]
     fn windows_minimize_sentinel_falls_back_to_the_bottom_center() {
-        let p = first_position(
+        let p = position(
             &[PRIMARY, SECOND],
             Some((-32000, -32000)),
             PRIMARY,
@@ -82,8 +96,18 @@ mod tests {
 
     #[test]
     fn unplugged_monitor_falls_back() {
-        let p = first_position(&[PRIMARY], Some((3000, 500)), PRIMARY, (100, 50));
+        let p = position(&[PRIMARY], Some((3000, 500)), PRIMARY, (100, 50));
         assert_eq!(p, (1230, 1300));
+    }
+
+    #[test]
+    fn a_pill_partly_off_the_screen_stays_until_its_middle_is_off_too() {
+        let place = |own| position(&[PRIMARY], Some(own), PRIMARY, (200, 80));
+        assert_eq!(place((2450, 700)), (2450, 700));
+        assert_eq!(place((2500, 700)), (2360, 700));
+        assert_eq!(place((100, 1410)), (100, 1360));
+        // Grown upward past the top: its bottom edge is still on.
+        assert_eq!(place((100, -60)), (100, 0));
     }
 
     #[test]

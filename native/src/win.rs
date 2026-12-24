@@ -25,9 +25,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MA_NOACTIVATE, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, PA_NOACTIVATE,
     STYLESTRUCT, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WINDOWPLACEMENT, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_POINTERACTIVATE,
-    WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    ShowWindow, WINDOWPLACEMENT, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY,
+    WM_POINTERACTIVATE, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::place::Rect;
@@ -526,6 +526,11 @@ const PILL_SUBCLASS: usize = 0x5343_5250;
 /// still delivers the press, so the click stops the dictation and the drag
 /// moves the pill as before, over a normal window. Over a full-screen app
 /// the pill gets no press at all: it is click-through there (`show_pill`).
+///
+/// And it has the pill placed again when a monitor comes or goes, or the
+/// resolution or the scaling changes (`pill_window::displays_changed`): on
+/// the next turn of the event loop, after winit has handled the message. The
+/// new scale the pill's own move brings, a drag's included, is not one.
 unsafe extern "system" fn pill_proc(
     hwnd: HWND,
     message: u32,
@@ -552,6 +557,10 @@ unsafe extern "system" fn pill_proc(
             );
         }
         change.styleNew = kept;
+    }
+    if message == WM_DISPLAYCHANGE || (message == WM_DPICHANGED && !crate::pill_window::busy()) {
+        // Fails only once the event loop is gone.
+        let _ = slint::invoke_from_event_loop(crate::pill_window::displays_changed);
     }
     if message == WM_NCDESTROY {
         // SAFETY: the subclass was set on this window with this procedure and id.
@@ -851,6 +860,22 @@ pub fn scale(window: Hwnd) -> f32 {
     // SAFETY: as `show_inactive`.
     let dpi = unsafe { GetDpiForWindow(window.raw()) };
     if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
+/// The scale of the monitor nearest to a point (1.0 at 96 DPI).
+pub fn scale_at((x, y): (i32, i32)) -> f32 {
+    let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+    // SAFETY: takes a point by value; `monitor` came from Windows; both
+    // outputs outlive the call.
+    let ok = unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y)
+    };
+    if ok == 0 && dpi_x > 0 {
+        dpi_x as f32 / 96.0
+    } else {
+        1.0
+    }
 }
 
 /// Where the mouse is, in physical screen pixels.

@@ -39,6 +39,12 @@ path = "src/lib.rs"
 name = "scribe-native"
 path = "src/main.rs"
 
+# Changes a real monitor's resolution under the pill, on CI's Windows machine
+# only: winit wants its event loop on the main thread, so no test harness.
+[[test]]
+name = "pill_resolution"
+harness = false
+
 [features]
 # The test-only audio input (a WAV file in place of the microphone) for the
 # hands-off dictation run on a CI runner (scripts/dictation.ps1). As in the
