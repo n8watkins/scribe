@@ -24,10 +24,18 @@
 //! - Before the keystroke ([`ClipboardLoan::keys_next`]) nobody the paste is
 //!   for has a reason to ask. Every reader is turned away with nothing, which
 //!   leaves the format waiting for the next one.
-//! - After it, everyone is served, because some apps read through a process
-//!   Scribe can't tell is theirs. A read by the window's own process (or its
-//!   known helper) ends the loan soon after; a read by any other holds the
-//!   text for the whole timeout, so a slow app still finds it.
+//! - After it, everyone is served, and the window the clipboard was opened
+//!   with says whose read it is. A read by the process of the window in front
+//!   (or its known helper) is the paste, and ends the loan soon after.
+//! - So is a read without a window. Windows Terminal, Chrome, Edge and
+//!   Electron apps read on a background thread that opens the clipboard with
+//!   none: 41 of 41 pastes measured on one PC were read like that, all within
+//!   40 ms of the keystroke. A program that watches the clipboard needs a
+//!   window to be told of changes. One without a window that happens to read
+//!   between the keystroke and the app costs nothing, unless the app is slower
+//!   than [`MIN_HOLD`] or takes no files when one is lent.
+//! - A read by any other process is another program's. It holds the text for
+//!   the whole timeout, so a slow app still finds it.
 //!
 //! The owner is a message-only window on its own thread, because
 //! `WM_RENDERFORMAT` arrives synchronously while the reader waits inside
@@ -111,8 +119,8 @@ enum LoanState {
     Announced,
     /// The keystroke is on its way; nobody has read the text yet.
     Lent,
-    /// Read: by the app the paste is for, or by a process that may be
-    /// anyone's.
+    /// Read: by the app the paste is for ([`reads_for_the_paste`]), or by
+    /// another program.
     Read {
         by_target: bool,
     },
@@ -269,8 +277,8 @@ fn watch(timeout: Duration) -> (LoanOutcome, bool) {
     if let Some(LoanState::Read { by_target }) = state {
         // It stays a little longer: the reader still holds the clipboard open
         // while it copies, and some apps read in more than one pass. When the
-        // reader may have been another program, the app the paste is for may
-        // still be on its way.
+        // reader was another program, the app the paste is for may still be
+        // on its way.
         let until = hold_until(by_target, started, Instant::now(), timeout);
         state = wait_while(until, |state| matches!(state, LoanState::Read { .. }));
     }
@@ -349,17 +357,16 @@ fn processes_in_front() -> Vec<u32> {
 /// counts as the program running in it).
 const READING_HELPERS: [&str; 3] = ["msedgewebview2.exe", "conhost.exe", "openconsole.exe"];
 
-/// Whether a read by `reader` is the paste being taken. `describe` gives a
+/// Whether a read by `reader` after the keystroke is the paste being taken.
+/// One without a window (0) is: see the top of this file. `describe` gives a
 /// process's parent and executable name.
 fn reads_for_the_paste(
     reader: u32,
     targets: &[u32],
     describe: impl FnOnce(u32) -> Option<(u32, String)>,
 ) -> bool {
-    if reader == 0 {
-        return false;
-    }
-    targets.contains(&reader)
+    reader == 0
+        || targets.contains(&reader)
         || describe(reader).is_some_and(|(parent, name)| {
             targets.contains(&parent)
                 && READING_HELPERS.contains(&name.to_ascii_lowercase().as_str())
@@ -577,10 +584,10 @@ fn serve_reader(format: u32) {
     loan.state = LoanState::Read { by_target };
     log::info!(
         "Paste clipboard: read by process {reader} ({})",
-        if by_target {
-            "the app in front"
-        } else {
-            "another program"
+        match (reader, by_target) {
+            (0, _) => "no window, so taken for the app in front",
+            (_, true) => "the app in front",
+            (_, false) => "another program",
         }
     );
     CHANGED.notify_all();
@@ -604,7 +611,8 @@ fn render(format: u32, bytes: &[u8]) -> bool {
     true
 }
 
-/// The process that has the clipboard open (the reader), for the log.
+/// The process that has the clipboard open (the reader), or 0 when it opened
+/// it without a window.
 fn reader_process() -> u32 {
     let Ok(window) = (unsafe { GetOpenClipboardWindow() }) else {
         return 0;
@@ -629,6 +637,8 @@ fn open_clipboard_with_retry(hwnd: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::DataExchange::GetClipboardData;
+    use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 
     const EDITOR: u32 = 100;
 
@@ -644,19 +654,23 @@ mod tests {
         assert!(reads(EDITOR, 1, "editor.exe"));
         assert!(reads(200, EDITOR, "msedgewebview2.exe"));
         assert!(reads(200, EDITOR, "conhost.exe"));
+        // No window: how Windows Terminal, Chrome and Electron apps read,
+        // whatever Scribe could tell of the window in front.
+        assert!(reads_for_the_paste(0, &[EDITOR], |_| None));
+        assert!(reads_for_the_paste(0, &[], |_| None));
         // A clipboard manager, even one started from the app in front.
         assert!(!reads(200, 1, "clipboard-manager.exe"));
         assert!(!reads(200, EDITOR, "clipboard-manager.exe"));
-        // Another app's web view, and a reader Windows doesn't name.
+        // Another app's web view.
         assert!(!reads(200, 300, "msedgewebview2.exe"));
-        assert!(!reads(0, EDITOR, "msedgewebview2.exe"));
         // A process that has gone.
         assert!(!reads_for_the_paste(200, &[EDITOR], |_| None));
     }
 
     /// On the real clipboard, so on a CI machine only: never on the one of
-    /// whoever runs the tests. The test itself is the reader, which is no app
-    /// a paste is for.
+    /// whoever runs the tests. The test itself is the reader: without a
+    /// window it counts as the app the paste is for, with one of its own as
+    /// another program.
     #[test]
     fn a_lent_file_is_served_after_the_keys_and_only_as_that_file() {
         if std::env::var_os("GITHUB_ACTIONS").is_none() {
@@ -682,9 +696,43 @@ mod tests {
         assert!(early
             .iter()
             .any(|(format, bytes)| *format == effect && bytes.starts_with(&[1, 0, 0, 0])));
+        // `read` opens the clipboard with no window, as the app in front may.
         loan.keys_next();
         assert!(read().unwrap().iter().any(is_list));
+        assert_eq!(loan.wait_for_file_read(timeout), LoanOutcome::Read);
+
+        // With a window that is not in front it is another program.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("Another program"),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let loan = lend_clipboard_file(file).unwrap();
+        loan.keys_next();
+        // On a CI machine the console in front can count as this process's.
+        let own = std::process::id();
+        let mut shared = lock_shared();
+        let targets = &mut shared.loan.as_mut().unwrap().targets;
+        targets.retain(|process| *process != own);
+        drop(shared);
+        assert!(open_clipboard_with_retry(window));
+        let served = unsafe { GetClipboardData(super::super::CF_HDROP) };
+        unsafe { CloseClipboard() }.unwrap();
+        assert!(served.is_ok());
         assert_eq!(loan.wait_for_file_read(timeout), LoanOutcome::ReadByAnother);
+        unsafe { DestroyWindow(window) }.unwrap();
 
         // Something newer is there: it is not the app's answer.
         let loan = lend_clipboard_file(file).unwrap();
