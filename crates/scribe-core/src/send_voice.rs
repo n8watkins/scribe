@@ -69,8 +69,11 @@ pub enum VoiceSendEvent {
 pub enum NoVoice {
     /// "Save audio clips" is off, so there is no recording to send.
     NotKept,
-    /// The file could not be made or put on the clipboard.
+    /// The file could not be made.
     Failed,
+    /// Another program had the clipboard, or what is on it could not have been
+    /// put back.
+    ClipboardInUse,
     /// A terminal is in front: it has no use for a sound file.
     Terminal,
     /// The app in front did not read the file.
@@ -86,6 +89,7 @@ impl NoVoice {
         match self {
             NoVoice::NotKept => "Typed instead · no recording kept",
             NoVoice::Failed => "Typed instead · no voice file",
+            NoVoice::ClipboardInUse => "Typed instead · clipboard in use",
             NoVoice::Terminal => "Typed instead · terminals take text",
             NoVoice::NotTaken => "Typed instead · this app takes text",
             NoVoice::Unsure => "Typed too · voice may not be there",
@@ -100,6 +104,9 @@ impl NoVoice {
             }
             NoVoice::Failed => {
                 "Scribe sent text instead of your voice, because it couldn't make the sound file."
+            }
+            NoVoice::ClipboardInUse => {
+                "Scribe sent text instead of your voice, because it couldn't use the clipboard."
             }
             NoVoice::Terminal => {
                 "Scribe sent text instead of your voice, because terminals don't take sound files."
