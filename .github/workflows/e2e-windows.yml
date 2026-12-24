@@ -34,7 +34,9 @@ permissions:
 
 concurrency:
   group: e2e-windows-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A run on main that started finishes: it checks that commit and saves the
+  # cache pull requests restore.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Same reviewed whisper.cpp source as the Windows release build.
@@ -64,11 +66,14 @@ jobs:
         with:
           components: clippy
 
-      # Kept when a scenario fails, so the next run doesn't rebuild everything.
+      # Saved from main only, and read by installer-upgrade.yml too. Kept when
+      # a scenario fails, so the next run doesn't rebuild everything.
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          shared-key: tauri-release
           workspaces: ". -> target"
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore whisper.cpp build
         id: whisper-cache
