@@ -80,7 +80,7 @@ The audio is not dropped: a disk that answers late still gets all of it, and a S
 The stop takes the recording out of the audio service under its lock, then lets the lock go before it waits: the device list, the test clip's audio, the data-hygiene sweep and the shutdown never wait for a slow finish.
 A start pressed meanwhile records beside it; see "The next dictation" below.
 `audio::live_check_end_to_end::a_stop_waiting_for_the_disk_holds_nothing_else_up` checks this while the disk holds the stop.
-After the 400 ms grace that keeps the last word, the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
+After the grace that keeps the last word (everything heard until 400 ms after the stop, with at most 500 ms more for audio that arrives late), the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
 From then on, the buffers the worker still has to queue (each waits at most 250 ms, as above) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
 Past the 10 s the stop keeps waiting only while the writer keeps moving (it made progress within the last second), up to a hard cap of 60 s: a long pause that speech released just before the stop, read back from a slow disk, is saved instead of failed.
 The cap covers the longest such finish, a pause of nearly the whole 60-minute recording at 192 kHz (2.8 GB read back at about 100 MB/s, about 28 s), plus the 20 s the slow-disk rule lets queue up; a writer that stops moving fails the stop a second after the 10 s.
@@ -125,13 +125,16 @@ When the person already stopped it, it ended at that press (with its own 400 ms 
 So texts arrive in the order they were said.
 Until its turn the pill still shows the last dictation; the start and stop cues play at the presses.
 
-- During the grace, the first recording ends the moment the second one's microphone is open, so what is said across the press is in one or the other, never lost and never in both but for a buffer or two.
+- During the grace, the first recording ends once it reaches 20 ms past the first sound of the second one, by the time the audio was heard, not by when it arrived: what is said across the press is in one or the other, never in neither, and in both only for a few buffers.
+  Zeros a Bluetooth headset sends until it is ready are not taken for hearing.
+- That wait is short when the audio is not coming: it ends at once when Windows reports the first microphone gone (the second one gone: the ordinary grace), 500 ms after the second microphone opened or its first audio arrived, and 5 s after the stop while the second one is still opening.
+- Silence, or a failed write, stops only the recording it happened in, never the one that follows.
 - A discard while it waits discards that recording only.
 - One dictation can wait. A third one, or a Transform Selection, is refused with the error cue and "Scribe is still finishing your last dictation."
 - While the key of a waiting hold-to-talk dictation is down, the finished text is not pasted yet: a paste first lets go of every key that is held, which would end the recording under the person's finger.
 - Quitting keeps a waiting dictation that was already stopped: it stays with its marker, and the next start moves it to `failed/`.
 
-`audio::live_check_end_to_end::a_press_while_the_last_dictation_is_transcribed_starts_the_next_one`, `a_dictation_said_whole_while_the_last_one_is_transcribed_is_finished_after_it`, `a_press_in_the_grace_splits_the_audio_with_none_lost_or_doubled`, `a_waiting_dictation_can_be_discarded`, `a_press_that_cannot_start_says_so`, `quitting_keeps_a_dictation_that_waits_for_its_turn` and `a_paste_waits_while_the_next_dictation_is_held` check this.
+`audio::live_check_end_to_end::a_press_while_the_last_dictation_is_transcribed_starts_the_next_one`, `a_dictation_said_whole_while_the_last_one_is_transcribed_is_finished_after_it`, the tests in `no_sample_lost` (to the sample, on a clock the test moves), `a_waiting_dictation_can_be_discarded`, `a_press_that_cannot_start_says_so`, `quitting_keeps_a_dictation_that_waits_for_its_turn` and `a_paste_waits_while_the_next_dictation_is_held` check this.
 
 ## From the press to the first sound
 
