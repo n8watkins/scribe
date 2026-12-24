@@ -2,12 +2,18 @@
 //! `FileTranscribeCard` (`app/src/views/Transcribe.tsx`) decides it, with
 //! no toolkit in it: the typed path, Transcribe (waiting while one runs),
 //! the error line, the result with "Done in", Copy ("Copied") and Save
-//! ("Saving...", "Saved to ...").
+//! ("Saving...", "Saved to ..."). Browse and a file dropped on the page are
+//! this app's own: both put a path in the field, and nothing starts.
 //!
 //! A refusal's line is today's `commandErrorMessage` on Windows, through
 //! the shell's one table ([`friendly_message`]).
 
-use scribe_core::error::CommandError;
+use std::path::{Path, PathBuf};
+
+use scribe_core::{
+    error::CommandError,
+    file_transcribe::{is_known_media, typed_path},
+};
 
 use super::engine::FileText;
 use crate::friendly_error::friendly_message;
@@ -37,6 +43,45 @@ pub fn readable_ms(ms: u32) -> String {
     }
 }
 
+/// What a drop is told when it cannot be taken: one line under the field.
+pub const DROP_SEVERAL: &str = "Scribe transcribes one file at a time. Drop just one.";
+pub const DROP_FOLDER: &str = "That is a folder. Drop one audio or video file from it.";
+pub const DROP_BUSY: &str =
+    "Scribe is still transcribing a file. Drop the next one when it is done.";
+/// Browse's file came back while a transcription ran.
+pub const PICK_BUSY: &str =
+    "Scribe is still transcribing a file. Choose the next one when it is done.";
+
+/// The refusal of a dropped file whose type Scribe does not know.
+pub fn unreadable(path: &Path) -> String {
+    let what = match path.extension() {
+        Some(extension) => format!(".{} files", extension.to_string_lossy().to_lowercase()),
+        None => "this type of file".to_string(),
+    };
+    format!("Scribe cannot read {what}. Drop an audio or video file, such as MP3, WAV, M4A or MP4.")
+}
+
+/// What is being dragged over the page, told by its names alone: the disk
+/// is asked only once it is let go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dragged {
+    /// One file of a type Scribe reads.
+    Media,
+    /// One thing whose name is no audio or video file's: another type, or a
+    /// folder.
+    Other,
+    Several,
+}
+
+/// The sign over the page during a drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropSign {
+    /// Letting go here chooses the file.
+    pub welcome: bool,
+    pub title: &'static str,
+    pub detail: &'static str,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TranscribeModel {
     /// What is typed in the path field.
@@ -44,6 +89,16 @@ pub struct TranscribeModel {
     /// A transcription is running: the field and Transcribe wait.
     pub busy: bool,
     pub error: Option<String>,
+    /// Why the last file dropped was not taken. Apart from `error`, so a
+    /// drop refused while a transcription runs goes when that one ends.
+    pub refused: Option<String>,
+    /// What is dragged over the page now.
+    pub dragged: Option<Dragged>,
+    /// The folder of the last file used, where Browse starts.
+    pub folder: Option<PathBuf>,
+    /// Counts what the field was given (typed, picked, dropped), so a
+    /// dropped file still being looked at never replaces something newer.
+    pub choice: u64,
     pub result: Option<FileText>,
     /// The path the result came from, so Save writes beside it even after
     /// the field is edited.
@@ -66,6 +121,123 @@ impl TranscribeModel {
 
     pub fn edit(&mut self, path: &str) {
         self.path = path.to_string();
+        self.refused = None;
+        self.choice += 1;
+    }
+
+    /// The line under the field: a refused drop, else the last failure.
+    pub fn problem(&self) -> Option<&str> {
+        self.refused.as_deref().or(self.error.as_deref())
+    }
+
+    fn fail(&mut self, error: &CommandError) {
+        self.refused = None;
+        self.error = Some(friendly_message(error));
+    }
+
+    /// Puts a chosen file in the field, as if its path had been typed.
+    /// Nothing starts, and the last result stays until something does.
+    fn choose(&mut self, path: &Path) {
+        self.edit(&path.to_string_lossy());
+        self.error = None;
+        self.remember_folder(path);
+    }
+
+    fn remember_folder(&mut self, path: &Path) {
+        if let Some(folder) = path.parent().filter(|folder| folder.is_absolute()) {
+            self.folder = Some(folder.to_path_buf());
+        }
+    }
+
+    /// Browse answered: a file, nothing (Cancel), or why no dialog opened.
+    pub fn picked(&mut self, answer: Result<Option<PathBuf>, CommandError>) {
+        match answer {
+            Ok(None) => {}
+            Ok(Some(_)) if self.busy => self.refused = Some(PICK_BUSY.into()),
+            Ok(Some(path)) => self.choose(&path),
+            Err(error) => self.fail(&error),
+        }
+    }
+
+    /// One more file is dragged in (Windows names them one by one). True
+    /// when what is shown changed.
+    pub fn drag_over(&mut self, path: &Path) -> bool {
+        let dragged = match self.dragged {
+            Some(_) => Dragged::Several,
+            None if is_known_media(path) => Dragged::Media,
+            None => Dragged::Other,
+        };
+        self.dragged.replace(dragged) != Some(dragged)
+    }
+
+    /// The drag left. True when there was one.
+    pub fn drag_left(&mut self) -> bool {
+        self.dragged.take().is_some()
+    }
+
+    /// The first file of a drop, which ends the drag. Gives the choice to
+    /// look at on the disk ([`Self::dropped`] hears the answer), or `None`
+    /// when the drop is refused already.
+    pub fn drop_first(&mut self) -> Option<u64> {
+        let dragged = self.dragged.take()?;
+        let refusal = if self.busy {
+            DROP_BUSY
+        } else if dragged == Dragged::Several {
+            DROP_SEVERAL
+        } else {
+            self.choice += 1;
+            return Some(self.choice);
+        };
+        self.refused = Some(refusal.into());
+        None
+    }
+
+    /// The one file dropped, looked at: taken, or refused in plain words. An
+    /// answer older than what the field was given since goes unheard.
+    pub fn dropped(&mut self, choice: u64, path: &Path, is_folder: bool) {
+        if choice != self.choice {
+            return;
+        }
+        if self.busy {
+            self.refused = Some(DROP_BUSY.into());
+        } else if is_folder {
+            self.refused = Some(DROP_FOLDER.into());
+        } else if !is_known_media(path) {
+            self.refused = Some(unreadable(path));
+        } else {
+            self.choose(path);
+        }
+    }
+
+    /// The sign over the page while something is dragged over it.
+    pub fn drop_sign(&self) -> Option<DropSign> {
+        let sign = |welcome, title, detail| DropSign {
+            welcome,
+            title,
+            detail,
+        };
+        Some(match self.dragged? {
+            _ if self.busy => sign(
+                false,
+                "Scribe is still transcribing a file",
+                "Drop the next one when it is done.",
+            ),
+            Dragged::Media => sign(
+                true,
+                "Drop the file here",
+                "Then press Transcribe to turn it into text.",
+            ),
+            Dragged::Several => sign(
+                false,
+                "One file at a time",
+                "Drop just one audio or video file.",
+            ),
+            Dragged::Other => sign(
+                false,
+                "Scribe cannot read this",
+                "Drop an audio or video file, such as MP3, WAV, M4A or MP4.",
+            ),
+        })
     }
 
     /// Transcribe (or Enter in the field): the trimmed path to transcribe,
@@ -76,8 +248,10 @@ impl TranscribeModel {
             return None;
         }
         let path = self.path.trim().to_string();
+        self.remember_folder(&typed_path(&path));
         self.busy = true;
         self.error = None;
+        self.refused = None;
         self.result = None;
         self.saved_path = None;
         self.copied = false;
@@ -90,12 +264,13 @@ impl TranscribeModel {
 
     pub fn finished(&mut self, path: String, answer: Result<FileText, CommandError>) {
         self.busy = false;
+        self.refused = None;
         match answer {
             Ok(result) => {
                 self.result = Some(result);
                 self.result_path = path;
             }
-            Err(error) => self.error = Some(friendly_message(&error)),
+            Err(error) => self.fail(&error),
         }
     }
 
@@ -114,7 +289,7 @@ impl TranscribeModel {
         }
         match answer {
             Ok(()) => self.copied = true,
-            Err(error) => self.error = Some(friendly_message(&error)),
+            Err(error) => self.fail(&error),
         }
     }
 
@@ -132,6 +307,7 @@ impl TranscribeModel {
         );
         self.saving = true;
         self.error = None;
+        self.refused = None;
         Some(save)
     }
 
@@ -144,7 +320,7 @@ impl TranscribeModel {
         self.saving = false;
         match answer {
             Ok(path) => self.saved_path = Some(path),
-            Err(error) => self.error = Some(friendly_message(&error)),
+            Err(error) => self.fail(&error),
         }
     }
 }

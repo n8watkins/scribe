@@ -9,6 +9,8 @@
 //! Nothing here goes to the history: today's file transcription is not
 //! saved as a transcript, and neither is this one.
 
+use std::path::{Path, PathBuf};
+
 use scribe_core::{
     core::{CoreCell, CoreLookup},
     error::CommandError,
@@ -32,6 +34,13 @@ pub trait TranscribeEngine: Send + Sync + 'static {
     fn save_text(&self, path: &str, text: &str) -> Result<String, CommandError>;
     /// Copy: an ordinary clipboard write.
     fn copy_text(&self, text: &str) -> Result<(), CommandError>;
+    /// Browse: the system's file dialog, owned by the main window `parent`
+    /// and starting in `folder`; `None` when it was closed with no file.
+    fn pick_file(
+        &self,
+        parent: Option<isize>,
+        folder: Option<&Path>,
+    ) -> Result<Option<PathBuf>, CommandError>;
 }
 
 /// The real engine's answers. It holds the engine weakly (the shell's
@@ -87,4 +96,49 @@ impl TranscribeEngine for CoreTranscribe {
             .set_text(text.to_string())
             .map_err(failed)
     }
+
+    fn pick_file(
+        &self,
+        parent: Option<isize>,
+        folder: Option<&Path>,
+    ) -> Result<Option<PathBuf>, CommandError> {
+        pick_file(parent, folder)
+    }
+}
+
+/// The Windows file dialog, as Words' Import file opens it: on the calling
+/// thread (never the interface's), over the main window, which waits under
+/// it. It lists the types the engine reads, or every file for one that only
+/// ffmpeg may know. With no `folder` yet, or one that is gone, Windows opens
+/// the folder Scribe's dialogs used last.
+#[cfg(windows)]
+fn pick_file(
+    parent: Option<isize>,
+    folder: Option<&Path>,
+) -> Result<Option<PathBuf>, CommandError> {
+    let media: Vec<&str> = file_transcribe::media_extensions().collect();
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Choose a file to transcribe")
+        .add_filter("Audio and video files", &media)
+        .add_filter("All files", &["*"]);
+    if let Some(folder) = folder.filter(|folder| folder.is_dir()) {
+        dialog = dialog.set_directory(folder);
+    }
+    if let Some(hwnd) = parent {
+        dialog = dialog.set_parent(&crate::win::DialogParent(crate::win::Hwnd(hwnd)));
+    }
+    Ok(dialog.pick_file())
+}
+
+/// The native shell runs on Windows only; elsewhere it builds for its
+/// tests, which never reach the dialog.
+#[cfg(not(windows))]
+fn pick_file(
+    _parent: Option<isize>,
+    _folder: Option<&Path>,
+) -> Result<Option<PathBuf>, CommandError> {
+    Err(CommandError::new(
+        "open_dialog_unsupported",
+        "Choosing a file works on Windows only.",
+    ))
 }

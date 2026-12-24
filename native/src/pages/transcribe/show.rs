@@ -5,9 +5,9 @@
 
 use slint::ComponentHandle;
 
-use super::TranscribeController;
 use super::fixtures::FixtureTranscribe;
 use super::model::{TranscribeModel, readable_ms};
+use super::{FileDrag, TranscribeController};
 use crate::ui::{ScribeWindow, TranscribeData};
 
 /// Draws `model`.
@@ -20,7 +20,14 @@ pub fn show(ui: &ScribeWindow, model: &TranscribeModel) {
     }
     data.set_busy(model.busy);
     data.set_can_start(model.can_start());
-    data.set_error(model.error.as_deref().unwrap_or_default().into());
+    data.set_error(model.problem().unwrap_or_default().into());
+    let sign = model.drop_sign();
+    if let Some(sign) = sign {
+        data.set_drop_welcome(sign.welcome);
+        data.set_drop_title(sign.title.into());
+        data.set_drop_detail(sign.detail.into());
+    }
+    data.set_dragging(sign.is_some());
     data.set_has_result(model.result.is_some());
     match &model.result {
         Some(result) => {
@@ -41,7 +48,8 @@ pub fn show(ui: &ScribeWindow, model: &TranscribeModel) {
 /// request file): `fail <code> <message>` (the fixture's next command
 /// fails), `hold on|off` (its transcriptions and saves wait), and what a
 /// person does, for the look's scenes: `path <text>` (typed into the
-/// field), `start`, `copy` and `save`.
+/// field), `browse`, `start`, `copy` and `save`; `drag <path>`, `drag-left`
+/// and `drop <path>` are what Windows says of a dragged file.
 pub fn proof_request(
     controller: Option<&TranscribeController>,
     fixture: &FixtureTranscribe,
@@ -57,6 +65,10 @@ pub fn proof_request(
             }
         }
         (["path", text @ ..], Some(c)) => c.edit(&text.join(" ")),
+        (["browse"], Some(c)) => c.browse(None),
+        (["drag", path @ ..], Some(c)) => c.drag(FileDrag::Over(path.join(" ").into())),
+        (["drag-left"], Some(c)) => c.drag(FileDrag::Left),
+        (["drop", path @ ..], Some(c)) => c.drag(FileDrag::Dropped(path.join(" ").into())),
         (["start"], Some(c)) => c.start(),
         (["copy"], Some(c)) => c.copy(),
         (["save"], Some(c)) => c.save(),
@@ -69,6 +81,8 @@ pub fn proof_request(
 /// and its field and buttons reach the controller. The window keeps the
 /// controller, so the callbacks hold it.
 pub fn bind(ui: &ScribeWindow, controller: &TranscribeController) {
+    // A drag the last window closed under never said that it left.
+    controller.drag(FileDrag::Left);
     show(ui, &controller.model());
     let weak_ui = ui.as_weak();
     // Weak: the controller holds this hook.
@@ -85,9 +99,23 @@ pub fn bind(ui: &ScribeWindow, controller: &TranscribeController) {
     let c = controller.clone();
     data.on_edited(move |text| c.edit(&text));
     let c = controller.clone();
+    let weak_ui = ui.as_weak();
+    data.on_browse(move || c.browse(weak_ui.upgrade().as_ref().and_then(window_handle)));
+    let c = controller.clone();
     data.on_start(move || c.start());
     let c = controller.clone();
     data.on_copy(move || c.copy());
     let c = controller.clone();
     data.on_save(move || c.save());
+}
+
+/// The main window's handle, for the dialog it owns (Windows only).
+#[cfg(windows)]
+fn window_handle(ui: &ScribeWindow) -> Option<isize> {
+    crate::win::hwnd_of(ui.window()).map(|hwnd| hwnd.0)
+}
+
+#[cfg(not(windows))]
+fn window_handle(_ui: &ScribeWindow) -> Option<isize> {
+    None
 }
