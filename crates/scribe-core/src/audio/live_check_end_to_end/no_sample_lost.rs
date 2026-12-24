@@ -8,7 +8,7 @@ use std::{ops::Range, sync::Arc};
 
 use super::*;
 use crate::{
-    audio::{act_on_stop_signal, StopLimits, StopSignal},
+    audio::{act_on_stop_signal, stop_failed, StopLimits, StopSignal},
     test_room::{wait_for, Microphone, Room, BUFFER},
 };
 
@@ -435,6 +435,53 @@ fn the_silence_of_one_dictation_does_not_stop_the_next() {
     scene.wait_watchers(&["stop"]);
     scene.room.pass_until_closed(2);
     scene.recordings(2, "silence");
+}
+
+/// A recording that can't be written is stopped at once, also while it waits
+/// for its turn, and never in place of another one.
+#[test]
+fn a_failed_write_stops_the_waiting_dictation_and_no_other() {
+    let scene = Scene::new(&[ORDINARY]);
+    let core = scene.bench.test.core.clone();
+    let recording = || {
+        let audio = core.backend().audio().unwrap();
+        let session = audio.active.as_ref().unwrap();
+        (session.info.session_id.clone(), session.heard.clone())
+    };
+    scene.start(0);
+    let first = recording();
+    scene.press(Intent::Cancel);
+    wait_for("the first to go", || {
+        scene.bench.status() == AppStatus::Idle && !core.dictation_worker().has_work()
+    });
+
+    // The second is the one that is transcribed, the third waits.
+    let release = hold_the_first(&scene.bench);
+    scene.start(500);
+    scene.stop();
+    scene.room.pass_until_closed(2);
+    scene.wait_status(AppStatus::Transcribing);
+    scene.press(Intent::Toggle);
+    scene.wait_watchers(&["next"]);
+    scene.room.pass(1_000);
+    stop_failed(&core, &first.0, &first.1);
+    scene.room.pass(1_000);
+    assert_eq!(
+        scene.room.clock.watchers(),
+        ["next"],
+        "another one's failure"
+    );
+
+    let failed = recording();
+    let at = scene.room.now();
+    stop_failed(&core, &failed.0, &failed.1);
+    scene.room.pass_until_closed(3);
+    let took = scene.room.closed_after(2, at);
+    assert!((400..=430).contains(&took), "{took} ms");
+    assert_eq!(scene.bench.status(), AppStatus::Transcribing);
+    release.send(()).unwrap();
+    scene.wait_settled();
+    scene.bench.test.core.shutdown();
 }
 
 /// What these tests rest on: one buffer lost on its way is seen, to the

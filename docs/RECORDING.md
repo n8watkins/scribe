@@ -129,6 +129,7 @@ Until its turn the pill still shows the last dictation; the start and stop cues 
   Zeros a Bluetooth headset sends until it is ready are not taken for hearing.
 - That wait is short when the audio is not coming: it ends at once when Windows reports the first microphone gone (the second one gone: the ordinary grace), 500 ms after the second microphone opened or its first audio arrived, and 5 s after the stop while the second one is still opening.
 - Silence, or a failed write, stops only the recording it happened in, never the one that follows.
+  A failed write stops it at once also while it waits.
 - A discard while it waits discards that recording only.
 - One dictation can wait. A third one, or a Transform Selection, is refused with the error cue and "Scribe is still finishing your last dictation."
 - While the key of a waiting hold-to-talk dictation is down, the finished text is not pasted yet: a paste first lets go of every key that is held, which would end the recording under the person's finger.

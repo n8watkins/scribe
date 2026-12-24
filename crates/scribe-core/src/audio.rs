@@ -296,6 +296,11 @@ impl Heard {
         heard.silent = silent;
     }
 
+    /// Whether both are of the same recording.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     fn end(&self) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).over = true;
     }
@@ -1575,7 +1580,7 @@ fn recording_worker(
                                 "Session {}: the recording could not be saved to disk; stopping it",
                                 info.session_id
                             );
-                            stop_only(&core, &info.session_id);
+                            stop_failed(&core, &info.session_id, &live.heard);
                         }
                     }
                     Err(_) => break stop_reason_after_stream_end(&control_rx),
@@ -1999,6 +2004,14 @@ fn stop_only(core: &Core, session_id: &str) {
         .send_on_its_own(DictationCommand::StopSession {
             session_id: session_id.to_string(),
         });
+}
+
+/// Stops this recording, whose file can't be written: at once also while it
+/// waits for the dictation before it, so nobody goes on talking to it.
+fn stop_failed(core: &Core, session_id: &str, heard: &Heard) {
+    if !core.backend().next_dictation().stop_waiting(heard) {
+        stop_only(core, session_id);
+    }
 }
 
 /// Root-mean-square level of one chunk of mono samples; 0.0 for an empty

@@ -98,6 +98,15 @@ struct State {
     heard: Heard,
 }
 
+impl State {
+    /// It is on its way or records, and nobody ended it yet.
+    fn stoppable(&self) -> bool {
+        matches!(self.phase, Phase::Opening | Phase::Recording)
+            && self.stop.is_none()
+            && !self.cancel
+    }
+}
+
 /// The dictation waiting for the one before it, if any.
 #[derive(Default)]
 pub struct NextDictation {
@@ -210,18 +219,26 @@ impl NextDictation {
         self.lock().phase != Phase::None
     }
 
+    /// Stops the dictation that waits, as a press does, when this is what it
+    /// hears. `false` when it is another recording's, or it was stopped.
+    pub(crate) fn stop_waiting(&self, heard: &Heard) -> bool {
+        let now = self.now();
+        let mut state = self.lock();
+        let stops = state.stoppable() && state.heard.is(heard);
+        if stops {
+            state.stop = Some(now);
+            self.changed.notify_all();
+        }
+        stops
+    }
+
     /// Waits while the key of a waiting hold-to-talk dictation is down.
     /// Pasting presses Ctrl+V, which first lets go of every key that is
     /// held: that would end the recording under the person's finger.
     pub(crate) fn wait_while_held(&self) {
         let started = Instant::now();
         let mut state = self.lock();
-        while state.held
-            && matches!(state.phase, Phase::Opening | Phase::Recording)
-            && state.stop.is_none()
-            && !state.cancel
-            && started.elapsed() < HELD_LIMIT
-        {
+        while state.held && state.stoppable() && started.elapsed() < HELD_LIMIT {
             state = self.wait(state, LOOK_AGAIN);
         }
     }
@@ -244,9 +261,7 @@ pub(crate) fn takes(
         Intent::Toggle | Intent::ToggleNote | Intent::ToggleTransform
     );
     let starts = matches!(intent, Intent::StartHold | Intent::StartFromTray);
-    let stoppable = matches!(state.phase, Phase::Opening | Phase::Recording)
-        && state.stop.is_none()
-        && !state.cancel;
+    let stoppable = state.stoppable();
     match state.phase {
         Phase::None => {
             let status = core.backend().app_state()?.status().clone();
