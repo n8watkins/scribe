@@ -15,6 +15,7 @@ use crate::day_file::Removed;
 use crate::error::CommandError;
 use crate::github_backup::{DaysSeen, GitHubBackup, Rest, Retry, SyncError, SyncReport};
 use crate::replacements_file::{self, ReplacementStore};
+use crate::settings::AppSettings;
 use crate::sync_history::{GitHubSyncActivity, SyncSource};
 use crate::text_replace::TextReplacement;
 use crate::transcript::Transcript;
@@ -67,12 +68,36 @@ fn collect_and_sync(core: &Core, seen: &mut DaysSeen) -> Result<SyncReport, Sync
     )
 }
 
+/// Runs one backup to `repo` for as long as its `switch` is on in the settings
+/// and they name that repository; "Disconnect" clears both. Once they do not,
+/// nothing more is asked of GitHub, and however the backup then ends it was
+/// stopped: what the last request answered is no failure.
+fn while_on<'a>(
+    state: &BackendState,
+    repo: &str,
+    switch: impl Fn(&AppSettings) -> bool,
+    connect: impl FnOnce() -> Result<GitHubBackup<'a>, SyncError>,
+    send: impl FnOnce(&GitHubBackup) -> Result<SyncReport, SyncError>,
+) -> Result<SyncReport, SyncError> {
+    let wanted = || match state.db().and_then(|db| db.get_settings()) {
+        Ok(settings) => switch(&settings) && settings.github_repo == repo,
+        // Not turned off, as far as can be told; the backup itself needs the
+        // database too and says what is wrong with it.
+        Err(_) => true,
+    };
+    let result = connect().and_then(|backup| send(&backup.while_wanted(&wanted)));
+    match result {
+        Err(_) if !wanted() => Err(SyncError::stopped()),
+        result => result,
+    }
+}
+
 /// The backup to `repo` with what `access_token` answers. Offline when the
 /// token has to be renewed is no sign-in error, so that is tried again.
-fn connect(
+fn connect<'a>(
     repo: &str,
     access_token: impl FnOnce() -> Result<String, CommandError>,
-) -> Result<GitHubBackup, SyncError> {
+) -> Result<GitHubBackup<'a>, SyncError> {
     let token = access_token().map_err(|error| SyncError {
         retry: (error.code == "github_unreachable").then_some(Retry::Failed),
         ..SyncError::from(error)
@@ -102,10 +127,7 @@ fn collect_notes(
         // collect_and_sync_all_transcripts: the worker (and Sync now) must not
         // push notes when only "Back up all transcripts" is on.
         if !settings.github_sync_enabled {
-            return Ok(SyncReport {
-                synced_notes: 0,
-                files_written: 0,
-            });
+            return Ok(SyncReport::default());
         }
         if !crate::github_oauth::has_stored_token(service) {
             return Err(CommandError::new(
@@ -147,14 +169,16 @@ fn collect_notes(
     // last upload in this session.
     let replacements = pending_replacements(replacements_store);
     if here.notes.is_empty() && here.removed.is_empty() && replacements.is_none() {
-        return Ok(SyncReport {
-            synced_notes: 0,
-            files_written: 0,
-        });
+        return Ok(SyncReport::default());
     }
 
-    let backup = connect(&here.repo, || crate::github_oauth::access_token(service))?;
-    let result = send_notes(state, &backup, &here, replacements, seen);
+    let result = while_on(
+        state,
+        &here.repo,
+        |settings| settings.github_sync_enabled,
+        || connect(&here.repo, || crate::github_oauth::access_token(service)),
+        |backup| send_notes(state, backup, &here, replacements, seen),
+    );
     clear_token_if_unauthorized(service, result)
 }
 
@@ -339,10 +363,7 @@ fn collect_transcripts(
         let db = state.db()?;
         let settings = db.get_settings()?;
         if !settings.github_sync_all_transcripts {
-            return Ok(SyncReport {
-                synced_notes: 0,
-                files_written: 0,
-            });
+            return Ok(SyncReport::default());
         }
         if !crate::github_oauth::has_stored_token(service) {
             return Err(CommandError::new(
@@ -364,14 +385,16 @@ fn collect_transcripts(
     };
 
     if dictations.is_empty() && removed.is_empty() {
-        return Ok(SyncReport {
-            synced_notes: 0,
-            files_written: 0,
-        });
+        return Ok(SyncReport::default());
     }
 
-    let backup = connect(&repo, || crate::github_oauth::access_token(service))?;
-    let result = send_transcripts(state, &backup, &dictations, &removed, seen);
+    let result = while_on(
+        state,
+        &repo,
+        |settings| settings.github_sync_all_transcripts,
+        || connect(&repo, || crate::github_oauth::access_token(service)),
+        |backup| send_transcripts(state, backup, &dictations, &removed, seen),
+    );
     clear_token_if_unauthorized(service, result)
 }
 
@@ -428,13 +451,34 @@ fn sync_now_with(
     let mut seen = core.backend().github_sync_lock();
     let began = Instant::now();
     seen.try_rejected_again();
-    let attempt = sync(core, &mut seen);
-    record_sync_attempt(core, SyncSource::Manual, &attempt);
+    let attempt = conclude(core, SyncSource::Manual, sync(core, &mut seen));
     core.note_sync().synced(Ended {
         began,
         ..Ended::now(attempt.retry)
     });
     attempt.into_result()
+}
+
+/// Ends an attempt: saves its outcome, but for one that was stopped. When the
+/// settings no longer name its repository (disconnected, or another one),
+/// how it went there no longer matters: it was stopped, and while a backup is
+/// on the new repository is next.
+fn conclude(core: &Core, source: SyncSource, mut attempt: SyncAttempt) -> SyncAttempt {
+    // "Disconnect" holds this lock from the token to the settings, so an
+    // attempt that found the token gone sees the settings cleared too.
+    let _writes = crate::settings_store::lock(core.backend().settings_writes());
+    let settings = core.backend().db().and_then(|db| db.get_settings());
+    if settings.is_ok_and(|settings| settings.github_repo != attempt.repo) {
+        attempt.error = None;
+        attempt.report.stopped = true;
+        if backup_on(core.backend()) {
+            attempt.retry = attempt.retry.or(Some(Retry::Failed));
+        }
+    }
+    if attempt.error.is_some() || !attempt.report.stopped {
+        record_sync_attempt(core, source, &attempt);
+    }
+    attempt
 }
 
 /// Saves the outcome of a sync attempt as the GitHub backup activity.
@@ -471,14 +515,13 @@ fn combine_sync_results(
         })
     );
     let transcripts = (!refused).then(transcripts);
-    let mut report = SyncReport {
-        synced_notes: 0,
-        files_written: 0,
-    };
+    let mut report = SyncReport::default();
     let mut first_error: Option<SyncError> = None;
     let mut retry = None;
+    let mut stopped = false;
     for result in std::iter::once(notes).chain(transcripts) {
         match result {
+            Err(next) if next.is_stopped() => stopped = true,
             Ok(next) => {
                 report.synced_notes += next.synced_notes;
                 report.files_written += next.files_written;
@@ -498,6 +541,7 @@ fn combine_sync_results(
             }
         }
     }
+    report.stopped = stopped && report.files_written == 0;
     SyncAttempt {
         repo,
         report,
@@ -733,7 +777,7 @@ fn sync_automatically(core: &Core) -> Ended {
     // collect_*, so by the time we record this attempt connection state is
     // clean. Both configured paths run even if one fails.
     let attempt = collect_sync_attempt(core, &mut seen);
-    record_sync_attempt(core, SyncSource::Automatic, &attempt);
+    let attempt = conclude(core, SyncSource::Automatic, attempt);
     log_automatic_attempt(&attempt);
     Ended::now(attempt.retry)
 }
@@ -744,12 +788,15 @@ fn log_automatic_attempt(attempt: &SyncAttempt) {
     let SyncReport {
         synced_notes,
         files_written,
+        stopped,
     } = attempt.report;
     if let Some(error) = &attempt.error {
         log::warn!(
             "Automatic GitHub backup failed ({}) after syncing {synced_notes} item(s) into {files_written} file(s)",
             error.code
         );
+    } else if stopped {
+        log::info!("Automatic GitHub backup stopped: it was turned off or goes elsewhere now");
     } else {
         log::info!(
             "Automatically backed up {synced_notes} item(s) into {files_written} GitHub file(s)"
@@ -765,6 +812,7 @@ mod tests {
         Ok(SyncReport {
             synced_notes: items,
             files_written: files,
+            ..SyncReport::default()
         })
     }
 
@@ -807,6 +855,7 @@ mod tests {
             report: SyncReport {
                 synced_notes: 2,
                 files_written: 1,
+                ..SyncReport::default()
             },
             error: Some(CommandError::new("github_unauthorized", "revoked")),
             retry: None,
@@ -1634,5 +1683,173 @@ mod tests {
         assert!(runs.recv_timeout(QUIET).is_err());
         drop(worker);
         join_within_deadline(thread.expect("the thread started"));
+    }
+
+    /// A Core with both backups on, to `alice/notes`, whose worker is `worker`.
+    fn core_with_backups_on(worker: NoteSyncWorker) -> crate::core::test_core::TestCore {
+        let core = crate::core::test_core::TestCore::with_note_sync(move |_| worker);
+        let db = core.core.backend().db().unwrap();
+        let mut settings = db.get_settings().unwrap();
+        settings.github_repo = "alice/notes".into();
+        settings.github_sync_enabled = true;
+        settings.github_sync_all_transcripts = true;
+        db.save_settings(&settings).unwrap();
+        drop(db);
+        core
+    }
+
+    /// "Sync now" of five days of notes, then five of dictations, to `github`:
+    /// the whole run but for the look at the keychain.
+    fn back_up_five_days(
+        core: &Core,
+        github: &crate::github_backup::fake_github::FakeGitHub,
+    ) -> Result<SyncReport, CommandError> {
+        let connect = || {
+            Ok(GitHubBackup::with_base(
+                "tok",
+                "alice",
+                "notes",
+                &github.base,
+            ))
+        };
+        let state = core.backend();
+        let notes: Vec<Transcript> = (1..=5).map(note_of).collect();
+        let dictations: Vec<Transcript> = notes
+            .iter()
+            .map(|note| Transcript {
+                is_note: false,
+                ..note.clone()
+            })
+            .collect();
+        sync_now_with(core, |_, seen| {
+            let here = NotesHere {
+                repo: "alice/notes".into(),
+                notes,
+                removed: Vec::new(),
+                uploaded: Vec::new(),
+            };
+            let sent = while_on(
+                state,
+                &here.repo,
+                |settings| settings.github_sync_enabled,
+                connect,
+                |backup| send_notes(state, backup, &here, None, seen),
+            );
+            combine_sync_results(here.repo.clone(), sent, || {
+                while_on(
+                    state,
+                    &here.repo,
+                    |settings| settings.github_sync_all_transcripts,
+                    connect,
+                    |backup| send_transcripts(state, backup, &dictations, &[], seen),
+                )
+            })
+        })
+    }
+
+    fn patch(core: &Core, changes: &[(&str, serde_json::Value)]) {
+        let changes = changes.iter().map(|(k, v)| (k.to_string(), v.clone()));
+        crate::settings_store::patch_settings_now(core, &changes.collect()).unwrap();
+    }
+
+    /// Everything off, as "Disconnect" leaves it once the token is gone (the
+    /// keychain is not the tests' to touch).
+    fn disconnect(core: &Core) {
+        crate::github_oauth::reset_backup_settings(core.backend(), core.host().as_ref()).unwrap();
+        core.note_sync().switched();
+    }
+
+    fn turn_off(core: &Core) {
+        let off = serde_json::Value::from(false);
+        patch(
+            core,
+            &[
+                ("githubSyncEnabled", off.clone()),
+                ("githubSyncAllTranscripts", off),
+            ],
+        );
+    }
+
+    /// Disconnected, or turned off, while the second file is on its way: that
+    /// one arrives whole, no other follows, and it is no failure, also when
+    /// GitHub turns that very file down. Nothing tries again.
+    #[test]
+    fn a_backup_stops_before_the_next_file_when_it_is_turned_off() {
+        use crate::github_backup::fake_github::FakeGitHub;
+        for (name, stop) in [
+            ("disconnected", disconnect as fn(&Core)),
+            ("turned off", turn_off),
+        ] {
+            for refused in [false, true] {
+                let (worker, thread, runs) = scripted_worker(vec![], NEVER);
+                let core = core_with_backups_on(worker);
+                let github = FakeGitHub::start();
+                let engine = core.core.clone();
+                github.during_write(2, move || stop(&engine));
+                if refused {
+                    github.reject("PUT", "2026-06/2026-06-04.md", 401, "{}");
+                }
+
+                let report = back_up_five_days(&core.core, &github);
+
+                let written = ["2026-06/2026-06-04.md", "2026-06/2026-06-05.md"];
+                let written = &written[usize::from(refused)..];
+                assert_eq!(github.paths(), written, "{name}, {refused}");
+                let asked = github.asked();
+                let last = asked.last().unwrap();
+                assert_eq!(last, "PUT contents/2026-06/2026-06-04.md", "{name}");
+                assert!(github.text(written[0]).unwrap().contains("said"));
+                assert!(report.expect("not a failure").stopped, "{name}");
+                let activity = core.core.backend().db().unwrap().get_github_sync_activity();
+                assert_eq!(activity.unwrap(), None, "{name}");
+                assert!(runs.recv_timeout(QUIET).is_err(), "{name}: tried again");
+                drop(core);
+                join_within_deadline(thread);
+            }
+        }
+    }
+
+    /// One of the two turned off: the other is backed up whole, and that is
+    /// what the page says.
+    #[test]
+    fn turning_one_backup_off_leaves_the_other_running() {
+        use crate::github_backup::fake_github::FakeGitHub;
+        let (worker, thread, _runs) = scripted_worker(vec![], NEVER);
+        let core = core_with_backups_on(worker);
+        let github = FakeGitHub::start();
+        let engine = core.core.clone();
+        github.during_write(2, move || {
+            patch(&engine, &[("githubSyncEnabled", false.into())])
+        });
+        let report = back_up_five_days(&core.core, &github).unwrap();
+        let paths = github.paths();
+        let dictations = paths.iter().filter(|path| path.starts_with("transcripts/"));
+        assert_eq!(dictations.count(), 5, "{paths:?}");
+        assert_eq!(paths.len(), 5 + 2);
+        assert_eq!((report.files_written, report.stopped), (5, false));
+        let activity = core.core.backend().db().unwrap().get_github_sync_activity();
+        assert_eq!(activity.unwrap().unwrap().files_written, 5);
+        drop(core);
+        join_within_deadline(thread);
+    }
+
+    /// Another repository while the backup runs: the old one gets no more
+    /// files, and the new one is backed up to without another dictation.
+    #[test]
+    fn a_backup_goes_on_in_the_new_repository() {
+        use crate::github_backup::fake_github::FakeGitHub;
+        let (worker, thread, runs) = scripted_worker(vec![], NEVER);
+        let core = core_with_backups_on(worker);
+        let github = FakeGitHub::start();
+        let engine = core.core.clone();
+        github.during_write(2, move || {
+            patch(&engine, &[("githubRepo", "alice/other".into())])
+        });
+        assert!(back_up_five_days(&core.core, &github).unwrap().stopped);
+        assert_eq!(github.paths().len(), 2);
+        runs.recv_timeout(TEST_DEADLINE)
+            .expect("the new repository");
+        drop(core);
+        join_within_deadline(thread);
     }
 }

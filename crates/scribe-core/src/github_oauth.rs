@@ -360,7 +360,7 @@ pub fn access_token(service: &str) -> Result<String, CommandError> {
 
     match refresh_credential(refresh_token, now) {
         Ok(refreshed) => {
-            store_credential(service, &refreshed)?;
+            replace_credential(service, &refreshed)?;
             Ok(refreshed.access_token)
         }
         Err(error) if error.code == "github_unauthorized" => {
@@ -374,6 +374,7 @@ pub fn access_token(service: &str) -> Result<String, CommandError> {
 /// Removes the stored access token. Signing out is best-effort: a missing entry
 /// is success.
 pub fn sign_out(service: &str) -> Result<(), CommandError> {
+    let _changes = lock_credential();
     let entry = keychain_entry(service)?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
@@ -394,6 +395,25 @@ pub fn has_stored_token(service: &str) -> bool {
             Err(error) => Err(failure(error.to_string())),
         })
         .unwrap_or(false)
+}
+
+/// Held while the stored credential is removed or replaced.
+fn lock_credential() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGES: Mutex<()> = Mutex::new(());
+    CHANGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Stores a renewed credential, unless the one before it is gone: GitHub was
+/// disconnected while it was renewed, and stays so.
+fn replace_credential(service: &str, credential: &StoredCredential) -> Result<(), CommandError> {
+    let _changes = lock_credential();
+    match load_credential(service) {
+        Err(error) if error.code == "github_not_signed_in" => Err(error),
+        // Also when it can't be read now: the one before it no longer works.
+        _ => store_credential(service, credential),
+    }
 }
 
 /// Stores a complete GitHub App credential in the keychain under `service`.
@@ -747,7 +767,19 @@ pub fn reset_backup_settings(
     state: &BackendState,
     host: &dyn Host,
 ) -> Result<AppSettings, CommandError> {
+    reset_after(state, host, || Ok(()))
+}
+
+/// [`reset_backup_settings`] once `clear_token` has cleared the token, both
+/// under the settings write lock: a backup that ends in between waits for the
+/// lock and finds itself disconnected.
+fn reset_after(
+    state: &BackendState,
+    host: &dyn Host,
+    clear_token: impl FnOnce() -> Result<(), CommandError>,
+) -> Result<AppSettings, CommandError> {
     let _writes = settings_store::lock(state.settings_writes());
+    clear_token()?;
     let mut settings = state.db()?.get_settings()?;
     settings.github_account_login = String::new();
     settings.github_sync_enabled = false;
@@ -855,10 +887,12 @@ pub fn cancel_device_flow(core: &Core, device_code: &str) {
 
 /// Clears the stored token and resets the backup settings
 /// (`github_disconnect`): both backup toggles off, the login and repository
-/// cleared, so a later reconnect starts clean. Returns the settings.
+/// cleared, so a later reconnect starts clean. A backup that is running stops
+/// before its next file. Returns the settings.
 pub fn disconnect(core: &Core) -> Result<AppSettings, CommandError> {
-    sign_out(&core.credential_service())?;
-    let settings = reset_backup_settings(core.backend(), core.host().as_ref())?;
+    let settings = reset_after(core.backend(), core.host().as_ref(), || {
+        sign_out(&core.credential_service())
+    })?;
     core.note_sync().switched();
     Ok(settings)
 }
@@ -971,6 +1005,7 @@ mod tests {
             &crate::github_backup::SyncReport {
                 synced_notes: 2,
                 files_written: 1,
+                ..Default::default()
             },
             None,
         );
@@ -1002,6 +1037,29 @@ mod tests {
         assert_eq!(state.db().unwrap().get_settings().unwrap(), settings);
         assert_eq!(announced(&host), vec![settings.clone()]);
         assert_eq!(host.calls(), [HostCall::SyncSettings(settings)]);
+    }
+
+    /// A token that cannot be cleared leaves the settings, and the settings
+    /// lock is held from before it, so a backup that ends meanwhile is told
+    /// apart only once both are done.
+    #[test]
+    fn the_settings_are_reset_only_once_the_token_is_cleared() {
+        let root = tempfile::tempdir().unwrap();
+        let host = host_in(root.path());
+        let state = state_in(root.path());
+        let mut before = state.db().unwrap().get_settings().unwrap();
+        before.github_repo = "alice/notes".into();
+        state.db().unwrap().save_settings(&before).unwrap();
+
+        let error = reset_after(&state, &host, || {
+            assert!(state.settings_writes().try_lock().is_err());
+            Err(failure("the keychain is locked"))
+        })
+        .unwrap_err();
+
+        assert_eq!(error.message, "the keychain is locked");
+        assert_eq!(state.db().unwrap().get_settings().unwrap(), before);
+        assert!(host.events().is_empty());
     }
 
     #[test]
