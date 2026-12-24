@@ -1,7 +1,10 @@
 //! "Add Shift to send your voice": whether a dictation goes out as text or as
 //! its recording, decided by the Shift key while it records.
 //!
-//! - Shift held when the dictation key starts a recording: voice.
+//! - Shift held when hold-to-talk starts a recording: voice. With the toggle
+//!   key Shift types "~", which is not for Scribe
+//!   ([`hotkeys::toggle_press_is_ours`]); but where that key acts as it comes
+//!   up, a Shift pressed after it and still held by then counts.
 //! - Shift held when the person stops it, or let go by itself just before
 //!   ([`LET_GO_TOGETHER`]): voice.
 //! - Shift tapped in between: the other one of the two, however soon the stop
@@ -31,6 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use global_hotkey::hotkey::HotKey;
 use serde::Serialize;
 
 use crate::{
@@ -141,8 +145,23 @@ impl Keys {
         self.0[usize::from(key >> 6)] & (1 << (key & 63)) != 0
     }
 
+    fn any(self, keys: &[u8]) -> bool {
+        keys.iter().any(|key| self.holds(*key))
+    }
+
     fn shift(self) -> bool {
-        SHIFT.iter().any(|key| self.holds(*key))
+        self.any(&SHIFT)
+    }
+
+    /// The modifiers among them. Windows has a code for either Ctrl or Alt, and
+    /// one each for the left and the right one; for Win only those two.
+    pub(crate) fn modifiers(self) -> hotkeys::ModifierChord {
+        hotkeys::ModifierChord {
+            ctrl: self.any(&[0x11, 0xA2, 0xA3]),
+            shift: self.shift(),
+            alt: self.any(&[0x12, 0xA4, 0xA5]),
+            win: self.any(&[0x5B, 0x5C]),
+        }
     }
 
     /// Every key but Shift.
@@ -166,6 +185,15 @@ impl Keys {
     }
 }
 
+/// The toggle key, which stops the recording.
+#[derive(Debug, Clone, Copy)]
+struct Toggle {
+    key: u8,
+    /// Shift with it stops it too, as voice: the app in front does not get the
+    /// two ([`grab`]).
+    with_shift: bool,
+}
+
 /// Text or voice for one recording, as its keys go by.
 #[derive(Debug, Clone, Copy)]
 struct Choice {
@@ -180,6 +208,8 @@ struct Choice {
     own: Keys,
     /// When Shift was last let go after a hold of its own, too long for a tap.
     let_go: Option<Instant>,
+    /// The toggle key, its presses judged as its watcher judges them.
+    toggle: hotkeys::ToggleKey,
 }
 
 impl Choice {
@@ -191,12 +221,13 @@ impl Choice {
             used: true,
             own: keys.others(),
             let_go: None,
+            toggle: hotkeys::ToggleKey::default(),
         }
     }
 
-    /// Takes in the keys that are down `now`. `toggle` is the key that stops
-    /// the recording: with Shift it is a stop that means voice.
-    fn look(&mut self, keys: Keys, toggle: Option<u8>, now: Instant) {
+    /// Takes in the keys that are down `now`. Shift with a press of `toggle`
+    /// that is for Scribe is a stop that means voice.
+    fn look(&mut self, keys: Keys, toggle: Option<Toggle>, now: Instant) {
         self.own = self.own.both(keys);
         let others = keys.others().without(self.own);
         let shift = keys.shift();
@@ -205,12 +236,20 @@ impl Choice {
             self.used = false;
             self.let_go = None;
         }
+        // Shift still counts at the look that sees it up: a key first seen
+        // there went down before Shift came up, as far as anyone can tell.
+        if let Some(Toggle { key, with_shift }) = toggle {
+            let held = hotkeys::ModifierChord {
+                shift: self.down.is_some(),
+                ..keys.modifiers()
+            };
+            let ours = || hotkeys::toggle_press_is_ours(held, with_shift);
+            self.toggle.look(others.holds(key), ours);
+        }
         let Some(down) = self.down else {
             return;
         };
-        // Also when Shift is up by now: a key first seen at that look went
-        // down before Shift came up, as far as anyone can tell.
-        if toggle.is_some_and(|key| others.holds(key)) && (shift || !self.used) {
+        if self.toggle.is_held() && (shift || !self.used) {
             self.voice = true;
         }
         self.used |= !others.is_empty();
@@ -247,14 +286,11 @@ impl Choice {
 struct Open {
     session_id: String,
     choice: Choice,
-    toggle: Option<u8>,
+    toggle: Option<Toggle>,
 }
 
 #[derive(Debug, Default)]
 struct State {
-    /// Shift was down when the toggle key went down (it acts when it comes
-    /// up, and Shift may be up by then).
-    with_key: bool,
     /// Shift was held with the press that starts the next recording.
     start: bool,
     open: Option<Open>,
@@ -326,11 +362,20 @@ fn keys_of(core: &Core) -> Option<Keys> {
     core.backend().send_voice().keys()
 }
 
-/// The toggle key went down; its dictation starts or stops when it comes up.
+/// Whether Shift with the toggle key stops the recording that runs, as voice:
+/// while its choice is open and the app in front does not get the two
+/// ([`grab`]). Any other time they type "~" there.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn toggle_key_down(core: &Core) {
-    let shift = keys_of(core).is_some_and(Keys::shift);
-    core.backend().send_voice().lock().with_key = shift;
+pub(crate) fn shift_stops(core: &Core) -> bool {
+    records(core)
+        && core
+            .backend()
+            .send_voice()
+            .lock()
+            .open
+            .as_ref()
+            .and_then(|open| open.toggle)
+            .is_some_and(|toggle| toggle.with_shift)
 }
 
 /// The person asks for `intent`: a stop makes the choice of the recording that
@@ -340,7 +385,6 @@ pub(crate) fn asked(core: &Core, intent: Intent) {
     let runtime = core.hotkey_runtime();
     let records = records(core);
     let mut state = core.backend().send_voice().lock();
-    let with_key = std::mem::take(&mut state.with_key);
     // One that ended by itself is not what this press stops.
     let mut changed = if records {
         None
@@ -355,7 +399,7 @@ pub(crate) fn asked(core: &Core, intent: Intent) {
         }
         Intent::Toggle | Intent::StartHold if state.open.is_none() => {
             state.start = hotkeys::shift_is_free(runtime, intent == Intent::StartHold)
-                && (with_key || keys.is_some_and(Keys::shift));
+                && keys.is_some_and(Keys::shift);
         }
         Intent::Cancel => state.open = None,
         Intent::StartFromTray => state.start = false,
@@ -444,7 +488,10 @@ pub(crate) fn began(core: &Core, session_id: &str) {
         state.open = pastes.then(|| Open {
             session_id: session_id.to_string(),
             choice: Choice::start(voice, keys, Instant::now()),
-            toggle: toggle.map(|(_, key)| key),
+            toggle: toggle.map(|(_, key)| Toggle {
+                key,
+                with_shift: false,
+            }),
         });
         state.news(session_id, voice).filter(|_| voice)
     };
@@ -466,28 +513,42 @@ pub(crate) fn began(core: &Core, session_id: &str) {
 }
 
 /// Follows the keys until the recording's choice is final. Meanwhile
-/// Shift+toggle key is Scribe's, as the toggle key alone always is: it stops
-/// the dictation, and its character must not land in the app.
+/// Shift+toggle key is Scribe's, as the toggle key alone always is.
 fn watch(core: &Core, session_id: &str) {
-    let host = core.host();
-    let grabbed = hotkeys::toggle_key(core.hotkey_runtime()).and_then(|(shortcut, _)| {
-        let shortcut = hotkeys::with_shift(shortcut);
-        match host.register_shortcut(shortcut) {
-            Ok(()) => Some(shortcut),
-            Err(error) => {
-                log::info!("Shift with the toggle key types its character: {error}");
-                None
-            }
-        }
-    });
+    let grabbed = hotkeys::toggle_key(core.hotkey_runtime())
+        .and_then(|toggle| grab(core, session_id, toggle));
     while look(core, session_id) {
         std::thread::sleep(POLL);
     }
     if let Some(shortcut) = grabbed {
-        if let Err(error) = host.unregister_shortcut(shortcut) {
+        if let Err(error) = core.host().unregister_shortcut(shortcut) {
             log::error!("Could not release Shift with the toggle key: {error}");
         }
     }
+}
+
+/// Takes Shift with the toggle key from the app in front: it stops the
+/// dictation, and its character must not land there. Returns the shortcut to
+/// release. Refused (another program has it), it goes on typing its character
+/// and is no stop.
+fn grab(core: &Core, session_id: &str, (shortcut, key): (HotKey, u8)) -> Option<HotKey> {
+    let shortcut = hotkeys::with_shift(shortcut);
+    if let Err(error) = core.host().register_shortcut(shortcut) {
+        log::info!("Shift with the toggle key types its character: {error}");
+        return None;
+    }
+    let mut state = core.backend().send_voice().lock();
+    if let Some(open) = state
+        .open
+        .as_mut()
+        .filter(|open| open.session_id == session_id)
+    {
+        open.toggle = Some(Toggle {
+            key,
+            with_shift: true,
+        });
+    }
+    Some(shortcut)
 }
 
 /// One look at the keys. False once there is nothing more to choose.
@@ -550,10 +611,12 @@ pub(crate) fn take(core: &Core, session_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{app_state::AppEvent, core::test_core::TestCore};
+    use crate::{app_state::AppEvent, core::test_core::TestCore, host::Failing};
+    use global_hotkey::hotkey::Code;
 
     const SHIFT_KEY: u8 = 0xA0;
     const CTRL: u8 = 0x11;
+    const ALT: u8 = 0x12;
     const WIN: u8 = 0x5B;
     const TOGGLE: u8 = 0xC0;
     const A: u8 = 0x41;
@@ -571,12 +634,22 @@ mod tests {
     /// `voice`) and is stopped with the last of `down`, looks a tenth of a
     /// second apart: Shift down for one to three of them is a tap.
     fn sent(voice: bool, down: &[&[u8]]) -> bool {
+        sent_when(true, voice, down)
+    }
+
+    /// [`sent`], when Shift with the toggle key is Scribe's (`with_shift`) or
+    /// types its character.
+    fn sent_when(with_shift: bool, voice: bool, down: &[&[u8]]) -> bool {
+        let toggle = Toggle {
+            key: TOGGLE,
+            with_shift,
+        };
         let (first, rest) = down.split_first().unwrap();
         let mut now = Instant::now();
         let mut choice = Choice::start(voice, keys(first), now);
         for keys_down in rest {
             now += Duration::from_millis(100);
-            choice.look(keys(keys_down), Some(TOGGLE), now);
+            choice.look(keys(keys_down), Some(toggle), now);
         }
         choice.at_stop(now)
     }
@@ -648,6 +721,58 @@ mod tests {
             let typed: &[&[u8]] = &[&[], &[SHIFT_KEY, A], &[TOGGLE], &[]];
             assert_eq!(sent(voice, typed), voice);
         }
+    }
+
+    /// Ctrl+Shift+backquote opens a terminal in VS Code, also when Ctrl is let
+    /// go first: the app gets it, and it is no stop.
+    #[test]
+    fn the_toggle_key_with_more_than_shift_is_no_stop() {
+        for voice in [false, true] {
+            for more in [CTRL, ALT, WIN] {
+                let all: &[u8] = &[more, SHIFT_KEY, TOGGLE];
+                let typed: &[&[u8]] = &[&[], &[more, SHIFT_KEY], all, &[SHIFT_KEY, TOGGLE], &[]];
+                assert_eq!(sent(voice, typed), voice, "{more}");
+            }
+            // Nor is it one while Ctrl+Win is held to talk.
+            let typed: &[u8] = &[CTRL, WIN, SHIFT_KEY, TOGGLE];
+            assert_eq!(sent(voice, &[&[CTRL, WIN], typed, &[CTRL, WIN]]), voice);
+        }
+    }
+
+    /// Where Shift with the toggle key is not Scribe's, it types "~". The key
+    /// alone stops the recording there too, and Shift can still join it.
+    #[test]
+    fn a_typed_tilde_changes_nothing() {
+        let both: &[u8] = &[SHIFT_KEY, TOGGLE];
+        for voice in [false, true] {
+            let slowly: &[&[u8]] = &[&[], &[SHIFT_KEY], both, &[SHIFT_KEY], &[]];
+            let shift_up_first: &[&[u8]] = &[&[], both, &[TOGGLE], &[]];
+            let quickly: &[&[u8]] = &[&[], &[SHIFT_KEY], &[TOGGLE], &[]];
+            for typed in [slowly, shift_up_first, quickly] {
+                assert_eq!(sent_when(false, voice, typed), voice);
+            }
+            assert!(sent_when(
+                false,
+                voice,
+                &[&[], &[TOGGLE], both, &[SHIFT_KEY]]
+            ));
+        }
+    }
+
+    #[test]
+    fn a_modifier_is_known_by_each_of_its_codes() {
+        let codes: [(&[u8], &str); 4] = [
+            (&[0x11, 0xA2, 0xA3], "Ctrl"),
+            (&[0x10, 0xA0, 0xA1], "Shift"),
+            (&[0x12, 0xA4, 0xA5], "Alt"),
+            (&[0x5B, 0x5C], "Win"),
+        ];
+        for (codes, modifier) in codes {
+            for code in codes {
+                assert_eq!(keys(&[*code]).modifiers().label(), modifier, "{code:#x}");
+            }
+        }
+        assert_eq!(keys(&[A, MOUSE, TOGGLE]).modifiers().label(), "");
     }
 
     /// Shift by itself for `held` ms during hold-to-talk: what the pill shows
@@ -839,14 +964,14 @@ mod tests {
         test.core.shutdown();
     }
 
+    /// With the toggle key that is as it comes up: Shift went down after it.
     #[test]
-    fn the_toggle_key_counts_the_shift_it_went_down_with() {
+    fn a_start_counts_the_shift_held_as_its_key_acts() {
         let test = recording();
         let core = &test.core;
-        press(core, &[SHIFT_KEY, TOGGLE]);
-        toggle_key_down(core);
-        press(core, &[]);
+        press(core, &[SHIFT_KEY]);
         asked(core, Intent::Toggle);
+        press(core, &[]);
         // Asked to start again while it starts: the same recording.
         began(core, "one");
         began(core, "one");
@@ -860,6 +985,61 @@ mod tests {
         began(core, "two");
         ended(core, "two");
         assert!(!take(core, "two"));
+        test.core.shutdown();
+    }
+
+    /// The default toggle key, as [`grab`] takes it.
+    fn backquote() -> (HotKey, u8) {
+        (HotKey::new(None, Code::Backquote), TOGGLE)
+    }
+
+    /// Any other time Shift with the toggle key types "~".
+    #[test]
+    fn shift_with_the_toggle_key_stops_only_while_the_choice_is_open() {
+        for end in ["stopped", "ended by itself", "discarded"] {
+            let test = recording();
+            let core = &test.core;
+            assert!(!shift_stops(core), "a note, say");
+            began(core, "one");
+            assert!(!shift_stops(core), "the app still gets it");
+
+            let shortcut = grab(core, "one", backquote()).unwrap();
+            assert_eq!(shortcut, hotkeys::with_shift(backquote().0));
+            assert!(core.host().is_shortcut_registered(shortcut));
+            assert!(shift_stops(core));
+
+            match end {
+                "stopped" => {
+                    press(core, &[SHIFT_KEY, TOGGLE]);
+                    asked(core, Intent::Toggle);
+                    assert!(take(core, "one"), "as voice");
+                }
+                "ended by itself" => {
+                    let state = core.backend();
+                    state.transition_app_state(AppEvent::StopRecording).unwrap();
+                }
+                _ => asked(core, Intent::Cancel),
+            }
+            assert!(!shift_stops(core), "{end}");
+            test.core.shutdown();
+        }
+    }
+
+    /// Another program has Shift with the toggle key.
+    #[test]
+    fn where_shift_with_the_toggle_key_is_refused_it_types_its_character() {
+        let test = recording();
+        let core = &test.core;
+        began(core, "one");
+        test.host.fail(Failing::RegisterShortcut);
+        assert_eq!(grab(core, "one", backquote()), None);
+        assert!(!shift_stops(core));
+        for down in [&[SHIFT_KEY] as &[u8], &[SHIFT_KEY, TOGGLE], &[]] {
+            press(core, down);
+            look(core, "one");
+        }
+        asked(core, Intent::Stop);
+        assert!(!take(core, "one"));
         test.core.shutdown();
     }
 
