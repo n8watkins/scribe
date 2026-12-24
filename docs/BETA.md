@@ -107,6 +107,21 @@ Scribe removes it after 30 days, and sooner when you clear your history.
 Betas, like stable releases, are published only on the owner's word, which he gives by approving the run in GitHub (see "The owner's approval").
 
 1. Pick a commit of main whose required checks passed (the Actions tab, or `gh run list -R n8watkins/scribe --branch main`).
+   Those are the quick checks.
+   The runs that use the native app as a person does are not among them, and the Beta workflow runs none of them, so look at these two yourself:
+
+   ```sh
+   gh run list -R n8watkins/scribe --workflow native-proofs.yml --event schedule --limit 1
+   gh run list -R n8watkins/scribe --workflow native-updater.yml --branch main --limit 1
+   ```
+
+   - The nightly "Native proofs (Windows)" is the only run that proves the window, every page, the keyboard and screen reader round, dictation, the end-to-end test and the memory on the exe as a release builds it.
+     After a merge main does not repeat what the pull request proved, so this run is also the first to see several merges together.
+     It must be green, with no change to `native/` or `crates/` between its commit and yours (`git diff --stat <its commit> <your commit> -- native crates` prints nothing).
+     Otherwise start one by hand, which takes about 45 minutes, and pick the commit it ran on once it is green: `gh workflow run native-proofs.yml -R n8watkins/scribe --ref main`.
+   - "Native updater" proves that one native version updates itself to the next.
+     It runs on main when a merge changes what it tests, and its newest run must be green.
+
 2. Try it as a dry run first.
    It builds, install-tests, signs with a throwaway key, writes the feed, and publishes nothing:
 

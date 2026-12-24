@@ -8,10 +8,11 @@ name: Native proofs (Windows)
 #   shell   Native shell (Windows): the lock, formatting, clippy, the tests
 #           (with every page's golden pictures at 100, 125 and 150 percent),
 #           and the no-Tauri check.
-#   build   the release exe and the proof programs, built once (the release
-#           profile, fat LTO), run once on the runner (scripts/smoke.ps1)
-#           and handed to every proof below as the `native-release`
-#           artifact.
+#   build   the release exe and the proof programs, built once, run once on
+#           the runner (scripts/smoke.ps1) and handed to every proof below
+#           as the `native-release` artifact. The quick build (no link-time
+#           optimization, which takes most of the time), except nightly and
+#           by hand: then as a release is built.
 #   gallery the kit's golden pictures (Linux, bundled fonts).
 #   window  the proof screen of the native shell (native/ui/proofs.slint),
 #           driven with real keys and read through UI Automation: keyboard
@@ -26,15 +27,18 @@ name: Native proofs (Windows)
 #   memory  memory over 40 round trips across every page, opened by proof
 #           request with no UI Automation: it must level off, and closing
 #           the window must give it back (native/scripts/round_trips.ps1).
-#           Nightly also the same trips with a UI Automation walk each trip,
-#           whose memory is report only.
-#   page    one job per page of the main window (NATIVE_PAGES below), each
-#           Stage 4: the page with real keys and mouse on its fixture engine
-#           (native/scripts/<page>.ps1).
+#           Then the same trips with a UI Automation walk each trip, whose
+#           memory is report only. Nightly and by hand only: it measures the
+#           exe a release ships.
+#   page    Stage 4: each page of the main window (NATIVE_PAGES below) with
+#           real keys and mouse on its fixture engine
+#           (native/scripts/<page>.ps1), several pages on one machine, one
+#           after the other (native/scripts/pages.ps1).
 #   dictation  Stage 2: a real dictation through the pill and the tray on
 #           the real engine, the words pasted into a stand-in app, and the
 #           shell's idle memory (native/scripts/dictation.ps1). It builds
-#           its own exe: the test audio input is compiled in.
+#           its own exe, as `build` does: the test audio input is compiled
+#           in.
 #   stage6  Stage 6: every page by keyboard, what a screen reader reads, and
 #           High Contrast on one page, nightly on every page
 #           (native/scripts/stage6.ps1).
@@ -46,26 +50,27 @@ name: Native proofs (Windows)
 # gallery). The comparisons ended when the port was done
 # (docs/NATIVE-PHASE3.md, "The comparisons ended").
 #
-# What runs (the `changes` job, .github/scripts/native-ci.mjs): nothing on a
-# pull request that changes only documents no code reads (`docsOnly`), by a
-# job's `if` and never a path filter, since a skipped job passes a required
-# check and a skipped workflow leaves it waiting. Otherwise the shell, build
-# and kit jobs on every run; a page's job when that page's own files
-# change, also when they come with the few lines that wire a page in (the
-# registration files in native-ci.mjs) and a new name under NATIVE_PAGES;
-# everything when anything else shared changes (the kit, the frame,
-# src/ outside one page's folder, the Cargo files, shared scripts, the
-# registration files on their own, the rest of this workflow). Main runs
-# everything after any change to native/ or
-# crates/, and the `result` job fails the commit's check when anything
-# failed. native/README.md, "How the native checks run", has the rules and
-# how to add a page.
+# What runs. The `changes` job (.github/scripts/native-ci.mjs) lists the
+# run's jobs, and native/README.md, "How the native checks run", has the
+# rules and how to add a page:
 #
-# The nightly run on main does everything, and the two long repeats a pull
-# request and a push leave out (`nightly` below: the memory job's second
-# pass, High Contrast on every page). A manual run does the same, on any
-# branch, so a nightly failure can be tried again on its fix. A failure
-# fails the run ("Native checks").
+#   a pull request of documents no code reads: nothing;
+#   a draft pull request: shell and gallery;
+#   one that is ready for review: those and build, a page's proof and its
+#     Stage 6 when that page's own files change, and every proof but memory
+#     when anything shared changes;
+#   a push to main: shell and gallery, which save the caches, and the two on
+#     the real speech engine (dictation, e2e-native) when the pull request
+#     left them out. It does not repeat what the pull request ran;
+#   nightly, and by hand on any branch: everything, as a release is built,
+#     with the long repeats nothing else does (High Contrast on every page,
+#     the memory job's second pass). By hand with `quick`, a ready pull
+#     request's round instead.
+#
+# A job is left out by its `if`, never by a path filter: a skipped job passes
+# a required check, a skipped workflow leaves it waiting. The `result` job
+# ("Native checks") fails the commit's check when a job failed, or was on the
+# list and did not run.
 #
 # The results, with the pictures the proofs take, are artifacts.
 on:
@@ -78,6 +83,11 @@ on:
     # Clear of the Windows end-to-end test's (06:23) and Auto-merge's (07:37).
     - cron: "41 8 * * *"
   workflow_dispatch:
+    inputs:
+      quick:
+        description: What a ready pull request runs, on its quick build, instead of the whole nightly run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -111,13 +121,11 @@ env:
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 concurrency:
-  # The nightly run has a group of its own: in main's, a run that waits is
-  # cancelled when another one queues behind it, whatever
-  # cancel-in-progress says, so a push and the nightly run could each end
-  # the other.
-  group: native-proofs-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
-  # A newer push to a pull request replaces its run; a run on main that
-  # started finishes.
+  # A newer push to a pull request replaces its run. Every other run has a
+  # group of its own: in a shared one, a run that waits is cancelled when
+  # another queues behind it, whatever cancel-in-progress says, and each
+  # merge's run has jobs its own files ask for, which no later run makes up.
+  group: native-proofs-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -127,11 +135,14 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read # the pull request's changed files
+      pull-requests: read # the pull request's changed files, and whether it is a draft
     outputs:
-      native: ${{ steps.changes.outputs.native }}
+      jobs: ${{ steps.changes.outputs.jobs }}
       shared: ${{ steps.changes.outputs.shared }}
       pages: ${{ steps.changes.outputs.pages }}
+      page_groups: ${{ steps.changes.outputs.page_groups }}
+      quick: ${{ steps.changes.outputs.quick }}
+      draft: ${{ steps.changes.outputs.draft }}
       nightly: ${{ steps.changes.outputs.nightly }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,7 +150,7 @@ jobs:
           persist-credentials: false
           # The rules' tests read the end-to-end runner's native tables, the
           # hotkey defaults it copies (scribe-core's settings.rs) and the
-          # native workflow.
+          # workflows.
           sparse-checkout: |
             .github/scripts
             .github/workflows
@@ -162,7 +173,7 @@ jobs:
   shell:
     name: Native shell (Windows)
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || contains(needs.changes.outputs.jobs, '"shell"')) }}
     runs-on: windows-latest
     # Room for a run on main that starts with no cache: it builds the release
     # profile too, and one cut off there saves no cache for the next.
@@ -209,19 +220,22 @@ jobs:
             exit 1
           fi
 
-      # The helpers every page proof uses, in Windows PowerShell 5.1 as
-      # the proofs run them, with no window (native/README.md).
+      # The helpers every page proof uses, and the script that runs several
+      # pages' proofs on one machine, in Windows PowerShell 5.1 as the proofs
+      # run them, with no window (native/README.md).
       - name: Self-test of the proof helpers
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\proof-kit.selftest.ps1
+        run: |
+          foreach ($test in @("proof-kit", "pages")) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File "native\scripts\$test.selftest.ps1"
+            if ($LASTEXITCODE -ne 0) { throw "$test.selftest.ps1 failed" }
+          }
 
       - name: Check formatting
         run: cargo fmt --manifest-path native/Cargo.toml --check
 
       # In this job, not one of its own: with the cache it takes about two
-      # minutes, the build scripts it runs are the tests' too, and the
-      # release build below takes longer than this whole job, so a runner
-      # more would not end the run sooner.
+      # minutes, and the build scripts it runs are the tests' too.
       - name: Run clippy
         run: cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
 
@@ -260,18 +274,20 @@ jobs:
           fi
 
       # Main only: the release profile's dependencies into the cache this
-      # job saves, for the build job and the dictation job to restore. Not
-      # after an exact hit: the action saves nothing then.
+      # job saves, for release.yml and for the nightly run's build and
+      # dictation jobs to restore. Not after an exact hit: the action saves
+      # nothing then.
       - name: Build the release profile for the cache
         if: env.SAVE_CACHE == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native
 
-  # The release exe every proof runs, built once with the release profile in
-  # native/Cargo.toml (fat LTO), which the memory proofs measure.
+  # The release exe every proof runs, built once: the quick build, except
+  # nightly and by hand, when it is the release profile in native/Cargo.toml
+  # (fat LTO), which the memory proof measures.
   build:
     name: Native shell, release build and smoke (Windows)
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native == 'true') }}
+    if: ${{ contains(needs.changes.outputs.jobs, '"build"') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -281,14 +297,24 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
-      # Restores the cache the shell job saves on main. The three crates
-      # built from this repository's source (the shell, the engine and the
-      # desktop pieces) compile on every run whatever the cache holds: a
-      # fresh checkout makes their files newer than any cached build, and fat
-      # LTO links the whole program again anyway.
+      # Exactly native-updater.yml's two values, set before the cache is
+      # looked up: rust-cache puts every CARGO_* variable in its key, so with
+      # any other this job would not find the cache that one saves.
+      - name: The quick build has no link-time optimization
+        if: needs.changes.outputs.quick == 'true'
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_LTO=off" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+
+      # The cache native-updater.yml saves on main for the quick build, the
+      # shell job's for the full one. The three crates built from this
+      # repository's source (the shell, the engine and the desktop pieces)
+      # compile on every run whatever the cache holds: a fresh checkout makes
+      # their files newer than any cached build.
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
-          shared-key: native
+          shared-key: ${{ needs.changes.outputs.quick == 'true' && 'native-fast' || 'native' }}
           workspaces: native
           save-if: false
 
@@ -336,7 +362,7 @@ jobs:
   gallery:
     name: Native kit golden pictures
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || contains(needs.changes.outputs.jobs, '"gallery"')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -393,7 +419,7 @@ jobs:
   window:
     name: Native proofs, window (Windows)
     needs: [changes, build]
-    if: ${{ needs.changes.outputs.shared == 'true' }}
+    if: ${{ contains(needs.changes.outputs.jobs, '"window"') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -448,7 +474,7 @@ jobs:
   frame:
     name: Native proofs, frame (Windows)
     needs: [changes, build]
-    if: ${{ needs.changes.outputs.shared == 'true' }}
+    if: ${{ contains(needs.changes.outputs.jobs, '"frame"') }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -475,12 +501,11 @@ jobs:
 
   # Memory over many round trips across every page: it must level off, and
   # closing the window must give it back (native/scripts/round_trips.ps1).
-  # A shared check, as the frame's: on anything shared and on main, not on a
-  # pull request that changes one page.
+  # Nightly and by hand only: what it measures is the exe a release ships.
   memory:
     name: Native proofs, memory over round trips (Windows)
     needs: [changes, build]
-    if: ${{ needs.changes.outputs.shared == 'true' }}
+    if: ${{ contains(needs.changes.outputs.jobs, '"memory"') }}
     runs-on: windows-latest
     timeout-minutes: 60
     outputs:
@@ -528,19 +553,19 @@ jobs:
   # (native/scripts/<page>.ps1). How the page looks, at 100, 125 and 150
   # percent, is its golden pictures (native/tests/<page>_pictures.rs, in the
   # shell job's tests). A page runs when its own files change (with or
-  # without the lines that wire it in), and on anything shared.
+  # without the lines that wire it in), and on anything shared. A page takes
+  # 1 to 7 minutes, so several share a machine (`pageGroups` in
+  # native-ci.mjs); the job's name says which.
   page:
-    name: Native proofs, ${{ matrix.page }} page (Windows)
+    name: Native proofs, ${{ matrix.group.name }} (Windows)
     needs: [changes, build]
-    if: ${{ needs.changes.outputs.pages != '[]' }}
+    if: ${{ contains(needs.changes.outputs.jobs, '"page"') }}
     strategy:
       fail-fast: false
       matrix:
-        page: ${{ fromJSON(needs.changes.outputs.pages) }}
+        group: ${{ fromJSON(needs.changes.outputs.page_groups) }}
     runs-on: windows-latest
     timeout-minutes: 75
-    env:
-      PAGE: ${{ matrix.page }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -551,29 +576,21 @@ jobs:
           name: native-release
           path: native/target/release
 
-      # A page listed before its proof script exists (its golden pictures and
-      # tests, which the shell and kit jobs run, come first) has nothing to
-      # run here yet; the job passes and says so.
-      - name: Does the page have its proof script yet
-        id: script
-        shell: pwsh
-        run: |
-          $has = Test-Path "native\scripts\$env:PAGE.ps1"
-          if (-not $has) { Write-Host "::notice::native/scripts/$env:PAGE.ps1 does not exist yet: no proof for this page" }
-          "has=$($has.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
-      # Windows PowerShell: its UI Automation and clipboard assemblies are
-      # the ones the script loads.
-      - name: The page by keyboard and mouse, its timings and memory
-        if: steps.script.outputs.has == 'true'
+      # Every page runs, whatever became of the one before it, and an error
+      # names each page that failed. Windows PowerShell: its UI Automation
+      # and clipboard assemblies are the ones the pages' scripts load.
+      - name: Each page by keyboard and mouse, its timings and memory
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File "native\scripts\$env:PAGE.ps1" -Exe native\target\release\scribe-native.exe -Out "proofs-$env:PAGE"
+        env:
+          PAGES: ${{ matrix.group.pages }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\scripts\pages.ps1 -Exe native\target\release\scribe-native.exe -Pages $env:PAGES -Out proofs-pages
 
+      # One folder per page.
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-proofs-${{ matrix.page }}
-          path: proofs-${{ matrix.page }}/
+          name: native-proofs-pages-${{ matrix.group.n }}
+          path: proofs-pages/
           retention-days: 30
           if-no-files-found: ignore
 
@@ -585,7 +602,7 @@ jobs:
   dictation:
     name: Native proofs, dictation (Windows)
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' }}
+    if: ${{ contains(needs.changes.outputs.jobs, '"dictation"') }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -600,9 +617,17 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
+      # As in the build job, with the same caches.
+      - name: The quick build has no link-time optimization
+        if: needs.changes.outputs.quick == 'true'
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_LTO=off" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
-          shared-key: native
+          shared-key: ${{ needs.changes.outputs.quick == 'true' && 'native-fast' || 'native' }}
           workspaces: native
           save-if: false
 
@@ -741,13 +766,13 @@ jobs:
   # reader reads (names, live regions and their announcements, headings),
   # High Contrast Black, and the About lane's lost keys
   # (native/scripts/stage6.ps1). A pull request that changes one page's
-  # files runs it for those pages (-Pages); a shared change and main run
-  # every page. High Contrast runs on one page, and nightly on every page
+  # files runs it for those pages (-Pages), a shared change for every page.
+  # High Contrast runs on one page, and nightly on every page
   # (-ContrastEveryPage); the report names the pages left to that run.
   stage6:
     name: Native proofs, Stage 6 keyboard, screen reader and High Contrast (Windows)
     needs: [changes, build]
-    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.pages != '[]' }}
+    if: ${{ contains(needs.changes.outputs.jobs, '"stage6"') }}
     runs-on: windows-latest
     timeout-minutes: 75
     outputs:
@@ -805,7 +830,7 @@ jobs:
   e2e-native:
     name: Native proofs, end to end (Windows)
     needs: [changes, dictation]
-    if: ${{ needs.changes.outputs.shared == 'true' }}
+    if: ${{ contains(needs.changes.outputs.jobs, '"e2e-native"') }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -844,26 +869,34 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
-  # One check that says whether everything that ran passed. On main it is
-  # the alarm: a run on main fails this check on the commit when any job
-  # failed, was cancelled, or (when the change touched native/ or crates/)
+  # One check that says whether everything this run had to do ran and passed:
+  # it fails when a job failed, was cancelled, or was on the run's list and
   # did not run, so a broken main cannot pass silently. On a pull request it
-  # is the single native check to look at. A nightly or manual run also
-  # fails here when nothing shows that its two long repeats ran.
+  # is the single native check to look at, and it also fails when the pull
+  # request is ready for review but a run took it for a draft and left its
+  # proofs out: this one, or another workflow's that skips a draft. A nightly
+  # run, and a manual one unless it is quick, also fails when nothing shows
+  # that its two long repeats ran.
   result:
     name: Native checks
     needs: [changes, shell, build, gallery, window, frame, memory, page, dictation, stage6, e2e-native]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # whether it is still a draft
+      checks: read # what the other workflows skipped
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows
 
-      - name: Every job passed
+      - name: Every job ran and passed
         env:
+          GH_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
-          FULL: ${{ github.event_name != 'pull_request' && needs.changes.outputs.shared == 'true' }}
         run: node .github/scripts/native-ci.mjs result

@@ -1,23 +1,50 @@
 // What a change can affect, for the native shell's checks
 // (.github/workflows/native-proofs.yml) and for the app's (ci.yml), and
-// whether everything that ran passed.
+// whether everything that had to run ran and passed.
 //
 //   node .github/scripts/native-ci.mjs changes   writes to $GITHUB_OUTPUT
-//   node .github/scripts/native-ci.mjs result    reads $NEEDS and $FULL
+//   node .github/scripts/native-ci.mjs result    reads $NEEDS
+//   node .github/scripts/native-ci.mjs draft     writes to $GITHUB_OUTPUT
 //   node .github/scripts/native-ci.mjs extra <reader|contrast> <report.json>
 //                                                writes to $GITHUB_OUTPUT
 //
-// `changes` reads the event from the environment GitHub Actions sets
-// (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY) and lists the
-// changed files with `gh api` (GH_TOKEN). The native pages are NATIVE_PAGES,
-// one page name per line (the workflow's list). Anything it cannot work out
-// (no file list, too many files, an unknown event) runs everything.
+// All but `extra` read the event from the environment GitHub Actions sets
+// (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY) and ask GitHub
+// with `gh api` (GH_TOKEN). The native pages are NATIVE_PAGES, one page name
+// per line (the workflow's list). Anything `changes` cannot work out (no
+// file list, too many files, an unknown event) runs everything.
 //
-// The rules (native/README.md, "How the native checks run"):
+// The rules (native/README.md, "How the native checks run"). `changes` lists
+// the jobs of a run (`jobs`), each job looks for its own name in that list,
+// and `result` fails the run when a job on it did not run and pass.
+//
+// By the event:
 // - a pull request of documents only (`docsOnly`: a fixed list of documents
 //   no code compiles in or reads) runs neither the app's jobs nor any native
-//   one (`native` false). In every other case the native shell's own jobs
-//   run (`native` true: the shell, the release build and the kit).
+//   one. In every other case the shell's job and the kit's run.
+// - a draft pull request runs those two only. Whether it is a draft is asked
+//   of GitHub, not read from the event alone (`isDraft`), and `result` asks
+//   again at the end (`leftOutAsDraft`).
+// - a pull request that is ready for review adds the release build, and the
+//   proofs its files can affect (below).
+// - a push to main does not repeat what the pull request ran: the shell's job
+//   and the kit's run, which save the caches every pull request starts from,
+//   and the two proofs on the real speech engine (dictation, end to end) when
+//   the rules below left them out of the pull request.
+// - the nightly run (`schedule`) and a manual run do everything, with the
+//   optimization a release has. Only they run the memory proof, and the two
+//   long repeats (`nightly`): its pass with a UI Automation walk each trip
+//   (round_trips.ps1 -Reader) and High Contrast on every page (stage6.ps1
+//   -ContrastEveryPage). Each of those jobs reads its own report afterwards
+//   (`extra`) and hands on whether its repeat ran, and `result` fails such a
+//   run when either did not. It goes by the event, not by the `nightly`
+//   output, so a flag lost on the way is caught too.
+// - a manual run with the `quick` input does what a ready pull request with
+//   a shared change does.
+// - every run but the nightly and the full manual one builds without
+//   link-time optimization (`quick`), which takes most of a release build.
+//
+// By the files, on a pull request:
 // - app jobs (ci.yml) run unless every changed file is native-only: under
 //   native/, or this workflow and its docs. The Rust audit runs on any change
 //   to a lock file it reads, native/Cargo.lock included. The app's own
@@ -30,26 +57,18 @@
 //   and dictation proofs. Registration files without a page's own
 //   files beside them, anything else under native/ (kit, frame, src outside
 //   a page's folder and the list, Cargo files, shared scripts) and any other
-//   change to the workflow run every native check. Markdown under native/
-//   changes no check. A change to NATIVE_READS (the end-to-end runner and
-//   its fixtures, outside native/) runs every native check too.
-// - the shared checks (`shared`: the window, frame, memory over round trips,
-//   dictation and native end-to-end jobs) run only when everything
-//   runs, never for one page's files: native/scripts/round_trips.ps1 and
-//   native/src/heap.rs are not a page's, so a change to them runs everything.
+//   change to the workflow run every proof. Markdown under native/ and the
+//   web demo (WEB_DEMO) run none. A change to NATIVE_READS (the end-to-end
+//   runner and its fixtures, outside native/) runs every proof too.
+// - the shared proofs (`shared`: the window, frame, dictation and native
+//   end-to-end jobs) run only when everything runs, never for one page's
+//   files.
 // - Stage 6 runs on every pull request with a native page in `pages`: for
 //   those pages alone (stage6.ps1 -Pages) when nothing shared changed, for
 //   every page when it did.
-// - on main and on a manual run, everything runs.
-// - the nightly run (`schedule`) and a manual run also do the two long
-//   repeats the others leave out (`nightly`): the memory job's pass with a UI
-//   Automation walk each trip (round_trips.ps1 -Reader) and High Contrast on
-//   every page (stage6.ps1 -ContrastEveryPage). Each of those jobs reads its
-//   own report afterwards (`extra`) and hands on whether its repeat ran, and
-//   `result` fails such a run when either did not. It goes by the event, not
-//   by the `nightly` output, so a flag lost on the way is caught too.
+// - several pages share a machine (`pageGroups`).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 // The files that steer the native checks themselves: a change here runs all
@@ -57,12 +76,23 @@ import { pathToFileURL } from "node:url";
 const WORKFLOW = ".github/workflows/native-proofs.yml";
 const WORKFLOW_FILES = [WORKFLOW, ".github/scripts/native-ci.mjs", ".github/scripts/native-ci.test.mjs"];
 
+// The workflow's jobs, by what makes them run (`decide`). A new job belongs
+// in one of these lists, or no run has it (native-ci.test.mjs checks that
+// each job of the workflow is here and goes by its own name).
+/** On every run that checks anything. On main they save the `native` caches, Windows' and Linux'. */
+const SHELL_JOBS = ["shell", "gallery"];
+/** The two that dictate with the real speech engine. */
+const ENGINE_JOBS = ["dictation", "e2e-native"];
+/** What a ready pull request runs when anything shared changed. */
+const PROOF_JOBS = [...SHELL_JOBS, "build", "window", "frame", "page", "stage6", ...ENGINE_JOBS];
+/** All of them: the memory proof measures the exe a release ships, which only a full build gives. */
+export const JOBS = [...PROOF_JOBS, "memory"];
+
 // Where a page is wired into the shell: a pull request that adds or changes
-// a page adds a few lines to these. With a
-// page's own files beside them they run that page's checks only (main runs
-// everything after the merge); on their own they run everything. The kit,
-// the frame and the Cargo files are not here: a change to them can alter
-// every page, the frame and the pill.
+// a page adds a few lines to these. With a page's own files beside them they
+// run that page's checks only (the nightly run does the rest); on their own
+// they run everything. The kit, the frame and the Cargo files are not here: a
+// change to them can alter every page, the frame and the pill.
 export const REGISTRATION_FILES = [
   "native/ui/pages/host.slint", // the page in the main window's page host
   "native/ui/shell.slint", // the page's types exported to Rust
@@ -94,6 +124,11 @@ export function docsOnly(files) {
 // its fixtures (the `e2e-native` job). A change to them runs every native
 // check, and the app's too (they are not native-only).
 export const NATIVE_READS = [/^app\/e2e\/windows\//, /^app\/src-tauri\/tests\/fixtures\//];
+
+// The pages built for a browser: a workspace and lock file of its own, which
+// compiles the shell's sources and never the other way round, so no proof can
+// feel a change in it. web-demo.yml builds and tests it.
+const WEB_DEMO = "native/web-demo/";
 
 // The lock files the Rust audit reads.
 const AUDITED_LOCKS = ["Cargo.lock", "cli/Cargo.lock", "native/Cargo.lock", "native/web-demo/Cargo.lock"];
@@ -153,24 +188,14 @@ export function pageListChange(before, after) {
 }
 
 /**
- * What runs, from the changed files.
- * @param {string[] | null} files  null when the list is not known
- * @param {{ full?: boolean, pages: string[], pageList?: { added: string[], removed: string[] } | null }} options
- *   full: main or a manual run; pageList: pageListChange of the workflow,
- *   when it is among the files
+ * What the changed files can affect.
+ * @param {string[] | null} files  null when the list is not known: everything
+ * @param {{ pages: string[], pageList?: { added: string[], removed: string[] } | null }} options
+ *   pageList: pageListChange of the workflow, when it is among the files
  */
-export function classify(files, { full = false, pages, pageList = null }) {
-  const everything = {
-    app: true,
-    native: true,
-    rustAudit: true,
-    shared: true,
-    sharedBy: [],
-    pages: [...pages],
-    full: true,
-  };
-  if (full || !files || files.length === 0) return everything;
-  if (docsOnly(files)) return { app: false, native: false, rustAudit: false, shared: false, sharedBy: [], pages: [], full: false };
+export function classify(files, { pages, pageList = null }) {
+  if (!files || files.length === 0) return { app: true, native: true, rustAudit: true, shared: true, sharedBy: [], pages: [...pages] };
+  if (docsOnly(files)) return { app: false, native: false, rustAudit: false, shared: false, sharedBy: [], pages: [] };
 
   const nativeOnly = files.every((f) => f.startsWith("native/") || NATIVE_ONLY_EXTRA.some((re) => re.test(f)));
   // The workflow steers like the script, unless all it gained is names in
@@ -191,7 +216,7 @@ export function classify(files, { full = false, pages, pageList = null }) {
       continue;
     }
     if (!f.startsWith("native/")) continue;
-    if (f.endsWith(".md")) continue;
+    if (f.endsWith(".md") || f.startsWith(WEB_DEMO)) continue;
     const owner = pages.find((p) => patterns[p].some((re) => re.test(f)));
     if (owner) touched.add(owner);
     else if (REGISTRATION_FILES.includes(f)) registration.push(f);
@@ -208,49 +233,149 @@ export function classify(files, { full = false, pages, pageList = null }) {
     shared,
     sharedBy,
     pages: shared ? [...pages] : pages.filter((p) => touched.has(p)),
-    full: false,
   };
 }
 
-/** Whether this event's run does the long repeats too: the nightly run, and a manual one. */
-export function isNightly(event) {
-  return event === "schedule" || event === "workflow_dispatch";
+/**
+ * Whether an event's run does everything, the long repeats too: the nightly
+ * run, and a manual one that does not ask for a pull request's round (the
+ * workflow's `quick` input).
+ * @param {{ inputs?: { quick?: string | boolean } | null }} payload  the event
+ */
+export function isNightly(event, payload = {}) {
+  return event === "schedule" || (event === "workflow_dispatch" && String(payload.inputs?.quick) !== "true");
+}
+
+/** What the native shell is built from or its proofs read: not the Markdown under native/, nor the web demo. */
+export function touchesNative(file) {
+  if (file.startsWith("native/")) return !file.endsWith(".md") && !file.startsWith(WEB_DEMO);
+  return file.startsWith("crates/") || WORKFLOW_FILES.includes(file) || NATIVE_READS.some((re) => re.test(file));
 }
 
 /**
  * What an event's run does, from its changed files (null: not known, or not
- * looked up, as for the nightly run and a manual one). `say` is why, for the
- * log.
+ * looked up, as for the nightly run and a manual one): its `jobs`, whether
+ * they use the `quick` build, and whether the proofs are left out because
+ * the pull request is a `draft`. `say` is why, for the log.
  * @param {string} event  GITHUB_EVENT_NAME
- * @param {{ files: string[] | null, pages: string[], pageList?: { added: string[], removed: string[] } | null, draft?: boolean }} options
+ * @param {{ files?: string[] | null, pages: string[], pageList?: { added: string[], removed: string[] } | null, draft?: boolean, inputs?: { quick?: string | boolean } | null }} options
  */
-export function decide(event, { files, pages, pageList = null, draft = false }) {
+export function decide(event, { files = null, pages, pageList = null, draft = false, inputs = null }) {
+  const byFiles = classify(files, { pages, pageList });
   if (event === "pull_request") {
-    const result = classify(files, { pages, pageList });
-    if (!result.native) return { ...result, say: "Only documents no code reads: neither the app's jobs nor the native ones run" };
-    // A draft runs the quick checks only (the shell's own jobs); the proofs
-    // run once it is marked ready for review.
-    if (draft) return { ...result, shared: false, pages: [], say: "A draft pull request: the proofs wait until it is marked ready for review" };
-    if (result.full) return { ...result, say: "Every native check runs: the changed files are not known" };
-    if (result.shared) return { ...result, say: `Every native check runs, for:\n  ${result.sharedBy.join("\n  ")}` };
-    return { ...result, say: result.pages.length ? `Only these pages' checks run: ${result.pages.join(", ")}` : "No page's checks run" };
+    const run = { ...byFiles, quick: true, draft: false };
+    if (!run.native) return { ...run, jobs: [], say: "Only documents no code reads: neither the app's jobs nor the native ones run" };
+    if (draft) return { ...run, shared: false, pages: [], jobs: SHELL_JOBS, draft: true, say: "A draft pull request: the release build and the proofs wait until it is marked ready for review" };
+    if (run.shared) {
+      const why = run.sharedBy.length ? `, for:\n  ${run.sharedBy.join("\n  ")}` : ": the changed files are not known";
+      return { ...run, jobs: PROOF_JOBS, say: `Every proof a pull request can have runs${why}` };
+    }
+    if (run.pages.length) return { ...run, jobs: [...SHELL_JOBS, "build", "page", "stage6"], say: `Only these pages' proofs run: ${run.pages.join(", ")}` };
+    return { ...run, jobs: [...SHELL_JOBS, "build"], say: "No proof runs: no page's own files changed, nor anything the pages share" };
   }
-  const everything = classify(null, { full: true, pages });
-  // A push to main that changes nothing the native checks build from: the
-  // native shell's own jobs and the app's run, the proofs do not.
-  if (event === "push" && files && !files.some(touchesNative)) {
-    return { ...everything, shared: false, pages: [], full: false, say: "Nothing native changed: the proofs do not run" };
+  const everything = { ...classify(null, { pages }), quick: true, draft: false };
+  if (event === "push") {
+    // By the same rules, whether the pull request left the two out.
+    const left = !files || (files.some(touchesNative) && !byFiles.shared);
+    const say = left ? "The shell's jobs run, and the proofs on the real speech engine, which the pull request left out" : "Only the shell's jobs run: the pull request ran every proof this change has";
+    return { ...everything, shared: false, pages: [], jobs: left ? [...SHELL_JOBS, ...ENGINE_JOBS] : SHELL_JOBS, say };
   }
-  return { ...everything, say: `Every native check runs${isNightly(event) ? ", with the nightly repeats" : ""} (${event})` };
+  if (event === "workflow_dispatch" && !isNightly(event, { inputs })) {
+    return { ...everything, jobs: PROOF_JOBS, say: "Every proof a pull request can have runs, on its quick build (by hand)" };
+  }
+  return { ...everything, jobs: JOBS, quick: false, say: `Every native check runs, with the nightly repeats (${event})` };
 }
 
-/** On main, a change to any of these runs every native check. */
-export function touchesNative(file) {
-  return file.startsWith("native/") || file.startsWith("crates/") || WORKFLOW_FILES.includes(file) || NATIVE_READS.some((re) => re.test(file));
+// About how long each page's proof takes on a hosted runner, in seconds
+// (measured 2026-12-24), to share the pages out evenly. A page that is not
+// here counts as an average one; a wrong number only makes one machine end
+// later than another.
+const PAGE_SECONDS = {
+  models: 385, about: 380, history: 246, home: 206, microphone: 167, local_ai: 167, hotkeys: 160, words: 152,
+  github_backup: 148, general: 141, your_data: 122, dictation_page: 115, developer: 104, transcribe: 88, appearance: 43,
+};
+const secondsOf = (page) => PAGE_SECONDS[page] ?? 150;
+/** What one machine gets: enough to be worth its start, and less than the dictation and end-to-end jobs take one after the other. */
+const GROUP_SECONDS = 16 * 60;
+
+/**
+ * The pages' proofs shared out over as few machines as GROUP_SECONDS allows,
+ * the longest first, each to the machine with the least to do: the `page`
+ * job's matrix. `name` goes into the job's name, so a red check says which
+ * pages to look at; pages.ps1 takes `pages`.
+ * @param {string[]} pages
+ * @returns {{ n: number, name: string, pages: string }[]}
+ */
+export function pageGroups(pages) {
+  const total = pages.reduce((sum, page) => sum + secondsOf(page), 0);
+  const groups = Array.from({ length: Math.ceil(total / GROUP_SECONDS) }, () => ({ pages: [], seconds: 0 }));
+  for (const page of [...pages].sort((a, b) => secondsOf(b) - secondsOf(a))) {
+    const least = groups.reduce((a, b) => (b.seconds < a.seconds ? b : a));
+    least.pages.push(page);
+    least.seconds += secondsOf(page);
+  }
+  return groups.map(({ pages: own }, i) => ({ n: i + 1, name: own.length === 1 ? `${own[0]} page` : `pages ${own.join(", ")}`, pages: own.join(",") }));
 }
 
 function gh(args) {
   return execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+const firstLine = (error) => error.message.split("\n")[0];
+
+/** The event that started the run, from the file GitHub Actions names. */
+const readEvent = () => ({
+  event: process.env.GITHUB_EVENT_NAME,
+  payload: JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")),
+  repo: process.env.GITHUB_REPOSITORY,
+});
+
+/** Whether the event's pull request is a draft now, as GitHub says. */
+const draftNow = (payload, repo) => JSON.parse(gh(["api", `repos/${repo}/pulls/${payload.pull_request.number}`, "--jq", ".draft"])) === true;
+
+/**
+ * Whether a run is a draft's, which leaves the proofs out. The event alone
+ * does not say: a push seconds after "Ready for review" can still say draft,
+ * and its run replaces the ready one. #364 (2026-12-24) was all green that
+ * way without one proof in a real window. So GitHub is asked too, and when it
+ * does not answer, the proofs run. An event that says ready is believed: an
+ * answer from GitHub can be a few seconds old.
+ * @param {{ pull_request?: { draft?: boolean } }} payload  the event
+ * @param {() => boolean} now  whether the pull request is a draft now
+ */
+export function isDraft(payload, now) {
+  if (!payload.pull_request?.draft) return false;
+  try {
+    const draft = now();
+    if (!draft) console.log("The event says draft, but the pull request is ready for review now");
+    return draft;
+  } catch (error) {
+    console.log(`::warning::Could not ask whether the pull request is still a draft (${firstLine(error)}); taking it as ready for review`);
+    return false;
+  }
+}
+
+/** The names of the jobs that skip a draft pull request (`if: ... draft != true`), from a workflow's text. */
+export function draftSkippers(workflow) {
+  const jobs = workflow.replace(/\r\n/g, "\n").split(/\n(?=  [\w-]+:\n)/);
+  return jobs.filter((job) => /^    if: .*\bdraft != '?true\b/m.test(job)).map((job) => job.match(/^    name: (.+)$/m)[1]);
+}
+
+/**
+ * What a pull request that is ready for review lacks because a run took it
+ * for a draft: this run's own proofs, and the jobs of the other workflows
+ * that skip a draft, when the newest one on the commit was skipped. GitHub
+ * counts a skipped job as passed, so nothing else would say so.
+ * @param {{ ranAsDraft: boolean, skippers: string[], checks: { id: number, name: string, conclusion: string | null }[] }} seen
+ */
+export function leftOutAsDraft({ ranAsDraft, skippers, checks }) {
+  const newest = (name) => checks.filter((check) => check.name === name).sort((a, b) => b.id - a.id)[0];
+  return [
+    ...(ranAsDraft ? ["the pull request is ready for review, but this run left its proofs out as a draft's: run all its jobs again"] : []),
+    ...skippers
+      .filter((name) => newest(name)?.conclusion === "skipped")
+      .map((name) => `the pull request is ready for review, but "${name}" was skipped as a draft's: push again, or close and reopen the pull request`),
+  ];
 }
 
 /** The changed files of this event, or null when they cannot be listed. */
@@ -273,28 +398,27 @@ function changedFiles(event, payload, repo) {
       return files;
     }
   } catch (error) {
-    console.log(`::warning::Could not list the changed files (${error.message.split("\n")[0]}); running everything`);
+    console.log(`::warning::Could not list the changed files (${firstLine(error)}); running everything`);
   }
   return null;
 }
 
 /**
- * How a pull request changed the workflow's NATIVE_PAGES (pageListChange),
- * from the workflow at its merge base and at its head; null when anything
- * else changed or it cannot be read.
+ * How an event changed the workflow's NATIVE_PAGES (pageListChange): a pull
+ * request since its merge base, a push since the commit before it. null when
+ * anything else in the workflow changed.
  */
-function workflowPageList(payload, repo) {
-  try {
+function workflowPageList(event, payload, repo) {
+  let [before, after] = [payload.before, payload.after];
+  if (event === "pull_request") {
     const { base, head } = payload.pull_request;
-    const mergeBase = gh(["api", `repos/${repo}/compare/${base.sha}...${head.sha}`, "--jq", ".merge_base_commit.sha"]).trim();
-    const read = (ref) => gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${WORKFLOW}?ref=${ref}`]);
-    const change = pageListChange(read(mergeBase), read(head.sha));
-    console.log(change ? `The workflow changed only its page list: added ${JSON.stringify(change.added)}, removed ${JSON.stringify(change.removed)}` : "The workflow changed beyond its page list");
-    return change;
-  } catch (error) {
-    console.log(`::warning::Could not compare the workflow (${error.message.split("\n")[0]}); treating it as changed`);
-    return null;
+    before = gh(["api", `repos/${repo}/compare/${base.sha}...${head.sha}`, "--jq", ".merge_base_commit.sha"]).trim();
+    after = head.sha;
   }
+  const read = (ref) => gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${WORKFLOW}?ref=${ref}`]);
+  const change = pageListChange(read(before), read(after));
+  console.log(change ? `The workflow changed only its page list: added ${JSON.stringify(change.added)}, removed ${JSON.stringify(change.removed)}` : "The workflow changed beyond its page list");
+  return change;
 }
 
 function output(values) {
@@ -304,26 +428,39 @@ function output(values) {
 }
 
 function changes() {
-  const event = process.env.GITHUB_EVENT_NAME;
-  const payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-  const repo = process.env.GITHUB_REPOSITORY;
+  const { event, payload, repo } = readEvent();
   const pages = listedPages();
-  const files = event === "pull_request" || event === "push" ? changedFiles(event, payload, repo) : null;
+  let files = changedFiles(event, payload, repo);
   if (files) console.log(`${files.length} changed files:\n  ${files.slice(0, 200).join("\n  ")}`);
-  const pageList = event === "pull_request" && files?.includes(WORKFLOW) ? workflowPageList(payload, repo) : null;
-  const result = decide(event, { files, pages, pageList, draft: Boolean(payload.pull_request?.draft) });
-  console.log(result.say);
+  let pageList = null;
+  if (files?.includes(WORKFLOW)) {
+    try {
+      pageList = workflowPageList(event, payload, repo);
+    } catch (error) {
+      console.log(`::warning::Could not compare the workflow (${firstLine(error)}); running everything`);
+      files = null;
+    }
+  }
+  const run = decide(event, { files, pages, pageList, draft: isDraft(payload, () => draftNow(payload, repo)), inputs: payload.inputs });
+  console.log(run.say);
   output({
-    app: String(result.app),
-    native: String(result.native),
-    rust_audit: String(result.rustAudit),
+    app: String(run.app),
+    rust_audit: String(run.rustAudit),
     app_dependencies: String(appDependencies(files)),
-    shared: String(result.shared),
-    pages: result.pages,
-    all_pages: pages,
-    full: String(result.full),
-    nightly: String(isNightly(event)),
+    jobs: run.jobs,
+    shared: String(run.shared),
+    pages: run.pages,
+    page_groups: pageGroups(run.pages),
+    quick: String(run.quick),
+    draft: String(run.draft),
+    nightly: String(isNightly(event, payload)),
   });
+}
+
+/** For a workflow with no `changes` job: whether its job waits until the pull request is ready for review. */
+function draft() {
+  const { payload, repo } = readEvent();
+  output({ draft: String(isDraft(payload, () => draftNow(payload, repo))) });
 }
 
 /** The jobs that do a long repeat on a nightly run: the output saying it ran, and what it is. */
@@ -350,15 +487,17 @@ export function extraMissing(extra, report, pages) {
 
 /**
  * What is wrong with a run, from its jobs' results (`toJSON(needs)`): a job
- * that failed or was cancelled, and on a full run on main a job that did not
- * run at all. On a nightly run also a long repeat that nothing shows ran.
+ * that failed or was cancelled, and a job on the run's list (`changes`' own
+ * output) that did not run. On a nightly run also a long repeat that nothing
+ * shows ran.
  */
-export function problems(needs, { full, nightly = false }) {
-  const bad = [];
-  for (const [job, { result }] of Object.entries(needs)) {
-    if (result === "failure" || result === "cancelled") bad.push(`${job} ${result}`);
-    else if (full && result === "skipped") bad.push(`${job} did not run on a full run`);
-  }
+export function problems(needs, { nightly = false } = {}) {
+  const ended = (job, ...results) => results.includes(needs[job]?.result);
+  const bad = Object.keys(needs).filter((job) => ended(job, "failure", "cancelled")).map((job) => `${job} ${needs[job].result}`);
+  const listed = needs.changes?.outputs?.jobs;
+  const missing = JSON.parse(listed || "[]").filter((job) => !ended(job, "success", "failure", "cancelled"));
+  if (!listed) bad.push("nothing says which jobs this run has");
+  if (missing.length) bad.push(`did not run: ${missing.join(", ")}`);
   for (const [job, { output, what }] of Object.entries(nightly ? NIGHTLY_EXTRAS : {})) {
     if (needs[job]?.outputs?.[output] !== "true") bad.push(`${job}: nothing shows that ${what} ran`);
   }
@@ -379,10 +518,37 @@ function extra(name, file) {
   output({ [name]: String(!missing) });
 }
 
+/** A call to GitHub, tried three times with a pause between. */
+function patiently(read) {
+  for (let tries = 1; ; tries++) {
+    try {
+      return read();
+    } catch (error) {
+      if (tries === 3) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+    }
+  }
+}
+
+/** leftOutAsDraft for the event's pull request: nothing while it is a draft, and never a guess when GitHub does not answer. */
+function draftProblems(needs, payload, repo) {
+  try {
+    if (patiently(() => draftNow(payload, repo))) return [];
+    const folder = new URL("../workflows/", import.meta.url);
+    const skippers = readdirSync(folder).flatMap((file) => draftSkippers(readFileSync(new URL(file, folder), "utf8")));
+    const checks = patiently(() => gh(["api", "--paginate", `repos/${repo}/commits/${payload.pull_request.head.sha}/check-runs?per_page=100`, "--jq", ".check_runs[] | {id, name, conclusion} | @json"]));
+    return leftOutAsDraft({ ranAsDraft: needs.changes?.outputs?.draft === "true", skippers, checks: checks.split("\n").filter(Boolean).map((line) => JSON.parse(line)) });
+  } catch (error) {
+    return [`could not ask GitHub whether a proof was left out as a draft's (${firstLine(error)}): run this job again`];
+  }
+}
+
 function result() {
+  const { event, payload, repo } = readEvent();
   const needs = JSON.parse(process.env.NEEDS ?? "{}");
   for (const [job, { result: r }] of Object.entries(needs)) console.log(`${r.padEnd(9)} ${job}`);
-  const bad = problems(needs, { full: process.env.FULL === "true", nightly: isNightly(process.env.GITHUB_EVENT_NAME) });
+  const bad = problems(needs, { nightly: isNightly(event, payload) });
+  if (event === "pull_request") bad.push(...draftProblems(needs, payload, repo));
   if (bad.length) {
     console.log(`::error::Native checks: ${bad.join("; ")}`);
     process.exit(1);
@@ -393,9 +559,10 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const command = process.argv[2];
   if (command === "changes") changes();
   else if (command === "result") result();
+  else if (command === "draft") draft();
   else if (command === "extra") extra(process.argv[3], process.argv[4]);
   else {
-    console.error("usage: node native-ci.mjs changes | result | extra <reader|contrast> <report.json>");
+    console.error("usage: node native-ci.mjs changes | result | draft | extra <reader|contrast> <report.json>");
     process.exit(2);
   }
 }

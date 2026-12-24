@@ -243,8 +243,11 @@ Never start the built exe on the owner's desktop outside a hands-off window.
 ## The Windows proofs
 
 Stage 1c (`docs/NATIVE-PHASE3.md`) proves on a hosted Windows runner what the Slint trial left open.
-The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)"; Dictation is Stage 2's, Frame Stage 3's and the page jobs Stage 4's.
+The workflow is `.github/workflows/native-proofs.yml`, "Native proofs (Windows)"; Dictation is Stage 2's, Frame Stage 3's and Pages Stage 4's.
+Which of them a run has is under "How the native checks run" below.
 The release exe is built once, by the "Native shell, release build and smoke (Windows)" job, and every proof below except Dictation downloads it (the `native-release` artifact).
+Only the nightly run, and one started by hand, builds it as a release does.
+Every other run uses the quick build, without link-time optimization, which takes most of a release build's time: the same code, but not the size, speed and memory of the exe users get.
 
 - **Window** runs `scripts/proofs.ps1` on the proof screen with real synthesized keys and mouse (SendInput), reading the window back through UI Automation: keyboard reach of the list, text entry in the editor, the window at 100, 125, 150 and 200 percent, a change of scale while it is open, and memory with the window never opened, open and closed.
   It writes `report.json`, pictures and the accessibility tree as the `native-proofs-window` artifact, and fails when a check fails.
@@ -261,12 +264,15 @@ The release exe is built once, by the "Native shell, release build and smoke (Wi
 - **Memory over round trips** ("Native proofs, memory over round trips (Windows)") runs `scripts/round_trips.ps1`: 40 round trips across every page on main, each page opened by proof request (`page <label>`) with no UI Automation client on the window, sampling the private working set, the commit and the Rust heap (the `heap` request, `src/heap.rs`) every 5 trips, then the window closed.
   It fails when the private working set, the commit or the Rust heap grows more than its measured limit from trip 10 to trip 40, or the closed window keeps more than 8 MB.
   With `-Reader`, a second shell makes the same trips with one UI Automation walk each trip, which keeps the accessibility tree built as a screen reader does; that series' memory is report only.
-  Pull requests and pushes to main run the first pass alone; the nightly run and a manual one run both.
+  It runs nightly and by hand only, always both passes: its limits are for the exe a release ships, which no other run builds.
   Each sample also counts the font files mapped into the shell, one view per blob Slint's font cache keeps.
   The artifact is `native-proofs-round-trips`.
 
-- **Pages** (one job per page, "Native proofs, history page (Windows)" first) run `scripts/<page>.ps1` on the page with real keys and mouse on its fixture engine; for History: every behavior of today's page, every control reached by Tab and in view, 5,000 entries timed with the window answering Windows throughout, and memory with the page open, left and closed.
-  The job writes `report.json`, pictures, accessibility trees and logs as the `native-proofs-<page>` artifact, and fails when a check fails.
+- **Pages** run `scripts/<page>.ps1` on each page with real keys and mouse on its fixture engine; for History: every behavior of today's page, every control reached by Tab and in view, 5,000 entries timed with the window answering Windows throughout, and memory with the page open, left and closed.
+  Several pages share a machine, and the job's name says which ("Native proofs, pages home, words (Windows)", or "Native proofs, history page (Windows)" for one alone).
+  `scripts/pages.ps1` runs them one after the other, each in a process of its own with a limit of 20 minutes.
+  A page that fails or hangs does not keep the next one from running, and each page that failed has an error of its own on the run's page, with its failed checks.
+  `report.json`, pictures, accessibility trees and logs are in a folder per page in the `native-proofs-pages-<n>` artifact.
 
 How the app looks is checked by golden pictures alone, drawn headless in bundled fonts: each page's in the shell job (`tests/<page>_pictures.rs`, one scene also at 125 and 150 percent) and the kit's in the gallery job.
 No check compares the native app with the Tauri app; the ones that did are described in `docs/NATIVE-PHASE3.md`, "The comparisons ended".
@@ -278,43 +284,73 @@ To have the open proof window told its scale changed, as a move to another monit
 
 ## How the native checks run, and how to add a page's checks
 
-A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`) reads the pull request's files and decides what runs.
+GitHub gives the account 20 machines at a time for all its projects, so a run has only the jobs its change needs, and nothing a pull request proved is proved again after the merge.
+A `changes` job (`.github/scripts/native-ci.mjs`, tested by `native-ci.test.mjs`) reads the event and the changed files and lists the run's jobs.
 
-- A pull request that changes only documents no code reads: nothing, neither the native jobs nor the app's.
+| Job | Draft pull request | Ready pull request | Push to main | Nightly |
+| --- | --- | --- | --- | --- |
+| Native shell: lock, formatting, clippy, tests, the pages' golden pictures, the no-Tauri check | yes | yes | yes | yes |
+| The kit's golden pictures | yes | yes | yes | yes |
+| Release build and smoke | no | yes, the quick build | no | yes |
+| Pages, Stage 6 | no | for the pages it changes; for every page on a shared change | no | yes, every page |
+| Window, Frame | no | on a shared change | no | yes |
+| Dictation, End to end | no | on a shared change | when the pull request left them out | yes |
+| Memory over round trips | no | no | no | yes |
+| Native installer (its own workflow) | no | when its `paths` change | no | no |
+| Native updater (its own workflow) | no | when its `paths` change | when its `paths` change | no |
+
+A run started by hand has the nightly run's jobs, and the installer and the updater can be started by hand too.
+
+By what a pull request changes:
+
+- **Only documents no code reads:** nothing runs, neither the native jobs nor the app's.
   The list is `DOCUMENTS` in `native-ci.mjs`: `README.md`, `FAQ.md`, `AGENTS.md`, `RELEASING.md` and `SECURITY.md` at the root, this file, and the Markdown under `docs/`.
   `CHANGELOG.md` and `docs/MICROPHONE-OFF.md` are not on it, because code compiles them in, and neither are the pictures under `docs/media/slint/`.
   The web demo's workflow still runs for this file: it goes by path, and its path is all of `native/`.
-- Every other run: the native shell (lock, formatting, clippy, tests, the no-Tauri check), the release build and smoke, and the kit's golden pictures.
-- When a page's own files change: that page's job.
-  A page's own files are `ui/pages/<page>.slint` or `ui/pages/<page>/`, `src/pages/<page>.rs` or `src/pages/<page>/`, `src/bin/scribe-<page>-*.rs`, `tests/<page>.rs`, `tests/<page>_*.rs`, `tests/<page>-*/` (its golden pictures) and `scripts/<page>.ps1`.
-- A page's own files may come with the lines that wire a page in, and still run only that page: the registration files (`REGISTRATION_FILES` in `native-ci.mjs`: `ui/pages/host.slint`, `ui/shell.slint`, `src/pages.rs`, `src/window.rs`, `gallery/web/icons.mjs`), and new names under `NATIVE_PAGES` with nothing else in the workflow changed.
-  The window, frame, memory over round trips and dictation proofs and the other pages' jobs are skipped; main runs them all after the merge, and a failure there turns "Native checks" red on main.
+- **A page's own files:** that page's proof, and Stage 6 for that page.
+  They are `ui/pages/<page>.slint` or `ui/pages/<page>/`, `src/pages/<page>.rs` or `src/pages/<page>/`, `src/bin/scribe-<page>-*.rs`, `tests/<page>.rs`, `tests/<page>_*.rs`, `tests/<page>-*/` (its golden pictures) and `scripts/<page>.ps1`.
+  They may come with the lines that wire a page in, and still run only that page: the registration files (`REGISTRATION_FILES` in `native-ci.mjs`: `ui/pages/host.slint`, `ui/shell.slint`, `src/pages.rs`, `src/window.rs`, `gallery/web/icons.mjs`), and new names under `NATIVE_PAGES` with nothing else in the workflow changed.
   The rule is by path, not by what the lines say: the registration files are trusted to hold only a page's wiring when a page's own files come with them.
-- When anything else under `native/` changes (the kit, its icons included, the frame, `src/` outside one page, the Cargo files, `scripts/proof-kit.ps1`, the rest of the gallery), the registration files without a page's own files beside them, a name removed from `NATIVE_PAGES`, any other change to the workflow, or `native-ci.mjs`: everything, every page included.
-  A kit change can alter every page, the frame and the pill, so it runs everything; put the kit changes a page needs in a pull request of their own, landed first, and the page's pull request then runs only its page.
-  Other Markdown under `native/` runs no proof.
+- **A shared change:** every proof but the memory one, every page included.
+  Shared is anything else under `native/` (the kit, its icons included, the frame, `src/` outside one page, the Cargo files, `scripts/proof-kit.ps1`, the rest of the gallery), the registration files without a page's own files beside them, a name removed from `NATIVE_PAGES`, any other change to the workflow, `native-ci.mjs`, and the end-to-end runner and its fixtures (`NATIVE_READS`).
+  A kit change can alter every page, the frame and the pill; put the kit changes a page needs in a pull request of their own, landed first, and the page's pull request then runs only its page.
   The `changes` job's log says which files made everything run.
-- On main: everything, after any change to `native/` or `crates/`; a run on main that started is never cancelled, and the "Native checks" job fails the commit's check when any job failed or did not run.
-  A push to main that touches neither runs the shell's jobs.
-- Every night at 08:41 UTC, on main: everything, and the two long repeats that pull requests and pushes leave out.
-  They are the memory job's second pass (`round_trips.ps1 -Reader`) and the High Contrast round on every page (`stage6.ps1 -ContrastEveryPage`).
+- **Anything else** (`crates/`, `app/`, other Markdown under `native/`, and `native/web-demo/`, which `web-demo.yml` builds and tests): no proof in a real window.
+
+By the run:
+
+- **A push to main** does not repeat what the pull request ran.
+  It has the shell's job and the kit's, which save the caches every pull request starts from, and the two proofs on the real speech engine when the change is to `native/` or `crates/` and the rules above left them out.
+  A run on main waits for no other and is never cancelled.
+- **The nightly run** starts at 08:41 UTC on main and does everything, on the exe as a release builds it.
+  Only it, and a run by hand, has the memory proof and the two long repeats: the memory job's second pass (`round_trips.ps1 -Reader`) and the High Contrast round on every page (`stage6.ps1 -ContrastEveryPage`).
   On other runs the High Contrast round is on one page: History, which has the most kinds of controls, or, on a pull request for other pages only, the first of those.
   Stage 6's report lists every page left out as "nightly", left to the nightly run, never as passed.
-  Both jobs then read their own report, and the "Native checks" job fails the run when either report does not show that its repeat ran (`native-ci.mjs extra`, `NIGHTLY_EXTRAS`).
-  The nightly run waits for no other run and cancels none, and any failure in it fails the run.
-- A manual run (`workflow_dispatch`): the same as the nightly run, on the branch it is started on, drafts included.
+  Both jobs then read their own report, and "Native checks" fails the run when either report does not show that its repeat ran (`native-ci.mjs extra`, `NIGHTLY_EXTRAS`).
+- **What only the nightly run finds:** a fault in the window, the frame, a page or Stage 6 that comes from `crates/` alone; one that a page's own change causes elsewhere; one in the memory or the speed of the optimized exe; and two pull requests that pass alone and break something together.
+  So look at the newest nightly run before a beta or a release (`docs/BETA.md`): neither runs any of these proofs itself.
+- **By hand**, on any branch, drafts included: `gh workflow run native-proofs.yml -R n8watkins/scribe --ref <branch>` does what the nightly run does.
   Use it to try a fix for a nightly failure before the fix lands.
-- A draft pull request runs the shell's jobs only (lint, tests, release build and smoke, the kit's golden pictures); the proofs run once it is marked ready for review, and on every push after that.
-  The other heavy workflows (Windows end-to-end, Updater, Installer upgrade, the Linux and macOS bundles) skip drafts the same way.
+  With `-f quick=true` it does what a ready pull request with a shared change does.
+- **A draft pull request** has the shell's job and the kit's only; the rest runs once it is marked ready for review, and on every push after that.
+  The other heavy workflows (Native installer, Native updater, Windows end-to-end, Updater, Installer upgrade) skip drafts too.
   Open a pull request as a draft while work is in progress, and mark it ready when you want the full checks.
-- In CI (`ci.yml`), a pull request that changes only `native/`, the native workflow and the native documents skips the app's jobs (a skipped job passes its required check); the Rust audit still runs when `native/Cargo.lock` changes.
+
+"Native checks" is the one result to read.
+It fails when a job on the run's list failed, was cancelled or did not run.
+On a pull request that is ready for review it also fails when its proofs, or a job of another workflow that skips drafts, were left out as a draft's, because GitHub shows a skipped job as passed.
+That happens when a push lands seconds after "Ready for review": its event still says draft, and its run replaces the ready one (#364 was all green that way, without one proof in a real window).
+The native workflows therefore ask GitHub whether the pull request is still a draft, and the message says what to run again.
+GitHub does not wait for "Native checks" before a merge (main requires only the commit message check and four jobs of `ci.yml`), so wait for it yourself.
+
+In CI (`ci.yml`), a pull request that changes only `native/`, the native workflow and the native documents skips the app's jobs (a skipped job passes its required check); the Rust audit still runs when `native/Cargo.lock` changes.
 
 Rust caches are one per system, `shared-key: native`, saved from main only (by the shell job on Windows, which on main also builds the release profile into it, and by the kit job on Linux), so a new pull request starts warm.
+The quick build has a cache of its own, `shared-key: native-fast`, because the two `CARGO_PROFILE_RELEASE_*` values that make it quick are part of a cache's key.
+"Native updater" saves it on main; "Native installer" and the quick builds here only read it, so all three workflows must set the same values (`native-ci.test.mjs` compares them).
 
 Two workflows of their own install the app: "Native installer" (`native-installer.yml`) and "Native updater" (`native-updater.yml`).
-Both build it without link-time optimization, and only the app, not the proof programs.
-They share a second cache, `shared-key: native-fast`, which the updater saves on main and the installer only reads.
-Their `CARGO_PROFILE_RELEASE_*` values must stay the same, because those are part of the cache's key.
+Both use the quick build, and only the app, not the proof programs.
 So the installer job proves the setup and the MSI, the move from the old releases and the first start, but not the optimization users get.
 That is proved by the `bridge` job of `release.yml`, which `beta.yml` runs too: it installs the exact release candidate, fully optimized, over the old releases before anything is published (a beta has no MSI, so the MSI part is only in a stable release).
 
@@ -338,7 +374,7 @@ They stay as history, with their numbers, because the scripts cite lessons by nu
 ### Helpers every page proof uses
 
 The fixes below that every page needs are helpers now; call them instead of copying a lane's code.
-`scripts/proof-kit.ps1` has them, after "helpers every page proof uses", and `scripts/proof-kit.selftest.ps1` proves the ones that need no window in the shell job.
+`scripts/proof-kit.ps1` has them, after "helpers every page proof uses", and `scripts/proof-kit.selftest.ps1` proves the ones that need no window in the shell job, as `scripts/pages.selftest.ps1` does for `scripts/pages.ps1`.
 
 - `Named-Text <text>`: the text with each `\uXXXX` escape (backslash, u, four hex digits) turned into its character, so a script names "Export" and an ellipsis in ASCII (lesson 1).
 - `Tab-To $h <name>`, `ShiftTab-To $h <name>` and `Tab-Path $h <count>`: one key at a time with the focus read between; they give every stop, and `Tab-To` throws with the whole path when it never gets there (lesson 13).

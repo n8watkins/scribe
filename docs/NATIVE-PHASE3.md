@@ -228,9 +228,10 @@ What keeping two interfaces costs afterwards:
 
 All native checks are in `.github/workflows/native-proofs.yml`; `native/README.md`, "How the native checks run, and how to add a page's checks", has the rules in full.
 The release exe is built once per run and shared by every proof but dictation's, which builds its own with the test audio input.
-A pull request runs the native shell's lint, tests, release build and smoke and the kit's golden pictures every time, a page's proof only when that page's own files change, and everything when shared code (the kit, the frame, the host, `native/src` outside one page, the Cargo files, shared scripts, the workflow) changes.
-Main runs everything after any change to `native/` or `crates/`, and its "Native checks" job fails the commit's check when anything failed.
-A nightly run on main runs everything plus two long repeats the others leave out: the memory trips with a UI Automation walk, and High Contrast on every page.
+A pull request runs the native shell's lint and tests and the kit's golden pictures every time, and once it is ready for review also the release build and smoke, a page's proof when that page's own files change, and every proof but the memory one when shared code (the kit, the frame, the host, `native/src` outside one page, the Cargo files, shared scripts, the workflow) changes.
+Since #370 main does not repeat that after the merge: a push runs the lint, the tests and the kit's pictures, and dictation and the end-to-end test when the pull request left them out.
+A nightly run on main runs everything, on the exe as a release builds it, with the memory proof and two long repeats no other run has: the memory trips with a UI Automation walk, and High Contrast on every page.
+On every run the "Native checks" job fails when anything failed or did not run.
 A native-only pull request skips the app's jobs in `ci.yml`.
 Adding a page's checks is one line under `NATIVE_PAGES` in the workflow plus files named after the page (`native/scripts/<page>.ps1` and the others the README lists), so the 13 page pull requests touch the workflow by a line each.
 
@@ -925,10 +926,10 @@ The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGE
 ### What runs on the runner
 
 - "Native proofs, Stage 6 keyboard, screen reader and High Contrast (Windows)" runs `native/scripts/stage6.ps1` on the release exe with `--frame-proof` (each page on its fixture engine) and uploads `native-proofs-stage6`.
-  It runs for every page on a change to shared native code and on main, and on a pull request that changes only pages for those pages alone (`-Pages`, the names of `.github/scripts/native-ci.mjs`'s `pages`), so a page change is checked by Stage 6 too, not only by its own proof.
-  Since 2026-12-22 the High Contrast round runs on one page (History, which has the most kinds of controls) on pull requests and pushes to main, and on every page in the nightly run; the report names each page left to that run.
+  It runs for every page on a pull request that changes shared native code and in the nightly run, and on a pull request that changes only pages for those pages alone (`-Pages`, the names of `.github/scripts/native-ci.mjs`'s `pages`), so a page change is checked by Stage 6 too, not only by its own proof.
+  Since 2026-12-22 the High Contrast round runs on one page (History, which has the most kinds of controls) on pull requests, and on every page in the nightly run; the report names each page left to that run.
 - "Native proofs, end to end (Windows)" runs the Windows end-to-end test, `app/e2e/windows/run.py`, against the dictation job's exe (built with the test audio input) in a data folder of its own (`--native-data-dir`), and uploads `native-proofs-e2e`.
-  It runs on a change to shared native code, to the runner or its fixtures, and on main.
+  It runs on a pull request that changes shared native code, the runner or its fixtures, after the merge of any other change to `native/` or `crates/`, and in the nightly run.
 
 | Stage 6 item | Check | What it reads |
 | --- | --- | --- |
@@ -954,13 +955,13 @@ The counts are in each check's evidence and in `report.json` (`keys`), and any l
 
 A check that fails on a fault another lane owns is listed in `$STAGE6_KNOWN` (and a scenario in `run.py`'s `NATIVE_KNOWN`, with the words its failure must contain and the words it must not, so a worse shape of the fault fails) with the fault: it is reported as "known" rather than failed only while it fails that way, and it fails once it passes, so the list stays true.
 `NATIVE_KNOWN` is empty since the pill's click and drag over a full-screen game were fixed ("Found").
-A unit test (`.github/scripts/native-ci.test.mjs`) checks that every name in `NATIVE_SKIPS` and `NATIVE_KNOWN` is a scenario of the runner, and that the runner's copies of the default hotkeys (`SHIPPED_HOTKEYS`, `DEV_HOTKEYS`) are still scribe-core's; a change to the runner or its fixtures runs every native check.
+A unit test (`.github/scripts/native-ci.test.mjs`) checks that every name in `NATIVE_SKIPS` and `NATIVE_KNOWN` is a scenario of the runner, and that the runner's copies of the default hotkeys (`SHIPPED_HOTKEYS`, `DEV_HOTKEYS`) are still scribe-core's; a change to the runner or its fixtures runs every proof a pull request can have.
 The default hotkey scenarios run on the native shell: the runner writes the shipped or this build's defaults into its settings and starts it again (`set_bindings`), and fails on any "Hotkey registration failed" line; only the live rebind needs the hotkey commands.
 
 ### The owner's checklist
 
 Only a person can do these.
-Do them on the native build from a run of main ("Native proofs (Windows)", the `native-release` artifact, `scribe-native.exe`), never on a test build.
+Do them on the native build from the newest nightly run of main ("Native proofs (Windows)", the `native-release` artifact, `scribe-native.exe`), never on a test build or on a pull request's artifact, which is not optimized as a release is.
 Before starting, quit the installed Scribe (its tray icon, Quit): the test copy's hotkeys would answer the installed Scribe's keys.
 Start the test copy in PowerShell with a folder of its own, using the installed Scribe's speech models where they are (read only, nothing is copied):
 

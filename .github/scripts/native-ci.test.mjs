@@ -1,11 +1,23 @@
 // node --test .github/scripts/native-ci.test.mjs
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
-import { appDependencies, classify, decide, docsOnly, extraMissing, isNightly, NIGHTLY_EXTRAS, pagePatterns, problems, touchesNative } from "./native-ci.mjs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { appDependencies, classify, decide, docsOnly, draftSkippers, extraMissing, isDraft, isNightly, JOBS, leftOutAsDraft, NIGHTLY_EXTRAS, pageGroups, pageListChange, pagePatterns, problems, touchesNative } from "./native-ci.mjs";
 
 const pages = ["history", "words"];
 const run = (files) => classify(files, { pages });
+
+const workflowText = (file) => readFileSync(new URL(`../workflows/${file}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+/** A workflow's jobs, each name with its text. */
+function jobsOf(file) {
+  const text = workflowText(file);
+  const jobs = text.slice(text.indexOf("\njobs:\n") + "\njobs:".length).split(/\n(?=  [\w-]+:\n)/).filter((job) => /^  [\w-]+:\n/.test(job));
+  return Object.fromEntries(jobs.map((job) => [job.trim().split(":")[0], job]));
+}
 
 test("the end-to-end runner and its fixtures run every native check, and the app's", () => {
   for (const f of ["app/e2e/windows/run.py", "app/src-tauri/tests/fixtures/jfk.wav"]) {
@@ -123,14 +135,21 @@ test("Markdown under native/ and the native docs run no proof and skip the app",
   assert.equal(r.app, false);
 });
 
+test("the web demo's own files add no proof to those the other files ask for", () => {
+  const demo = "native/web-demo/src/data.rs";
+  assert.deepEqual(run([demo, "native/src/pages/words/model.rs"]).pages, ["words"]);
+  assert.equal(run([demo, "native/ui/kit/buttons.slint"]).shared, true);
+  assert.equal(touchesNative(demo), false);
+  assert.equal(touchesNative("native/web-demo.rs"), true);
+});
+
 const documents = ["README.md", "FAQ.md", "AGENTS.md", "RELEASING.md", "SECURITY.md", "native/README.md", "docs/BETA.md", "docs/assessment-2026-10/README.md"];
 
 test("a pull request of documents only runs neither the app's jobs nor the native ones", () => {
   for (const files of [...documents.map((f) => [f]), documents]) {
     for (const draft of [false, true]) {
-      const r = decide("pull_request", { files, pages, draft });
-      const { app, native, rustAudit, shared } = r;
-      assert.deepEqual({ app, native, rustAudit, shared, pages: r.pages, full: r.full }, { app: false, native: false, rustAudit: false, shared: false, pages: [], full: false }, files.join());
+      const { app, rustAudit, shared, pages: own, jobs } = decide("pull_request", { files, pages, draft });
+      assert.deepEqual({ app, rustAudit, shared, own, jobs }, { app: false, rustAudit: false, shared: false, own: [], jobs: [] }, files.join());
     }
   }
 });
@@ -157,29 +176,117 @@ test("a file that code reads is never documents only, alone or among documents",
   for (const f of ["CHANGELOG.md", "docs/MICROPHONE-OFF.md", "docs/media/slint/MadeWithSlint-logo-dark.svg"]) assert.equal(run([f]).app, true, f);
 });
 
-test("an unknown list, main, the nightly run and a manual one run the native jobs whatever the files", () => {
+test("an unknown list, main, the nightly run and a manual one run the app's jobs whatever the files", () => {
   for (const files of [null, []]) {
     assert.equal(docsOnly(files), false);
-    assert.equal(decide("pull_request", { files, pages }).native, true);
+    assert.equal(decide("pull_request", { files, pages }).app, true);
   }
-  for (const event of ["push", "schedule", "workflow_dispatch"]) {
-    const r = decide(event, { files: event === "push" ? documents : null, pages });
-    assert.equal(r.native, true, event);
-    assert.equal(r.app, true, event);
+  assert.equal(decide("push", { files: documents, pages }).app, true);
+  for (const event of ["schedule", "workflow_dispatch"]) assert.equal(decide(event, { pages }).app, true, event);
+});
+
+// The table in native/README.md, "How the native checks run".
+const shellJobs = ["shell", "gallery"];
+const engineJobs = ["dictation", "e2e-native"];
+const proofJobs = [...shellJobs, "build", "window", "frame", "page", "stage6", ...engineJobs];
+const changed = {
+  documents,
+  shared: ["native/ui/kit/buttons.slint"],
+  page: ["native/src/pages/words/model.rs"],
+  engine: ["crates/scribe-core/src/lib.rs"],
+  app: ["app/src/App.tsx"],
+  webDemo: ["native/web-demo/Cargo.lock", "native/web-demo/src/lib.rs"],
+  unknown: null,
+};
+
+test("the jobs of a run go by its event and its files", () => {
+  const all = [...proofJobs, "memory"];
+  for (const [event, files, options, jobs, quick = true] of [
+    ["pull_request", "documents", { draft: true }, []],
+    ["pull_request", "shared", { draft: true }, shellJobs],
+    ["pull_request", "unknown", { draft: true }, shellJobs],
+    ["pull_request", "documents", {}, []],
+    ["pull_request", "shared", {}, proofJobs],
+    ["pull_request", "unknown", {}, proofJobs],
+    ["pull_request", "page", {}, [...shellJobs, "build", "page", "stage6"]],
+    ["pull_request", "engine", {}, [...shellJobs, "build"]],
+    ["pull_request", "app", {}, [...shellJobs, "build"]],
+    ["pull_request", "webDemo", {}, [...shellJobs, "build"]],
+    ["push", "documents", {}, shellJobs],
+    ["push", "shared", {}, shellJobs],
+    ["push", "app", {}, shellJobs],
+    ["push", "webDemo", {}, shellJobs],
+    ["push", "page", {}, [...shellJobs, ...engineJobs]],
+    ["push", "engine", {}, [...shellJobs, ...engineJobs]],
+    ["push", "unknown", {}, [...shellJobs, ...engineJobs]],
+    ["workflow_dispatch", "unknown", { inputs: { quick: "true" } }, proofJobs],
+    ["workflow_dispatch", "unknown", { inputs: { quick: "false" } }, all, false],
+    ["workflow_dispatch", "unknown", {}, all, false],
+    ["schedule", "unknown", {}, all, false],
+  ]) {
+    const what = `${event}, ${files}, ${JSON.stringify(options)}`;
+    const r = decide(event, { files: changed[files], pages, ...options });
+    assert.deepEqual([...r.jobs].sort(), [...jobs].sort(), what);
+    assert.equal(r.quick, quick, what);
+    assert.equal(r.draft, options.draft === true && jobs.length > 0, what);
+    // A page job has pages to run, and Stage 6 every page or those.
+    assert.equal(r.pages.length > 0, jobs.includes("page"), what);
+    assert.equal(r.shared, jobs.includes("window"), what);
   }
 });
 
-// A string pin: the three jobs that otherwise always run go by `native`, and
-// run when the `changes` job itself failed.
-test("the native shell's own jobs go by the native output", () => {
-  const workflow = readFileSync(new URL("../workflows/native-proofs.yml", import.meta.url), "utf8");
-  assert.ok(workflow.includes("\n      native: ${{ steps.changes.outputs.native }}\n"));
-  for (const job of ["shell", "build", "gallery"]) {
-    const from = workflow.slice(workflow.indexOf(`\n  ${job}:\n`) + 1);
-    const text = from.slice(0, from.indexOf("\n    steps:\n"));
-    assert.ok(text.includes("\n    needs: changes\n"), job);
-    assert.ok(text.includes("\n    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native == 'true') }}\n"), job);
+test("a change the real speech engine can feel is dictated with before the merge or right after it", () => {
+  for (const f of ["native/ui/kit/buttons.slint", "native/src/window.rs", "native/src/pages/words/model.rs", "native/Cargo.lock", "crates/scribe-core/src/lib.rs", "app/e2e/windows/run.py", ".github/workflows/native-proofs.yml"]) {
+    const jobs = ["pull_request", "push"].map((event) => decide(event, { files: [f], pages }).jobs);
+    for (const job of engineJobs) assert.equal(jobs.filter((list) => list.includes(job)).length, 1, `${job} for ${f}`);
   }
+  // A page's name added to the list and nothing else: the pull request runs
+  // that page only.
+  const listOnly = { files: [".github/workflows/native-proofs.yml"], pages, pageList: { added: ["words"], removed: [] } };
+  assert.equal(decide("pull_request", listOnly).jobs.includes("dictation"), false);
+  assert.equal(decide("push", listOnly).jobs.includes("dictation"), true);
+});
+
+test("each job goes by its own name on the run's list, and the last one waits for all of them", () => {
+  const { changes, result, ...jobs } = jobsOf("native-proofs.yml");
+  assert.deepEqual(Object.keys(jobs).sort(), [...JOBS].sort());
+  for (const [job, text] of Object.entries(jobs)) {
+    const listed = `contains(needs.changes.outputs.jobs, '"${job}"')`;
+    // The shell's two run when the `changes` job itself failed, too.
+    const rule = shellJobs.includes(job) ? `!cancelled() && (needs.changes.result != 'success' || ${listed})` : listed;
+    assert.ok(text.includes(`\n    if: \${{ ${rule} }}\n`), job);
+  }
+  assert.ok(result.includes("\n    if: ${{ always() }}\n"));
+  assert.deepEqual(result.match(/\n    needs: \[(.+)\]\n/)[1].split(", ").sort(), ["changes", ...JOBS].sort());
+  for (const [, name] of workflowText("native-proofs.yml").matchAll(/needs\.changes\.outputs\.(\w+)/g)) {
+    assert.ok(changes.includes(`\n      ${name}: \${{ steps.changes.outputs.${name} }}\n`), name);
+  }
+});
+
+test("the quick build has the profile whose cache it starts from, set before the cache is looked up", () => {
+  const profile = (text) => Object.fromEntries([...text.matchAll(/(CARGO_PROFILE_\w+)(?:: "|=)(\w+)/g)].map((m) => [m[1], m[2]]));
+  // The updater's run on main saves that cache; the installer reads it too.
+  const expected = profile(workflowText("native-updater.yml"));
+  assert.equal(Object.keys(expected).length, 2);
+  assert.deepEqual(profile(workflowText("native-installer.yml")), expected);
+  const jobs = jobsOf("native-proofs.yml");
+  for (const job of ["build", "dictation"]) {
+    assert.deepEqual(profile(jobs[job]), expected, job);
+    assert.ok(jobs[job].indexOf("CARGO_PROFILE_") < jobs[job].indexOf("uses: Swatinem/rust-cache"), job);
+  }
+});
+
+test("the pages share a few machines, each page on one of them and in its job's name", () => {
+  const list = workflowText("native-proofs.yml").match(/\n  NATIVE_PAGES: \|\n((?:    \w+\n)+)/)[1].trim().split(/\s+/);
+  const groups = pageGroups(list);
+  assert.ok(groups.length <= Math.ceil(list.length / 4), `${groups.length} machines for ${list.length} pages`);
+  assert.deepEqual(groups.flatMap((g) => g.pages.split(",")).sort(), [...list].sort());
+  assert.deepEqual(groups.map((g) => g.n), groups.map((_, i) => i + 1));
+  for (const g of groups) assert.equal(g.name, `pages ${g.pages.split(",").join(", ")}`);
+  assert.deepEqual(pageGroups(["history"]), [{ n: 1, name: "history page", pages: "history" }]);
+  // A page nobody has measured yet.
+  assert.deepEqual(pageGroups(["new_page"]).map((g) => g.pages), ["new_page"]);
+  assert.deepEqual(pageGroups([]), []);
 });
 
 test("anything outside native/ runs the app's jobs", () => {
@@ -189,8 +296,8 @@ test("anything outside native/ runs the app's jobs", () => {
     assert.equal(r.rustAudit, true, f);
     assert.deepEqual(r.pages, ["history"], f);
   }
-  // crates/ alone: the native shell's jobs, which always run, cover it on a
-  // pull request; the proofs ran on it before neither.
+  // crates/ alone: the native shell's jobs cover it on a pull request, and
+  // main dictates with it after the merge.
   const crates = run(["crates/scribe-core/src/lib.rs"]);
   assert.equal(crates.shared, false);
   assert.deepEqual(crates.pages, []);
@@ -209,29 +316,23 @@ test("the workflow and this script run everything", () => {
 test("an unknown or empty file list runs everything", () => {
   for (const files of [null, []]) {
     const r = run(files);
-    assert.equal(r.full, true);
     assert.equal(r.app, true);
+    assert.equal(r.rustAudit, true);
     assert.equal(r.shared, true);
     assert.deepEqual(r.pages, pages);
   }
-  assert.equal(classify(["native/README.md"], { pages, full: true }).shared, true);
 });
 
-test("main runs every native check on native, engine and workflow changes", () => {
-  assert.equal(touchesNative("native/ui/pages/history.slint"), true);
-  assert.equal(touchesNative("crates/scribe-core/src/lib.rs"), true);
-  assert.equal(touchesNative(".github/workflows/native-proofs.yml"), true);
-  assert.equal(touchesNative("app/src/App.tsx"), false);
-  assert.equal(touchesNative("docs/NATIVE-PHASE3.md"), false);
+test("the native shell is built from native/ and crates/, and its proofs read the workflow", () => {
+  for (const f of ["native/ui/pages/history.slint", "crates/scribe-core/src/lib.rs", ".github/workflows/native-proofs.yml"]) assert.equal(touchesNative(f), true, f);
+  for (const f of ["app/src/App.tsx", "docs/NATIVE-PHASE3.md", "native/README.md"]) assert.equal(touchesNative(f), false, f);
 });
 
-test("the nightly run and a manual one do everything, with the long repeats", () => {
-  for (const event of ["schedule", "workflow_dispatch"]) {
-    const r = decide(event, { files: null, pages });
-    assert.equal(r.full, true, event);
-    assert.equal(r.shared, true, event);
-    assert.deepEqual(r.pages, pages, event);
-    assert.equal(isNightly(event), true, event);
+test("the nightly run and a manual one do the long repeats, unless the manual one is quick", () => {
+  assert.equal(isNightly("schedule"), true);
+  // GitHub hands a manual run's inputs on as text, and none as null.
+  for (const [inputs, nightly] of [[undefined, true], [null, true], [{}, true], [{ quick: "false" }, true], [{ quick: false }, true], [{ quick: "true" }, false], [{ quick: true }, false]]) {
+    assert.equal(isNightly("workflow_dispatch", { inputs }), nightly, JSON.stringify(inputs));
   }
   for (const event of ["pull_request", "push"]) assert.equal(isNightly(event), false, event);
 });
@@ -253,48 +354,159 @@ test("a report shows whether the long repeat ran", () => {
   assert.throws(() => extraMissing("other", report(), pages));
 });
 
+/** The results `result` reads: `jobs` is the run's list, and each of its jobs passed unless `others` says otherwise. */
+const needsOf = (jobs, others = {}, outputs = {}) => ({
+  changes: { result: "success", outputs: { jobs: JSON.stringify(jobs), ...outputs } },
+  ...Object.fromEntries(JOBS.map((job) => [job, { result: jobs.includes(job) ? "success" : "skipped", outputs: {} }])),
+  ...others,
+});
+
 test("a nightly run fails unless both long repeats are shown to have run", () => {
-  const needs = (reader, contrast) => ({
+  const needs = (reader, contrast) => needsOf(JOBS, {
     memory: { result: "success", outputs: { reader } },
     stage6: { result: "success", outputs: { contrast } },
   });
-  assert.deepEqual(problems(needs("true", "true"), { full: true, nightly: true }), []);
-  assert.equal(problems(needs("false", "true"), { full: true, nightly: true }).length, 1);
-  assert.equal(problems(needs("true", undefined), { full: true, nightly: true }).length, 1);
-  assert.equal(problems({}, { full: true, nightly: true }).length, 2);
-  assert.deepEqual(problems(needs("false", "false"), { full: true }), []);
+  assert.deepEqual(problems(needs("true", "true"), { nightly: true }), []);
+  assert.equal(problems(needs("false", "true"), { nightly: true }).length, 1);
+  assert.equal(problems(needs("true", undefined), { nightly: true }).length, 1);
+  assert.equal(problems(needsOf([]), { nightly: true }).length, 2);
+  assert.deepEqual(problems(needs("false", "false")), []);
 });
 
 // String pins: the jobs hand on what `result` reads.
 test("the workflow's two jobs say whether their repeat ran", () => {
-  const workflow = readFileSync(new URL("../workflows/native-proofs.yml", import.meta.url), "utf8");
+  const jobs = jobsOf("native-proofs.yml");
   for (const [job, { output }] of Object.entries(NIGHTLY_EXTRAS)) {
-    const from = workflow.slice(workflow.indexOf(`\n  ${job}:\n`) + 1);
-    const text = from.slice(0, from.search(/\n  [a-z0-9-]+:\n/));
-    assert.ok(text.includes(`${output}: \${{ steps.extra.outputs.${output} }}`), job);
-    assert.ok(text.includes(`native-ci.mjs extra ${output} proofs-`), job);
+    assert.ok(jobs[job].includes(`${output}: \${{ steps.extra.outputs.${output} }}`), job);
+    assert.ok(jobs[job].includes(`native-ci.mjs extra ${output} proofs-`), job);
   }
-  assert.match(workflow, /needs: \[changes, .*memory.*stage6.*\]\n    if: \$\{\{ always\(\) \}\}/);
 });
 
-test("a push to main runs every native check when it touches one, else none", () => {
-  const native = decide("push", { files: ["crates/scribe-core/src/lib.rs"], pages });
-  assert.equal(native.shared, true);
-  assert.deepEqual(native.pages, pages);
-  assert.equal(decide("push", { files: null, pages }).shared, true);
-  const other = decide("push", { files: ["README.md"], pages });
-  assert.equal(other.shared, false);
-  assert.deepEqual(other.pages, []);
-  assert.equal(other.app, true);
+test("a run is a draft's only when the event and GitHub both say so", (t) => {
+  // Its `::warning::` would become one of this run's own.
+  t.mock.method(console, "log", () => {});
+  const event = (draft) => ({ pull_request: { number: 1, draft } });
+  const unasked = () => assert.fail("asked GitHub");
+  assert.equal(isDraft(event(true), () => true), true);
+  assert.equal(isDraft(event(true), () => false), false);
+  assert.equal(isDraft(event(true), () => { throw new Error("HTTP 502"); }), false);
+  assert.equal(isDraft(event(false), unasked), false);
+  assert.equal(isDraft({}, unasked), false);
 });
 
-test("a draft pull request runs no proof, and a ready one what its files need", () => {
-  const files = ["native/ui/kit/buttons.slint"];
-  const draft = decide("pull_request", { files, pages, draft: true });
-  assert.equal(draft.shared, false);
-  assert.deepEqual(draft.pages, []);
-  assert.equal(decide("pull_request", { files, pages }).shared, true);
-  assert.deepEqual(decide("pull_request", { files: ["native/src/pages/words/model.rs"], pages }).pages, ["words"]);
+// The checks on #364's last commit (2026-12-24), as GitHub listed them. The
+// run for "Ready for review" was cancelled by the one for a push of the same
+// seconds, whose event still said draft: all green, and no proof ran.
+const checks364 = [
+  { conclusion: "cancelled", id: 159667741089, name: "Windows end-to-end" },
+  { conclusion: "cancelled", id: 159667741095, name: "Native installer over the old releases (Windows)" },
+  { conclusion: "cancelled", id: 159667741205, name: "Native app's updater (Windows)" },
+  { conclusion: "success", id: 159667754597, name: "Native app's updater (Windows)" },
+  { conclusion: "success", id: 159667754953, name: "Native installer over the old releases (Windows)" },
+  { conclusion: "skipped", id: 159667809654, name: "Windows end-to-end" },
+  { conclusion: "success", id: 159682726863, name: "Native checks" },
+];
+
+test("a ready pull request lacks what a run left out because it took it for a draft", () => {
+  const skippers = ["Windows end-to-end", "Native installer over the old releases (Windows)", "Native app's updater (Windows)", "Installer upgrade"];
+  const seen = leftOutAsDraft({ ranAsDraft: true, skippers, checks: checks364 });
+  assert.equal(seen.length, 2);
+  assert.match(seen[0], /this run left its proofs out/);
+  assert.match(seen[1], /"Windows end-to-end" was skipped/);
+  // The newest check of a name counts: a run after the skipped one, still going.
+  const later = [{ conclusion: null, id: 159690000000, name: "Windows end-to-end" }, ...checks364];
+  assert.deepEqual(leftOutAsDraft({ ranAsDraft: false, skippers, checks: later }), []);
+  assert.deepEqual(leftOutAsDraft({ ranAsDraft: false, skippers: [], checks: checks364 }), []);
+});
+
+test("every job that skips a draft is one the last check looks up", () => {
+  const found = {};
+  for (const file of readdirSync(new URL("../workflows/", import.meta.url))) {
+    const text = workflowText(file);
+    // Only the two gates below run on a draft alone.
+    const rules = (text.match(/^    if: .*\bdraft\b.*$/gm) ?? []).filter((rule) => !rule.includes("draft == true"));
+    const names = draftSkippers(text);
+    assert.equal(names.length, rules.length, file);
+    if (names.length) found[file] = names;
+  }
+  assert.deepEqual(found["native-installer.yml"], ["Native installer over the old releases (Windows)"]);
+  assert.deepEqual(found["native-updater.yml"], ["Native app's updater (Windows)"]);
+  assert.ok(found["e2e-windows.yml"] && found["updater.yml"] && found["installer-upgrade.yml"], JSON.stringify(found));
+});
+
+test("the native installer and updater ask GitHub whether the pull request is still a draft", () => {
+  for (const file of ["native-installer.yml", "native-updater.yml"]) {
+    const { draft, ...jobs } = jobsOf(file);
+    assert.ok(draft.includes("\n    if: ${{ github.event.pull_request.draft == true }}\n"), file);
+    assert.ok(draft.includes("\n      pull-requests: read"), file);
+    assert.ok(draft.includes("\n      draft: ${{ steps.draft.outputs.draft }}\n"), file);
+    assert.ok(draft.includes("run: node .github/scripts/native-ci.mjs draft"), file);
+    assert.equal(Object.keys(jobs).length, 1, file);
+    for (const text of Object.values(jobs)) {
+      assert.ok(text.includes("\n    needs: draft\n    if: ${{ !cancelled() && needs.draft.outputs.draft != 'true' }}\n"), file);
+    }
+  }
+});
+
+/**
+ * One command of the script, run as the workflows run it, with a `gh` that
+ * answers from `answers`: a part of its arguments, and what it prints. It
+ * fails for anything else, as GitHub does when it cannot answer.
+ */
+function command(name, { event = "pull_request", payload = {}, needs, answers = {} }) {
+  const dir = mkdtempSync(join(tmpdir(), "native-ci-"));
+  try {
+    writeFileSync(join(dir, "event.json"), JSON.stringify(payload));
+    writeFileSync(join(dir, "gh"), `#!${process.execPath}
+const args = process.argv.slice(2).join(" ");
+const found = Object.entries(${JSON.stringify(answers)}).find(([part]) => args.includes(part));
+if (!found) { console.error("HTTP 502: " + args); process.exit(1); }
+console.log(found[1]);
+`, { mode: 0o755 });
+    const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("./native-ci.mjs", import.meta.url)), name], {
+      encoding: "utf8",
+      env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: join(dir, "event.json"), GITHUB_REPOSITORY: "o/r", NATIVE_PAGES: pages.join("\n"), NEEDS: JSON.stringify(needs) },
+    });
+    const outputs = Object.fromEntries([...stdout.matchAll(/^([a-z_]+)=(.*)$/gm)].map((m) => [m[1], m[2]]));
+    return { status, stdout, stderr, outputs, jobs: JSON.parse(outputs.jobs ?? "null") };
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+const draftEvent = { pull_request: { number: 364, draft: true, head: { sha: "aeca621" } } };
+const files364 = { "pulls/364/files": "native/ui/kit/buttons.slint" };
+
+test("a push seconds after the ready click runs the proofs, though its event says draft (#364)", () => {
+  const ready = command("changes", { payload: draftEvent, answers: { ...files364, "pulls/364 --jq .draft": "false" } });
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.deepEqual(ready.jobs.sort(), [...proofJobs].sort());
+  assert.equal(ready.outputs.draft, "false");
+  const draft = command("changes", { payload: draftEvent, answers: { ...files364, "pulls/364 --jq .draft": "true" } });
+  assert.deepEqual(draft.jobs.sort(), [...shellJobs].sort());
+  assert.equal(draft.outputs.draft, "true");
+  // GitHub does not say: the proofs run.
+  const unknown = command("changes", { payload: draftEvent, answers: files364 });
+  assert.deepEqual(unknown.jobs.sort(), [...proofJobs].sort());
+  // The installer's and the updater's gate asks the same way.
+  assert.equal(command("draft", { payload: draftEvent, answers: { "pulls/364 --jq .draft": "false" } }).outputs.draft, "false");
+  assert.equal(command("draft", { payload: draftEvent, answers: { "pulls/364 --jq .draft": "true" } }).outputs.draft, "true");
+  assert.equal(command("draft", { payload: draftEvent }).outputs.draft, "false");
+});
+
+test("the last check fails when the pull request is ready and a run left its proofs out as a draft's (#364)", () => {
+  const checks = { "commits/aeca621/check-runs": checks364.map((check) => JSON.stringify(check)).join("\n") };
+  const needs = needsOf(shellJobs, {}, { draft: "true" });
+  const ready = command("result", { payload: draftEvent, needs, answers: { ...checks, "pulls/364 --jq .draft": "false" } });
+  assert.equal(ready.status, 1, ready.stdout);
+  assert.match(ready.stdout, /::error::.*this run left its proofs out.*"Windows end-to-end" was skipped/);
+  const draft = command("result", { payload: draftEvent, needs, answers: { "pulls/364 --jq .draft": "true" } });
+  assert.equal(draft.status, 0, draft.stdout + draft.stderr);
+  // Its own proofs ran, but another workflow's job was skipped.
+  const other = command("result", { payload: draftEvent, needs: needsOf(proofJobs, {}, { draft: "false" }), answers: { ...checks, "pulls/364 --jq .draft": "false" } });
+  assert.equal(other.status, 1, other.stdout);
+  assert.doesNotMatch(other.stdout, /this run left its proofs out/);
+  // Not a pull request: nothing is asked.
+  assert.equal(command("result", { event: "push", needs: needsOf(shellJobs) }).status, 0);
 });
 
 test("page names are taken literally", () => {
@@ -429,8 +641,7 @@ test("a name added to the page list runs that page; a removed one runs everythin
   assert.equal(realRun([".github/workflows/native-proofs.yml", ".github/scripts/native-ci.mjs"], { added: ["about"], removed: [] }).shared, true);
 });
 
-test("the page list change is read from the workflow's text", async () => {
-  const { pageListChange } = await import("./native-ci.mjs");
+test("the page list change is read from the workflow's text", () => {
   const wf = (pages, extra = "") => `name: Native proofs\n\nenv:\n  # The pages.\n  NATIVE_PAGES: |\n${pages.map((p) => `    ${p}\n`).join("")}\n  SAVE_CACHE: x\n\njobs:\n  shell:\n    runs-on: windows-latest${extra}\n`;
   assert.deepEqual(pageListChange(wf(["history", "general"]), wf(["history", "general", "about"])), { added: ["about"], removed: [] });
   assert.deepEqual(pageListChange(wf(["history", "general"]), wf(["history"])), { added: [], removed: ["general"] });
@@ -440,12 +651,15 @@ test("the page list change is read from the workflow's text", async () => {
   assert.equal(pageListChange("name: x\n", wf(["history"])), null);
 });
 
-test("the result check fails on a failed, cancelled or, on a full run, skipped job", async () => {
-  const { problems } = await import("./native-ci.mjs");
-  const ok = { shell: { result: "success" }, page: { result: "skipped" } };
-  assert.deepEqual(problems(ok, { full: false }), []);
-  assert.deepEqual(problems(ok, { full: true }), ["page did not run on a full run"]);
-  assert.deepEqual(problems({ window: { result: "failure" }, frame: { result: "cancelled" } }, { full: false }), ["window failure", "frame cancelled"]);
+test("the last check fails on a job that failed, was cancelled, or was on the list and did not run", () => {
+  assert.deepEqual(problems(needsOf(shellJobs)), []);
+  assert.deepEqual(problems(needsOf([])), []);
+  assert.deepEqual(problems(needsOf(proofJobs, { window: { result: "failure" }, frame: { result: "cancelled" } })), ["window failure", "frame cancelled"]);
+  // A release build that failed: the proofs that wait for it are skipped.
+  assert.deepEqual(problems(needsOf(proofJobs, { build: { result: "failure" }, window: { result: "skipped" }, page: { result: "skipped" } })), ["build failure", "did not run: window, page"]);
+  // The `changes` job failed: the shell's two run, and no list says so.
+  const lost = needsOf(shellJobs, { changes: { result: "failure", outputs: {} } });
+  assert.deepEqual(problems(lost), ["changes failure", "nothing says which jobs this run has"]);
 });
 
 test("the app's tauri build runs when its dependencies change", () => {
