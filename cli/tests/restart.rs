@@ -5,12 +5,14 @@
 #[allow(dead_code)]
 mod support;
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use scribe_cli::client::DEFAULT_ANSWER_TIMEOUT;
 use support::{frame, MockServer};
 
 /// Kills the watcher when the test ends, however it ends.
@@ -108,6 +110,67 @@ fn watch_goes_on_with_the_new_scribe_after_a_restart() {
     let second = scribe("second-token", "SecondRun");
     write_control(&control, &second, std::process::id());
     watcher.until("SecondRun");
+}
+
+/// The old port taken by something that accepts and says nothing.
+#[test]
+fn watch_goes_on_when_the_old_port_accepts_and_never_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = dir.path().join("control.json");
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let body = format!(
+        r#"{{"schemaVersion":1,"app":"scribe","pid":{},"baseUrl":"http://{}","readToken":"old"}}"#,
+        std::process::id(),
+        silent.local_addr().unwrap()
+    );
+    std::fs::write(&control, body).unwrap();
+
+    let watcher = Watcher::start(&control, &["--human"]);
+    // Kept open, never answered.
+    let _connection = silent.accept().unwrap();
+    let second = scribe("second-token", "SecondRun");
+    write_control(&control, &second, std::process::id());
+    let seen = watcher.until("SecondRun");
+    assert!(
+        seen.iter().any(|line| line.contains("does not answer")),
+        "{seen:#?}"
+    );
+}
+
+/// The limit is on the answer alone: a stream that was answered may then be
+/// quiet for longer than that.
+#[test]
+fn watch_keeps_a_quiet_stream_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = dir.path().join("control.json");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let body = format!(
+        r#"{{"schemaVersion":1,"app":"scribe","pid":{},"baseUrl":"http://{}","readToken":"token"}}"#,
+        std::process::id(),
+        server.local_addr().unwrap()
+    );
+    std::fs::write(&control, body).unwrap();
+
+    let watcher = Watcher::start(&control, &[]);
+    let (mut stream, _) = server.accept().unwrap();
+    let state = |status: &str| {
+        let snapshot = format!(r#"{{"status":"{status}","dictating":false,"busy":false}}"#);
+        frame("state", &snapshot)
+    };
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+    stream.write_all(head.as_bytes()).unwrap();
+    // A frame cut in half by the quiet comes out whole.
+    let quiet = state("AfterTheQuiet");
+    let (start, rest) = quiet.split_at(quiet.len() / 2);
+    stream
+        .write_all(state("BeforeTheQuiet").as_bytes())
+        .unwrap();
+    stream.write_all(start.as_bytes()).unwrap();
+    watcher.until("BeforeTheQuiet");
+    std::thread::sleep(DEFAULT_ANSWER_TIMEOUT + Duration::from_secs(2));
+    stream.write_all(rest.as_bytes()).unwrap();
+    let seen = watcher.until("AfterTheQuiet");
+    assert_eq!(seen.len(), 1, "{seen:#?}");
 }
 
 #[test]

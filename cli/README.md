@@ -88,7 +88,7 @@ scribe watch | jq -c '{dictating, busy, status}'
 ```
 
 **Level-triggered and self-healing.** Act on `busy`/`dictating` from each snapshot; the replay on (re)connect always re-establishes truth.
-On stream close or a refused connection, `watch` emits a synthetic **not-dictating** snapshot (marked with `"offline": true`) and then keeps trying, every 2 seconds at most.
+On stream close, a refused connection or no answer within 5 seconds, `watch` emits a synthetic **not-dictating** snapshot (marked with `"offline": true`) and then keeps trying, every 2 seconds at most.
 Each attempt reads the control file again, so `watch` goes on by itself with a Scribe that was restarted (every start has a new port and token) or started later.
 It says why Scribe is away, for example `Scribe is not running (no control file)`: at the end of the line with `--human`, on stderr otherwise.
 The snapshot is not repeated while Scribe stays away.

@@ -5,10 +5,10 @@
 //! snapshot, and on any disconnect reverts to not-dictating and reconnects with
 //! backoff.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -23,6 +23,9 @@ use crate::snapshot::Snapshot;
 pub const DEFAULT_TCP_KEEPALIVE: Duration = Duration::from_secs(15);
 /// Default connect timeout for both status and watch.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the event stream's server may take to connect and answer with its
+/// headers. The stream that follows has no limit.
+pub const DEFAULT_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Overall timeout for the point-in-time status GET.
 pub const DEFAULT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -74,19 +77,16 @@ fn apply_token(
 
 fn build_client(
     connect_timeout: Duration,
-    overall: Option<Duration>,
+    // For the answer's headers, and again for each read of its body.
+    timeout: Duration,
     keepalive: Option<Duration>,
 ) -> reqwest::Result<reqwest::blocking::Client> {
     let mut b = reqwest::blocking::Client::builder()
         .connect_timeout(connect_timeout)
+        .timeout(timeout)
         // Scribe only answers on this PC. A proxy would get the read token,
         // and would answer for a Scribe that is running.
         .no_proxy();
-    b = match overall {
-        Some(d) => b.timeout(d),
-        // Streaming: no overall cap, or a healthy long-lived stream would be cut.
-        None => b.timeout(None),
-    };
     if let Some(k) = keepalive {
         b = b.tcp_keepalive(k);
     }
@@ -103,7 +103,7 @@ fn map_reqwest_err(e: &reqwest::Error) -> ClientError {
 
 /// Point-in-time `GET /v1/status`.
 pub fn fetch_status(target: &Target) -> Result<FetchedSnapshot, ClientError> {
-    let client = build_client(DEFAULT_CONNECT_TIMEOUT, Some(DEFAULT_STATUS_TIMEOUT), None)
+    let client = build_client(DEFAULT_CONNECT_TIMEOUT, DEFAULT_STATUS_TIMEOUT, None)
         .map_err(|e| ClientError::Transport(e.to_string()))?;
     let req = apply_token(client.get(&target.status_url), target.token.as_deref());
     let resp = req.send().map_err(|e| map_reqwest_err(&e))?;
@@ -154,6 +154,8 @@ pub struct WatchOptions {
     /// Maximum reconnect backoff (exponential up to this ceiling).
     pub backoff_max: Duration,
     pub connect_timeout: Duration,
+    /// See [`DEFAULT_ANSWER_TIMEOUT`].
+    pub answer_timeout: Duration,
     /// TCP keepalive probe interval (half-open detection); see
     /// [`DEFAULT_TCP_KEEPALIVE`].
     pub tcp_keepalive: Duration,
@@ -170,6 +172,7 @@ impl Default for WatchOptions {
             // cost next to nothing, and a restarted Scribe shows up this soon.
             backoff_max: Duration::from_secs(2),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            answer_timeout: DEFAULT_ANSWER_TIMEOUT,
             tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
             max_connects: None,
         }
@@ -280,7 +283,11 @@ fn stream_once<F>(
 where
     F: FnMut(WatchItem) -> bool,
 {
-    let client = match build_client(opts.connect_timeout, None, Some(opts.tcp_keepalive)) {
+    let client = match build_client(
+        opts.connect_timeout,
+        opts.answer_timeout,
+        Some(opts.tcp_keepalive),
+    ) {
         Ok(c) => c,
         Err(e) => return StreamOutcome::Ended(format!("client build failed: {e}")),
     };
@@ -303,7 +310,39 @@ where
         other => return StreamOutcome::Ended(format!("unexpected HTTP {other}")),
     }
 
-    parse_sse(resp, stop, emit)
+    let stream = QuietStream {
+        stream: resp,
+        limit: opts.answer_timeout,
+    };
+    parse_sse(stream, stop, emit)
+}
+
+/// An answered event stream without the answer's time limit, which reqwest's
+/// blocking client puts on each read of the body too: a read that ran into it
+/// is made again. No byte is lost, as such a read has taken none.
+struct QuietStream<R> {
+    stream: R,
+    limit: Duration,
+}
+
+impl<R: Read> Read for QuietStream<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let started = Instant::now();
+            match self.stream.read(buf) {
+                // A lost connection may say it timed out as well, but the
+                // read after that one ends without waiting.
+                Err(e) if is_timeout(&e) && started.elapsed() >= self.limit => {}
+                other => return other,
+            }
+        }
+    }
+}
+
+fn is_timeout(e: &std::io::Error) -> bool {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+        .is_some_and(reqwest::Error::is_timeout)
 }
 
 /// Parse the SSE byte stream frame by frame, dispatching each complete event.
