@@ -68,7 +68,7 @@ test("both bridge runs take the old installers from here", () => {
   assert.equal(LAST_TAURI.version, "0.21.2");
   const release = read("../workflows/release.yml");
   const jobs = {
-    "release.yml": release.slice(release.indexOf("\n  bridge:"), release.indexOf("\n  linux:")),
+    "release.yml": release.slice(release.indexOf("\n  bridge:"), release.indexOf("\n  assemble:")),
     "native-installer.yml": read("../workflows/native-installer.yml"),
   };
   for (const [name, text] of Object.entries(jobs)) {

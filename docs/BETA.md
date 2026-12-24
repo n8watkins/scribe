@@ -120,7 +120,8 @@ Betas, like stable releases, are published only on the owner's word, which he gi
    gh workflow run beta.yml -R n8watkins/scribe --ref main -f commit=<sha> -f version=0.18.0-rc.1 -f dry_run=false
    ```
 
-   Add `-f windows_shell=native` to either for a beta whose setup carries the native app instead of the Tauri one (`docs/NATIVE-PHASE4.md`, "The release pipeline at the switch"); its build also installs the setup over Scribe `0.21.2` and over an older native release before anything is signed.
+   The setup carries the native app (`docs/NATIVE-PHASE4.md`, "The release pipeline at the switch"), and the build also installs it over Scribe `0.21.2` and over an older native release before anything is signed.
+   `-f windows_shell=tauri` builds the Tauri app instead, for a dry run of a version older than the first native beta; any newer one is refused.
 
 The Beta workflow (`.github/workflows/beta.yml`) refuses:
 
@@ -128,7 +129,8 @@ The Beta workflow (`.github/workflows/beta.yml`) refuses:
 - a commit that is not on main, or on which any check main's ruleset requires has not passed (cancelled, failed, still running or missing);
 - an old commit: one that does not carry the beta channel itself (its `updates.rs` names no beta feed), or one that does not descend from the latest stable tag (`v0.17.0` and every release since are in main's history, so this applies to every beta; only a tag left on a release branch that was never merged back would be skipped, and the first rule still applies then);
 - a publishing run from any branch but main (a dry run may run from a branch, never from a tag);
-- a Tauri build once a native beta of that version, or of an older one, is out (see "Once a native beta is out"), so a forgotten `windows_shell=native` stops at the start;
+- a `windows_shell` that is neither `native` nor `tauri`;
+- a Tauri build once a native beta of that version, or of an older one, is out, and a native build of a version before `0.22.0` (see "Once a native beta is out");
 - a file the beta release already has with different bytes: a published beta is never replaced, so a new build needs a new number.
 
 It builds with the Release workflow's own Windows build and install test (`release.yml`, called with `flavor: beta`), setup only, with no key.
@@ -162,8 +164,11 @@ It runs in three places:
 2. The first job of the Release workflow, on a release's rehearsal branch and on a tag, for a tag that was made another way.
 3. The first job of the Beta workflow.
 
-It does nothing until a native beta is published, and it does not choose the app: the switch of the default is a step of the native release itself.
-Until then cut only patches: `npm run release` picks a minor version by itself as soon as main has one `feat` commit.
+It does not choose the app: a release tag and its rehearsal build the native one (`TAG_DEFAULT_SHELL` in `.github/scripts/beta/release-inputs.mjs`), so that is the app `npm run release` is checked for.
+
+It also refuses the native app under a version before `0.22.0`, the first native one.
+`npm run release` picks a patch by itself while main has only fixes, and that would send the native app to everyone as `0.21.3`.
+So a Tauri `0.21.3` needs a pull request that puts the default back to the Tauri app first.
 
 ## If a native stable release is bad
 
@@ -179,20 +184,26 @@ This is for after a native `0.22.0` is out; `docs/NATIVE-PHASE4.md`, "Rollback",
 `RELEASING.md` is release-kit's; these are Scribe's own steps around it.
 
 1. On an up-to-date `main`, run `npm ci` in the repository root, so the release-kit in `node_modules` is the version `package.json` pins.
-2. Release through a pull request:
+   Do not skip it: a checkout can still hold release-kit 2.7.0, which has no rehearsal.
+2. Release through a pull request, naming the bump yourself.
+   For `0.22.0`, the first native release, this is the whole command:
 
    ```sh
-   npm run release -- patch --push --via-pr --pr-timeout 120
+   npm run release -- minor --push --via-pr --pr-timeout 120 --summary "**This is a new Scribe.** It is the same app, rebuilt to run natively on Windows without a web view. Your settings, history, notes, words, models and GitHub sign-in stay where they are. Want the old one back? [Go back to 0.21.2](https://github.com/n8watkins/scribe/blob/main/docs/BETA.md#going-back-to-the-release)."
    ```
 
+   `--summary` is what tells people that `0.22.0` is a new app: it opens the release notes, which otherwise list only the commits since `0.21.2`, and nothing stops a release without it.
+   (`.github/native-beta-note.md` goes on betas only.)
+   A later release of fixes takes `patch` instead of `minor`, and its own `--summary` or none.
+
    release-kit first pushes the release commit to a `release/vX.Y.Z` branch, and the Release workflow runs there as a rehearsal.
-   It builds, installs and signs with a throwaway key and publishes nothing, so it finds what would otherwise fail after the tag: the Vulkan build, the macOS and Linux builds, both installers.
+   It builds the native app, as the tag will, installs it and signs it with a throwaway key and publishes nothing, so it finds what would otherwise fail after the tag: the Vulkan build, both installers, the install over the old releases.
    If it fails, the commit and the branch are removed and nothing is tagged.
    With `--via-pr` (which does nothing without `--push`), it then opens a pull request from that branch, waits for main's required checks, merges it, and only then tags the merged commit.
    If a check fails it closes the pull request and undoes the commit, and nothing is tagged.
    A plain `--push` from an admin's login skips the pull request and its checks, because main's rules let repository admins through; two versions were lost that way before the rehearsal existed (v0.21.0 and v0.21.1).
    The release commit changes the version in the lock files and `tauri.conf.json`, so its "Desktop backend (Windows)" check also builds the setup.
-   Each wait is 30 minutes unless `--pr-timeout` says otherwise, and the rehearsal builds all three systems, which takes longer than that: the whole run for `v0.21.2` took 35 minutes, and the Windows build of the native app alone has taken 49 to 62.
+   Each wait is 30 minutes unless `--pr-timeout` says otherwise, and the rehearsal takes longer than that: the build of the native app alone has taken 49 to 62 minutes, and a whole native run 65 to 69.
    So keep `--pr-timeout 120`.
 
 Either way `npm run release:check` runs first and stops the release when:
@@ -220,7 +231,7 @@ Every stable release and every published beta waits for the owner's click in Git
   GitHub hands an environment's secrets only to a job that names the environment, and holds such a job until a required reviewer approves it.
 - The environment's only required reviewer is the owner, admins cannot bypass it, and only the branch `main` and tags `v*` may use it.
 - One job per workflow names it: "Sign with the updater key" in `release.yml` (a release tag's run) and in `beta.yml` (a publishing run).
-  Building, install tests and the macOS and Linux bundles run first without waiting, so the owner approves something already built and tested.
+  Building and the install tests run first without waiting, so the owner approves something already built and tested.
 - A workflow that does not name the environment cannot read the key, so it fails at signing instead of signing: an old workflow file on another branch (such as `release/0.17`), a workflow added on a branch, or one that forgets the environment.
   A branch other than main that names the environment is refused by GitHub's deployment rule.
 - The first job of a release tag's run ("The owner's approval is set up", `.github/scripts/release-environment.sh`), and the check job of a publishing beta run, refuse to go on unless the environment exists with those rules: GitHub would otherwise make an environment with no rules the first time a job named it.
@@ -264,6 +275,6 @@ Until step 4, the signing jobs read the repository secrets (an environment's job
 
 The beta channel is Windows only.
 Scribe for macOS and Linux is paused (2026-12-13): their copies still check the stable feed, but are offered a version only when the feed lists a release for their system in its `platforms` map (macOS: `darwin-universal`, `darwin-aarch64` or `darwin-x86_64`; Linux: `linux-x86_64`, `linux-x86_64-appimage` or `linux-x86_64-deb`; `UpdateOs` in `crates/scribe-core/src/updates.rs`), which it does not today, and a feed without a `platforms` map offers them nothing; they never install updates themselves, and the beta release has no package for them.
-Their builds are unchanged: the Release workflow still builds and tests the macOS and Linux bundles for every stable release, and a beta run skips them.
+`v0.21.2` was the last release with macOS and Linux files: the Release workflow builds and publishes Windows only, and the README and the install guides link to that release by its tag.
 The engine code the beta channel adds runs on every system, and on macOS and Linux it never reads the beta feed.
-Pull requests build and test Windows only (`AGENTS.md`, "CI: Windows only"): `macos.yml` and `linux.yml` run only when the Release workflow calls them for a stable release, so a change that touches macOS or Linux is first built and tested there at release time.
+Pull requests build and test Windows only (`AGENTS.md`, "CI: Windows only"): `macos.yml` and `linux.yml` are kept so both can come back, and run only when someone starts them by hand, so nothing else builds or tests a change that touches macOS or Linux.
