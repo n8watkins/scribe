@@ -11,8 +11,8 @@ use scribe_core::{
 };
 
 use super::engine::{Change, ModelsEngine, ModelsSettings};
-use super::fixtures::{FixtureModels, engine_status};
-use super::model::{self, ModelsModel, Pill};
+use super::fixtures::{FixtureModels, engine_status, models_for};
+use super::model::{self, ListRead, ModelsModel, Pill};
 use super::{ModelsController, WeakModels};
 use crate::pages::settings_sync::pause::{Pause, stopped};
 
@@ -399,6 +399,41 @@ fn a_refresh_that_waited_its_turn_still_counts_as_the_newer_read() {
     let view = p.model().view();
     assert_eq!(view.storage_count, "0 models downloaded");
     assert!(!view.loading);
+}
+
+#[test]
+fn an_older_list_never_replaces_a_newer_one() {
+    let list = |scene: &str| Ok(models_for(scene, None));
+    let failed = || Err(CommandError::new("fixture_failure", "No list."));
+    let downloaded = |m: &ModelsModel| m.view().storage_count;
+    let listed = |m: &mut ModelsModel, number, answer| {
+        m.loading = true;
+        m.listed(ListRead { number, answer });
+        assert!(
+            !m.loading,
+            "no answer, a dropped one included, leaves it on"
+        );
+    };
+
+    // An older list, or an older failure, after a newer list: dropped.
+    let mut m = ModelsModel::default();
+    listed(&mut m, 2, list("models"));
+    listed(&mut m, 1, list("none"));
+    assert_eq!(downloaded(&m), "3 models downloaded");
+    listed(&mut m, 1, failed());
+    assert_eq!(m.error, None, "the list shown is newer than the failure");
+    listed(&mut m, 3, list("none"));
+    assert_eq!(downloaded(&m), "0 models downloaded");
+
+    // A newer read that failed says so and hides no list: neither the one
+    // shown nor an older one still on its way.
+    let mut m = ModelsModel::default();
+    listed(&mut m, 2, failed());
+    listed(&mut m, 1, list("models"));
+    assert_eq!(downloaded(&m), "3 models downloaded");
+    assert_eq!(m.error.as_deref(), Some("No list."));
+    listed(&mut m, 3, failed());
+    assert_eq!(downloaded(&m), "3 models downloaded");
 }
 
 #[test]
