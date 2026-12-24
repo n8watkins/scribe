@@ -47,7 +47,7 @@ const POLL_TIMEOUT: Duration = Duration::from_secs(900);
 /// Refresh before expiry so a request cannot start with an almost-dead token.
 const REFRESH_WINDOW: Duration = Duration::from_secs(5 * 60);
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StoredCredential {
     version: u8,
     access_token: String,
@@ -354,20 +354,26 @@ pub fn access_token(service: &str) -> Result<String, CommandError> {
         .refresh_token_expires_at
         .is_some_and(|expires_at| expires_at <= now)
     {
-        let _ = sign_out(service);
+        forget_credential(service, &credential);
         return Err(unauthorized());
     }
 
     match refresh_credential(refresh_token, now) {
-        Ok(refreshed) => {
-            replace_credential(service, &refreshed)?;
-            Ok(refreshed.access_token)
-        }
+        Ok(refreshed) => replace_credential(service, &credential, &refreshed),
         Err(error) if error.code == "github_unauthorized" => {
-            let _ = sign_out(service);
+            forget_credential(service, &credential);
             Err(error)
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Clears `dead`, a credential that can't be renewed any more (best-effort),
+/// but no sign-in made since it was read.
+fn forget_credential(service: &str, dead: &StoredCredential) {
+    let _changes = lock_credential();
+    if load_credential(service).is_ok_and(|stored| stored == *dead) {
+        let _ = clear_credential(service);
     }
 }
 
@@ -375,6 +381,10 @@ pub fn access_token(service: &str) -> Result<String, CommandError> {
 /// is success.
 pub fn sign_out(service: &str) -> Result<(), CommandError> {
     let _changes = lock_credential();
+    clear_credential(service)
+}
+
+fn clear_credential(service: &str) -> Result<(), CommandError> {
     let entry = keychain_entry(service)?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
@@ -405,15 +415,35 @@ fn lock_credential() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Stores a renewed credential, unless the one before it is gone: GitHub was
-/// disconnected while it was renewed, and stays so.
-fn replace_credential(service: &str, credential: &StoredCredential) -> Result<(), CommandError> {
+/// Stores `fresh`, what `renewed` was renewed to, over it.
+fn replace_credential(
+    service: &str,
+    renewed: &StoredCredential,
+    fresh: &StoredCredential,
+) -> Result<String, CommandError> {
     let _changes = lock_credential();
-    match load_credential(service) {
-        Err(error) if error.code == "github_not_signed_in" => Err(error),
+    keep_renewed(renewed, fresh, load_credential(service), |credential| {
+        store_credential(service, credential)
+    })
+}
+
+/// [`replace_credential`] over what is `stored` now and how to `store`, so a
+/// test needs no keychain. Answers the access token to use. GitHub may have
+/// been disconnected during the renewal, and stays so; or connected anew
+/// after that, and then the new sign-in is kept and used.
+fn keep_renewed(
+    renewed: &StoredCredential,
+    fresh: &StoredCredential,
+    stored: Result<StoredCredential, CommandError>,
+    store: impl FnOnce(&StoredCredential) -> Result<(), CommandError>,
+) -> Result<String, CommandError> {
+    match stored {
+        Err(error) if error.code == "github_not_signed_in" => return Err(error),
+        Ok(stored) if stored != *renewed => return Ok(stored.access_token),
         // Also when it can't be read now: the one before it no longer works.
-        _ => store_credential(service, credential),
+        _ => store(fresh)?,
     }
+    Ok(fresh.access_token.clone())
 }
 
 /// Stores a complete GitHub App credential in the keychain under `service`.
@@ -1514,6 +1544,43 @@ mod tests {
                 hits.is_empty(),
                 "{file} reads the flavor's identifier on lines {hits:?}: use core.credential_service()"
             );
+        }
+    }
+
+    /// A renewal is stored over the credential that was renewed only: never
+    /// after a disconnect, and never over a sign-in made meanwhile, which is
+    /// the one to use then.
+    #[test]
+    fn a_renewal_replaces_only_the_credential_it_renewed() {
+        let credential = |name: &str| StoredCredential {
+            refresh_token: Some(format!("ghr_{name}")),
+            ..StoredCredential::legacy(format!("ghu_{name}"))
+        };
+        let gone = || CommandError::new("github_not_signed_in", "gone");
+        let cases = [
+            ("renewed", Ok(credential("old")), Some("ghu_fresh"), true),
+            (
+                "signed in again",
+                Ok(credential("new")),
+                Some("ghu_new"),
+                false,
+            ),
+            ("disconnected", Err(gone()), None, false),
+            (
+                "unreadable",
+                Err(failure("locked")),
+                Some("ghu_fresh"),
+                true,
+            ),
+        ];
+        for (name, stored, token, stores) in cases {
+            let mut kept = None;
+            let used = keep_renewed(&credential("old"), &credential("fresh"), stored, |fresh| {
+                kept = Some(fresh.access_token.clone());
+                Ok(())
+            });
+            assert_eq!(kept.is_some(), stores, "{name}");
+            assert_eq!(used.ok().as_deref(), token, "{name}");
         }
     }
 
