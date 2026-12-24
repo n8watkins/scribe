@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::config::Target;
+use crate::config::{Resolution, Target};
 use crate::snapshot::Snapshot;
 
 /// TCP keepalive probe interval for the SSE stream. reqwest's *blocking* client
@@ -166,7 +166,9 @@ impl Default for WatchOptions {
         WatchOptions {
             reconnect: true,
             backoff_initial: Duration::from_millis(500),
-            backoff_max: Duration::from_secs(10),
+            // A look at the control file and a refused connection on this PC
+            // cost next to nothing, and a restarted Scribe shows up this soon.
+            backoff_max: Duration::from_secs(2),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
             max_connects: None,
@@ -174,7 +176,21 @@ impl Default for WatchOptions {
     }
 }
 
-/// Stream `GET /v1/events`, invoking `emit` for each [`WatchItem`].
+/// Stream `GET /v1/events` of one server that never moves (`--base-url`, and
+/// tests): [`follow`] with a fixed target.
+pub fn watch<F>(target: &Target, opts: &WatchOptions, stop: Arc<AtomicBool>, emit: F)
+where
+    F: FnMut(WatchItem) -> bool,
+{
+    follow(|| Resolution::Online(target.clone()), opts, stop, emit);
+}
+
+/// Stream `GET /v1/events` of the Scribe that `resolve` finds, invoking `emit`
+/// for each [`WatchItem`].
+///
+/// `resolve` is asked again before every connection: each start of Scribe
+/// answers on a new port with a new token, so the address of the run that
+/// ended never answers again.
 ///
 /// `emit` returns `false` to stop the loop (used by the binary's signal path
 /// and by tests). `stop` is an out-of-band flag checked between reconnects.
@@ -182,41 +198,62 @@ impl Default for WatchOptions {
 /// Level-triggered: every `state` event (and the initial replay) re-establishes
 /// truth, so a reconnect is always safe. On disconnect the caller first sees a
 /// synthetic `Offline` item, guaranteeing a crashed producer can never leave a
-/// consumer believing dictation is still active.
-pub fn watch<F>(target: &Target, opts: &WatchOptions, stop: Arc<AtomicBool>, mut emit: F)
+/// consumer believing dictation is still active. While Scribe stays away, the
+/// item comes again only when the reason changes, not at every attempt.
+pub fn follow<R, F>(mut resolve: R, opts: &WatchOptions, stop: Arc<AtomicBool>, mut emit: F)
 where
+    R: FnMut() -> Resolution,
     F: FnMut(WatchItem) -> bool,
 {
     let mut backoff = opts.backoff_initial;
     let mut connects: usize = 0;
+    // The reason last given since an event was last heard.
+    let mut told: Option<String> = None;
 
     loop {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(max) = opts.max_connects {
-            if connects >= max {
+        let reason = match resolve() {
+            Resolution::Offline(reason) => reason.reason(),
+            Resolution::Online(target) => {
+                if opts.max_connects.is_some_and(|max| connects >= max) {
+                    return;
+                }
+                connects += 1;
+
+                let mut heard = false;
+                let outcome = stream_once(&target, opts, &stop, &mut |item| {
+                    heard = true;
+                    emit(item)
+                });
+                if heard {
+                    told = None;
+                    backoff = opts.backoff_initial;
+                }
+                match outcome {
+                    StreamOutcome::StoppedByCaller => return,
+                    StreamOutcome::Ended(reason) => reason,
+                }
+            }
+        };
+
+        // Revert to not-dictating immediately.
+        if told.as_deref() != Some(reason.as_str()) {
+            told = Some(reason.clone());
+            let snap = Snapshot::offline();
+            let raw = serde_json::to_value(&snap).unwrap_or(Value::Null);
+            let keep_going = emit(WatchItem::Offline {
+                snapshot: snap,
+                raw,
+                reason,
+            });
+            if !keep_going {
                 return;
             }
         }
-        connects += 1;
-
-        let outcome = stream_once(target, opts, &stop, &mut emit);
-        match outcome {
-            StreamOutcome::StoppedByCaller => return,
-            StreamOutcome::Ended(reason) => {
-                // Revert to not-dictating immediately.
-                let snap = Snapshot::offline();
-                let raw = serde_json::to_value(&snap).unwrap_or(Value::Null);
-                let keep_going = emit(WatchItem::Offline {
-                    snapshot: snap,
-                    raw,
-                    reason,
-                });
-                if !keep_going || !opts.reconnect {
-                    return;
-                }
-            }
+        if !opts.reconnect {
+            return;
         }
 
         // Backoff before reconnecting, checking stop as we wait.
@@ -251,7 +288,14 @@ where
         .header("Accept", "text/event-stream");
     let resp = match req.send() {
         Ok(r) => r,
-        Err(e) => return StreamOutcome::Ended(map_reqwest_err(&e).to_string()),
+        Err(e) => {
+            return StreamOutcome::Ended(match map_reqwest_err(&e) {
+                ClientError::Offline(_) => {
+                    format!("Scribe does not answer at {}", target.base_url)
+                }
+                other => other.to_string(),
+            })
+        }
     };
     match resp.status().as_u16() {
         200 => {}
@@ -259,8 +303,6 @@ where
         other => return StreamOutcome::Ended(format!("unexpected HTTP {other}")),
     }
 
-    // Reset backoff conceptually happens at the call site on the next loop; the
-    // successful connect means the next `Ended` starts a fresh offline cycle.
     parse_sse(resp, stop, emit)
 }
 
@@ -281,9 +323,11 @@ where
         }
         line.clear();
         match buf.read_line(&mut line) {
-            Ok(0) => return StreamOutcome::Ended("stream closed (EOF)".to_string()),
+            Ok(0) => return StreamOutcome::Ended("Scribe closed the connection".to_string()),
             Ok(_) => {}
-            Err(e) => return StreamOutcome::Ended(format!("read error: {e}")),
+            Err(e) => {
+                return StreamOutcome::Ended(format!("the connection to Scribe was lost: {e}"))
+            }
         }
 
         // Strip the trailing newline (and optional CR).
