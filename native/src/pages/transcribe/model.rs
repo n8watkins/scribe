@@ -52,20 +52,21 @@ pub const DROP_BUSY: &str =
 pub const PICK_BUSY: &str =
     "Scribe is still transcribing a file. Choose the next one when it is done.";
 
-/// The refusal of a dropped file whose type Scribe does not know.
-pub fn unreadable(path: &Path) -> String {
+/// The refusal of a dropped file whose type Scribe does not know. ffmpeg may
+/// still read it, and a typed path of any type is tried, so it says that way.
+pub fn unknown_type(path: &Path) -> String {
     let what = match path.extension() {
         Some(extension) => format!(".{} files", extension.to_string_lossy().to_lowercase()),
         None => "this type of file".to_string(),
     };
-    format!("Scribe cannot read {what}. Drop an audio or video file, such as MP3, WAV, M4A or MP4.")
+    format!("Scribe does not know {what}. If this is audio or video, type its path or use Browse.")
 }
 
 /// What is being dragged over the page, told by its names alone: the disk
 /// is asked only once it is let go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dragged {
-    /// One file of a type Scribe reads.
+    /// One file of a type Scribe knows.
     Media,
     /// One thing whose name is no audio or video file's: another type, or a
     /// folder.
@@ -135,6 +136,13 @@ impl TranscribeModel {
         self.error = Some(friendly_message(error));
     }
 
+    /// A file was not taken. The last failure goes: typing clears only this
+    /// line, and would bring that one back.
+    fn refuse(&mut self, why: impl Into<String>) {
+        self.error = None;
+        self.refused = Some(why.into());
+    }
+
     /// Puts a chosen file in the field, as if its path had been typed.
     /// Nothing starts, and the last result stays until something does.
     fn choose(&mut self, path: &Path) {
@@ -153,7 +161,7 @@ impl TranscribeModel {
     pub fn picked(&mut self, answer: Result<Option<PathBuf>, CommandError>) {
         match answer {
             Ok(None) => {}
-            Ok(Some(_)) if self.busy => self.refused = Some(PICK_BUSY.into()),
+            Ok(Some(_)) if self.busy => self.refuse(PICK_BUSY),
             Ok(Some(path)) => self.choose(&path),
             Err(error) => self.fail(&error),
         }
@@ -188,7 +196,7 @@ impl TranscribeModel {
             self.choice += 1;
             return Some(self.choice);
         };
-        self.refused = Some(refusal.into());
+        self.refuse(refusal);
         None
     }
 
@@ -199,11 +207,11 @@ impl TranscribeModel {
             return;
         }
         if self.busy {
-            self.refused = Some(DROP_BUSY.into());
+            self.refuse(DROP_BUSY);
         } else if is_folder {
-            self.refused = Some(DROP_FOLDER.into());
+            self.refuse(DROP_FOLDER);
         } else if !is_known_media(path) {
-            self.refused = Some(unreadable(path));
+            self.refuse(unknown_type(path));
         } else {
             self.choose(path);
         }
@@ -234,8 +242,8 @@ impl TranscribeModel {
             ),
             Dragged::Other => sign(
                 false,
-                "Scribe cannot read this",
-                "Drop an audio or video file, such as MP3, WAV, M4A or MP4.",
+                "Scribe does not know this type",
+                "If this is audio or video, type its path or use Browse.",
             ),
         })
     }

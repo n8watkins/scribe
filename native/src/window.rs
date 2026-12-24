@@ -1920,14 +1920,18 @@ impl Inner {
 
     /// Files dragged over the window go to the Transcribe a file page, while
     /// it is open with nothing over it. The page takes only a drop it saw
-    /// come in, so one that began anywhere else does nothing.
-    fn file_drag(&self, drag: FileDrag) {
-        if matches!(drag, FileDrag::Over(_)) {
+    /// come in, so one that began anywhere else does nothing; one let go
+    /// after the page went only ends the drag.
+    fn file_drag(&self, mut drag: FileDrag) {
+        if drag != FileDrag::Left {
             let covered = self.window.borrow().as_ref().is_none_or(|ui| {
                 ui.get_dialog_open() || ui.global::<crate::ui::FrameSlots>().get_overlay_shown()
             });
             if covered || !self.transcribe_shown.get() {
-                return;
+                if matches!(drag, FileDrag::Over(_)) {
+                    return;
+                }
+                drag = FileDrag::Left;
             }
         }
         let page = self.transcribe.borrow().clone();
@@ -3546,21 +3550,15 @@ fn watch_window_events(ui: &ScribeWindow) {
         // The Hotkeys page names keys by their place and ends a recording
         // on a press elsewhere.
         pages::hotkeys::show::observe(event);
+        if let Some(drag) = FileDrag::of(event) {
+            with_frame(|inner| inner.file_drag(drag));
+        }
         match event {
             WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
             WindowEvent::Focused(true) => with_frame(|inner| {
                 inner.focus_check();
                 inner.follow_startup_switch();
             }),
-            WindowEvent::HoveredFile(path) => {
-                with_frame(|inner| inner.file_drag(FileDrag::Over(path.clone())));
-            }
-            WindowEvent::HoveredFileCancelled => {
-                with_frame(|inner| inner.file_drag(FileDrag::Left));
-            }
-            WindowEvent::DroppedFile(path) => {
-                with_frame(|inner| inner.file_drag(FileDrag::Dropped(path.clone())));
-            }
             // While the Hotkeys page records, Ctrl+K is a key to record.
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed

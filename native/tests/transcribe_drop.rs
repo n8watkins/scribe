@@ -60,6 +60,7 @@ mod proof {
         Enter(Vec<PathBuf>),
         Leave,
         Drop(Vec<PathBuf>),
+        MoveMouse,
         Done,
     }
 
@@ -92,6 +93,19 @@ mod proof {
             },
             Step {
                 what: "the drag gone",
+                model: |m, _| m.dragged.is_none() && m.path.is_empty(),
+                sign: false,
+                then: Then::Enter(one.clone()),
+            },
+            // The app dragging the file ends here, so no leave is said.
+            Step {
+                what: "a file dragged in, and its app closed",
+                model: |m, _| m.dragged == Some(Dragged::Media),
+                sign: true,
+                then: Then::MoveMouse,
+            },
+            Step {
+                what: "that drag gone at the next mouse move",
                 model: |m, _| m.dragged.is_none() && m.path.is_empty(),
                 sign: false,
                 then: Then::Enter(one.clone()),
@@ -149,6 +163,7 @@ mod proof {
                 Then::Enter(files) => target.enter(files),
                 Then::Leave => target.leave(),
                 Then::Drop(files) => target.drop(files),
+                Then::MoveMouse => target.move_mouse(),
                 Then::Done => {
                     let _ = slint::quit_event_loop();
                     return;
@@ -180,7 +195,7 @@ mod drag {
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
     };
     use windows_sys::Win32::UI::Shell::DROPFILES;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetPropW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, SendMessageW, WM_MOUSEMOVE};
     use windows_sys::core::{HRESULT, w};
 
     const S_OK: HRESULT = 0;
@@ -257,15 +272,22 @@ mod drag {
         S_OK
     }
 
-    /// The drop target a window registered with Windows.
-    pub struct DropTarget(*mut Target);
+    /// The drop target a window registered with Windows, and the window.
+    pub struct DropTarget(*mut Target, HWND);
 
     impl DropTarget {
         /// `RegisterDragDrop` keeps it as a property of the window.
         pub fn of(window: isize) -> Option<Self> {
             // SAFETY: a property read of this process's own window.
             let target = unsafe { GetPropW(window as HWND, w!("OleDropTargetInterface")) };
-            (!target.is_null()).then(|| Self(target.cast()))
+            (!target.is_null()).then(|| Self(target.cast(), window as HWND))
+        }
+
+        /// The message a mouse move in the window is; the pointer stays.
+        pub fn move_mouse(&self) {
+            let place = (200 << 16) | 200;
+            // SAFETY: a message with no pointers to this process's own window.
+            unsafe { SendMessageW(self.1, WM_MOUSEMOVE, 0, place) };
         }
 
         pub fn enter(&self, paths: &[PathBuf]) {

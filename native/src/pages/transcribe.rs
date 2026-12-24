@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use engine::TranscribeEngine;
 use model::TranscribeModel;
 use scribe_core::error::CommandError;
+use slint::winit_030::winit::event::WindowEvent;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
@@ -63,6 +64,21 @@ pub enum FileDrag {
     Over(PathBuf),
     Left,
     Dropped(PathBuf),
+}
+
+impl FileDrag {
+    /// What a window event says of a drag, if anything. A mouse move says
+    /// none is under way: during one, Windows sends the mouse to the app the
+    /// files come from. That app can close without Windows saying the drag
+    /// left, and the sign would stay.
+    pub fn of(event: &WindowEvent) -> Option<Self> {
+        match event {
+            WindowEvent::HoveredFile(path) => Some(Self::Over(path.clone())),
+            WindowEvent::DroppedFile(path) => Some(Self::Dropped(path.clone())),
+            WindowEvent::HoveredFileCancelled | WindowEvent::CursorMoved { .. } => Some(Self::Left),
+            _ => None,
+        }
+    }
 }
 
 /// The page's state and the engine behind it. Clones share one state.

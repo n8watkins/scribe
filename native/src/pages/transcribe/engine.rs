@@ -10,6 +10,8 @@
 //! saved as a transcript, and neither is this one.
 
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::time::Duration;
 
 use scribe_core::{
     core::{CoreCell, CoreLookup},
@@ -106,11 +108,31 @@ impl TranscribeEngine for CoreTranscribe {
     }
 }
 
+/// The longest Browse waits for the last file's folder before it opens
+/// without it.
+#[cfg(windows)]
+const FOLDER_WAIT: Duration = Duration::from_secs(1);
+
+/// Whether `ask` said yes within `limit`. It is asked on a thread of its own,
+/// left to end by itself: a network drive that is offline answers only after
+/// many seconds, and a mapped one looks like any other drive.
+#[cfg(any(windows, test))]
+pub(super) fn in_time(limit: Duration, ask: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (say, said) = std::sync::mpsc::channel();
+    let asked = std::thread::Builder::new()
+        .name("transcribe-folder".into())
+        .spawn(move || {
+            // Nobody listens once the limit has passed.
+            let _ = say.send(ask());
+        });
+    asked.is_ok() && said.recv_timeout(limit).unwrap_or(false)
+}
+
 /// The Windows file dialog, as Words' Import file opens it: on the calling
 /// thread (never the interface's), over the main window, which waits under
 /// it. It lists the types the engine reads, or every file for one that only
-/// ffmpeg may know. With no `folder` yet, or one that is gone, Windows opens
-/// the folder Scribe's dialogs used last.
+/// ffmpeg may know. With no `folder` yet, or one that is gone or does not answer,
+/// Windows opens the folder Scribe's dialogs used last.
 #[cfg(windows)]
 fn pick_file(
     parent: Option<isize>,
@@ -121,7 +143,12 @@ fn pick_file(
         .set_title("Choose a file to transcribe")
         .add_filter("Audio and video files", &media)
         .add_filter("All files", &["*"]);
-    if let Some(folder) = folder.filter(|folder| folder.is_dir()) {
+    if let Some(folder) = folder
+        && in_time(FOLDER_WAIT, {
+            let folder = folder.to_path_buf();
+            move || folder.is_dir()
+        })
+    {
         dialog = dialog.set_directory(folder);
     }
     if let Some(hwnd) = parent {

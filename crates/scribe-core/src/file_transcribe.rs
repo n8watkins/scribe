@@ -23,14 +23,14 @@ pub const WHISPER_NATIVE_EXTENSIONS: &[&str] = &["wav", "mp3", "flac", "ogg"];
 /// of each with the command below. ffmpeg reads more than this list and
 /// [`CONVERTED_AUDIO_EXTENSIONS`], so a typed path of any type is still tried.
 pub const CONVERTED_VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "mpg", "mpeg", "mts", "m2ts", "3gp", "flv",
-    "ogv", "vob",
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "asf", "mpg", "mpeg", "ts", "mts", "m2ts",
+    "3gp", "3g2", "flv", "f4v", "ogv", "vob",
 ];
 
 /// The audio formats offered beside whisper-cli's own, converted by ffmpeg.
 pub const CONVERTED_AUDIO_EXTENSIONS: &[&str] = &[
-    "m4a", "m4b", "aac", "wma", "opus", "oga", "aiff", "aif", "amr", "mka", "weba", "ac3", "caf",
-    "mp2",
+    "m4a", "m4b", "m4r", "aac", "wma", "opus", "oga", "aiff", "aif", "aifc", "amr", "mka", "weba",
+    "ac3", "caf", "mp2", "mpga", "wv",
 ];
 
 /// Every extension offered when choosing a file to transcribe, lower case and
@@ -286,7 +286,8 @@ mod tests {
     #[test]
     fn known_media_is_what_whisper_reads_and_what_ffmpeg_converts() {
         for name in [
-            "a.wav", "b.MP3", "c.flac", "d.Ogg", "e.mp4", "f.M4A", "g.mkv",
+            "a.wav", "b.MP3", "c.flac", "d.Ogg", "e.mp4", "f.M4A", "g.mkv", "h.ts", "i.3G2",
+            "j.asf", "k.mpga", "l.m4r",
         ] {
             assert!(is_known_media(Path::new(name)), "{name}");
         }

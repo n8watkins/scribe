@@ -8,7 +8,7 @@ use super::engine::{FileText, TranscribeEngine};
 use super::fixtures::{FixtureTranscribe, LATENCY_MS, PATH, TEXT};
 use super::model::{
     DROP_BUSY, DROP_FOLDER, DROP_SEVERAL, Dragged, PICK_BUSY, TranscribeModel, readable_ms,
-    unreadable,
+    unknown_type,
 };
 use super::{FileDrag, TranscribeController};
 
@@ -69,10 +69,10 @@ fn a_drop_scribe_cannot_take_says_why_and_leaves_the_field() {
         ),
         (&[folder.path()], DROP_FOLDER.into()),
         (&[&named], DROP_FOLDER.into()),
-        (&[report], unreadable(report)),
+        (&[report], unknown_type(report)),
         (
             &[Path::new("/files/README")],
-            unreadable(Path::new("README")),
+            unknown_type(Path::new("README")),
         ),
     ];
     for (files, why) in cases {
@@ -81,11 +81,95 @@ fn a_drop_scribe_cannot_take_says_why_and_leaves_the_field() {
         assert_eq!(page.model().path, "typed.wav", "{files:?}");
         assert_eq!(page.model().dragged, None, "{files:?}");
     }
-    assert!(unreadable(report).starts_with("Scribe cannot read .docx files. "));
-    assert!(unreadable(Path::new("README")).starts_with("Scribe cannot read this type of file. "));
+    // A typed path of any type is still tried, so neither line says no.
+    assert_eq!(
+        unknown_type(report),
+        "Scribe does not know .docx files. If this is audio or video, type its path or use Browse."
+    );
+    assert_eq!(
+        unknown_type(Path::new("README")),
+        "Scribe does not know this type of file. If this is audio or video, type its path or use Browse."
+    );
     // Typing again clears the line.
     page.edit("typed.mp3");
     assert_eq!(page.model().problem(), None);
+}
+
+#[test]
+fn a_refused_drop_ends_the_error_before_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = Arc::new(FixtureTranscribe::new(None));
+    let page = TranscribeController::new(engine.clone());
+    let refused: [&[&Path]; 3] = [
+        &[Path::new("a.mp3"), Path::new("b.mp3")],
+        &[folder.path()],
+        &[Path::new("/files/report.docx")],
+    ];
+    for files in refused {
+        page.edit("talk.mkv");
+        engine.fail_next("ffmpeg_required", "This file format needs ffmpeg.");
+        page.start();
+        assert!(page.wait_idle(WAIT));
+        assert_eq!(
+            page.model().problem(),
+            Some("This file format needs ffmpeg.")
+        );
+        drop_all(&page, files);
+        assert_ne!(
+            page.model().problem(),
+            Some("This file format needs ffmpeg.")
+        );
+        page.edit("talk.mkvx");
+        assert_eq!(page.model().problem(), None, "{files:?}");
+    }
+}
+
+/// The app dragging a file can close or crash, and Windows then says no
+/// leave. The mouse moves in the window only when no drag is under way.
+#[test]
+fn a_mouse_move_ends_a_drag_that_never_left() {
+    use slint::winit_030::winit::{
+        dpi::PhysicalPosition,
+        event::{DeviceId, WindowEvent},
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let clip = folder.path().join("clip.mp3");
+    std::fs::write(&clip, b"not read").unwrap();
+    let page = TranscribeController::new(Arc::new(FixtureTranscribe::new(None)));
+    let hear = |event: WindowEvent| {
+        if let Some(drag) = FileDrag::of(&event) {
+            page.drag(drag);
+        }
+    };
+    hear(WindowEvent::HoveredFile(clip.clone()));
+    assert!(page.model().drop_sign().is_some());
+    hear(WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(10.0, 10.0),
+    });
+    assert_eq!(page.model().drop_sign(), None, "the sign went");
+    // The next file is one file, not the second of the drag that died.
+    hear(WindowEvent::HoveredFile(clip.clone()));
+    assert_eq!(page.model().dragged, Some(Dragged::Media));
+    hear(WindowEvent::DroppedFile(clip.clone()));
+    assert!(page.wait_idle(WAIT));
+    assert_eq!(page.model().path, clip.to_string_lossy());
+}
+
+#[test]
+fn a_folder_that_does_not_answer_never_holds_up_browse() {
+    use super::engine::in_time;
+    assert!(in_time(WAIT, || true));
+    assert!(!in_time(WAIT, || false));
+    // An offline network drive: no answer until the test ends.
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let asked = std::time::Instant::now();
+    assert!(!in_time(Duration::from_millis(50), move || {
+        let _ = ended.recv_timeout(WAIT);
+        true
+    }));
+    assert!(asked.elapsed() < WAIT / 2, "it waited for the drive");
+    drop(end);
 }
 
 #[test]

@@ -478,5 +478,28 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     main.navigate(Page::TranscribeFile);
     pump(&main);
     shown(&clip.to_string_lossy());
+
+    // ---- nor is one that came in over the page and is let go elsewhere ----
+    let other = folder.path().join("other.mp3");
+    std::fs::write(&other, b"not read").unwrap();
+    let let_go = |why: &str| {
+        main.file_drag(FileDrag::Dropped(other.clone()));
+        pump(&main);
+        main.navigate(Page::TranscribeFile);
+        ui.set_dialog_open(false);
+        pump(&main);
+        assert!(!says(&ui, DROP_HERE), "{why}");
+        assert_eq!(
+            field(&ui).accessible_value().as_deref(),
+            Some(&*clip.to_string_lossy()),
+            "{why}"
+        );
+    };
+    main.file_drag(FileDrag::Over(other.clone()));
+    main.navigate(Page::Home);
+    let_go("Home opened during the drag");
+    main.file_drag(FileDrag::Over(other.clone()));
+    ui.set_dialog_open(true);
+    let_go("a dialog opened during the drag");
     assert_eq!(engine.calls().len(), calls, "{:?}", engine.calls());
 }

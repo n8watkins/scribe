@@ -12,9 +12,10 @@
 //! `error` (a file that needs ffmpeg), `compact` (`done` at 960 x 660, the
 //! Compact window's tighter card), `drag` (a file dragged over the page),
 //! `drag-busy` (the same while one is transcribed), `refused` (two files
-//! dropped at once) and `compact-drag` (a file Scribe cannot read dragged
-//! over `done` at 960 x 660). `drag` and `refused` are this app's own, with
-//! no page to copy, so they are drawn in all six themes.
+//! dropped at once), `compact-drag` (a file of a type Scribe does not know
+//! dragged over `done` at 960 x 660) and `compact-refused` (the same file
+//! dropped). These are this app's own, with no page to copy, so all but
+//! `drag-busy` are drawn in all six themes.
 //!
 //! `done-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `done` scene at 125 percent (1120 x 760 logical px) and 150 percent (960
@@ -50,7 +51,7 @@ const PIXEL_SHARE: f64 = 0.001;
 const WAIT: Duration = Duration::from_secs(10);
 
 /// The scenes and the window size each is drawn at.
-const SCENES: [(&str, (u32, u32)); 10] = [
+const SCENES: [(&str, (u32, u32)); 11] = [
     ("default", (1120, 760)),
     ("busy", (1120, 760)),
     ("done", (1120, 760)),
@@ -61,10 +62,11 @@ const SCENES: [(&str, (u32, u32)); 10] = [
     ("drag-busy", (1120, 760)),
     ("refused", (1120, 760)),
     ("compact-drag", (960, 660)),
+    ("compact-refused", (960, 660)),
 ];
 
 /// The scenes drawn in the other themes too.
-const EVERY_THEME: [&str; 2] = ["drag", "refused"];
+const EVERY_THEME: [&str; 4] = ["drag", "refused", "compact-drag", "compact-refused"];
 
 /// The scaled screens drawn: the scale and the window's size (logical px).
 const SCALED: [(f32, (u32, u32)); 2] = [(1.25, (1120, 760)), (1.5, (960, 660))];
@@ -221,6 +223,11 @@ fn draw_all() -> Vec<(String, Picture)> {
             page.drag(FileDrag::Over(file.into()));
             settle(!busy);
         }
+        if scene == "compact-refused" {
+            page.drag(FileDrag::Over("report.docx".into()));
+            page.drag(FileDrag::Dropped("report.docx".into()));
+            settle(true);
+        }
         if scene == "saved" {
             page.copy();
             settle(true);
@@ -256,11 +263,13 @@ fn draw_all() -> Vec<(String, Picture)> {
         ("emerald", ThemeName::Emerald),
         ("violet", ThemeName::Violet),
     ] {
-        for scene in EVERY_THEME {
-            pictures.push((
-                format!("{scene}-{theme_name}"),
-                draw(theme, scene, (1120, 760), 1.0),
-            ));
+        for (scene, size) in SCENES {
+            if EVERY_THEME.contains(&scene) {
+                pictures.push((
+                    format!("{scene}-{theme_name}"),
+                    draw(theme, scene, size, 1.0),
+                ));
+            }
         }
     }
 
