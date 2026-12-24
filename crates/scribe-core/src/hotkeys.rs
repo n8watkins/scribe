@@ -305,6 +305,16 @@ struct ChordWatcherHandle {
     thread: std::thread::JoinHandle<()>,
 }
 
+impl ChordWatcherHandle {
+    /// Stops the watcher and waits for it, a resting one too.
+    fn end(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        #[cfg(windows)]
+        crate::platform::keys().note();
+        let _ = self.thread.join();
+    }
+}
+
 /// The registered hotkeys and their live state, held by `core::Core`. A
 /// cheap handle: clones share one [`HotkeyRuntime`].
 #[derive(Clone, Default)]
@@ -569,8 +579,7 @@ fn configure_toggle_watcher(core: &Core, vk: Option<i32>, trigger: TriggerEdge) 
 
     if let Ok(mut guard) = runtime.toggle_watcher.lock() {
         if let Some(watcher) = guard.take() {
-            watcher.stop.store(true, Ordering::SeqCst);
-            let _ = watcher.thread.join();
+            watcher.end();
         }
     }
     runtime.toggle_watched.store(false, Ordering::SeqCst);
@@ -607,13 +616,17 @@ fn configure_toggle_watcher(core: &Core, vk: Option<i32>, trigger: TriggerEdge) 
     }
 }
 
-/// Polls the toggle key. A lasting thread, so it owns its handle.
+/// Polls the toggle key while it is held or keys move, and rests otherwise
+/// (`key_watch`). A lasting thread, so it owns its handle.
 #[cfg(windows)]
 fn run_toggle_watcher(core: Core, vk: i32, trigger: TriggerEdge, stop: Arc<AtomicBool>) {
+    use crate::{key_watch, platform};
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
     let mut was_down = false;
-    while !stop.load(Ordering::SeqCst) {
+    let look = || {
         let down = (unsafe { GetAsyncKeyState(vk) } as u16) & 0x8000 != 0;
         if down && !was_down {
             match trigger {
@@ -624,8 +637,16 @@ fn run_toggle_watcher(core: Core, vk: i32, trigger: TriggerEdge, stop: Arc<Atomi
             on_toggle_key_up(&core);
         }
         was_down = down;
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        down
+    };
+    platform::listen_for_keys();
+    key_watch::watch(
+        platform::keys(),
+        platform::hears_keys,
+        POLL_INTERVAL,
+        &stop,
+        look,
+    );
     // Never leave a Q grab behind when the watcher is being replaced (only the
     // Release path ever arms it).
     if was_down && trigger == TriggerEdge::Release {
@@ -1248,8 +1269,7 @@ fn configure_chord_watcher(core: &Core, bindings: Vec<(ModifierChord, HotkeyActi
     let runtime = core.hotkey_runtime();
 
     if let Some(watcher) = runtime.take_watcher() {
-        watcher.stop.store(true, Ordering::SeqCst);
-        let _ = watcher.thread.join();
+        watcher.end();
     }
 
     runtime.store_chord_bindings(bindings.clone());
@@ -1754,11 +1774,7 @@ fn dispatch_chord_released(core: &Core, action: HotkeyAction) {
 #[cfg(windows)]
 mod windows_chord {
     use std::{
-        sync::{
-            atomic::{AtomicBool, Ordering},
-            Arc,
-        },
-        thread,
+        sync::{atomic::AtomicBool, Arc},
         time::{Duration, Instant},
     };
 
@@ -1768,7 +1784,7 @@ mod windows_chord {
     };
 
     use super::{dispatch_chord_pressed, dispatch_chord_released, HotkeyAction, ModifierChord};
-    use crate::core::Core;
+    use crate::{core::Core, key_watch, platform};
 
     const POLL_INTERVAL: Duration = Duration::from_millis(30);
     const ARMING_DELAY: Duration = Duration::from_millis(150);
@@ -1789,7 +1805,8 @@ mod windows_chord {
         Suppressed,
     }
 
-    /// Polls the modifier chords. A lasting thread, so it owns its handle.
+    /// Polls the modifier chords while one is held or keys move, and rests
+    /// otherwise (`key_watch`). A lasting thread, so it owns its handle.
     pub(super) fn run_watcher(
         core: Core,
         bindings: Vec<(ModifierChord, HotkeyAction)>,
@@ -1797,15 +1814,25 @@ mod windows_chord {
     ) {
         let mut states = vec![ChordState::Idle; bindings.len()];
 
-        while !stop.load(Ordering::SeqCst) {
+        let look = || {
             let snapshot = ModifierSnapshot::capture();
 
             for (index, (chord, action)) in bindings.iter().enumerate() {
                 states[index] = step(&core, *chord, *action, states[index], snapshot);
             }
 
-            thread::sleep(POLL_INTERVAL);
-        }
+            states
+                .iter()
+                .any(|state| !matches!(state, ChordState::Idle))
+        };
+        platform::listen_for_keys();
+        key_watch::watch(
+            platform::keys(),
+            platform::hears_keys,
+            POLL_INTERVAL,
+            &stop,
+            look,
+        );
     }
 
     fn step(

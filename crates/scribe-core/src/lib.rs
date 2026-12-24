@@ -35,6 +35,8 @@ pub mod host;
 pub mod hotkeys;
 pub mod import;
 pub mod incremental;
+#[cfg(any(windows, test))]
+mod key_watch;
 pub mod mic_check;
 pub mod model_manager;
 pub mod models;

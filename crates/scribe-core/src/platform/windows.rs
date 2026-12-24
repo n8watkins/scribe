@@ -3,9 +3,11 @@
 
 mod clipboard_loan;
 mod foreground;
+mod key_events;
 mod mic_state;
 
 pub use self::clipboard_loan::{lend_clipboard_text, ClipboardLoan};
+pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
 use super::{
     app_process, choose_stop_target, in_front_for_the_paste, window_kind, PasteTarget, SeenWindow,
