@@ -574,8 +574,8 @@ The Windows proof, `native/scripts/transcribe.ps1`, drives the release window on
 | The focus after Enter in the field | The field keeps it: it takes no keys while the transcription runs and takes them again after | headless |
 | A progress bar or percentage | Not in today's page; not built (the engine reports none) | |
 | Cancel | Not in today's page; not built: the engine's `transcribe_file` cannot be stopped once whisper-cli runs, and a Cancel button would change today's page. Left for the owner to decide | |
-| Choosing the file in a dialog | Not in today's page (the path is typed); not built | |
-| Dropping a file on the page | Not in today's page; not built | |
+| Choosing the file in a dialog | Native only: Browse, between the field and Transcribe, opens the Windows file dialog over the window, on a thread of its own. It lists the audio and video types the engine knows (`media_extensions` in `scribe_core::file_transcribe`) or all files, and starts in the folder of the last file browsed, dropped or transcribed; after a restart, or when that folder does not answer within a second (an offline network drive), where Windows remembers. The file goes in the field and nothing starts | headless (mouse and keyboard), unit; the dialog itself is not opened by any check |
+| Dropping a file on the page | Native only: winit registers the window as a drop target and names the files, so no window procedure is replaced. It gives no place, so the whole window takes the drop while the page is open with no dialog over it. A sign covers the page and says what letting go does; one file of a known type goes in the field, and several, a folder, another type, or any file while one is transcribed is refused in one line. A type Scribe does not know may still be typed or browsed, and the line says so. A file let go after the page changed is not taken, and a drag whose app closed ends at the next mouse move | headless, unit, pictures (`drag`, `drag-busy`, `refused`, `compact-drag`, `compact-refused`), the real drop target on a Windows runner (`native/tests/transcribe_drop.rs`) |
 | Leaving the page while it runs | Different, on purpose: today's page is unmounted, the transcription goes on in the backend and its text is lost, and the page comes back empty. The native page's state is kept while the shell runs: the transcription goes on after the page or the window closes, and the page opens again on it, then on its text | headless (left and closed while held, opened again on the text), unit |
 | A second file while one runs | Same on the page: the field and Transcribe wait, and a start does nothing. Different after leaving: today's empty page lets a second start, which waits for the first (the engine runs one whisper at a time); the native page still shows the first running | headless, unit |
 | The page opened again after a finished transcription | Different: shows the typed path and the last result; today's starts empty | headless |
@@ -592,7 +592,7 @@ The Windows proof, `native/scripts/transcribe.ps1`, drives the release window on
 | Save when `<file>.txt` is already there | Same as today: it is written over with no question | real engine |
 | History | Same: a file transcription is not saved to History, today or here | real engine |
 | Logs | The text and the file's path are never logged; a failure logs its code only. A proof run's journal (`transcribe-calls.txt`) names the command and only whether the path was the fixture's own, never a path or a text | review, unit (the journal) |
-| Tab order: the field, Transcribe, the result, Copy, Save | Done; Shift+Tab as Windows sends it | headless |
+| Tab order: the field, Transcribe, the result, Copy, Save | Done, with Browse after the field; Shift+Tab as Windows sends it | headless |
 | "Transcribe a file" found by the settings search (Ctrl+K) | Opens the page | not checked |
 
 ## Developer, behavior by behavior

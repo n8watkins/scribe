@@ -102,7 +102,7 @@ $report = [ordered]@{
 $STAGE6_PAGES = @(
   @{ page = "Home"; proof = "home"; stops = 13; dialog = ""; before = "" }
   @{ page = "History"; proof = "history"; stops = 74; dialog = "Clear all"; before = "" }
-  @{ page = "Transcribe a file"; proof = "transcribe"; stops = 1; dialog = ""; before = "" }
+  @{ page = "Transcribe a file"; proof = "transcribe"; stops = 2; dialog = ""; before = "" }
   @{ page = "Dictation"; proof = "dictation_page"; stops = 4; dialog = ""; before = "" }
   @{ page = "Words"; proof = "words"; stops = 21; dialog = "Format"; before = "" }
   @{ page = "Microphone"; proof = "microphone"; stops = 6; dialog = ""; before = "" }
