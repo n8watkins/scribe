@@ -12,6 +12,13 @@
 //! any key moved. Otherwise it rests until a key moves, and looks once every
 //! [`SAFETY_LOOK`] anyway. Where key events cannot be relied on
 //! (`platform::hears_keys`), it never rests.
+//!
+//! Should the key events stop without Windows saying so, the registered
+//! hotkey of the toggle key still wakes its watcher
+//! (`hotkeys::handle_shortcut`), so a short tap is not missed. A chord of
+//! modifiers has no hotkey Windows could register; there the safety look sees
+//! it, up to [`SAFETY_LOOK`] late. A chord is held while the user speaks, so
+//! it is seen, and once it is, its release is seen at the full rate.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -24,6 +31,60 @@ use std::time::{Duration, Instant};
 pub(crate) const AWAKE: Duration = Duration::from_millis(500);
 /// The longest a watcher rests, in case a key moved and nobody told.
 pub(crate) const SAFETY_LOOK: Duration = Duration::from_secs(1);
+
+/// How soon Windows is asked for the key events again while it refuses them.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+
+/// What the watchers in `hotkeys` rest on.
+pub(crate) static KEYS: KeyActivity = KeyActivity::new();
+
+/// Tests that count looks on, or wake, the shared [`KEYS`] take this lock.
+#[cfg(test)]
+pub(crate) static KEYS_IN_A_TEST: Mutex<()> = Mutex::new(());
+
+/// Paces asking for the key events while they do not come: watchers that
+/// cannot rest look about 130 times a second, and each look would ask.
+pub(crate) struct Asking {
+    state: Mutex<Asked>,
+}
+
+struct Asked {
+    last: Option<Instant>,
+    refused: bool,
+}
+
+impl Asking {
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: Mutex::new(Asked {
+                last: None,
+                refused: false,
+            }),
+        }
+    }
+
+    /// Whether to ask now: at once the first time, then every [`ASK_AGAIN`].
+    pub(crate) fn due(&self) -> bool {
+        let mut asked = self.lock();
+        let due = asked.last.is_none_or(|last| last.elapsed() >= ASK_AGAIN);
+        if due {
+            asked.last = Some(Instant::now());
+        }
+        due
+    }
+
+    /// Notes the answer. True for the first refusal in a row, the one to log.
+    pub(crate) fn answered(&self, granted: bool) -> bool {
+        let mut asked = self.lock();
+        let first = !granted && !asked.refused;
+        asked.refused = !granted;
+        first
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Asked> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 /// Tells the resting watchers that a key moved: that one did, never which.
 pub(crate) struct KeyActivity {
@@ -215,6 +276,51 @@ mod tests {
             let looked = looks_in(looks, Duration::from_millis(500));
             assert!(looked >= 10, "{looked} looks in 500 ms");
         });
+    }
+
+    /// The two watchers while Windows refuses the key events: they look at
+    /// the full rate, but ask about once a second and log the refusal once.
+    #[test]
+    fn refused_key_events_are_asked_for_once_a_second_and_logged_once() {
+        let keys = KeyActivity::new();
+        let asking = Asking::new();
+        let (asked, logged) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let hears = || {
+            if asking.due() {
+                asked.fetch_add(1, Ordering::SeqCst);
+                if asking.answered(false) {
+                    logged.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            false
+        };
+        let stop = AtomicBool::new(false);
+        let looks = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for interval in [TOGGLE, CHORD] {
+                let (keys, hears, stop, looks) = (&keys, &hears, &stop, &looks);
+                scope.spawn(move || {
+                    watch(keys, hears, interval, stop, || {
+                        looks.fetch_add(1, Ordering::SeqCst);
+                        false
+                    })
+                });
+            }
+            let _end = End(&stop, &keys);
+            thread::sleep(Duration::from_millis(2_500));
+        });
+        let looks = looks.load(Ordering::SeqCst);
+        let asked = asked.load(Ordering::SeqCst);
+        let logged = logged.load(Ordering::SeqCst);
+        assert!(looks >= 50, "only {looks} looks");
+        assert!(
+            (2..=3).contains(&asked) && logged == 1,
+            "asked {asked} times and logged {logged} times in 2.5 seconds"
+        );
+        // Granted, then lost again: that is a new refusal to log.
+        assert!(!asking.answered(true));
+        assert!(asking.answered(false));
+        assert!(!asking.answered(false));
     }
 
     /// A rebind stops the watchers and waits for them: a rest ends then.

@@ -39,17 +39,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::integrity_level;
-use crate::key_watch::KeyActivity;
+use crate::key_watch::{Asking, KeyActivity, KEYS};
 
-static KEYS: KeyActivity = KeyActivity::new();
+static ASKING: Asking = Asking::new();
 static STARTED: Once = Once::new();
 /// The window key events come to; 0 while there is none.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 /// Asks the thread to register its window again.
 const WM_REGISTER: u32 = WM_APP + 1;
-/// The keyboard, in raw input's words: the generic desktop page's usage 6.
-const KEYBOARD: (u16, u16) = (1, 6);
+/// What Windows' keyboard driver takes keys from, in raw input's words: the
+/// generic desktop page's usages 6, a keyboard, and 7, a keypad of its own.
+/// Raw input comes only from the usages asked for, attached yet or not.
+const KEYBOARDS: [(u16, u16); 2] = [(1, 6), (1, 7)];
 
 /// What the watchers rest on.
 pub(crate) fn keys() -> &'static KeyActivity {
@@ -76,9 +78,11 @@ pub(crate) fn hears_keys() -> bool {
     }
     let window = HWND(window as *mut _);
     if !is_registered(window) {
-        // SAFETY: a message with no pointers in it; a window that is gone
-        // only makes the call fail.
-        let _ = unsafe { PostMessageW(window, WM_REGISTER, WPARAM(0), LPARAM(0)) };
+        if ASKING.due() {
+            // SAFETY: a message with no pointers in it; a window that is gone
+            // only makes the call fail.
+            let _ = unsafe { PostMessageW(window, WM_REGISTER, WPARAM(0), LPARAM(0)) };
+        }
         return false;
     }
     !hidden_from_us()
@@ -130,21 +134,22 @@ fn hidden_window() -> windows::core::Result<HWND> {
 }
 
 fn register(window: HWND) {
-    let keyboard = RAWINPUTDEVICE {
-        usUsagePage: KEYBOARD.0,
-        usUsage: KEYBOARD.1,
+    let devices = KEYBOARDS.map(|(page, usage)| RAWINPUTDEVICE {
+        usUsagePage: page,
+        usUsage: usage,
         dwFlags: RIDEV_INPUTSINK,
         hwndTarget: window,
-    };
-    // SAFETY: one initialized entry, its size given, that outlives the call.
+    });
+    // SAFETY: initialized entries, their size given, that outlive the call.
     let registered =
-        unsafe { RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32) };
-    if let Err(error) = registered {
+        unsafe { RegisterRawInputDevices(&devices, size_of::<RAWINPUTDEVICE>() as u32) };
+    let first_refusal = ASKING.answered(registered.is_ok());
+    if let (Err(error), true) = (registered, first_refusal) {
         log::warn!("Could not listen for key events; the hotkeys are polled: {error}");
     }
 }
 
-/// Whether this process's raw keyboard input still comes to `window`.
+/// Whether all of this process's raw keyboard input still comes to `window`.
 fn is_registered(window: HWND) -> bool {
     let mut devices = [RAWINPUTDEVICE::default(); 16];
     let mut count = devices.len() as u32;
@@ -157,13 +162,12 @@ fn is_registered(window: HWND) -> bool {
         )
     };
     // u32::MAX: an error, or more devices than there is room for.
-    devices
-        .get(..found as usize)
-        .unwrap_or_default()
-        .iter()
-        .any(|device| {
-            (device.usUsagePage, device.usUsage) == KEYBOARD && device.hwndTarget == window
+    let ours = devices.get(..found as usize).unwrap_or_default();
+    KEYBOARDS.iter().all(|&keyboard| {
+        ours.iter().any(|device| {
+            (device.usUsagePage, device.usUsage) == keyboard && device.hwndTarget == window
         })
+    })
 }
 
 /// Whether the app in front runs with more rights than Scribe, or that can't
@@ -207,7 +211,7 @@ fn may_run_above_us(process_id: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::key_watch::watch;
+    use crate::key_watch::{watch, KEYS_IN_A_TEST};
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::{Duration, Instant};
@@ -258,7 +262,11 @@ mod tests {
         if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
             return;
         }
+        let _alone = KEYS_IN_A_TEST
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         listen_for_keys();
+        // Windows took both usages: only then is this true.
         wait_for("listening", Duration::from_secs(5), hears_keys);
 
         let stop = AtomicBool::new(false);

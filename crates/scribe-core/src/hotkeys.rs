@@ -350,10 +350,10 @@ pub struct HotkeyRuntime {
     /// registration completed never leaks the Q grab.
     toggle_held: AtomicBool,
     /// Native watcher that polls the toggle key (press AND release edges).
-    /// Plugin events are unreliable for it: an unmodified Backquote hashes
-    /// to shortcut id 0, which global_hotkey never delivers, and the plugin
-    /// reports no Released state for it either. The plugin registration is
-    /// kept solely so the OS suppresses the keystroke.
+    /// The plugin's own release comes from a slower poll and says nothing of
+    /// the note chord, so its events never toggle. The plugin registration is
+    /// kept so the OS suppresses the keystroke, and its press wakes a resting
+    /// watcher (`key_watch`).
     toggle_watcher: Mutex<Option<ChordWatcherHandle>>,
     /// True while the toggle watcher owns the toggle key; plugin events for
     /// ToggleDictation are ignored then.
@@ -547,9 +547,14 @@ pub fn handle_shortcut(core: &Core, shortcut: &HotKey, event: GlobalHotKeyEvent)
     };
 
     // The native toggle watcher owns the toggle key when it could be
-    // mapped to a pollable virtual key; the plugin registration only exists
-    // to suppress the keystroke then.
+    // mapped to a pollable virtual key; the plugin registration suppresses
+    // the keystroke then. Its event is no press, but it has a resting watcher
+    // look at the key now, should the key events have stopped coming.
     if action == HotkeyAction::ToggleDictation && runtime.toggle_watched.load(Ordering::SeqCst) {
+        #[cfg(any(windows, test))]
+        if event.state == HotKeyState::Pressed {
+            crate::key_watch::KEYS.note();
+        }
         return;
     }
 
@@ -570,8 +575,8 @@ pub fn handle_shortcut(core: &Core, shortcut: &HotKey, event: GlobalHotKeyEvent)
 }
 
 /// Stops any running toggle-key watcher and starts a fresh one when the toggle
-/// binding maps to a pollable virtual key (needed in both modes — modifier-less
-/// keys deliver no plugin events). In Release mode the watcher arms the Q note
+/// binding maps to a pollable virtual key, in both modes (see
+/// `HotkeyRuntime::toggle_watcher`). In Release mode the watcher arms the Q note
 /// chord on key down and runs the toggle on key up (unless Q fired). In Press
 /// mode it runs the toggle on key down and skips the note chord entirely.
 fn configure_toggle_watcher(core: &Core, vk: Option<i32>, trigger: TriggerEdge) {
@@ -1112,9 +1117,8 @@ fn register_hotkey_set_in(
     watchers.configure_chords(registration.chord_bindings);
 
     // The toggle key gets a native press/release watcher whenever its binding
-    // maps to a pollable virtual key (see configure_toggle_watcher) - needed in
-    // both modes, since modifier-less keys deliver no plugin events at all. The
-    // watcher fires on the edge the toggle trigger selects.
+    // maps to a pollable virtual key (see configure_toggle_watcher), in both
+    // modes. The watcher fires on the edge the toggle trigger selects.
     watchers.configure_toggle(registration.toggle_vk, hotkeys.toggle_dictation_trigger);
 
     registration.failures
@@ -2671,6 +2675,73 @@ mod tests {
         on_toggle_key_press(&target);
         assert_eq!(target.event_names(), ["toggle_dictation"]);
         assert_eq!(target.submitted(), [(Intent::Toggle, 1)]);
+    }
+
+    /// Short taps of the toggle key while Windows tells of no key event at
+    /// all: the key's registered hotkey wakes the resting watcher, which sees
+    /// each tap once. The hotkey's own events toggle nothing.
+    #[test]
+    fn the_registered_toggle_key_wakes_the_resting_watcher_and_counts_as_no_press() {
+        use crate::key_watch::{watch, KEYS, KEYS_IN_A_TEST};
+        use std::{sync::atomic::AtomicUsize, thread, time::Duration};
+
+        let _alone = lock_or_recover(&KEYS_IN_A_TEST);
+        let test = crate::core::test_core::TestCore::new();
+        // The default toggle key: its id is 0.
+        let key = HotKey::new(None, Code::Backquote);
+        assert_eq!(key.id(), 0);
+        let runtime = test.core.hotkey_runtime();
+        runtime.replace_bindings(HashMap::from([(key.id(), HotkeyAction::ToggleDictation)]));
+        runtime.toggle_watched.store(true, Ordering::SeqCst);
+        let event = |state| {
+            let id = key.id();
+            handle_shortcut(&test.core, &key, GlobalHotKeyEvent { id, state });
+        };
+
+        let (stop, down) = (AtomicBool::new(false), AtomicBool::new(false));
+        let presses = AtomicUsize::new(0);
+        let mut seen = Vec::new();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut was_down = false;
+                watch(
+                    &KEYS,
+                    || true,
+                    Duration::from_millis(10),
+                    &stop,
+                    || {
+                        let is_down = down.load(Ordering::SeqCst);
+                        if is_down && !was_down {
+                            presses.fetch_add(1, Ordering::SeqCst);
+                        }
+                        was_down = is_down;
+                        is_down
+                    },
+                );
+            });
+            for _ in 0..4 {
+                // Past the time the last tap kept it awake.
+                thread::sleep(Duration::from_millis(730));
+                down.store(true, Ordering::SeqCst);
+                event(HotKeyState::Pressed);
+                thread::sleep(Duration::from_millis(100));
+                down.store(false, Ordering::SeqCst);
+                event(HotKeyState::Released);
+                seen.push(presses.load(Ordering::SeqCst));
+            }
+            stop.store(true, Ordering::SeqCst);
+            KEYS.note();
+        });
+
+        assert_eq!(seen, [1, 2, 3, 4], "presses seen after each tap");
+        assert!(test.ran.lock().unwrap().is_empty(), "nothing was toggled");
+        let announced = test.host.events();
+        assert!(
+            !announced
+                .iter()
+                .any(|event| event.name() == "scribe:hotkey-action"),
+            "{announced:?}"
+        );
     }
 
     /// The note chord: `note_dictation`, then a note toggle.
