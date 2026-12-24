@@ -68,6 +68,7 @@ pub mod events {
         model_manager::ModelDownloadProgress,
         output::{OutputFailedPayload, OutputResult, OutputStartedPayload},
         replacements_file::ReplacementsInfo,
+        send_voice::VoiceSendEvent,
         settings::AppSettings,
         speech_engine::EngineStatus,
         updates::UpdateSnapshot,
@@ -129,6 +130,11 @@ pub mod replacements_file {
 
     use crate::text_replace::TextReplacement;
     include!(concat!(env!("OUT_DIR"), "/replacements_file.rs"));
+}
+
+pub mod send_voice {
+    use serde::Serialize;
+    include!(concat!(env!("OUT_DIR"), "/send_voice.rs"));
 }
 
 pub mod gpu {

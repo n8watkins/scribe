@@ -88,7 +88,10 @@ scribe watch | jq -c '{dictating, busy, status}'
 ```
 
 **Level-triggered and self-healing.** Act on `busy`/`dictating` from each snapshot; the replay on (re)connect always re-establishes truth.
-On stream close or a refused connection, `watch` emits a synthetic **not-dictating** snapshot (marked with `"offline": true`) and then reconnects with exponential backoff.
+On stream close, a refused connection or no answer within 5 seconds, `watch` emits a synthetic **not-dictating** snapshot (marked with `"offline": true`) and then keeps trying, every 2 seconds at most.
+Each attempt reads the control file again, so `watch` goes on by itself with a Scribe that was restarted (every start has a new port and token) or started later.
+It says why Scribe is away, for example `Scribe is not running (no control file)`: at the end of the line with `--human`, on stderr otherwise.
+The snapshot is not repeated while Scribe stays away.
 A crashed Scribe therefore can never leave a follower believing dictation is still active.
 
 Stop it with Ctrl-C.
@@ -111,7 +114,7 @@ Stale-or-dead **always** resolves to not-dictating (contract section 7). This cl
 
 - `~/.scribe/control.json` missing or unparseable -> Scribe not running -> not-dictating (never hangs).
 - The discovery file's `pid` is checked for liveness (`kill -0` on Unix, `OpenProcess` on Windows); a dead process voids the file. Disable with `--no-pid-check`.
-- Connection refused / stream closed -> not-dictating, then reconnect with backoff (`watch`) or report offline with exit 3 (`status`).
+- Connection refused / stream closed -> not-dictating, then read the control file and connect again (`watch`) or report offline with exit 3 (`status`).
 - A discovery or snapshot `schemaVersion` newer than v1 is rejected (discovery) or warned about while trusting only the two booleans (snapshot).
 
 ## The snapshot

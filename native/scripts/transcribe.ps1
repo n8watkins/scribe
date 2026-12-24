@@ -11,8 +11,10 @@
 #      and by Enter, the page while one runs, a transcription that goes on
 #      when the page is left, Copy and Save by keyboard (a held key copies
 #      once, a slow save keeps the focus), a refused save, and an engine
-#      refusal read out at once (an assertive live region);
-#   K  every control reached by Tab in today's order and named for a
+#      refusal read out at once (an assertive live region); and Browse (the
+#      fixture answers, no dialog opens) and the sign a dragged file brings
+#      (tests/transcribe_drop.rs drops files the way Windows does);
+#   K  every control reached by Tab in order and named for a
 #      screen reader;
 #   M  memory: the window open on Home, the page open, a transcription
 #      done, the page left, and the window closed.
@@ -95,6 +97,8 @@ $FFMPEG = "This file format needs ffmpeg to decode. Install ffmpeg and add it to
 $SAVE_REFUSED = "Could not write $FILE_PATH.txt. Access is denied. (os error 5)"
 $DESCRIPTION = "Turn an audio or video file into text, on this computer. WAV, MP3, FLAC and OGG work as they are; other formats such as MP4, MKV and M4A need ffmpeg installed."
 $BUSY_NOTE = "Transcribing. Large files can take a while."
+$DROP_NOTE = "You can also drop a file anywhere on this page."
+$DROP_SIGN = "Drop the file here. Then press Transcribe to turn it into text."
 $FIELD_NAME = "Audio or video file path"
 $RESULT_NAME = "File transcription result"
 $SAVE_NAME = "Save as .txt next to the file"
@@ -137,8 +141,10 @@ function Run-Proofs {
     $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
     Check-All "names" "Every control and line is named for a screen reader" ([ordered]@{
       "the path field is an Edit named '$FIELD_NAME'" = [bool](Field $h)
+      "Browse is a button" = [bool](Btn $h "Browse")
       "Transcribe is a button" = [bool](Btn $h "Transcribe")
       "the sentence about formats is read out" = (Has-Text $h $DESCRIPTION)
+      "the line about dropping a file is read out" = (Has-Text $h $DROP_NOTE)
       "no control is nameless" = @(($nameless.Count -eq 0), "$(if ($nameless.Count) { $nameless -join '; ' } else { 'none' })")
     }) "" "K"
   }
@@ -186,17 +192,17 @@ function Run-Proofs {
     }) "" "K"
   }
 
-  Try-Check "K" "tab-order" "Tab reaches every control in today's order, Shift+Tab goes back" {
+  Try-Check "K" "tab-order" "Tab reaches every control in order, Shift+Tab goes back" {
     Click-El (Field $h)
     $start = Short (Focused)
-    $stops = Tab-Path $h 4
+    $stops = Tab-Path $h 5
     Press "Tab" @("Shift")
     $back = Focused
-    $want = @("Button 'Transcribe'", "Edit '$RESULT_NAME'", "Button 'Copy'", "Button '$SAVE_NAME'")
+    $want = @("Button 'Browse'", "Button 'Transcribe'", "Edit '$RESULT_NAME'", "Button 'Copy'", "Button '$SAVE_NAME'")
     Set-Content (Join-Path $out "tab-stops.txt") (@($start) + $stops) -Encoding utf8
-    Check-All "tab-order" "Tab reaches every control in today's order, Shift+Tab goes back" ([ordered]@{
+    Check-All "tab-order" "Tab reaches every control in order, Shift+Tab goes back" ([ordered]@{
       "a click put the focus in the field" = @(($start -eq "Edit '$FIELD_NAME'"), $start)
-      "Tab went Transcribe, the result, Copy, Save" = @((($stops -join " > ") -eq ($want -join " > ")), ($stops -join " > "))
+      "Tab went Browse, Transcribe, the result, Copy, Save" = @((($stops -join " > ") -eq ($want -join " > ")), ($stops -join " > "))
       "Shift+Tab went back to Copy" = @(($back.name -eq "Copy"), (Short $back))
     }) "" "K"
   }
@@ -205,7 +211,7 @@ function Run-Proofs {
     Click-El (Field $h)
     $path = Tab-To $h "Copy" 6
     $atCopy = Focused
-    $wantPath = "Button 'Transcribe' > Edit '$RESULT_NAME' > Button 'Copy'"
+    $wantPath = "Button 'Browse' > Button 'Transcribe' > Edit '$RESULT_NAME' > Button 'Copy'"
     Press "Space"
     $copied = Shown $h "Copied" "Button" "'Copied'"
     $once = Heard $HEARD_COPY 1
@@ -222,7 +228,7 @@ function Run-Proofs {
     $saved = Shown $h $SAVED_TEXT "Text" "'$SAVED_TEXT'"
     $heardSave = Heard $HEARD_SAVE 1
     Check-All "copy-save-keys" "Copy by Space, a held Space or Enter copies once, Save by Enter" ([ordered]@{
-      "Tab went from the field to Transcribe, the result, then Copy, which has the focus" = @(((($path -join " > ") -eq $wantPath) -and (Short $atCopy) -eq "Button 'Copy'"), "$($path -join ' > '); focused: $(Short $atCopy)")
+      "Tab went from the field to Browse, Transcribe, the result, then Copy, which has the focus" = @(((($path -join " > ") -eq $wantPath) -and (Short $atCopy) -eq "Button 'Copy'"), "$($path -join ' > '); focused: $(Short $atCopy)")
       "Space copied" = $once
       "the button says 'Copied'" = $copied
       "a held Space and a held Enter copied once each" = @(($held -and $notMore), "$(Times $HEARD_COPY) copies heard")
@@ -339,10 +345,32 @@ function Run-Proofs {
     }) "$($lines.Count) elements say it" "D"
   }
 
+  Try-Check "D" "browse-and-drag" "Browse fills the field and starts nothing; a dragged file brings the sign, which goes when it leaves" {
+    $asked = @(Calls | Where-Object { $_ -like "transcribe *" }).Count
+    Click-El (Field $h); Press "End"; Type-Keys "x"
+    [void](Wait-Shown $h { param($w) [bool]((Field-Value $w) -eq ($FILE_PATH + "x")) } "the changed path")
+    Click-El (Btn $h "Browse")
+    $filled = Wait-Shown $h { param($w) [bool]((Field-Value $w) -eq $FILE_PATH) } "the browsed path"
+    $errorGone = -not (Has-Text $h $FFMPEG)
+    Request "transcribe drag $FILE_PATH"
+    $sign = Shown $h $DROP_SIGN "Text" "the drop sign"
+    Dump-Tree $h "drag"
+    Shot-Client $h "transcribe-drag" | ForEach-Object { $_.Dispose() }
+    Request "transcribe drag-left"
+    $gone = Wait-Shown $h { param($w) [bool](-not (Find-El $w $DROP_SIGN "Text")) } "the sign gone"
+    Check-All "browse-and-drag" "Browse fills the field and starts nothing; a dragged file brings the sign, which goes when it leaves" ([ordered]@{
+      "Browse put its file in the field" = $filled
+      "the last error line went" = $errorGone
+      "a dragged file's sign is read out" = $sign
+      "it went when the file left" = $gone
+      "no transcription started" = (@(Calls | Where-Object { $_ -like "transcribe *" }).Count -eq $asked)
+    }) "" "D"
+  }
+
   Try-Check "D" "journal" "The engine heard the page's commands and nothing of the path or the text" {
     $calls = @(Calls)
     $leaks = @($calls | Where-Object { $_ -like "*\*" -or $_ -like "*kite*" -or $_ -like "*Users*" })
-    $kinds = @($calls | Where-Object { $_ -notmatch '^(transcribe (fixture|other) path|copy \d+ characters|save (fixture|other) path, \d+ characters)$' })
+    $kinds = @($calls | Where-Object { $_ -notmatch '^(transcribe (fixture|other) path|copy \d+ characters|save (fixture|other) path, \d+ characters|browse from (no folder|the last folder))$' })
     Set-Content (Join-Path $out "transcribe-calls.txt") $calls -Encoding utf8
     Check-All "journal" "The engine heard the page's commands and nothing of the path or the text" ([ordered]@{
       "it heard commands" = @(($calls.Count -gt 0), "$($calls.Count) lines")

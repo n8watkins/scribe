@@ -1286,6 +1286,19 @@ impl Database {
         Ok(paths)
     }
 
+    /// The entries that still have a recording: History's, the notes' and
+    /// the Last Transcript Buffer's.
+    pub fn ids_with_recordings(&self) -> Result<Vec<String>, CommandError> {
+        let mut ids = self.clip_paths(
+            "SELECT id FROM transcripts WHERE audio_path IS NOT NULL",
+            [],
+        )?;
+        if let Some(buffer) = self.buffer_transcript()? {
+            ids.extend(buffer.audio_path.is_some().then_some(buffer.id));
+        }
+        Ok(ids)
+    }
+
     /// Every file path the database stores: downloaded model files and all
     /// referenced audio clips.
     pub fn stored_file_paths(&self) -> Result<Vec<String>, CommandError> {

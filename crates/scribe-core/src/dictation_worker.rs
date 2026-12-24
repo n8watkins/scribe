@@ -46,6 +46,7 @@ use crate::{
     error::CommandError,
     next_dictation::{self, TakenOver},
     output::{self, OutputResult},
+    send_voice,
 };
 
 /// What a hotkey, tray item, or button asks for, before it is checked against
@@ -766,6 +767,7 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 /// audio callback thread: it never waits for the command to run.
 pub fn submit(core: &Core, intent: Intent) {
     let worker = core.dictation_worker();
+    send_voice::asked(core, intent);
     let now = core.backend().next_dictation().now();
     match next_dictation::takes(core, intent, worker.finishing(), now) {
         Ok(true) => return,
@@ -853,16 +855,34 @@ fn execute(
     command: DictationCommand,
     requested: Option<Instant>,
 ) -> Result<Outcome, CommandError> {
+    // Final already when a key asked for the stop.
+    let ends = match &command {
+        DictationCommand::Stop => core
+            .backend()
+            .audio()?
+            .active_session_id()
+            .map(str::to_owned),
+        DictationCommand::StopSession { session_id }
+        | DictationCommand::FinishTimedOut { session_id }
+        | DictationCommand::FinishDisconnected { session_id }
+        | DictationCommand::FinishSilent { session_id, .. } => Some(session_id.clone()),
+        _ => None,
+    };
+    if let Some(session_id) = ends {
+        send_voice::ended(core, &session_id);
+    }
     let outcome = match command {
         DictationCommand::Start {
             request,
             allow_auto_stop,
-        } => Outcome::Started(audio::start_requested_recording(
-            core,
-            request,
-            allow_auto_stop,
-            requested,
-        )?),
+        } => {
+            let session =
+                audio::start_requested_recording(core, request, allow_auto_stop, requested)?;
+            if !session.is_note && !session.is_test_clip && !session.is_transform {
+                send_voice::began(core, &session.session_id);
+            }
+            Outcome::Started(session)
+        }
         DictationCommand::StartNote => {
             let request = StartRecordingRequest {
                 is_note: true,
@@ -1843,5 +1863,154 @@ mod tests {
         });
         wait_until("both stops ran", || times.0.lock().unwrap().len() == 2);
         assert_eq!(*times.0.lock().unwrap(), [true, false]);
+    }
+
+    /// An engine that records a quiet room in place of the microphone, in an
+    /// app where Shift sends the voice.
+    fn recorder() -> crate::core::test_core::TestCore {
+        let test = crate::core::test_core::TestCore::new();
+        test.host.turn_voice(true);
+        let state = test.core.backend();
+        let clip = test.dir.path().join("microphone.wav");
+        audio::write_wav(&clip, &[1e-3, -1e-3].repeat(16_000)).unwrap();
+        state.audio().unwrap().test_clip = Some(clip);
+        // The selected model's file must exist; it is never run.
+        let model = crate::models::catalog_model(crate::models::DEFAULT_MODEL_ID).unwrap();
+        let models = crate::model_manager::models_dir(test.core.host().as_ref());
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join(model.filename), b"not a model").unwrap();
+        {
+            let db = state.db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.sounds_enabled = false;
+            db.save_settings(&settings).unwrap();
+        }
+        test
+    }
+
+    /// The keyboard from now on: Shift, or nothing, is held.
+    fn hold_shift(core: &Core, held: bool) {
+        let mut keys = send_voice::Keys::default();
+        if held {
+            keys.press(0xA0);
+        }
+        *core.backend().send_voice().test_keys.lock().unwrap() = Some(keys);
+    }
+
+    fn started(core: &Core, command: DictationCommand) -> RecordingSessionInfo {
+        match execute(core, command, None) {
+            Ok(Outcome::Started(session)) => session,
+            other => panic!("nothing records: {other:?}"),
+        }
+    }
+
+    /// [`started`], asked for with the hold-to-talk keys and Shift.
+    fn started_with_shift(core: &Core, command: DictationCommand) -> RecordingSessionInfo {
+        hold_shift(core, true);
+        send_voice::asked(core, Intent::StartHold);
+        started(core, command)
+    }
+
+    /// The choice goes by the keys at the press, and the worker may run the
+    /// command as soon as it is queued.
+    #[test]
+    fn a_press_chooses_text_or_voice_before_its_command_is_queued() {
+        use crate::{events::CoreEvent, send_voice::VoiceSendEvent};
+
+        let test = recorder();
+        let core = &test.core;
+        hold_shift(core, false);
+        let session = started(core, start());
+        hold_shift(core, true);
+
+        // The clock is read right before the queueing: while it is held here,
+        // the press gets as far as its choice.
+        let clock = core.backend().next_dictation().test_clock.lock().unwrap();
+        let press = {
+            let core = core.clone();
+            thread::spawn(move || submit(&core, Intent::Toggle))
+        };
+        wait_until("the press is a stop as voice", || {
+            let voice = |event: &CoreEvent| {
+                matches!(
+                    event,
+                    CoreEvent::VoiceSend(VoiceSendEvent::Recording { voice: true })
+                )
+            };
+            test.host.events().iter().any(voice)
+        });
+        assert!(!core.dictation_worker().has_work());
+        drop(clock);
+        press.join().unwrap();
+        wait_until("the stop ran", || *test.ran.lock().unwrap() == ["Stop"]);
+        assert!(send_voice::take(core, &session.session_id));
+        test.core.shutdown();
+    }
+
+    /// Only a recording that `send_voice` was told of can go out as voice.
+    #[test]
+    fn shift_chooses_for_a_dictation_but_not_for_a_note_or_a_transform() {
+        let recording = |is_note, is_transform| DictationCommand::Start {
+            request: Some(StartRecordingRequest {
+                is_note,
+                is_transform,
+                ..Default::default()
+            }),
+            allow_auto_stop: true,
+        };
+        for (start, voice) in [
+            (start(), true),
+            (recording(false, false), true),
+            (recording(true, false), false),
+            (DictationCommand::StartNote, false),
+            (recording(false, true), false),
+        ] {
+            let test = recorder();
+            let core = &test.core;
+            let what = format!("{start:?}");
+            let session = started_with_shift(core, start);
+            let as_voice = send_voice::take(core, &session.session_id);
+            assert_eq!(as_voice, voice, "{what}");
+            test.core.shutdown();
+        }
+    }
+
+    /// A start while the microphone is tested reports the test clip, which is
+    /// long enough here for a busy machine to get to the start in time.
+    #[test]
+    fn shift_does_not_choose_for_a_test_clip() {
+        let test = recorder();
+        let core = &test.core;
+        let clip = {
+            let core = core.clone();
+            thread::spawn(move || audio::record_test_clip(&core, Some(3_000)))
+        };
+        wait_until("the test clip records", || {
+            let audio = core.backend().audio().unwrap();
+            audio.active_session_id().is_some()
+        });
+        let session = started_with_shift(core, start());
+        assert!(session.is_test_clip);
+        assert!(!send_voice::take(core, &session.session_id));
+        clip.join().unwrap().unwrap();
+        test.core.shutdown();
+    }
+
+    /// Scribe asked for the stop of a dictation that ended meanwhile, and the
+    /// next one already records.
+    #[test]
+    fn a_late_stop_leaves_the_choice_of_the_recording_that_runs_open() {
+        let test = recorder();
+        let core = &test.core;
+        hold_shift(core, false);
+        let session = started(core, start());
+        let late = DictationCommand::StopSession {
+            session_id: "ended before".into(),
+        };
+        assert!(matches!(execute(core, late, None), Ok(Outcome::Skipped)));
+        hold_shift(core, true);
+        send_voice::asked(core, Intent::Stop);
+        assert!(send_voice::take(core, &session.session_id));
+        test.core.shutdown();
     }
 }

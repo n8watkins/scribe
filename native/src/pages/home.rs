@@ -33,7 +33,9 @@ mod tests;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use scribe_core::{app_state::AppStatus, events::CoreEvent, settings::AppSettings};
+use scribe_core::{
+    app_state::AppStatus, events::CoreEvent, output::OutputAction, settings::AppSettings,
+};
 
 use engine::{Fix, HomeEngine, Replacements};
 use model::{Busy, HomeModel, error_text};
@@ -546,7 +548,9 @@ impl HomeController {
                 let status = status.clone();
                 self.change(|m| m.engine = Some(status));
             }
-            CoreEvent::OutputCompleted(result) => {
+            // Copy audio says nothing about where the text went, which is
+            // what the Last transcript card's badge tells.
+            CoreEvent::OutputCompleted(result) if result.action != OutputAction::CopyAudio => {
                 let result = result.clone();
                 self.change(|m| m.last_output = Some(result));
                 self.schedule_refresh();

@@ -2009,7 +2009,9 @@ fn stop_only(core: &Core, session_id: &str) {
 /// Stops this recording, whose file can't be written: at once also while it
 /// waits for the dictation before it, so nobody goes on talking to it.
 fn stop_failed(core: &Core, session_id: &str, heard: &Heard) {
-    if !core.backend().next_dictation().stop_waiting(heard) {
+    if core.backend().next_dictation().stop_waiting(heard) {
+        crate::send_voice::ended(core, session_id);
+    } else {
         stop_only(core, session_id);
     }
 }

@@ -44,6 +44,10 @@ pub struct SyncReport {
     pub synced_notes: u32,
     /// Number of distinct daily Markdown files created or updated.
     pub files_written: u32,
+    /// The backup was turned off, or GitHub disconnected, before it wrote a
+    /// file. No failure: that is what was asked for.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 /// Whether a sync that failed is worth trying again by itself. Not after a
@@ -82,6 +86,24 @@ impl From<CommandError> for SyncError {
             retry: None,
             rest: None,
         }
+    }
+}
+
+/// The code of the error that ends a sync nobody wants any more.
+const STOPPED: &str = "github_backup_stopped";
+
+impl SyncError {
+    /// The backup was turned off, or GitHub disconnected, while it ran.
+    pub(crate) fn stopped() -> Self {
+        CommandError::new(
+            STOPPED,
+            "The backup was stopped, because it was turned off.",
+        )
+        .into()
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.error.code == STOPPED
     }
 }
 
@@ -205,12 +227,14 @@ struct Day {
 
 /// A handle to the GitHub Contents API for one access token and one repo. The
 /// base URL is a field so tests can point it at a local mock server.
-pub struct GitHubBackup {
+pub struct GitHubBackup<'a> {
     client: reqwest::blocking::Client,
     token: String,
     owner: String,
     repo: String,
     api: String,
+    /// Asked before each request ([`GitHubBackup::while_wanted`]).
+    wanted: &'a dyn Fn() -> bool,
 }
 
 /// True only for a repository nobody but its collaborators can read.
@@ -225,7 +249,7 @@ fn repo_is_private(repo: &serde_json::Value) -> bool {
     }
 }
 
-impl GitHubBackup {
+impl<'a> GitHubBackup<'a> {
     /// Builds a backup handle for `owner/name`. Errors when `repo_slug` is not
     /// exactly "owner/name".
     pub fn new(token: impl Into<String>, repo_slug: &str) -> Result<Self, CommandError> {
@@ -246,7 +270,23 @@ impl GitHubBackup {
             owner,
             repo,
             api: API_BASE.to_string(),
+            wanted: &|| true,
         })
+    }
+
+    /// The same, but once `wanted` says no it asks GitHub for nothing more:
+    /// the sync ends with [`SyncError::stopped`]. A file is written by one
+    /// request, so none is left half-written.
+    pub(crate) fn while_wanted<'b>(self, wanted: &'b dyn Fn() -> bool) -> GitHubBackup<'b> {
+        GitHubBackup { wanted, ..self }
+    }
+
+    fn check_wanted(&self) -> Result<(), SyncError> {
+        if (self.wanted)() {
+            Ok(())
+        } else {
+            Err(SyncError::stopped())
+        }
     }
 
     /// Writes each note into its day's `YYYY-MM/YYYY-MM-DD.md` file at the repo
@@ -593,6 +633,7 @@ impl GitHubBackup {
         content: &str,
         sha: Option<&str>,
     ) -> Result<PutOutcome, FileError> {
+        self.check_wanted()?;
         let url = self.contents_url(path);
         let mut body = json!({
             "message": format!("scribe: notes {}", file_day(path)),
@@ -671,6 +712,7 @@ impl GitHubBackup {
         url: &str,
         accept: &str,
     ) -> Result<(reqwest::StatusCode, String), SyncError> {
+        self.check_wanted()?;
         let response = self
             .client
             .get(url)
@@ -705,6 +747,7 @@ impl GitHubBackup {
             owner: owner.to_string(),
             repo: repo.to_string(),
             api: base.to_string(),
+            wanted: &|| true,
         }
     }
 }
@@ -1109,7 +1152,7 @@ mod tests {
         report.files_written
     }
 
-    fn backup_to(github: &FakeGitHub) -> GitHubBackup {
+    fn backup_to(github: &FakeGitHub) -> GitHubBackup<'_> {
         GitHubBackup::with_base("tok", "alice", "notes", &github.base)
     }
 
@@ -1795,7 +1838,8 @@ mod tests {
             report,
             SyncReport {
                 synced_notes: 1,
-                files_written: 1
+                files_written: 1,
+                ..SyncReport::default()
             }
         );
 
@@ -1862,6 +1906,7 @@ mod tests {
         let report = SyncReport {
             synced_notes: 3,
             files_written: 2,
+            ..SyncReport::default()
         };
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["syncedNotes"], 3);
