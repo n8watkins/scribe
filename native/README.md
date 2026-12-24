@@ -222,6 +222,11 @@ Run `cargo fetch --manifest-path native/Cargo.toml` first when `--locked` refuse
 CI does the same, then fails if the lock differs from the committed one in anything but the version lines of `scribe-core` and `scribe-desktop`.
 Having release-kit bump `native/Cargo.lock` with the other version files (`.release.json`) would make that step unnecessary.
 
+CI runs the same tests with [cargo-nextest](https://nexte.st), `cargo nextest run --locked` in `native/`, and the doctests with `cargo test --doc`.
+nextest runs tests of different files at the same time, each test in a process of its own, so a `static` lock does not keep two tests apart.
+A test that uses something the machine has once (the clipboard, the focus, a real hotkey, the sound system, the screen's resolution, a fixed port, a file outside its own temporary folder), or that asserts on a second or two of real time, needs an entry in `native/.config/nextest.toml`.
+Nothing is retried: a test that fails now and then gets its cause fixed.
+
 The tests run headless: the data folder rule, the built program's refusal, the host, the window on Slint's testing platform, and a start-up of the real engine in a temporary folder (`tests/startup.rs`), with no microphone and no model download.
 
 Windows-only code (`src/win.rs` and the Windows halves of `scribe-desktop` and the engine) compiles only on Windows.
