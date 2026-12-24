@@ -234,6 +234,8 @@ trait OutputPlatform {
     /// Leaves the lent text on the clipboard for the user.
     fn leave_lent_text(&self, loan: Self::Loan);
     fn restore_clipboard_snapshot(&self, snapshot: &Self::Snapshot) -> Result<(), CommandError>;
+    /// The clipboard's change counter: it moves on every write by any app.
+    fn clipboard_changes(&self) -> u32;
 }
 
 /// The real system.
@@ -334,8 +336,11 @@ impl OutputPlatform for SystemOutput {
     fn restore_clipboard_snapshot(&self, snapshot: &Self::Snapshot) -> Result<(), CommandError> {
         // What the user copies while the restore waits for the clipboard is
         // newer than the snapshot, and stays.
-        platform::restore_clipboard_if_unchanged(snapshot, platform::clipboard_sequence_number())
-            .map(|_| ())
+        platform::restore_clipboard_if_unchanged(snapshot, self.clipboard_changes()).map(|_| ())
+    }
+
+    fn clipboard_changes(&self) -> u32 {
+        platform::clipboard_sequence_number()
     }
 }
 
@@ -350,8 +355,8 @@ pub enum ClipboardPreservation {
     /// the user's previous clipboard text was restored (the default paste).
     RestoredAfterPaste,
     /// The transcript was placed on the clipboard to paste, but the previous
-    /// clipboard text could not be restored afterwards, so the transcript is
-    /// still on the clipboard.
+    /// clipboard text could not be restored afterwards, so the transcript (or
+    /// the recording lent for a voice) is still on the clipboard.
     RestoreFailed,
     /// The transcript was placed on the system clipboard and left there on
     /// purpose (the Copy and Copy + Paste output modes, and Copy audio, which
@@ -382,6 +387,72 @@ pub enum Voice<'a> {
     Recording(&'a Path),
     /// "Save audio clips" is off: there is none to send.
     NotKept,
+}
+
+/// The user's clipboard, which Scribe still has to put back: it tried after a
+/// voice that was not sent, and failed ([`put_back`]). The text that follows
+/// tries again.
+struct Owed<Snapshot> {
+    snapshot: Snapshot,
+    /// The change counter while the clipboard holds only what Scribe left.
+    changes: u32,
+}
+
+impl<Snapshot> Owed<Snapshot> {
+    /// Nothing newer is on the clipboard, which would be the user's to keep.
+    fn stands(&self, system: &impl OutputPlatform) -> bool {
+        system.clipboard_changes() == self.changes
+    }
+}
+
+/// Puts the user's clipboard back after a voice that was not sent. Returns
+/// what is owed when that fails.
+fn put_back<S: OutputPlatform>(system: &S, snapshot: S::Snapshot) -> Option<Owed<S::Snapshot>> {
+    let before = system.clipboard_changes();
+    let error = system.restore_clipboard_snapshot(&snapshot).err()?;
+    log::warn!(
+        "Could not restore the clipboard after an unsent voice ({}): {}",
+        error.code,
+        error.message
+    );
+    // A change during the try is another program's, and newer; except with
+    // this error, which comes after the restore itself cleared the clipboard.
+    let changes = if error.code == "clipboard_set_failed" {
+        system.clipboard_changes()
+    } else {
+        before
+    };
+    Some(Owed { snapshot, changes })
+}
+
+/// Puts back what is still `owed` after the text went out: nothing when the
+/// text's own paste did it, or when something newer is on the clipboard.
+/// Returns the text's `result`, which says so when this fails too.
+fn put_back_owed<S: OutputPlatform>(
+    system: &S,
+    owed: Option<Owed<S::Snapshot>>,
+    result: Result<OutputResult, CommandError>,
+) -> Result<OutputResult, CommandError> {
+    let Some(owed) = owed.filter(|owed| owed.stands(system)) else {
+        return result;
+    };
+    let Err(error) = system.restore_clipboard_snapshot(&owed.snapshot) else {
+        return result;
+    };
+    log::warn!(
+        "Could not restore the clipboard after the text either ({}): {}",
+        error.code,
+        error.message
+    );
+    // Only typing sends text without the clipboard.
+    result.map(|typed| OutputResult {
+        status: OutputStatus::ClipboardRestoreFailed,
+        clipboard_restored: Some(false),
+        clipboard_preservation: ClipboardPreservation::RestoreFailed,
+        clipboard_restore_error: Some(error.message),
+        message: "Typed the text, but couldn't restore your previous clipboard.".to_string(),
+        ..typed
+    })
 }
 
 /// Outputs a finished dictation the way the settings say (save only, paste,
@@ -425,8 +496,9 @@ fn output_in(
         settings.output_mode,
         OutputMode::AutoPaste | OutputMode::CopyAndPaste
     );
+    let mut owed = None;
     if let Some(voice) = voice.filter(|_| pastes) {
-        match paste_voice(core, system, transcript, settings, voice, pinned) {
+        match paste_voice(core, system, transcript, settings, voice, pinned, &mut owed) {
             Ok(result) => return Ok(Some(result)),
             Err(why) => tell_text_instead(core.host().as_ref(), transcript, settings, why),
         }
@@ -437,9 +509,9 @@ fn output_in(
             core,
             system,
             transcript,
-            OutputMode::AutoPaste,
             settings.paste_method.clone(),
             pinned,
+            owed,
             true,
         ),
         OutputMode::CopyClipboard => copy_transcript_text(
@@ -449,9 +521,13 @@ fn output_in(
             OutputMode::CopyClipboard,
             true,
         ),
-        OutputMode::CopyAndPaste => {
-            copy_and_paste_transcript_text(core, system, transcript, pinned, true)
-        }
+        // The text stays on the clipboard here, so nothing is owed any more
+        // unless copying it failed.
+        OutputMode::CopyAndPaste => put_back_owed(
+            system,
+            owed,
+            copy_and_paste_transcript_text(core, system, transcript, pinned, true),
+        ),
     };
 
     result.map(Some)
@@ -463,28 +539,33 @@ fn output_in(
 /// `Err` when the app in front did not take it, as far as Scribe can tell; the
 /// caller then sends the text, so the words always arrive. It holds why, or
 /// nothing when no paste can go ahead at all (another window, an administrator's,
-/// a held hotkey): the text meets the same and says so itself.
-fn paste_voice(
+/// a held hotkey, keys that can't be sent): the text meets the same and says so
+/// itself. What the user had copied is then in `owed` when it could not be put
+/// back.
+fn paste_voice<S: OutputPlatform>(
     core: &Core,
-    system: &impl OutputPlatform,
+    system: &S,
     transcript: &Transcript,
     settings: &AppSettings,
     voice: Voice,
     pinned: Option<StopTarget>,
+    owed: &mut Option<Owed<S::Snapshot>>,
 ) -> Result<OutputResult, Option<NoVoice>> {
-    let failed = |error: CommandError| {
+    let failed = |why: Option<NoVoice>, error: CommandError| {
         log::warn!(
             "The voice of transcript {} could not be sent ({}): {}",
             transcript.id,
             error.code,
             error.message
         );
-        Some(NoVoice::Failed)
+        why
     };
+    let no_file = |error| failed(Some(NoVoice::Failed), error);
+    let no_clipboard = |error| failed(Some(NoVoice::ClipboardInUse), error);
     let Voice::Recording(recording) = voice else {
         return Err(Some(NoVoice::NotKept));
     };
-    system.can_copy_files().map_err(failed)?;
+    system.can_copy_files().map_err(no_file)?;
 
     let host = core.host().as_ref();
     let _state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
@@ -506,23 +587,23 @@ fn paste_voice(
         audio_path: Some(recording.to_string_lossy().into_owned()),
         ..transcript.clone()
     };
-    let file = crate::voice_files::make(core.backend().dirs(), &entry).map_err(failed)?;
+    let file = crate::voice_files::make(core.backend().dirs(), &entry).map_err(no_file)?;
     let bytes = std::fs::metadata(&file).map_or(0, |about| about.len());
 
     // Taken only when it can be put back.
-    let snapshot = system.save_clipboard_snapshot().map_err(failed)?;
-    let put_back = || {
-        if let Err(error) = system.restore_clipboard_snapshot(&snapshot) {
-            log::warn!(
-                "Could not restore the clipboard after an unsent voice: {}",
-                error.message
-            );
+    let snapshot = system.save_clipboard_snapshot().map_err(no_clipboard)?;
+    let changes = system.clipboard_changes();
+    let loan = match system.lend_clipboard_file(&file) {
+        Ok(loan) => loan,
+        Err(error) => {
+            // Unchanged when another program had the clipboard: nothing was
+            // taken, so there is nothing to put back.
+            if system.clipboard_changes() != changes {
+                *owed = put_back(system, snapshot);
+            }
+            return Err(no_clipboard(error));
         }
     };
-    let loan = system.lend_clipboard_file(&file).map_err(|error| {
-        put_back();
-        failed(error)
-    })?;
     emit_output_started(
         host,
         transcript,
@@ -533,25 +614,30 @@ fn paste_voice(
     // Let the clipboard write settle before the paste reads it.
     thread::sleep(Duration::from_millis(60));
     if system.paste_block(hold_to).is_some() {
-        put_back();
+        *owed = put_back(system, snapshot);
         return Err(None);
     }
     system.keys_next(&loan);
-    system.send_paste_shortcut().map_err(|error| {
-        put_back();
-        failed(error)
-    })?;
+    if let Err(error) = system.send_paste_shortcut() {
+        // Ends the loan: a file still handed out would count as a change.
+        // What the user copied meanwhile stays.
+        let outcome = system.wait_for_file_read(loan, Duration::ZERO);
+        if outcome != platform::LoanOutcome::Replaced {
+            *owed = put_back(system, snapshot);
+        }
+        return Err(failed(None, error));
+    }
     let outcome = system.wait_for_file_read(loan, PASTE_READ_TIMEOUT);
     match outcome {
         platform::LoanOutcome::Read => {}
         platform::LoanOutcome::NotRead => {
-            put_back();
+            *owed = put_back(system, snapshot);
             return Err(Some(NoVoice::NotTaken));
         }
         // What the user copied meanwhile stays.
         platform::LoanOutcome::Replaced => return Err(Some(NoVoice::Unsure)),
         platform::LoanOutcome::ReadByAnother | platform::LoanOutcome::Unobserved => {
-            put_back();
+            *owed = put_back(system, snapshot);
             return Err(Some(NoVoice::Unsure));
         }
     }
@@ -638,9 +724,9 @@ fn paste_text_in(
         core,
         system,
         &transcript,
-        OutputMode::AutoPaste,
         paste_method,
         source.map(StopTarget::App),
+        None,
         false,
     )
 }
@@ -655,15 +741,7 @@ fn paste_last_in(core: &Core, system: &impl OutputPlatform) -> Result<OutputResu
     let transcript = state.last_transcript()?.ok_or_else(no_last_transcript)?;
     let paste_method = state.db()?.get_settings()?.paste_method;
 
-    paste_transcript_text(
-        core,
-        system,
-        &transcript,
-        OutputMode::AutoPaste,
-        paste_method,
-        None,
-        true,
-    )
+    paste_transcript_text(core, system, &transcript, paste_method, None, None, true)
 }
 
 /// Copies the Last Transcript Buffer to the clipboard.
@@ -701,15 +779,7 @@ fn paste_saved_in(
         (transcript, settings.paste_method)
     };
 
-    paste_transcript_text(
-        core,
-        system,
-        &transcript,
-        OutputMode::AutoPaste,
-        paste_method,
-        None,
-        true,
-    )
+    paste_transcript_text(core, system, &transcript, paste_method, None, None, true)
 }
 
 /// Copies a saved transcript to the clipboard.
@@ -834,16 +904,19 @@ fn copy_audio_in(
     finish_output(host, &entry.id, result, true, COPY_FAILED_TITLE)
 }
 
-fn paste_transcript_text(
+/// Pastes the text, or types it when `paste_method` says so, and puts back
+/// what a voice before it still owes the user's clipboard.
+fn paste_transcript_text<S: OutputPlatform>(
     core: &Core,
-    system: &impl OutputPlatform,
+    system: &S,
     transcript: &Transcript,
-    output_mode: OutputMode,
     paste_method: PasteMethod,
     pinned: Option<StopTarget>,
+    owed: Option<Owed<S::Snapshot>>,
     emit_events: bool,
 ) -> Result<OutputResult, CommandError> {
     let host = core.host().as_ref();
+    let output_mode = OutputMode::AutoPaste;
     if emit_events {
         emit_output_started(
             host,
@@ -853,11 +926,10 @@ fn paste_transcript_text(
             Some(&paste_method),
         );
     }
+    let state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
+        emit_state_snapshot(core, snapshot)
+    });
     let result = (|| {
-        let _state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
-            emit_state_snapshot(core, snapshot)
-        });
-
         // The paste hotkey can fire while one of our own windows is focused;
         // the transcript must never be typed into Scribe itself.
         let block = guarded_paste_block(system, pinned)?;
@@ -885,10 +957,12 @@ fn paste_transcript_text(
                 "Inserted via keystrokes; clipboard untouched.",
             ),
             PasteMethod::ClipboardPaste => {
-                clipboard_paste(system, transcript, output_mode, hold_to)
+                clipboard_paste(system, transcript, output_mode, hold_to, owed.as_ref())
             }
         }
     })();
+    let result = put_back_owed(system, owed, result);
+    drop(state_guard);
 
     finish_output(
         host,
@@ -1141,30 +1215,49 @@ const PASTE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// bitmap / metafile handles — virtually always co-occur with
 /// a GlobalAlloc-backed variant such as CF_DIB/CF_DIBV5/CF_HDROP that IS
 /// captured, so images and files still restore correctly).
-fn clipboard_paste(
-    system: &impl OutputPlatform,
+///
+/// What a voice still owes (`owed`) is put back instead of a new snapshot,
+/// which would hold only what that voice left there.
+fn clipboard_paste<S: OutputPlatform>(
+    system: &S,
     transcript: &Transcript,
     output_mode: OutputMode,
     hold_to: Option<StopTarget>,
+    owed: Option<&Owed<S::Snapshot>>,
 ) -> Result<OutputResult, CommandError> {
+    let type_instead = |error: CommandError| {
+        log::warn!(
+            "The clipboard can't be borrowed ({}): {}",
+            error.code,
+            error.message
+        );
+        paste_without_the_clipboard(system, transcript, output_mode.clone(), hold_to)
+    };
     // Borrow: snapshot every clipboard format the user currently has as raw
     // bytes so the full payload (text, image, files, ...) can be restored after
     // the paste. What can't be read can't be put back, so it is not taken.
-    let snapshot = match system.save_clipboard_snapshot() {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            log::warn!(
-                "The clipboard can't be borrowed ({}): {}",
-                error.code,
-                error.message
-            );
-            return paste_without_the_clipboard(system, transcript, output_mode, hold_to);
-        }
+    let owed = owed.filter(|owed| owed.stands(system));
+    let saved;
+    let snapshot = match owed {
+        Some(owed) => &owed.snapshot,
+        None => match system.save_clipboard_snapshot() {
+            Ok(snapshot) => {
+                saved = snapshot;
+                &saved
+            }
+            Err(error) => return type_instead(error),
+        },
     };
 
     // The transcript is only borrowing the clipboard, so it is kept out of
     // Clipboard History, the cloud clipboard and clipboard managers.
-    let loan = system.lend_clipboard_text(&transcript.text)?;
+    let loan = match system.lend_clipboard_text(&transcript.text) {
+        Ok(loan) => loan,
+        // No snapshot was taken, so a clipboard that another program still
+        // has shows only here.
+        Err(error) if owed.is_some() => return type_instead(error),
+        Err(error) => return Err(error),
+    };
     // Let the clipboard write settle before the paste reads it.
     thread::sleep(Duration::from_millis(60));
     if let Some(block) = system.paste_block(hold_to) {
@@ -1180,7 +1273,7 @@ fn clipboard_paste(
     if let Err(error) = system.send_paste_shortcut() {
         // Nothing was pasted; don't leave the transcript in place of the
         // user's clipboard.
-        if let Err(restore_error) = system.restore_clipboard_snapshot(&snapshot) {
+        if let Err(restore_error) = system.restore_clipboard_snapshot(snapshot) {
             log::warn!(
                 "Could not restore the clipboard after a failed paste: {}",
                 restore_error.message
@@ -1203,7 +1296,7 @@ fn clipboard_paste(
     }
 
     Ok(restore_result(transcript, output_mode, outcome, || {
-        system.restore_clipboard_snapshot(&snapshot)
+        system.restore_clipboard_snapshot(snapshot)
     }))
 }
 
@@ -2056,13 +2149,24 @@ mod tests {
         RestoreClipboardSnapshot,
     }
 
+    /// What is on the fake clipboard at first, and what the user puts there
+    /// while Scribe is at work.
+    const COPIED: &str = "what the user copied";
+    const NEWER: &str = "what the user copied meanwhile";
+
     /// Records each call with how many entries the host's ordered log held
     /// when it came, so [`trace`] can place it among the events. It can fail
-    /// one kind of call and hold a paste back.
+    /// kinds of call and hold a paste back.
     struct FakeSystem {
         host: Arc<RecordingHost>,
         calls: Mutex<Vec<(Sys, usize)>>,
-        failing: Option<std::mem::Discriminant<Sys>>,
+        /// The kinds of call that fail, and how many of each do.
+        failing: Vec<(std::mem::Discriminant<Sys>, usize)>,
+        /// What is on the clipboard, and its change counter.
+        clipboard: Mutex<(String, u32)>,
+        /// What a failed write leaves on the clipboard: what was there, or
+        /// this (nothing, when it was cleared and then refused the rest).
+        failed_write_leaves: Option<&'static str>,
         block: Option<PasteBlock>,
         /// How many paste checks pass before `block` holds the paste back.
         passes: usize,
@@ -2088,7 +2192,9 @@ mod tests {
             Self {
                 host: host.clone(),
                 calls: Mutex::new(Vec::new()),
-                failing: None,
+                failing: Vec::new(),
+                clipboard: Mutex::new((COPIED.to_string(), 0)),
+                failed_write_leaves: None,
                 block: None,
                 passes: 0,
                 front: None,
@@ -2112,8 +2218,13 @@ mod tests {
 
         /// Fails every call of the kind `call` names (its text is ignored).
         fn failing(mut self, call: Sys) -> Self {
-            self.failing = Some(std::mem::discriminant(&call));
+            self.fail(call, usize::MAX);
             self
+        }
+
+        /// Fails only the first `times` calls of that kind.
+        fn fail(&mut self, call: Sys, times: usize) {
+            self.failing.push((std::mem::discriminant(&call), times));
         }
 
         fn blocking(mut self, block: PasteBlock) -> Self {
@@ -2126,12 +2237,47 @@ mod tests {
             calls.iter().map(|(call, _)| call.clone()).collect()
         }
 
+        /// How many calls came of the kind `call` names.
+        fn count(&self, call: &Sys) -> usize {
+            let kind = std::mem::discriminant(call);
+            let calls = self.calls().into_iter();
+            calls
+                .filter(|call| std::mem::discriminant(call) == kind)
+                .count()
+        }
+
+        fn on_clipboard(&self) -> String {
+            self.clipboard.lock().unwrap().0.clone()
+        }
+
+        fn put_on_clipboard(&self, content: &str) {
+            let mut clipboard = self.clipboard.lock().unwrap();
+            *clipboard = (content.to_string(), clipboard.1 + 1);
+        }
+
         fn record(&self, call: Sys) -> Result<(), CommandError> {
             let at = self.host.sequence().len();
-            let fails = self.failing == Some(std::mem::discriminant(&call));
+            let (kind, earlier) = (std::mem::discriminant(&call), self.count(&call));
+            let mut failing = self.failing.iter();
+            let fails = failing.any(|(failing, times)| *failing == kind && earlier < *times);
             let error = fails.then(|| failure_of(&call));
             self.calls.lock().unwrap().push((call, at));
             error.map_or(Ok(()), Err)
+        }
+
+        /// [`Self::record`] for a call that puts `content` on the clipboard.
+        fn write(&self, call: Sys, content: &str) -> Result<(), CommandError> {
+            let Err(mut error) = self.record(call) else {
+                self.put_on_clipboard(content);
+                return Ok(());
+            };
+            if let Some(left) = self.failed_write_leaves {
+                self.put_on_clipboard(left);
+                if left.is_empty() {
+                    error.code = "clipboard_set_failed".to_string();
+                }
+            }
+            Err(error)
         }
     }
 
@@ -2140,7 +2286,8 @@ mod tests {
     }
 
     impl OutputPlatform for FakeSystem {
-        type Snapshot = ();
+        /// What was on the clipboard.
+        type Snapshot = String;
         type Loan = ();
 
         fn paste_unavailable(&self) -> Option<&'static str> {
@@ -2188,11 +2335,11 @@ mod tests {
         }
 
         fn set_private_clipboard_text(&self, text: &str) -> Result<(), CommandError> {
-            self.record(Sys::SetPrivateClipboardText(text.to_string()))
+            self.write(Sys::SetPrivateClipboardText(text.to_string()), text)
         }
 
         fn set_clipboard_text(&self, text: &str) -> Result<(), CommandError> {
-            self.record(Sys::SetClipboardText(text.to_string()))
+            self.write(Sys::SetClipboardText(text.to_string()), text)
         }
 
         fn can_copy_files(&self) -> Result<(), CommandError> {
@@ -2205,25 +2352,26 @@ mod tests {
         fn set_clipboard_file(&self, path: &Path) -> Result<(), CommandError> {
             assert!(path.is_absolute() && path.is_file());
             let name = path.file_name().unwrap().to_string_lossy();
-            self.record(Sys::SetClipboardFile(name.into_owned()))
+            self.write(Sys::SetClipboardFile(name.to_string()), &name)
         }
 
         fn send_paste_shortcut(&self) -> Result<(), CommandError> {
             self.record(Sys::SendPasteShortcut)
         }
 
-        fn save_clipboard_snapshot(&self) -> Result<(), CommandError> {
-            self.record(Sys::SaveClipboardSnapshot)
+        fn save_clipboard_snapshot(&self) -> Result<String, CommandError> {
+            self.record(Sys::SaveClipboardSnapshot)?;
+            Ok(self.on_clipboard())
         }
 
         fn lend_clipboard_text(&self, text: &str) -> Result<(), CommandError> {
-            self.record(Sys::LendClipboardText(text.to_string()))
+            self.write(Sys::LendClipboardText(text.to_string()), text)
         }
 
         fn lend_clipboard_file(&self, path: &Path) -> Result<(), CommandError> {
             assert!(path.is_absolute() && path.is_file());
             let name = path.file_name().unwrap().to_string_lossy();
-            self.record(Sys::LendClipboardFile(name.into_owned()))
+            self.write(Sys::LendClipboardFile(name.to_string()), &name)
         }
 
         fn wait_for_modifier_release(&self) {
@@ -2232,6 +2380,9 @@ mod tests {
 
         fn wait_for_file_read(&self, _loan: (), _timeout: Duration) -> platform::LoanOutcome {
             let _ = self.record(Sys::WaitForFileRead);
+            if self.file_outcome == LoanOutcome::Replaced {
+                self.put_on_clipboard(NEWER);
+            }
             self.file_outcome
         }
 
@@ -2248,8 +2399,12 @@ mod tests {
             let _ = self.record(Sys::LeaveLentText);
         }
 
-        fn restore_clipboard_snapshot(&self, _snapshot: &()) -> Result<(), CommandError> {
-            self.record(Sys::RestoreClipboardSnapshot)
+        fn restore_clipboard_snapshot(&self, snapshot: &String) -> Result<(), CommandError> {
+            self.write(Sys::RestoreClipboardSnapshot, snapshot)
+        }
+
+        fn clipboard_changes(&self) -> u32 {
+            self.clipboard.lock().unwrap().1
         }
     }
 
@@ -3068,8 +3223,8 @@ mod tests {
                     &test.core,
                     system,
                     &hello(),
-                    OutputMode::AutoPaste,
                     PasteMethod::DirectInsert,
+                    None,
                     None,
                     emit,
                 )
@@ -3205,6 +3360,16 @@ mod tests {
         mode: OutputMode,
         kept: bool,
     ) -> Option<OutputResult> {
+        let settings = settings(mode, PasteMethod::ClipboardPaste);
+        output_as_voice(test, system, &settings, kept).unwrap()
+    }
+
+    fn output_as_voice(
+        test: &TestCore,
+        system: &FakeSystem,
+        settings: &AppSettings,
+        kept: bool,
+    ) -> Result<Option<OutputResult>, CommandError> {
         to_ready(test.core.backend());
         let recording = test.core.backend().dirs().cache_dir.join("made.wav");
         std::fs::create_dir_all(recording.parent().unwrap()).unwrap();
@@ -3216,10 +3381,9 @@ mod tests {
         } else {
             Voice::NotKept
         };
-        let settings = settings(mode, PasteMethod::ClipboardPaste);
-        let result = output_in(&test.core, system, &transcript, &settings, Some(voice));
+        let result = output_in(&test.core, system, &transcript, settings, Some(voice));
         assert!(recording.is_file(), "the dictation still needs its own");
-        result.unwrap()
+        result
     }
 
     fn voice_events(test: &TestCore) -> Vec<VoiceSendEvent> {
@@ -3272,13 +3436,14 @@ mod tests {
         }
     }
 
+    type Change = fn(&mut FakeSystem);
+
     /// Whatever keeps the voice from arriving, the text does, once, and
     /// Scribe says why before it. The user's clipboard is back by then.
     #[test]
     fn a_voice_that_cannot_be_sent_goes_out_as_text() {
         let shortcut = || Sys::SendPasteShortcut;
-        type Change = fn(&mut FakeSystem);
-        let cases: [(&str, Change, bool, NoVoice); 8] = [
+        let cases: [(&str, Change, bool, NoVoice); 10] = [
             ("no recording kept", |_| {}, false, NoVoice::NotKept),
             ("a terminal", |s| s.terminal = true, true, NoVoice::Terminal),
             (
@@ -3306,14 +3471,25 @@ mod tests {
                 NoVoice::Unsure,
             ),
             (
-                "the file is refused",
+                "the clipboard can't be saved",
+                |s| s.fail(Sys::SaveClipboardSnapshot, 1),
+                true,
+                NoVoice::ClipboardInUse,
+            ),
+            (
+                "the clipboard can't be taken",
+                |s| s.fail(Sys::LendClipboardFile(String::new()), 1),
+                true,
+                NoVoice::ClipboardInUse,
+            ),
+            (
+                "the clipboard is cleared, and refuses the file",
                 |s| {
-                    s.failing = Some(std::mem::discriminant(&Sys::LendClipboardFile(
-                        String::new(),
-                    )))
+                    s.fail(Sys::LendClipboardFile(String::new()), 1);
+                    s.failed_write_leaves = Some("");
                 },
                 true,
-                NoVoice::Failed,
+                NoVoice::ClipboardInUse,
             ),
             // A folder in the way of the voice files: no file is made.
             ("no file", |_| {}, true, NoVoice::Failed),
@@ -3335,6 +3511,10 @@ mod tests {
                 .iter()
                 .filter(|call| matches!(call, Sys::LendClipboardText(text) if text == "hello"));
             assert_eq!(texts.count(), 1, "{name}");
+            // What the user copied meanwhile is not overwritten.
+            let newer = system.file_outcome == LoanOutcome::Replaced;
+            let left = if newer { NEWER } else { COPIED };
+            assert_eq!(system.on_clipboard(), left, "{name}");
             let file = calls
                 .iter()
                 .position(|call| matches!(call, Sys::LendClipboardFile(_)));
@@ -3347,9 +3527,8 @@ mod tests {
                     .iter()
                     .position(|call| matches!(call, Sys::LendClipboardText(_)))
                     .unwrap();
-                // What the user copied meanwhile is not overwritten.
-                let newer = system.file_outcome == LoanOutcome::Replaced;
-                assert_eq!(restored < text, !newer, "{name}");
+                let not_taken = name == "the clipboard can't be taken";
+                assert_eq!(restored < text, !newer && !not_taken, "{name}");
             }
             if why == NoVoice::Terminal || why == NoVoice::NotKept {
                 assert_eq!(file, None, "{name}");
@@ -3368,6 +3547,191 @@ mod tests {
             assert_eq!(completed.count(), 1, "{name}");
             test.core.shutdown();
         }
+    }
+
+    /// The text that follows a voice no app took, on a system changed like
+    /// this: what it came to, and the system after it.
+    fn text_after_a_voice(
+        settings: &AppSettings,
+        change: impl FnOnce(&mut FakeSystem),
+    ) -> (Result<OutputResult, CommandError>, FakeSystem) {
+        let test = TestCore::new();
+        let mut system = FakeSystem::new(&test.host);
+        system.file_outcome = LoanOutcome::NotRead;
+        change(&mut system);
+        let result = output_as_voice(&test, &system, settings, true);
+        test.core.shutdown();
+        (result.map(Option::unwrap), system)
+    }
+
+    /// The clipboard could not be put back after the voice. It is with the
+    /// text, which never takes what the voice left there for the user's.
+    #[test]
+    fn a_clipboard_a_voice_could_not_put_back_comes_back_with_the_text() {
+        use ClipboardPreservation::{RestoredAfterPaste, Untouched};
+        let paste = settings(OutputMode::AutoPaste, PasteMethod::ClipboardPaste);
+        let typed = settings(OutputMode::AutoPaste, PasteMethod::DirectInsert);
+        let copied = settings(OutputMode::CopyAndPaste, PasteMethod::ClipboardPaste);
+        let cases: [(&str, &AppSettings, Change, Option<ClipboardPreservation>); 6] = [
+            ("pasted", &paste, |_| {}, Some(RestoredAfterPaste)),
+            (
+                "pasted, once the clipboard was cleared and refused the user's",
+                &paste,
+                |s| s.failed_write_leaves = Some(""),
+                Some(RestoredAfterPaste),
+            ),
+            ("typed", &typed, |_| {}, Some(Untouched)),
+            (
+                "typed, as the clipboard is still held",
+                &paste,
+                |s| s.fail(Sys::LendClipboardText(String::new()), usize::MAX),
+                Some(Untouched),
+            ),
+            (
+                "could not be typed",
+                &typed,
+                |s| s.fail(Sys::TypeText(String::new()), usize::MAX),
+                None,
+            ),
+            (
+                "could not be copied",
+                &copied,
+                |s| s.fail(Sys::SetClipboardText(String::new()), usize::MAX),
+                None,
+            ),
+        ];
+        for (name, settings, change, preservation) in cases {
+            let (result, system) = text_after_a_voice(settings, |s| {
+                s.fail(Sys::RestoreClipboardSnapshot, 1);
+                change(s);
+            });
+            assert_eq!(system.on_clipboard(), COPIED, "{name}");
+            assert_eq!(system.count(&Sys::SaveClipboardSnapshot), 1, "{name}");
+            let sent = result.ok().inspect(|result| {
+                assert!(result.pasted, "{name}");
+                assert_eq!(result.status, OutputStatus::Completed, "{name}");
+            });
+            let said = sent.map(|result| result.clipboard_preservation);
+            assert_eq!(said, preservation, "{name}");
+        }
+    }
+
+    /// The clipboard never comes back, and Scribe says so: a pasted text is
+    /// still on it, and after a typed one the voice's file.
+    #[test]
+    fn a_clipboard_that_does_not_come_back_after_a_voice_is_reported() {
+        for (method, left) in [
+            (PasteMethod::ClipboardPaste, "hello"),
+            (PasteMethod::DirectInsert, "hello.wav"),
+        ] {
+            let settings = settings(OutputMode::AutoPaste, method);
+            let (result, system) = text_after_a_voice(&settings, |s| {
+                s.fail(Sys::RestoreClipboardSnapshot, usize::MAX)
+            });
+            let result = result.unwrap();
+            assert_eq!(system.on_clipboard(), left);
+            assert_eq!(result.status, OutputStatus::ClipboardRestoreFailed);
+            assert_eq!(
+                result.clipboard_preservation,
+                ClipboardPreservation::RestoreFailed
+            );
+            assert_eq!(result.clipboard_restored, Some(false));
+            assert_eq!(
+                result.clipboard_restore_error.as_deref(),
+                Some("RestoreClipboardSnapshot failed.")
+            );
+            assert!(result.pasted, "the text did arrive");
+            assert_eq!(result.copied, left == "hello");
+            let events = system.host.events().into_iter();
+            let announced = events.filter(|event| event.name() == "scribe:output-completed");
+            let announced: Vec<_> = announced.map(|event| event.payload()).collect();
+            assert_eq!(announced, [serde_json::to_value(&result).unwrap()]);
+        }
+    }
+
+    /// Neither what the user copied while Scribe waited for the clipboard, nor
+    /// the text in the mode that leaves it there, is replaced by what was on
+    /// the clipboard before the voice.
+    #[test]
+    fn what_a_voice_could_not_put_back_never_replaces_something_newer() {
+        for (mode, method, newer, left) in [
+            (
+                OutputMode::AutoPaste,
+                PasteMethod::ClipboardPaste,
+                Some(NEWER),
+                NEWER,
+            ),
+            (
+                OutputMode::AutoPaste,
+                PasteMethod::DirectInsert,
+                Some(NEWER),
+                NEWER,
+            ),
+            (
+                OutputMode::CopyAndPaste,
+                PasteMethod::ClipboardPaste,
+                None,
+                "hello",
+            ),
+        ] {
+            let (result, system) = text_after_a_voice(&settings(mode, method), |s| {
+                s.fail(Sys::RestoreClipboardSnapshot, 1);
+                s.failed_write_leaves = newer;
+            });
+            assert_eq!(result.unwrap().status, OutputStatus::Completed);
+            assert_eq!(system.on_clipboard(), left);
+        }
+    }
+
+    /// The paste keys can't be sent once the file is lent: the clipboard is
+    /// back before the text. When the text meets the same, that is the one
+    /// failure Scribe announces.
+    #[test]
+    fn a_voice_whose_keys_cannot_be_sent_gives_the_clipboard_back() {
+        let paste = settings(OutputMode::AutoPaste, PasteMethod::ClipboardPaste);
+        let (result, system) = text_after_a_voice(&paste, |s| s.fail(Sys::SendPasteShortcut, 1));
+        assert!(result.unwrap().pasted);
+        assert_eq!(system.on_clipboard(), COPIED);
+        let calls = system.calls();
+        let file = calls
+            .iter()
+            .position(|call| matches!(call, Sys::LendClipboardFile(_)))
+            .unwrap();
+        assert_eq!(
+            calls[file + 1..file + 6],
+            [
+                Sys::PasteBlock(None),
+                Sys::KeysNext,
+                Sys::SendPasteShortcut,
+                Sys::WaitForFileRead,
+                Sys::RestoreClipboardSnapshot,
+            ]
+        );
+        assert_eq!(system.count(&Sys::LendClipboardText(String::new())), 1);
+
+        // Another program has the clipboard just then, or the user copied
+        // something.
+        let changes: [(Change, &str); 2] = [
+            (|s| s.fail(Sys::RestoreClipboardSnapshot, 1), COPIED),
+            (|s| s.file_outcome = LoanOutcome::Replaced, NEWER),
+        ];
+        for (change, left) in changes {
+            let (result, system) = text_after_a_voice(&paste, |s| {
+                s.fail(Sys::SendPasteShortcut, 1);
+                change(s);
+            });
+            assert!(result.unwrap().pasted);
+            assert_eq!(system.on_clipboard(), left);
+        }
+
+        let (result, system) =
+            text_after_a_voice(&paste, |s| s.fail(Sys::SendPasteShortcut, usize::MAX));
+        assert_eq!(result.unwrap_err().message, "SendPasteShortcut failed.");
+        assert_eq!(system.on_clipboard(), COPIED);
+        let events = system.host.events();
+        let named = |name| events.iter().filter(|event| event.name() == name).count();
+        assert_eq!(named("scribe:output-failed"), 1);
+        assert_eq!(named("scribe:voice-send"), 0);
     }
 
     /// No paste can go ahead: nothing is pressed for the voice either, and the
