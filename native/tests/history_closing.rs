@@ -420,7 +420,7 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
             spin();
             assert!(ui.get_dialog_open(), "the other dialog stays");
         }
-        confirm(&ui, "Delete this transcript?");
+        confirm(&ui, "Delete this note?");
         assert!(soon(|| !ui.get_dialog_open()), "its own answer closes it");
         assert!(!slow.has("fx00002"));
     });

@@ -1982,7 +1982,8 @@ mod tests {
     #[test]
     fn a_download_leaves_a_choice_that_works_alone() {
         for case in ["chosen-here", "another-here", "external", "on-its-way"] {
-            let (host, root) = temp_host(case);
+            // A folder no other test uses ("external" is another's).
+            let (host, root) = temp_host(&format!("choice-{case}"));
             let state = backend_in(&root);
             let mut folders = hosts_folders_only(&host);
             let file = |id: &str| models::catalog_model(id).unwrap().filename;
