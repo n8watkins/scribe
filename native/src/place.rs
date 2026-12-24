@@ -25,34 +25,37 @@ pub fn on_screen(monitors: &[Rect], x: i32, y: i32) -> bool {
             .any(|m| x >= m.x && y >= m.y && x < m.x + m.w && y < m.y + m.h)
 }
 
-/// Where a pill of `size` goes: the user's own place for its top left corner
-/// when its middle is on a monitor there, that place moved just inside the
-/// monitor when only an edge would show, else centered horizontally on
-/// `fallback`, `BOTTOM_MARGIN_PX` above its bottom edge.
+/// Where a pill of `size` shows at the user's own place for its top left
+/// corner: right there when its middle is on a monitor, moved just inside the
+/// monitor when only an edge would show, nowhere when nothing would.
+pub fn own_place(monitors: &[Rect], own: (i32, i32), size: (i32, i32)) -> Option<(i32, i32)> {
+    let (x, y) = own;
+    if on_screen(monitors, x + size.0 / 2, y + size.1 / 2) {
+        return Some((x, y));
+    }
+    let edge = monitors
+        .iter()
+        .find(|m| x < m.x + m.w && m.x < x + size.0 && y < m.y + m.h && m.y < y + size.1)?;
+    Some((
+        x.min(edge.x + edge.w - size.0).max(edge.x),
+        y.min(edge.y + edge.h - size.1).max(edge.y),
+    ))
+}
+
+/// Where a pill of `size` goes: the user's own place ([`own_place`]), else
+/// centered horizontally on `fallback`, `BOTTOM_MARGIN_PX` above its bottom
+/// edge.
 pub fn position(
     monitors: &[Rect],
     own: Option<(i32, i32)>,
     fallback: Rect,
     size: (i32, i32),
 ) -> (i32, i32) {
-    if let Some((x, y)) = own {
-        if on_screen(monitors, x + size.0 / 2, y + size.1 / 2) {
-            return (x, y);
-        }
-        let edge = monitors
-            .iter()
-            .find(|m| on_screen(&[**m], x, y) || on_screen(&[**m], x, y + size.1 - 1));
-        if let Some(m) = edge {
-            return (
-                x.min(m.x + m.w - size.0).max(m.x),
-                y.min(m.y + m.h - size.1).max(m.y),
-            );
-        }
-    }
-    (
-        fallback.x + (fallback.w - size.0) / 2,
-        fallback.y + fallback.h - size.1 - BOTTOM_MARGIN_PX,
-    )
+    own.and_then(|own| own_place(monitors, own, size))
+        .unwrap_or((
+            fallback.x + (fallback.w - size.0) / 2,
+            fallback.y + fallback.h - size.1 - BOTTOM_MARGIN_PX,
+        ))
 }
 
 /// Keeps the bottom edge where it was when the height changes (grows upward).
@@ -108,6 +111,12 @@ mod tests {
         assert_eq!(place((100, 1410)), (100, 1360));
         // Grown upward past the top: its bottom edge is still on.
         assert_eq!(place((100, -60)), (100, 0));
+        // Dragged past the left edge, and past the corner.
+        assert_eq!(place((-90, 700)), (-90, 700));
+        assert_eq!(place((-150, 700)), (0, 700));
+        assert_eq!(place((-150, -60)), (0, 0));
+        // Nothing of it shows.
+        assert_eq!(place((-200, 700)), (1180, 1270));
     }
 
     #[test]

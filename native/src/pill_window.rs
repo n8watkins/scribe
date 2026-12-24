@@ -670,7 +670,7 @@ impl Controller {
             );
             self.persist_timer
                 .start(TimerMode::SingleShot, MOVE_PERSIST_DEBOUNCE, move || {
-                    with(|pill| pill.save_position(bounds.x, bounds.y));
+                    with(|pill| pill.save_position(bounds));
                 });
         } else {
             self.on_click();
@@ -692,13 +692,14 @@ impl Controller {
         }
     }
 
-    /// Saves a dragged position, unless it is off every monitor (Windows
-    /// parks hidden windows at -32000) or what is stored already. Only the
-    /// position is written, off the UI thread, as `updateSettings` does.
-    fn save_position(&mut self, x: i32, y: i32) {
-        if !place::on_screen(&self.monitors(), x, y) {
+    /// Saves where a pill dragged to `at` is shown from now on, unless it is
+    /// off every monitor (Windows parks hidden windows at -32000) or that is
+    /// stored already. Only the position is written, off the UI thread, as
+    /// `updateSettings` does.
+    fn save_position(&mut self, at: Rect) {
+        let Some((x, y)) = place::own_place(&self.monitors(), (at.x, at.y), (at.w, at.h)) else {
             return;
-        }
+        };
         let Some(settings) = self.model.settings() else {
             return;
         };
