@@ -20,6 +20,10 @@
 - `.github/workflows/macos.yml` and `linux.yml` stay so the paused macOS and Linux versions can be built and tested by hand and come back later; `release.yml` does not call them (`v0.21.2` was the last release with their files), and they have no pull request or push trigger. Do not add one back.
 - Open pull requests as drafts while work is in progress, and mark them ready for review when you want the full checks: on a draft, the heavy workflows (Windows end-to-end, Updater, Installer upgrade, and the native proofs) skip, and the quick checks (commit messages, CI's lint, tests and Windows backend build, the native shell) still run.
 
+## CI: after a merge
+
+- The Windows end-to-end, Updater and Web demo workflows do not run on a push to main: the pull request already ran them, and a nightly run on main tests the day's merges together and saves the Rust caches pull requests start from. Do not add the push back. Betas and releases read only the checks main's ruleset requires (`.github/scripts/required-checks.mjs`), which come from `ci.yml` and `commits.yml`, so those two stay on the push.
+
 ## CI: the native checks
 
 - `.github/workflows/native-proofs.yml` runs on a pull request only what its native changes can affect; `.github/scripts/native-ci.mjs` decides, and `native/README.md`, "How the native checks run", has the rules.

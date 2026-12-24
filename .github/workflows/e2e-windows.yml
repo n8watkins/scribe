@@ -16,15 +16,9 @@ on:
       - ".github/workflows/e2e-windows.yml"
       - ".github/scripts/check-updater-config.ps1"
     types: [opened, synchronize, reopened, ready_for_review]
-  push:
-    branches: [main]
-    paths:
-      - "app/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/e2e-windows.yml"
-      - ".github/scripts/check-updater-config.ps1"
+  # Main, once a night: it tests the day's merges together and saves the caches
+  # pull requests start from. Not on every push to main: the pull request
+  # already ran it.
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
