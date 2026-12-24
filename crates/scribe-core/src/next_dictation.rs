@@ -170,7 +170,8 @@ impl NextDictation {
             return None;
         }
         if now < ends {
-            return Some(ends - now);
+            // Nothing wakes it when the microphone goes away.
+            return Some((ends - now).min(LOOK_AGAIN));
         }
         (now < ends + LATE_AUDIO).then_some(LOOK_AT_AUDIO)
     }
@@ -191,7 +192,11 @@ impl NextDictation {
             // is ready. Unless this microphone hears zeros too (a noise gate
             // in a pause).
             let begins = next.sound.or(next.begins.filter(|_| this.silent));
-            let look_in = if state.phase == Phase::None || (next.over && begins.is_none()) {
+            // None waits, or it will hear nothing: it was discarded, maybe
+            // while its microphone still opens, or its microphone is gone.
+            let none =
+                state.phase == Phase::None || state.cancel || (next.over && begins.is_none());
+            let look_in = if none {
                 (opened, arrived) = (None, None);
                 self.last_word_in(stopped, heard)
             } else {
@@ -480,4 +485,83 @@ pub(crate) fn refuse(core: &Core, error: CommandError) {
         sounds::play(core.backend(), Cue::Error);
     }
     audio::emit_recording_error(core.host().as_ref(), error);
+}
+
+/// On the real clock, where only a wake-up or the end of a wait makes
+/// anyone look again: the test clock (`test_room`) has everyone look all the
+/// time. What a wait must not last is seconds away from what it does last, so
+/// a slow machine changes nothing.
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::core::test_core::TestCore;
+
+    fn opening(core: &Core) {
+        core.backend().next_dictation().set(Phase::Opening);
+    }
+
+    fn discard(core: &Core) {
+        assert!(takes(core, Intent::Cancel, true, Instant::now()).unwrap());
+    }
+
+    #[test]
+    fn a_discard_wakes_whoever_waits() {
+        let test = TestCore::new();
+        opening(&test.core);
+        let (waits, waiting) = mpsc::channel();
+        let core = test.core.clone();
+        let waiter = std::thread::spawn(move || {
+            let next = core.backend().next_dictation();
+            let mut state = next.lock();
+            // The discard needs the lock, which only the wait gives up.
+            waits.send(()).unwrap();
+            let started = Instant::now();
+            while !state.cancel {
+                state = next.wait(state, Duration::from_secs(60));
+            }
+            started.elapsed()
+        });
+        waiting.recv().unwrap();
+        discard(&test.core);
+        let took = waiter.join().unwrap();
+        assert!(took < Duration::from_secs(30), "{took:?}");
+    }
+
+    #[test]
+    fn a_discard_ends_the_wait_for_a_microphone_that_opens() {
+        let test = TestCore::new();
+        opening(&test.core);
+        let stopped = Instant::now();
+        let core = test.core.clone();
+        let grace = std::thread::spawn(move || {
+            let next = core.backend().next_dictation();
+            next.grace(stopped, &Heard::default());
+            stopped.elapsed()
+        });
+        discard(&test.core);
+        let took = grace.join().unwrap();
+        assert!(took >= STOP_GRACE, "{took:?}");
+        assert!(took < OPENING_LIMIT, "{took:?}");
+    }
+
+    /// The microphone goes away in the grace of an ordinary stop. The stop
+    /// is put a minute ahead, so its grace is a long one.
+    #[test]
+    fn a_microphone_that_goes_away_ends_the_grace() {
+        let heard = Heard::default();
+        let gone = heard.clone();
+        let started = Instant::now();
+        let grace = std::thread::spawn(move || {
+            let stopped = started + Duration::from_secs(60);
+            NextDictation::default().grace(stopped, &heard);
+            started.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        gone.end();
+        let took = grace.join().unwrap();
+        assert!(took >= Duration::from_millis(200), "{took:?}");
+        assert!(took < Duration::from_secs(30), "{took:?}");
+    }
 }

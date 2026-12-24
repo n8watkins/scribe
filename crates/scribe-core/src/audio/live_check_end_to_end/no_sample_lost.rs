@@ -391,6 +391,39 @@ fn a_double_tap_waits_no_longer_than_the_microphone_takes_to_open() {
     assert!((1_500..=1_520).contains(&took), "{took} ms");
 }
 
+/// The second dictation is discarded while its microphone still opens: the
+/// first one is then an ordinary stopped one. It ends at its own grace, or at
+/// the discard when that is over, and holds nothing said after that.
+#[test]
+fn a_dictation_discarded_while_it_opens_does_not_hold_up_the_first() {
+    let slow = Microphone {
+        opening: ms(4_000),
+        ..ORDINARY
+    };
+    // Discarded 200 ms and 1,000 ms after the first one's stop.
+    for (discarded, ends) in [(200, 400), (1_000, 1_000)] {
+        let what = format!("discarded after {discarded} ms");
+        let scene = Scene::new(&[ORDINARY, slow]);
+        scene.start(500);
+        let stopped = scene.stop();
+        scene.room.pass(100);
+        scene.start_in_the_grace();
+        scene.room.pass(discarded - 100);
+        scene.press(Intent::Cancel);
+        scene.room.pass_until_closed(1);
+        let took = scene.room.closed_after(0, stopped);
+        assert!((ends..=ends + 30).contains(&took), "{what}: {took} ms");
+        // The second one's microphone opens, and is closed again.
+        scene.room.pass_until_closed(2);
+        let recordings = scene.recordings(1, &what);
+        let past_the_stop = recordings[0].end - stopped;
+        assert!(
+            (samples(400)..=samples(ends as usize + 30)).contains(&past_the_stop),
+            "{what}: {past_the_stop} samples past the stop"
+        );
+    }
+}
+
 /// Zeros in both microphones are a pause behind a noise gate, not a headset
 /// that is not ready: nothing to wait for.
 #[test]

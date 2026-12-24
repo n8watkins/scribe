@@ -80,7 +80,7 @@ The audio is not dropped: a disk that answers late still gets all of it, and a S
 The stop takes the recording out of the audio service under its lock, then lets the lock go before it waits: the device list, the test clip's audio, the data-hygiene sweep and the shutdown never wait for a slow finish.
 A start pressed meanwhile records beside it; see "The next dictation" below.
 `audio::live_check_end_to_end::a_stop_waiting_for_the_disk_holds_nothing_else_up` checks this while the disk holds the stop.
-After the grace that keeps the last word (everything heard until 400 ms after the stop, with at most 500 ms more for audio that arrives late), the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
+After the grace that keeps the last word (everything heard until 400 ms after the stop, with at most 500 ms more for audio that arrives late, and cut short within 50 ms when Windows reports the microphone gone), the stop starts a clock shared with the recording worker's writer (`recording_file::StopClock`).
 From then on, the buffers the worker still has to queue (each waits at most 250 ms, as above) and the finish of the file (the rest of the writer's queue, the pause speech released, the resampler's end and the rename) share one limit of 10 s; each wait looks every 50 ms, so it can run over by that much.
 Past the 10 s the stop keeps waiting only while the writer keeps moving (it made progress within the last second), up to a hard cap of 60 s: a long pause that speech released just before the stop, read back from a slow disk, is saved instead of failed.
 The cap covers the longest such finish, a pause of nearly the whole 60-minute recording at 192 kHz (2.8 GB read back at about 100 MB/s, about 28 s), plus the 20 s the slow-disk rule lets queue up; a writer that stops moving fails the stop a second after the 10 s.
@@ -131,6 +131,7 @@ Until its turn the pill still shows the last dictation; the start and stop cues 
 - Silence, or a failed write, stops only the recording it happened in, never the one that follows.
   A failed write stops it at once also while it waits.
 - A discard while it waits discards that recording only.
+  The first one then ends as after an ordinary stop, also when the microphone of the discarded one is still opening.
 - One dictation can wait. A third one, or a Transform Selection, is refused with the error cue and "Scribe is still finishing your last dictation."
 - While the key of a waiting hold-to-talk dictation is down, the finished text is not pasted yet: a paste first lets go of every key that is held, which would end the recording under the person's finger.
 - Quitting keeps a waiting dictation that was already stopped: it stays with its marker, and the next start moves it to `failed/`.
