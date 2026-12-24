@@ -153,6 +153,10 @@ fn watch_keeps_a_quiet_stream_open() {
 
     let watcher = Watcher::start(&control, &[]);
     let (mut stream, _) = server.accept().unwrap();
+    // The whole request first: a client gives up on a connection that answers
+    // before it has asked.
+    let mut request = BufReader::new(stream.try_clone().unwrap()).lines();
+    while !request.next().unwrap().unwrap().is_empty() {}
     let state = |status: &str| {
         let snapshot = format!(r#"{{"status":"{status}","dictating":false,"busy":false}}"#);
         frame("state", &snapshot)
