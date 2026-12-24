@@ -4,7 +4,7 @@
 The last version keeps working as it is, with no updates for now.
 The first time you open it, it shows a notice that says so (General and About can show it again).
 Scribe continues on Windows, and the macOS and Linux versions may come back later.
-Its files are on the last release that has them, on the [releases page](https://github.com/n8watkins/scribe/releases).
+New versions are for Windows only for now, so the Linux files are on [Scribe 0.21.2](https://github.com/n8watkins/scribe/releases/tag/v0.21.2), the last release that has them.
 
 x86_64 desktops with glibc 2.35 or later: Ubuntu 22.04 and later, Debian 12 and later, and other current distributions through the AppImage.
 Scribe works in **X11 and Wayland sessions**; see [X11 and Wayland](#x11-and-wayland) for what your desktop gives it.
@@ -20,11 +20,11 @@ Pick one.
 
 | File | Use it when |
 |---|---|
-| [`Scribe-linux-amd64.deb`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-linux-amd64.deb) | Debian, Ubuntu and their derivatives. apt installs the libraries Scribe needs (WebKitGTK and the rest) and adds Scribe to your app menu. |
-| [`Scribe-linux-x86_64.AppImage`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-linux-x86_64.AppImage) | Any other distribution, or when you'd rather not install a package. One file that carries its own libraries. |
+| [`Scribe-linux-amd64.deb`](https://github.com/n8watkins/scribe/releases/download/v0.21.2/Scribe-linux-amd64.deb) | Debian, Ubuntu and their derivatives. apt installs the libraries Scribe needs (WebKitGTK and the rest) and adds Scribe to your app menu. |
+| [`Scribe-linux-x86_64.AppImage`](https://github.com/n8watkins/scribe/releases/download/v0.21.2/Scribe-linux-x86_64.AppImage) | Any other distribution, or when you'd rather not install a package. One file that carries its own libraries. |
 
-Both files are also on the release under their versioned names (`Scribe_<version>_amd64.deb`, `Scribe_<version>_amd64.AppImage`).
-To check a download, compare `sha256sum <file>` with its line in the release's `SHA256SUMS.txt`.
+Both files are also on that release under their versioned names (`Scribe_0.21.2_amd64.deb`, `Scribe_0.21.2_amd64.AppImage`).
+To check a download, compare `sha256sum <file>` with its line in that release's `SHA256SUMS.txt`.
 
 ### .deb
 

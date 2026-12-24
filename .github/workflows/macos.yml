@@ -1,15 +1,14 @@
 # Scribe is Windows-only (owner, 2026-12-12): pull requests and pushes to main
-# no longer build or test the macOS app. This workflow is kept only because
-# release.yml calls it (release: true) for a stable release; whether a final
-# macOS release goes out is the owner's call. Remove it together with the
-# Tauri app, and the `macos` job in release.yml with it.
+# no longer build or test the macOS app, and releases carry no macOS files:
+# v0.21.2 was the last that did. The macOS version is paused, not ended, so
+# this workflow is kept to build and test it by hand, and for release.yml to
+# call again (release: true) if it comes back.
 
 name: macOS (beta)
 
 # The macOS build: a universal (Apple Silicon and Intel) .dmg, installed and
-# launched on a fresh runner before anything uses it. release.yml calls this
-# workflow and attaches the tested .dmg to the GitHub Release. Windows and
-# Linux bundles are unchanged because the macOS targets live in
+# launched on a fresh runner before anything uses it. Windows and Linux
+# bundles are unchanged because the macOS targets live in
 # tauri.macos.conf.json, which Tauri merges only when it builds on macOS.
 #
 # There is no Apple Developer ID: the app and its bundled whisper.cpp binaries
