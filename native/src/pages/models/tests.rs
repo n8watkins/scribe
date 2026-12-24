@@ -393,7 +393,8 @@ fn a_refresh_that_waited_its_turn_still_counts_as_the_newer_read() {
     p.refresh();
     p.cancel("tiny.en");
     until(&p, "the cancel", |m| m.busy.is_none());
-    page.engine.set_scene("none", None);
+    // The same model stays selected, so the save asks for no list of its own.
+    page.engine.set_scene("none", Some("small.en-q5_1"));
     page.engine.release("set");
     p.wait_idle();
     let view = p.model().view();
