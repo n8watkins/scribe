@@ -16,6 +16,9 @@ Scribe is free and open source under the MIT license.
 - **Live transcription:** phrases are transcribed in the background while you're still talking, so text is ready the moment you stop.
   You can watch it build up on the pill.
 - **Floating pill:** a small always-on-top status pill shows recording/transcribing state even while the app is hidden in the tray, with a live waveform. Drag it anywhere; it remembers its spot. Click it to stop recording. Colors and background are configurable.
+- **Send your voice (new Windows app):** hold `Shift` as you start or finish a dictation, or tap it while you talk, and the pill turns green: Scribe pastes the recording as a sound file, for AI chats that can listen, instead of the text.
+  The transcript is in History as always.
+  When the app takes no files, when it is a terminal, or when **Save audio clips** is off, Scribe types the text and says why.
 - **Paste last transcript:** a hotkey re-inserts your most recent dictation anywhere, instantly.
 - **Instant clipboard paste with restore:** insertion borrows the clipboard for a single paste and then puts back what you had copied (text, images, and files).
   When Scribe can't put it back, such as files copied from inside a zip folder, it leaves the clipboard alone and types the text instead.
@@ -122,6 +125,7 @@ By default Scribe keeps each recording with its transcript so you can play it ba
 Notes keep their text until you delete them, but their recordings are deleted after the same 30 days.
 Recordings that no transcript points at any more move to the `clips-set-aside` folder in the data folder, and are deleted after 30 days or with **Clear history**.
 **Copy audio** in History makes a copy of the recording for other apps to paste: it is deleted at once when you delete the entry, and when the recording is deleted automatically it goes with the next dictation or start of Scribe, though never within an hour of being copied.
+The sound file of a dictation you send as your voice is such a copy too, and is deleted by the same rules.
 A copy that another program holds open is deleted at the next of those clean-ups after the program lets go of it.
 A copy you renamed, or a file you saved beside it, is yours and stays.
 Recordings that fail to transcribe are kept (up to 20) so you can retry them, and are deleted on the same schedule.

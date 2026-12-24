@@ -393,9 +393,11 @@ fn keep_unsaved_recording(
 /// Whether a dictation's text reached the person's app: pasted (copied and
 /// pasted included). Copied only, or left on the clipboard because the
 /// paste was skipped, does not count: the clipboard is gone at the next
-/// copy, so an unsaved text there is as fragile as Paste last.
+/// copy, so an unsaved text there is as fragile as Paste last. Nor does a
+/// voice: no one has its words yet.
 fn pasted(outcome: &Result<Option<OutputResult>, CommandError>) -> bool {
-    matches!(outcome, Ok(Some(result)) if result.pasted)
+    matches!(outcome, Ok(Some(result))
+        if result.pasted && result.action != crate::output::OutputAction::PasteAudio)
 }
 
 /// Best-effort: keeps only the newest `keep` WAVs in `dir`, deleting older ones
@@ -593,8 +595,10 @@ fn transcribe_recording_inner(
     // "Transcribe anyway" (`forced`) is not pasted either: the user is in
     // Scribe's own window, or long past where they meant to type it.
     let mut delivered = false;
+    let voice = crate::send_voice::take(core, &recording.session_id)
+        .then_some(clip_source.map_or(output::Voice::NotKept, output::Voice::Recording));
     if output_follows {
-        let outcome = output::handle_transcription_output(core, &transcript, &settings);
+        let outcome = output::handle_transcription_output(core, &transcript, &settings, voice);
         if matches!(outcome, Ok(Some(_))) {
             log_stop_to_paste(&recording.session_id, stops);
         }
@@ -2322,6 +2326,9 @@ mod engine_tests {
         use crate::output::OutputStatus::*;
         assert!(pasted(&output(false, true, Completed)));
         assert!(pasted(&output(true, true, ClipboardRestoreFailed)));
+        let mut voice = output(false, true, Completed);
+        voice.as_mut().unwrap().as_mut().unwrap().action = crate::output::OutputAction::PasteAudio;
+        assert!(!pasted(&voice), "its words are only in Scribe");
         assert!(!pasted(&output(true, false, Completed)));
         assert!(!pasted(&output(true, false, PasteSkipped)));
         assert!(!pasted(&Ok(None)));

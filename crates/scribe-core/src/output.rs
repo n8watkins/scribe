@@ -17,6 +17,7 @@ use crate::{
     events::CoreEvent,
     host::Host,
     platform,
+    send_voice::{NoVoice, VoiceSendEvent},
     settings::{AppSettings, OutputMode, PasteMethod},
     transcript::Transcript,
 };
@@ -30,6 +31,8 @@ pub enum OutputAction {
     CopyAndPaste,
     /// The recording, as a file ([`copy_transcript_audio`]).
     CopyAudio,
+    /// The recording instead of the text, as a file ([`paste_voice`]).
+    PasteAudio,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,7 +206,7 @@ trait OutputPlatform {
     fn ensure_foreign_focus(&self) -> Result<(), CommandError>;
     fn window_in_front(&self) -> Option<PasteTarget>;
     /// Whether the window in front is a terminal, where a line break can run
-    /// what was pasted or typed before it.
+    /// what was pasted or typed before it, and which has no use for a file.
     fn terminal_in_front(&self) -> bool;
     fn paste_block(&self, pinned: Option<StopTarget>) -> Option<PasteBlock>;
     /// Types the text, checking [`Self::paste_block`] right before each burst
@@ -221,9 +224,13 @@ trait OutputPlatform {
     fn send_paste_shortcut(&self) -> Result<(), CommandError>;
     fn save_clipboard_snapshot(&self) -> Result<Self::Snapshot, CommandError>;
     fn lend_clipboard_text(&self, text: &str) -> Result<Self::Loan, CommandError>;
+    fn lend_clipboard_file(&self, path: &Path) -> Result<Self::Loan, CommandError>;
+    /// Waits, not for long, until no modifier key is held.
+    fn wait_for_modifier_release(&self);
     /// The paste keystroke is next: reads from now on can be the paste.
     fn keys_next(&self, loan: &Self::Loan);
     fn wait_for_read(&self, loan: Self::Loan, timeout: Duration) -> platform::LoanOutcome;
+    fn wait_for_file_read(&self, loan: Self::Loan, timeout: Duration) -> platform::LoanOutcome;
     /// Leaves the lent text on the clipboard for the user.
     fn leave_lent_text(&self, loan: Self::Loan);
     fn restore_clipboard_snapshot(&self, snapshot: &Self::Snapshot) -> Result<(), CommandError>;
@@ -300,12 +307,24 @@ impl OutputPlatform for SystemOutput {
         platform::lend_clipboard_text(text)
     }
 
+    fn lend_clipboard_file(&self, path: &Path) -> Result<Self::Loan, CommandError> {
+        platform::lend_clipboard_file(path)
+    }
+
+    fn wait_for_modifier_release(&self) {
+        platform::wait_for_modifier_release();
+    }
+
     fn keys_next(&self, loan: &Self::Loan) {
         loan.keys_next();
     }
 
     fn wait_for_read(&self, loan: Self::Loan, timeout: Duration) -> platform::LoanOutcome {
         loan.wait_for_read(timeout)
+    }
+
+    fn wait_for_file_read(&self, loan: Self::Loan, timeout: Duration) -> platform::LoanOutcome {
+        loan.wait_for_file_read(timeout)
     }
 
     fn leave_lent_text(&self, loan: Self::Loan) {
@@ -356,29 +375,62 @@ pub struct OutputResult {
     pub message: String,
 }
 
+/// The recording of a dictation the person asked to send as voice
+/// (`send_voice`).
+#[derive(Debug, Clone, Copy)]
+pub enum Voice<'a> {
+    Recording(&'a Path),
+    /// "Save audio clips" is off: there is none to send.
+    NotKept,
+}
+
 /// Outputs a finished dictation the way the settings say (save only, paste,
-/// copy, or copy and paste).
+/// copy, or copy and paste). With `voice`, a paste sends the recording as a
+/// file, and the text as usual when that can't be done.
 pub fn handle_transcription_output(
     core: &Core,
     transcript: &Transcript,
     settings: &AppSettings,
+    voice: Option<Voice>,
 ) -> Result<Option<OutputResult>, CommandError> {
     // The end-to-end tests switch apps at this point, after the stop and
     // before the paste (`test_audio::wait_at_paste_gate`).
     #[cfg(feature = "e2e-audio")]
     crate::test_audio::wait_at_paste_gate();
-    handle_transcription_output_in(core, &SystemOutput, transcript, settings)
+    output_in(core, &SystemOutput, transcript, settings, voice)
 }
 
+/// [`output_in`] for a dictation that goes out as text.
+#[cfg(test)]
 fn handle_transcription_output_in(
     core: &Core,
     system: &impl OutputPlatform,
     transcript: &Transcript,
     settings: &AppSettings,
 ) -> Result<Option<OutputResult>, CommandError> {
+    output_in(core, system, transcript, settings, None)
+}
+
+fn output_in(
+    core: &Core,
+    system: &impl OutputPlatform,
+    transcript: &Transcript,
+    settings: &AppSettings,
+    voice: Option<Voice>,
+) -> Result<Option<OutputResult>, CommandError> {
     // Taken whatever the output mode, so a stale target never carries over
     // to a later dictation.
     let pinned = core.backend().take_paste_target();
+    let pastes = matches!(
+        settings.output_mode,
+        OutputMode::AutoPaste | OutputMode::CopyAndPaste
+    );
+    if let Some(voice) = voice.filter(|_| pastes) {
+        match paste_voice(core, system, transcript, settings, voice, pinned) {
+            Ok(result) => return Ok(Some(result)),
+            Err(why) => tell_text_instead(core.host().as_ref(), transcript, settings, why),
+        }
+    }
     let result = match settings.output_mode {
         OutputMode::SaveOnly => return Ok(None),
         OutputMode::AutoPaste => paste_transcript_text(
@@ -403,6 +455,146 @@ fn handle_transcription_output_in(
     };
 
     result.map(Some)
+}
+
+/// Pastes the dictation's recording as a file, named after its first words
+/// ([`crate::voice_files`]), and puts the user's clipboard back.
+///
+/// `Err` when the app in front did not take it, as far as Scribe can tell; the
+/// caller then sends the text, so the words always arrive. It holds why, or
+/// nothing when no paste can go ahead at all (another window, an administrator's,
+/// a held hotkey): the text meets the same and says so itself.
+fn paste_voice(
+    core: &Core,
+    system: &impl OutputPlatform,
+    transcript: &Transcript,
+    settings: &AppSettings,
+    voice: Voice,
+    pinned: Option<StopTarget>,
+) -> Result<OutputResult, Option<NoVoice>> {
+    let failed = |error: CommandError| {
+        log::warn!(
+            "The voice of transcript {} could not be sent ({}): {}",
+            transcript.id,
+            error.code,
+            error.message
+        );
+        Some(NoVoice::Failed)
+    };
+    let Voice::Recording(recording) = voice else {
+        return Err(Some(NoVoice::NotKept));
+    };
+    system.can_copy_files().map_err(failed)?;
+
+    let host = core.host().as_ref();
+    let _state_guard = PasteStateGuard::start(core.backend(), |snapshot| {
+        emit_state_snapshot(core, snapshot)
+    });
+    // The Shift that asked for it may still be down, and Ctrl+Shift+V is
+    // another paste. What stays down is lifted for the keys.
+    system.wait_for_modifier_release();
+    if !matches!(guarded_paste_block(system, pinned), Ok(None)) {
+        return Err(None);
+    }
+    if system.terminal_in_front() {
+        return Err(Some(NoVoice::Terminal));
+    }
+    let hold_to = pinned.or_else(|| system.window_in_front().map(StopTarget::App));
+
+    // Until the dictation is saved its recording is still where it was made.
+    let entry = Transcript {
+        audio_path: Some(recording.to_string_lossy().into_owned()),
+        ..transcript.clone()
+    };
+    let file = crate::voice_files::make(core.backend().dirs(), &entry).map_err(failed)?;
+    let bytes = std::fs::metadata(&file).map_or(0, |about| about.len());
+
+    // Taken only when it can be put back.
+    let snapshot = system.save_clipboard_snapshot().map_err(failed)?;
+    let put_back = || {
+        if let Err(error) = system.restore_clipboard_snapshot(&snapshot) {
+            log::warn!(
+                "Could not restore the clipboard after an unsent voice: {}",
+                error.message
+            );
+        }
+    };
+    let loan = system.lend_clipboard_file(&file).map_err(|error| {
+        put_back();
+        failed(error)
+    })?;
+    emit_output_started(
+        host,
+        transcript,
+        OutputAction::PasteAudio,
+        &settings.output_mode,
+        Some(&PasteMethod::ClipboardPaste),
+    );
+    // Let the clipboard write settle before the paste reads it.
+    thread::sleep(Duration::from_millis(60));
+    if system.paste_block(hold_to).is_some() {
+        put_back();
+        return Err(None);
+    }
+    system.keys_next(&loan);
+    system.send_paste_shortcut().map_err(|error| {
+        put_back();
+        failed(error)
+    })?;
+    let outcome = system.wait_for_file_read(loan, PASTE_READ_TIMEOUT);
+    match outcome {
+        platform::LoanOutcome::Read => {}
+        platform::LoanOutcome::NotRead => {
+            put_back();
+            return Err(Some(NoVoice::NotTaken));
+        }
+        // What the user copied meanwhile stays.
+        platform::LoanOutcome::Replaced => return Err(Some(NoVoice::Unsure)),
+        platform::LoanOutcome::ReadByAnother | platform::LoanOutcome::Unobserved => {
+            put_back();
+            return Err(Some(NoVoice::Unsure));
+        }
+    }
+
+    let mut result = restore_result(transcript, settings.output_mode.clone(), outcome, || {
+        system.restore_clipboard_snapshot(&snapshot)
+    });
+    result.action = OutputAction::PasteAudio;
+    result.message = if result.status == OutputStatus::Completed {
+        "Sent your voice and restored your clipboard."
+    } else {
+        "Sent your voice, but couldn't restore your previous clipboard."
+    }
+    .to_string();
+    host.emit(CoreEvent::VoiceSend(VoiceSendEvent::Sent {
+        transcript_id: transcript.id.clone(),
+        duration_ms: transcript.duration_ms.unwrap_or(0).into(),
+        bytes,
+    }));
+    emit_output_completed(host, &result);
+    Ok(result)
+}
+
+/// Says that the text goes out in place of the voice, and why: on the pill,
+/// or in a notification when the pill is switched off. The text is next.
+fn tell_text_instead(
+    host: &dyn Host,
+    transcript: &Transcript,
+    settings: &AppSettings,
+    why: Option<NoVoice>,
+) {
+    log::info!(
+        "Transcript {} goes out as text, not as voice: {why:?}",
+        transcript.id
+    );
+    let Some(why) = why else { return };
+    host.emit(CoreEvent::VoiceSend(VoiceSendEvent::TextInstead {
+        transcript_id: transcript.id.clone(),
+        why,
+    }));
+    if !settings.show_floating_pill {
+        notify(host, "Scribe couldn't send your voice", why.message());
+    }
 }
 
 /// Pastes arbitrary `text` into the focused app, replacing any active
@@ -1854,8 +2046,12 @@ mod tests {
         SendPasteShortcut,
         SaveClipboardSnapshot,
         LendClipboardText(String),
+        /// With the file's name.
+        LendClipboardFile(String),
+        WaitForModifierRelease,
         KeysNext,
         WaitForRead,
+        WaitForFileRead,
         LeaveLentText,
         RestoreClipboardSnapshot,
     }
@@ -1876,6 +2072,8 @@ mod tests {
         terminal: bool,
         /// What the app does with the paste.
         outcome: LoanOutcome,
+        /// And with a pasted file.
+        file_outcome: LoanOutcome,
         /// The Paste last hotkey is never let go.
         key_held: bool,
         /// What `paste_unavailable` answers (a system that can't paste).
@@ -1896,6 +2094,7 @@ mod tests {
                 front: None,
                 terminal: false,
                 outcome: LoanOutcome::Read,
+                file_outcome: LoanOutcome::Read,
                 key_held: false,
                 unavailable: None,
                 prepared: Default::default(),
@@ -2019,6 +2218,21 @@ mod tests {
 
         fn lend_clipboard_text(&self, text: &str) -> Result<(), CommandError> {
             self.record(Sys::LendClipboardText(text.to_string()))
+        }
+
+        fn lend_clipboard_file(&self, path: &Path) -> Result<(), CommandError> {
+            assert!(path.is_absolute() && path.is_file());
+            let name = path.file_name().unwrap().to_string_lossy();
+            self.record(Sys::LendClipboardFile(name.into_owned()))
+        }
+
+        fn wait_for_modifier_release(&self) {
+            let _ = self.record(Sys::WaitForModifierRelease);
+        }
+
+        fn wait_for_file_read(&self, _loan: (), _timeout: Duration) -> platform::LoanOutcome {
+            let _ = self.record(Sys::WaitForFileRead);
+            self.file_outcome
         }
 
         fn keys_next(&self, _loan: &()) {
@@ -2981,6 +3195,230 @@ mod tests {
             }
         }
         files
+    }
+
+    /// A dictation output as voice, with its recording still where it was
+    /// made: what it came to, and the system's calls.
+    fn sent_as_voice(
+        test: &TestCore,
+        system: &FakeSystem,
+        mode: OutputMode,
+        kept: bool,
+    ) -> Option<OutputResult> {
+        to_ready(test.core.backend());
+        let recording = test.core.backend().dirs().cache_dir.join("made.wav");
+        std::fs::create_dir_all(recording.parent().unwrap()).unwrap();
+        std::fs::write(&recording, "RIFF voice").unwrap();
+        let mut transcript = hello();
+        transcript.duration_ms = Some(12_000);
+        let voice = if kept {
+            Voice::Recording(&recording)
+        } else {
+            Voice::NotKept
+        };
+        let settings = settings(mode, PasteMethod::ClipboardPaste);
+        let result = output_in(&test.core, system, &transcript, &settings, Some(voice));
+        assert!(recording.is_file(), "the dictation still needs its own");
+        result.unwrap()
+    }
+
+    fn voice_events(test: &TestCore) -> Vec<VoiceSendEvent> {
+        let events = test.host.events().into_iter();
+        let events = events.filter_map(|event| match event {
+            CoreEvent::VoiceSend(event) => Some(event),
+            _ => None,
+        });
+        events.collect()
+    }
+
+    #[test]
+    fn a_voice_is_pasted_as_a_file_and_the_clipboard_comes_back() {
+        for mode in [OutputMode::AutoPaste, OutputMode::CopyAndPaste] {
+            let test = TestCore::new();
+            let system = FakeSystem::new(&test.host);
+            let result = sent_as_voice(&test, &system, mode, true).unwrap();
+            assert_eq!(result.action, OutputAction::PasteAudio);
+            assert!(result.pasted && !result.copied);
+            assert_eq!(result.clipboard_restored, Some(true));
+            let calls = trace(&test.host, &system);
+            let expected = [
+                "scribe:app-state Pasting",
+                // No held Shift may turn Ctrl+V into Ctrl+Shift+V.
+                "WaitForModifierRelease",
+                "EnsureForeignFocus",
+                "PasteBlock(None)",
+                "SaveClipboardSnapshot",
+                "LendClipboardFile(\"hello.wav\")",
+                "scribe:output-started",
+                "PasteBlock(None)",
+                "KeysNext",
+                "SendPasteShortcut",
+                "WaitForFileRead",
+                "RestoreClipboardSnapshot",
+                "scribe:voice-send",
+                "scribe:output-completed",
+                "scribe:app-state Ready",
+            ];
+            assert_eq!(calls, expected);
+            assert!(matches!(
+                voice_events(&test)[..],
+                [VoiceSendEvent::Sent {
+                    duration_ms: 12_000,
+                    bytes: 10,
+                    ..
+                }]
+            ));
+            test.core.shutdown();
+        }
+    }
+
+    /// Whatever keeps the voice from arriving, the text does, once, and
+    /// Scribe says why before it. The user's clipboard is back by then.
+    #[test]
+    fn a_voice_that_cannot_be_sent_goes_out_as_text() {
+        let shortcut = || Sys::SendPasteShortcut;
+        type Change = fn(&mut FakeSystem);
+        let cases: [(&str, Change, bool, NoVoice); 8] = [
+            ("no recording kept", |_| {}, false, NoVoice::NotKept),
+            ("a terminal", |s| s.terminal = true, true, NoVoice::Terminal),
+            (
+                "not read",
+                |s| s.file_outcome = LoanOutcome::NotRead,
+                true,
+                NoVoice::NotTaken,
+            ),
+            (
+                "read by another program",
+                |s| s.file_outcome = LoanOutcome::ReadByAnother,
+                true,
+                NoVoice::Unsure,
+            ),
+            (
+                "something newer copied",
+                |s| s.file_outcome = LoanOutcome::Replaced,
+                true,
+                NoVoice::Unsure,
+            ),
+            (
+                "not observed",
+                |s| s.file_outcome = LoanOutcome::Unobserved,
+                true,
+                NoVoice::Unsure,
+            ),
+            (
+                "the file is refused",
+                |s| {
+                    s.failing = Some(std::mem::discriminant(&Sys::LendClipboardFile(
+                        String::new(),
+                    )))
+                },
+                true,
+                NoVoice::Failed,
+            ),
+            // A folder in the way of the voice files: no file is made.
+            ("no file", |_| {}, true, NoVoice::Failed),
+        ];
+        for (name, change, kept, why) in cases {
+            let test = TestCore::new();
+            let mut system = FakeSystem::new(&test.host);
+            change(&mut system);
+            if name == "no file" {
+                let cache = &test.core.backend().dirs().cache_dir;
+                std::fs::create_dir_all(cache).unwrap();
+                std::fs::write(cache.join("voice-files"), "in the way").unwrap();
+            }
+            let result = sent_as_voice(&test, &system, OutputMode::AutoPaste, kept).unwrap();
+            assert_eq!(result.action, OutputAction::Paste, "{name}");
+            assert!(result.pasted, "{name}");
+            let calls = system.calls();
+            let texts = calls
+                .iter()
+                .filter(|call| matches!(call, Sys::LendClipboardText(text) if text == "hello"));
+            assert_eq!(texts.count(), 1, "{name}");
+            let file = calls
+                .iter()
+                .position(|call| matches!(call, Sys::LendClipboardFile(_)));
+            if let Some(file) = file {
+                let restored = calls[file..]
+                    .iter()
+                    .position(|call| *call == Sys::RestoreClipboardSnapshot)
+                    .unwrap();
+                let text = calls[file..]
+                    .iter()
+                    .position(|call| matches!(call, Sys::LendClipboardText(_)))
+                    .unwrap();
+                // What the user copied meanwhile is not overwritten.
+                let newer = system.file_outcome == LoanOutcome::Replaced;
+                assert_eq!(restored < text, !newer, "{name}");
+            }
+            if why == NoVoice::Terminal || why == NoVoice::NotKept {
+                assert_eq!(file, None, "{name}");
+                let keys = calls.iter().filter(|call| **call == shortcut());
+                assert_eq!(keys.count(), 1, "{name}");
+            }
+            let events = voice_events(&test);
+            assert!(
+                matches!(events[..], [VoiceSendEvent::TextInstead { why: said, .. }] if said == why),
+                "{name}: {events:?}"
+            );
+            let all = test.host.events();
+            let completed = all
+                .iter()
+                .filter(|event| matches!(event, CoreEvent::OutputCompleted(_)));
+            assert_eq!(completed.count(), 1, "{name}");
+            test.core.shutdown();
+        }
+    }
+
+    /// No paste can go ahead: nothing is pressed for the voice either, and the
+    /// text is copied and says so as always.
+    #[test]
+    fn a_voice_never_goes_to_another_window() {
+        for passes in [0, 1] {
+            let test = TestCore::new();
+            let mut system = FakeSystem::new(&test.host).blocking(PasteBlock::FocusChanged);
+            system.passes = passes;
+            let result = sent_as_voice(&test, &system, OutputMode::AutoPaste, true).unwrap();
+            assert_eq!(result.status, OutputStatus::PasteSkipped);
+            assert!(result.copied);
+            let calls = system.calls();
+            assert!(!calls.contains(&Sys::SendPasteShortcut), "{passes}");
+            assert!(voice_events(&test).is_empty());
+            test.core.shutdown();
+        }
+    }
+
+    /// Modes that paste nothing are not changed by Shift.
+    #[test]
+    fn a_dictation_that_is_only_copied_or_saved_is_no_voice() {
+        let test = TestCore::new();
+        let system = FakeSystem::new(&test.host);
+        assert!(sent_as_voice(&test, &system, OutputMode::SaveOnly, true).is_none());
+        let copied = sent_as_voice(&test, &system, OutputMode::CopyClipboard, true).unwrap();
+        assert_eq!(copied.action, OutputAction::CopyClipboard);
+        assert_eq!(system.calls(), [Sys::SetClipboardText("hello".into())]);
+        assert!(voice_events(&test).is_empty());
+        test.core.shutdown();
+    }
+
+    #[test]
+    fn with_the_pill_off_a_notification_says_why_text_was_sent() {
+        for pill in [true, false] {
+            let test = TestCore::new();
+            let settings = AppSettings {
+                show_floating_pill: pill,
+                ..AppSettings::default()
+            };
+            let host = test.host.as_ref();
+            tell_text_instead(host, &hello(), &settings, Some(NoVoice::Terminal));
+            tell_text_instead(host, &hello(), &settings, None);
+            let told = test.host.calls().into_iter().filter(|call| {
+                matches!(call, HostCall::Notify { body, .. }
+                    if body == NoVoice::Terminal.message())
+            });
+            assert_eq!(told.count(), usize::from(!pill));
+            test.core.shutdown();
+        }
     }
 
     /// Copy audio puts a file with the text's first words on the clipboard

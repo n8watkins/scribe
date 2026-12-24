@@ -6,7 +6,7 @@ mod foreground;
 mod key_events;
 mod mic_state;
 
-pub use self::clipboard_loan::{lend_clipboard_text, ClipboardLoan};
+pub use self::clipboard_loan::{lend_clipboard_file, lend_clipboard_text, ClipboardLoan};
 pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
 use super::{
@@ -393,6 +393,20 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
     (unsafe { GetAsyncKeyState(key.0 as i32) } as u16) & 0x8000 != 0
 }
 
+/// The keys and mouse buttons that are down, for `send_voice`. Not
+/// `VK_PACKET`, which is text another program types.
+pub fn keys_down() -> Option<crate::send_voice::Keys> {
+    const LAST: u8 = 0xFE;
+    const PACKET: u8 = 0xE7;
+    let mut keys = crate::send_voice::Keys::default();
+    for key in (1..=LAST).filter(|key| *key != PACKET) {
+        if is_down(VIRTUAL_KEY(key.into())) {
+            keys.press(key);
+        }
+    }
+    Some(keys)
+}
+
 /// Longest wait for a held Paste last hotkey (Ctrl+Alt+V) to be let go.
 const PASTE_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -419,7 +433,7 @@ pub fn paste_key_let_go() -> bool {
 /// with the held modifiers in the target app — terminals turn a typed
 /// "," into Ctrl+Alt+"," and open their settings JSON — so wait for
 /// every modifier to come back up before sending input.
-fn wait_for_modifier_release() {
+pub fn wait_for_modifier_release() {
     let deadline = std::time::Instant::now() + Duration::from_millis(1_500);
     loop {
         let held = MODIFIER_KEYS.iter().any(|key| is_down(*key));
@@ -782,31 +796,44 @@ fn global_copy(bytes: &[u8]) -> Result<HGLOBAL, CommandError> {
     Ok(block)
 }
 
+const CF_HDROP: u32 = 15;
+const DROPEFFECT_COPY: u32 = 1;
+
+fn clipboard_not_set(error: &dyn std::fmt::Display) -> CommandError {
+    CommandError::new(
+        "clipboard_write_failed",
+        format!("Could not write the clipboard. {error}"),
+    )
+}
+
+/// The clipboard format that says what a paste does with copied files.
+fn drop_effect_format() -> Result<u32, CommandError> {
+    let format = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+    if format == 0 {
+        return Err(clipboard_not_set(&windows::core::Error::from_win32()));
+    }
+    Ok(format)
+}
+
+/// The one file at `path`, as `CF_HDROP` holds it.
+fn file_list_of(path: &std::path::Path) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    file_list(&path)
+}
+
 /// Puts the file at `path` (absolute) on the clipboard, as Explorer's Copy
 /// does: the file list, and "copy" as what a paste should do, so no app moves
 /// the file away. It stays there like any copy: nothing is lent, and a
 /// dictation's paste saves and puts back both formats
 /// ([`try_save_clipboard_snapshot`]).
 pub fn set_clipboard_file(path: &std::path::Path) -> Result<(), CommandError> {
-    use std::os::windows::ffi::OsStrExt;
-    const CF_HDROP: u32 = 15;
-    const DROPEFFECT_COPY: u32 = 1;
-    let not_set = |error: &dyn std::fmt::Display| {
-        CommandError::new(
-            "clipboard_write_failed",
-            format!("Could not write the clipboard. {error}"),
-        )
-    };
-
-    let effect_format = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
-    if effect_format == 0 {
-        return Err(not_set(&windows::core::Error::from_win32()));
-    }
-    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let not_set = |error: &dyn std::fmt::Display| clipboard_not_set(error);
+    let effect_format = drop_effect_format()?;
 
     // The memory is ready before the clipboard is cleared, so running out of
     // it loses nothing. A block Windows took is Windows' own to free.
-    let files = global_copy(&file_list(&path))?;
+    let files = global_copy(&file_list_of(path))?;
     let effect = match global_copy(&DROPEFFECT_COPY.to_le_bytes()) {
         Ok(block) => block,
         Err(error) => {

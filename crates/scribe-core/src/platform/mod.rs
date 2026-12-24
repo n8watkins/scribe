@@ -78,6 +78,9 @@ pub enum LoanOutcome {
     Replaced,
     /// This system can't observe the read; a short fixed wait stood in.
     Unobserved,
+    /// A file was read, but not by the app the paste is for as far as Windows
+    /// tells (`ClipboardLoan::wait_for_file_read`).
+    ReadByAnother,
 }
 
 /// The dictation lent to the clipboard for one paste, where the read can't
@@ -91,6 +94,23 @@ pub fn lend_clipboard_text(text: &str) -> Result<ClipboardLoan, CommandError> {
     crate::output::set_private_clipboard_text(text)?;
     Ok(ClipboardLoan)
 }
+
+/// Offers the file at `path` for one paste. Windows only
+/// ([`can_copy_files`]).
+#[cfg(not(windows))]
+pub fn lend_clipboard_file(_path: &std::path::Path) -> Result<ClipboardLoan, CommandError> {
+    Err(can_copy_files().unwrap_err())
+}
+
+/// The keys that are down. Only Windows can say; `None` elsewhere.
+#[cfg(not(windows))]
+pub fn keys_down() -> Option<crate::send_voice::Keys> {
+    None
+}
+
+/// Waits, not for long, until no modifier key is held. Only Windows can tell.
+#[cfg(not(windows))]
+pub fn wait_for_modifier_release() {}
 
 /// Whether a paste meant for `target` may go to `current`, another window: a
 /// dialog of its on Windows. The other systems only tell apps apart, so there
@@ -158,6 +178,11 @@ impl ClipboardLoan {
     pub fn wait_for_read(self, _timeout: std::time::Duration) -> LoanOutcome {
         std::thread::sleep(std::time::Duration::from_millis(180));
         LoanOutcome::Unobserved
+    }
+
+    /// No file is ever lent here ([`lend_clipboard_file`]).
+    pub fn wait_for_file_read(self, _timeout: std::time::Duration) -> LoanOutcome {
+        LoanOutcome::NotRead
     }
 }
 
