@@ -278,7 +278,8 @@ fn the_history_page_works_on_the_fixture_engine() {
         .unwrap()
         .invoke_accessible_default_action();
     pump(&main);
-    // The confirm button has the focus: Enter deletes.
+    // Cancel has the focus: Tab, then Enter, deletes.
+    press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump(&main);
     assert!(
@@ -302,7 +303,7 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(find(&ui, "The database is busy.").is_none());
 
     // ---- a held Space on Clear all opens its dialog and confirms nothing:
-    // the key's repeats land on the focused confirm button and are ignored
+    // the key's repeats land on the focused Cancel button and are ignored
     // (the kit's `Pressable` acts on a key's first press only) ----
     with_role(&ui, "Search transcripts", AccessibleRole::TextInput)
         .unwrap()
@@ -353,6 +354,7 @@ fn the_history_page_works_on_the_fixture_engine() {
         .invoke_accessible_default_action();
     pump(&main);
     assert_eq!(ui.get_dialog().title, "Clear transcript history?");
+    press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump(&main);
     assert!(!ui.get_dialog_open());

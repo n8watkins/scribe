@@ -12,6 +12,7 @@
 //! was typed and not saved is saved when the page closes, as today's
 //! `BlurSavedInput` and `BlurSavedTextArea` save on unmount.
 
+use scribe_core::ai_address::{self, Place};
 use scribe_core::error::CommandError;
 
 use super::engine::{LocalAiSettings, Patch, Probe};
@@ -339,6 +340,40 @@ impl LocalAiModel {
         )
     }
 
+    /// Why the last test found no usable server, and what to do: one
+    /// paragraph, in plain words. Most often nothing answered; a server
+    /// that did, wrongly, keeps the engine's reason. Empty otherwise.
+    pub fn down_line(&self) -> String {
+        const LM_STUDIO: &str = "http://127.0.0.1:1234/v1";
+        let Test::Done(probe) = &self.test else {
+            return String::new();
+        };
+        if probe.reachable {
+            return String::new();
+        }
+        let reason = probe.error.as_deref().unwrap_or_default();
+        if reason == "No server endpoint is set." {
+            return format!(
+                "No server address is set. Enter one above; LM Studio uses {LM_STUDIO}."
+            );
+        }
+        let endpoint = self.down_endpoint();
+        let (reason, advice) = if reason.is_empty() || reason.starts_with("Could not reach") {
+            (
+                format!("Nothing answered at {endpoint}."),
+                "Start LM Studio or Ollama, load a model, and turn on its local server.",
+            )
+        } else {
+            (reason.to_string(), "Check the server address above.")
+        };
+        let usual = if endpoint == LM_STUDIO {
+            String::new()
+        } else {
+            format!(" LM Studio uses {LM_STUDIO}.")
+        };
+        format!("{reason} {advice}{usual}")
+    }
+
     /// The line over the model list of a reachable server.
     pub fn models_hint(&self) -> String {
         match self.settings.model.trim() {
@@ -361,7 +396,7 @@ impl LocalAiModel {
     }
 
     /// The address a "Not running" answer names: the one probed, else the
-    /// stored one, else words.
+    /// stored one, else words. Without a password in it.
     pub fn down_endpoint(&self) -> String {
         let probed = match &self.test {
             Test::Done(probe) => probe.endpoint.as_str(),
@@ -370,7 +405,23 @@ impl LocalAiModel {
         [probed, self.settings.endpoint.as_str()]
             .into_iter()
             .find(|text| !text.is_empty())
-            .unwrap_or("the configured endpoint")
-            .to_string()
+            .map(ai_address::without_secrets)
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "the configured endpoint".to_string())
+    }
+
+    /// What to say under a saved address that is not this PC, by the rule
+    /// the requests themselves follow (`ai_address`). Only said: the
+    /// address is saved and used all the same.
+    pub fn remote_warning(&self) -> &'static str {
+        match ai_address::place(&self.settings.endpoint) {
+            Place::Elsewhere { encrypted: true } => {
+                "This server is not on this PC. Notes and selected text will be sent to it."
+            }
+            Place::Elsewhere { encrypted: false } => {
+                "This server is not on this PC. Notes and selected text will be sent to it, and an http address sends them without encryption."
+            }
+            Place::ThisPc | Place::Empty | Place::Unusable => "",
+        }
     }
 }

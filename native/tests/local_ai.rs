@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
 use scribe_native::{
     nav::Page,
-    pages::local_ai::fixtures::{DOWN_ERROR, FixtureLocalAi, Server},
+    pages::local_ai::fixtures::{FixtureLocalAi, Server},
     state::ShellState,
     ui::{LocalAiData, LocalAiMore},
     window::MainWindow,
@@ -333,9 +333,10 @@ fn the_local_ai_page_works_on_the_fixture_engine() {
     until("the second probe", || count(&engine, "status") == 2);
     pump(&main);
     assert!(says(&ui, "Not running"));
-    assert!(says(&ui, "No local AI server answered at"));
-    assert!(says(&ui, "http://127.0.0.1:1234/v1"));
-    assert!(says(&ui, &format!("). {DOWN_ERROR}")));
+    assert!(says(
+        &ui,
+        "Nothing answered at http://127.0.0.1:1234/v1. Start LM Studio or Ollama, load a model, and turn on its local server."
+    ));
 
     // ---- the mouse ----
     engine.set_server(Server::NoModels);
@@ -396,6 +397,39 @@ fn the_local_ai_page_works_on_the_fixture_engine() {
     click(&button(&ui, "Refresh"));
     pump(&main);
     assert_eq!(count(&engine, "settings"), reads + 1);
+
+    // ---- a server that is not this PC: said once saved, never refused ----
+    let sent = "This server is not on this PC. Notes and selected text will be sent to it.";
+    let plain = "This server is not on this PC. Notes and selected text will be sent to it, \
+                 and an http address sends them without encryption.";
+    assert!(
+        !says(&ui, sent) && !says(&ui, plain),
+        "this PC needs no word"
+    );
+    for (address, words) in [
+        ("http://192.168.1.20:1234/v1", Some(plain)),
+        ("https://ai.example.com/v1", Some(sent)),
+        ("http://localhost.example.com/v1", Some(plain)),
+        ("http://127.1:1234/v1", None),
+        ("http://localhost:1234/v1", None),
+    ] {
+        retype(&ui, ADDRESS, address);
+        click(&field(&ui, MODEL));
+        pump(&main);
+        assert_eq!(engine.stored().endpoint, address, "it is saved");
+        for text in [sent, plain] {
+            assert_eq!(says(&ui, text), words == Some(text), "{address}");
+        }
+        if let Some(text) = words {
+            let line = ElementHandle::find_by_accessible_label(&ui, text)
+                .next()
+                .unwrap();
+            assert_eq!(
+                line.accessible_live_region(),
+                Some(AccessibleLiveness::Polite)
+            );
+        }
+    }
 
     // ---- leaving: the typed field is saved, the instruction goes ----
     retype(&ui, MODEL, "llama3");

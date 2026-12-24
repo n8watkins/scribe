@@ -17,9 +17,8 @@
 //! - **The user deletes something**: the entry, "Clear history", "Clear
 //!   notes", clearing a last transcript that is in no History, a shorter
 //!   "Keep" window. Its voice files go at once ([`forget`],
-//!   [`forget_dictations`], [`forget_notes`], [`forget_all_but`]). One that
-//!   another app holds open is marked, and goes at the next [`sweep`] that
-//!   can delete it.
+//!   [`forget_kind`], [`forget_all_but`]). One that another app holds open is
+//!   marked, and goes at the next [`sweep`] that can delete it.
 //! - **The recording goes on its own** (retention, or with History off the
 //!   next dictation), or **the user edits the text** the file is named after
 //!   ([`text_changed`]): it goes too, but [`JUST_COPIED`] after the copy at
@@ -196,20 +195,24 @@ pub fn text_changed(dirs: &DataDirs, transcript: &Transcript) {
     }
 }
 
-/// Deletes the voice files of every dictation ("Clear history").
-pub fn forget_dictations(dirs: &DataDirs) {
-    forget_kind(dirs, false);
-}
-
-/// Deletes the voice files of every note ("Clear notes").
-pub fn forget_notes(dirs: &DataDirs) {
-    forget_kind(dirs, true);
-}
-
-fn forget_kind(dirs: &DataDirs, is_note: bool) {
+/// Deletes the voice files of the dictations ("Clear history") or the notes
+/// ("Clear notes"), but those of the entries that `stay`: a clear that had to
+/// wait leaves what was made meanwhile. `cleared` is when the others were
+/// gone: an entry copied since was saved after `stay` was read. A date still
+/// to come (the clock was set back) is no such copy's.
+pub fn forget_kind(dirs: &DataDirs, is_note: bool, stay: &[String], cleared: SystemTime) {
+    let stay = Entries::of(stay);
     let _lock = lock();
+    let now = SystemTime::now();
     for folder in entries(dirs, is_note) {
-        remove_entry(&folder);
+        let copied_since = || {
+            recordings_in(&folder)
+                .iter()
+                .any(|(_, made)| *made > cleared && *made <= now)
+        };
+        if !stay.have(&folder) && !copied_since() {
+            remove_entry(&folder);
+        }
     }
 }
 
@@ -685,6 +688,11 @@ mod tests {
         }
     }
 
+    /// A clear that leaves no entry of the kind.
+    fn clear_kind(dirs: &DataDirs, is_note: bool) {
+        forget_kind(dirs, is_note, &[], SystemTime::now());
+    }
+
     /// The clean-up when no entry has a recording left.
     fn sweep_all(dirs: &DataDirs) -> usize {
         sweep(dirs, Some(&[]))
@@ -867,12 +875,26 @@ mod tests {
         assert_eq!(left(&made), [false, true, false]);
 
         let made = files();
-        forget_dictations(dirs);
+        clear_kind(dirs, false);
         assert_eq!(left(&made), [false, false, true]);
 
         let made = files();
-        forget_notes(dirs);
+        clear_kind(dirs, true);
         assert_eq!(left(&made), [true, true, false]);
+
+        // An entry that stays keeps its file, and so does one copied after
+        // the others were gone; a date still to come saves none.
+        let made = files();
+        forget_kind(dirs, false, &["b".into()], SystemTime::now());
+        assert_eq!(left(&made), [false, true, true]);
+        let made = files();
+        let cleared = SystemTime::now() - DAY;
+        date(&made[0], cleared - DAY);
+        forget_kind(dirs, false, &[], cleared);
+        assert_eq!(left(&made), [false, true, true]);
+        date(&made[1], SystemTime::now() + DAY);
+        forget_kind(dirs, false, &[], cleared);
+        assert_eq!(left(&made), [false, false, true]);
 
         let made = files();
         forget_all_but(dirs, &["b".into()]);
@@ -1051,8 +1073,8 @@ mod tests {
     /// Every way voice files are deleted, for entry "a" and all others.
     fn delete_everything(dirs: &DataDirs) {
         forget(dirs, "a");
-        forget_dictations(dirs);
-        forget_notes(dirs);
+        clear_kind(dirs, false);
+        clear_kind(dirs, true);
         forget_all_but(dirs, &[]);
         sweep_all(dirs);
     }

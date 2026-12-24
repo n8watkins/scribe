@@ -49,8 +49,6 @@ fn wait_while(gate: &Gate) {
 /// The models the fixture's server lists (the same as today's capture's,
 /// `native/gallery/web/mock-ipc.js`).
 pub const MODELS: [&str; 2] = ["gemma-3-4b-it", "qwen2.5-7b-instruct"];
-/// The error a server that is down gives (today's capture's).
-pub const DOWN_ERROR: &str = "Connection refused (os error 10061)";
 /// What a finished transform says.
 pub const TRANSFORMED: &str = "Selection transformed.";
 
@@ -83,6 +81,8 @@ pub fn server(name: &str) -> Option<Server> {
 pub struct Scene {
     pub name: &'static str,
     pub enabled: bool,
+    /// The saved address; `None` for the engine's own (this PC).
+    pub endpoint: Option<&'static str>,
     /// The server's answer, and whether "Test connection" was pressed.
     pub server: Server,
     pub tested: bool,
@@ -92,12 +92,14 @@ pub struct Scene {
 
 /// The scenes, by name: `on` (today's capture: Local AI on, a model set),
 /// `off`, `connected` and `empty` (tested, a reachable server with and
-/// without models), `down` (tested, nothing answered), and `error` (a
-/// refused save and the error line).
+/// without models), `down` (tested, nothing answered), `error` (a refused
+/// save and the error line), and `remote` and `remote-https` (a server on
+/// another computer, without and with encryption).
 pub fn scene(name: &str) -> Option<Scene> {
     let scene = |name, enabled, server, tested, fail| Scene {
         name,
         enabled,
+        endpoint: None,
         server,
         tested,
         fail,
@@ -115,6 +117,14 @@ pub fn scene(name: &str) -> Option<Scene> {
             false,
             Some("notesAnalysisEndpoint must be an http(s) URL when notes analysis is enabled."),
         ),
+        "remote" => Scene {
+            endpoint: Some("http://192.168.1.20:1234/v1"),
+            ..scene("remote", true, Server::Models, true, None)
+        },
+        "remote-https" => Scene {
+            endpoint: Some("https://ai.example.com/v1"),
+            ..scene("remote-https", true, Server::Models, true, None)
+        },
         _ => return None,
     })
 }
@@ -168,7 +178,11 @@ impl FixtureLocalAi {
     /// A scene's settings and server (its refusal is set apart, with
     /// [`FixtureLocalAi::fail_next`], when the scene asks for it).
     pub fn set_scene(&self, scene: &Scene) {
-        *lock(&self.settings) = app_settings(scene.enabled);
+        let mut settings = app_settings(scene.enabled);
+        if let Some(endpoint) = scene.endpoint {
+            settings.notes_analysis_endpoint = endpoint.to_string();
+        }
+        *lock(&self.settings) = settings;
         *lock(&self.server) = scene.server;
     }
 
@@ -320,7 +334,10 @@ impl LocalAiEngine for FixtureLocalAi {
                 models: Vec::new(),
                 error: None,
             },
-            Server::Down => down(DOWN_ERROR.into()),
+            // The engine's words (`note_analysis::check_status`).
+            Server::Down => down(format!(
+                "Could not reach a local LLM server at {endpoint}. Is it running?"
+            )),
             Server::Nonsense => down(format!(
                 "The server at {endpoint} did not return an OpenAI-compatible model list."
             )),

@@ -103,7 +103,7 @@ function Run-Proofs {
   Try-Check "K" "names" "Every control and folder is named for a screen reader" {
     Dump-Tree $h "your-data"
     $want = @("Keep history", "Keep dictations for", "Keep notes for", "More", "Save audio clips", "Open data", "Open models", "Open logs",
-      "Open failed recordings", "Copy path", "Last transcript", "All history", "Export format", "What to export", $EXPORT, $CHOOSE)
+      "Open failed recordings", "Copy path", "Delete last transcript", "Delete all history", "Export format", "What to export", $EXPORT, $CHOOSE)
     $missing = @($want | Where-Object { -not (Control $h $_) })
     $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
     # The folders are groups named after them (their path is their
@@ -125,7 +125,7 @@ function Run-Proofs {
     }
     $names = @($stops | ForEach-Object { ($_ -split " '", 2)[1].TrimEnd("'") })
     $want = @("Keep history", "Keep dictations for", "Keep notes for", "More", "Save audio clips", "Open data", "Copy path", "Open models", "Copy path",
-      "Open logs", "Copy path", "Open failed recordings", "Copy path", "Last transcript", "All history", "Export format", "What to export", $EXPORT, $CHOOSE)
+      "Open logs", "Copy path", "Open failed recordings", "Copy path", "Delete last transcript", "Delete all history", "Export format", "What to export", $EXPORT, $CHOOSE)
     $ok = ($names -join "|") -eq ($want -join "|")
     Check "K" "tab-order" "Tab reaches every control in today's order" (Verdict $ok) "from Keep history: $($stops -join ', ')"
     Set-Content (Join-Path $out "tab-stops.txt") $stops -Encoding utf8
@@ -172,21 +172,21 @@ function Run-Proofs {
 
   Try-Check "D" "deletes" "Last transcript, and All history with its danger dialog" {
     Fresh-Page $h
-    Click-El (Btn $h "Last transcript"); $last = Heard "clear-last"
+    Click-El (Btn $h "Delete last transcript"); $last = Heard "clear-last"
     Press "Tab"; Press "Enter"; Start-Sleep -Milliseconds 500
     $dialog = [bool](Find-El $h "Clear transcript history?" "Group"); $f = Focused
     Press "Escape"; Start-Sleep -Milliseconds 400
     $kept = -not (Find-El $h "Clear transcript history?" "Group") -and (Times "clear-history") -eq 0
-    Click-El (Btn $h "All history"); Start-Sleep -Milliseconds 400; Press "Enter"
+    Click-El (Btn $h "Delete all history"); Start-Sleep -Milliseconds 400; Press "Tab"; Press "Enter"
     $cleared = Heard "clear-history"; Start-Sleep -Milliseconds 400
     $closed = -not (Find-El $h "Clear transcript history?" "Group")
-    $ok = $last -and $dialog -and $f.name -eq "Clear history" -and $kept -and $cleared -and $closed
-    Check "D" "deletes" "Last transcript, and All history with its danger dialog" (Verdict $ok) "Last transcript by click: $last; Tab, Enter opened the dialog $dialog with $(Short $f) focused; Escape kept everything: $kept; a click and Enter cleared: $cleared and closed it: $closed"
+    $ok = $last -and $dialog -and $f.name -eq "Cancel" -and $kept -and $cleared -and $closed
+    Check "D" "deletes" "Last transcript, and All history with its danger dialog" (Verdict $ok) "Last transcript by click: $last; Tab, Enter opened the dialog $dialog with $(Short $f) focused; Escape kept everything: $kept; a click, Tab and Enter cleared: $cleared and closed it: $closed"
   }
 
   Try-Check "D" "export" "Export asks for the format and scope chosen and says where it went" {
     Fresh-Page $h
-    Click-El (Btn $h "Last transcript"); Press "Tab"; Press "Tab"; Press "Down"; Press "Tab"; Press "Down"
+    Click-El (Btn $h "Delete last transcript"); Press "Tab"; Press "Tab"; Press "Down"; Press "Tab"; Press "Down"
     Click-El (Btn $h $EXPORT)
     $heard = Heard "export notes csv"
     $said = Has-Text $h "Exported to C:\Users\you\Documents\scribe-export-2026-12-08.csv"

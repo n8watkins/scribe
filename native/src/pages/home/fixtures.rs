@@ -33,10 +33,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The scenes a proof or a picture can ask for (`home <scene>`).
-pub const SCENES: [&str; 6] = [
+pub const SCENES: [&str; 10] = [
     "default",
     "empty",
     "no-model",
+    "first-run",
+    "downloading",
+    "other-model",
+    "no-microphone",
     "fallback",
     "warnings",
     "dictating",
@@ -149,6 +153,7 @@ fn models(downloaded: bool) -> Vec<Model> {
             name: name.into(),
             selected: dl && id == "small.en-q5_1",
             downloaded: dl,
+            downloading: false,
         }
     })
     .collect()
@@ -194,6 +199,31 @@ impl State {
                 s.stats = stats(true);
             }
             "no-model" => s.models = models(false),
+            // A new install: no model, nothing dictated yet.
+            "first-run" => {
+                s.models = models(false);
+                s.last = None;
+                s.stats = stats(true);
+            }
+            // The same with its first model on the way.
+            "downloading" => {
+                s.models = models(false);
+                s.last = None;
+                s.stats = stats(true);
+                for m in &mut s.models {
+                    m.downloading = m.id == "small.en-q5_1";
+                }
+            }
+            // The chosen model is gone; others are here.
+            "other-model" => {
+                for m in &mut s.models {
+                    if m.id == "small.en-q5_1" {
+                        m.selected = false;
+                        m.downloaded = false;
+                    }
+                }
+            }
+            "no-microphone" => s.microphones.clear(),
             "fallback" => s.settings.selected_mic_id = Some("usb-old".into()),
             "warnings" => {
                 s.settings.gpu_acceleration = GpuAcceleration::Off;

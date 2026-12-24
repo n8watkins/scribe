@@ -152,10 +152,10 @@ fn the_models_page_works_on_the_fixture_engine() {
 
     // ---- the keyboard through the top of the page, in today's order ----
     button(&ui, "Open models folder").mock_single_click(PointerEventButton::Left);
-    // The folder opens on a thread of its own, which `pump` does not wait for.
-    pump_until(&main, "the models folder", || {
-        count(&engine, "open-folder") == 1
-    });
+    // (Opening the folder runs on a thread of its own, which `pump` does
+    // not wait for.)
+    let opened = |times| count(&engine, "open-folder") == times;
+    pump_until(&main, "the folder", || opened(1));
     // Shift+Tab: Refresh; Space reads the list again.
     let reads = count(&engine, "models");
     shift_tab(&ui);
@@ -165,9 +165,7 @@ fn the_models_page_works_on_the_fixture_engine() {
     // Tab: Open models folder.
     press(&ui, Key::Tab);
     press(&ui, " ");
-    pump_until(&main, "Tab to reach Open models folder", || {
-        count(&engine, "open-folder") == 2
-    });
+    pump_until(&main, "Tab to reach Open models folder", || opened(2));
     // Tab: the keep-loaded row's More, then its switch.
     let more_shown = || {
         ElementHandle::find_by_accessible_label(&ui, "Keep the speech model loaded")
@@ -409,6 +407,8 @@ fn the_models_page_works_on_the_fixture_engine() {
         .unwrap()
         .invoke_accessible_default_action();
     pump(&main);
+    // The dialog opens on Cancel.
+    press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump_until(&main, "the delete", || !ui.get_dialog_open());
     assert!(engine.calls().contains(&"delete tiny.en".to_string()));

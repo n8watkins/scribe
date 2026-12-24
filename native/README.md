@@ -525,6 +525,7 @@ Do not define a function with one of these names in a page script: it replaces t
 Two independent code reviews of the seven pages found these faults more than once; check each before marking the pull request ready.
 
 - Saves and other queued actions outlive the page: a job holding only a `Weak` to the controller drops them when the page closes (Appearance 9174414, About 4ed12ed, Words 724f61d, Your data af91a6e).
+  A confirmed delete also starts at once, never behind slow work, takes only what was there at the confirm, and is counted in `Outstanding` so that a quit waits for it (`tests/history_closing.rs`).
 - No file dialog and no clipboard write on the UI thread or on the page's single job thread: a dialog gets a thread of its own, as today's `on_dialog_thread` (Your data af91a6e, Words 724f61d).
 - Labels live once: no Rust label constant repeated as a Slint literal; pass it in, or keep it in one of the two.
 - Every fact in a check's evidence is in its verdict (lesson 5).

@@ -25,6 +25,20 @@ fn pending_version_on(
     pending_version_in(&*state.db()?, &version)
 }
 
+/// Remembers that a brand-new install has nothing to be told, so it is not
+/// shown "What's new" for the version it started with. The shells call this
+/// right after opening the database: saving the settings, as a start itself
+/// does (it seeds or migrates them), is what tells an install in use from a
+/// new one. Never keeps Scribe from starting.
+pub fn note_new_install(db: &Database, current: &str) {
+    if let Err(error) = pending_version_in(db, current) {
+        log::warn!(
+            "Could not check whether this install is new: {}",
+            error.message
+        );
+    }
+}
+
 /// The version whose card should show now, or `None`.
 pub fn pending_version_in(db: &Database, current: &str) -> Result<Option<String>, CommandError> {
     match db.whats_new_seen_version()? {
@@ -60,6 +74,30 @@ mod tests {
             pending_version_in(&db, "0.11.0").unwrap().as_deref(),
             Some("0.11.0")
         );
+    }
+
+    /// A start saves settings of its own before any window asks; noted before
+    /// that, a new install stays new, and one in use still sees its card.
+    #[test]
+    fn a_new_install_noted_before_the_start_saves_settings_skips_the_card() {
+        let new = Database::in_memory().unwrap();
+        note_new_install(&new, "0.22.0");
+        new.save_settings(&AppSettings::default()).unwrap();
+        assert_eq!(pending_version_in(&new, "0.22.0").unwrap(), None);
+
+        for seen in [None, Some("0.21.2")] {
+            let used = Database::in_memory().unwrap();
+            used.save_settings(&AppSettings::default()).unwrap();
+            if let Some(seen) = seen {
+                used.set_whats_new_seen_version(seen).unwrap();
+            }
+            note_new_install(&used, "0.22.0");
+            assert_eq!(
+                pending_version_in(&used, "0.22.0").unwrap().as_deref(),
+                Some("0.22.0"),
+                "seen {seen:?}"
+            );
+        }
     }
 
     #[test]

@@ -315,10 +315,10 @@ function Run-Proofs {
     Press "Escape"; Start-Sleep -Milliseconds 400
     $kept = -not (Find-El $h "Delete this transcript?" "Group") -and -not (@(Calls | Where-Object { $_ -like "delete *" }).Count)
     Click-El (Btns $h "Delete transcript")[0]; Start-Sleep -Milliseconds 500
-    Press "Enter"
+    Press "Tab"; Press "Enter"
     $deleted = Heard "delete fx00001"; $fewer = Wait-Records $h "1-11 of 11 local records"
     $closed = -not (Find-El $h "Delete this transcript?" "Group")
-    Check "H" "delete" "Delete asks first: Escape keeps the entry, Enter deletes it" (Verdict ([bool]$dialog -and $f.name -eq "Delete transcript" -and $kept -and $deleted -and $fewer -and $closed)) "the dialog opened with the focus on $(Short $f); Escape closed it and deleted nothing: $kept; Enter deleted fx00001: $deleted, 11 left: $fewer, and the dialog closed: $closed"
+    Check "H" "delete" "Delete asks first: Escape keeps the entry, Enter deletes it" (Verdict ([bool]$dialog -and $f.name -eq "Cancel" -and $kept -and $deleted -and $fewer -and $closed)) "the dialog opened with the focus on $(Short $f); Escape closed it and deleted nothing: $kept; Tab and Enter deleted fx00001: $deleted, 11 left: $fewer, and the dialog closed: $closed"
   }
 
   Try-Check "H" "clear-all" "Clear all asks first, then clears the dictations and keeps the notes" {

@@ -45,6 +45,8 @@ export global LocalAiData {
     in-out property <string> endpoint;
     in-out property <string> model;
     in-out property <string> prompt;
+    // The saved address is not on this PC: what is sent there. Empty else.
+    in property <string> remote-warning;
     // A save is running: the switch waits (`savingSettings`).
     in property <bool> saving;
     // The last refused save (today's `saveError`), with Refresh.
@@ -58,9 +60,8 @@ export global LocalAiData {
     in property <[LocalAiPill]> pills;
     // Reachable, with no model loaded.
     in property <bool> no-models;
-    // Nothing answered: the address it names and the engine's reason.
-    in property <string> down-endpoint;
-    in property <string> down-error;
+    // No usable answer: why, and what to do about it.
+    in property <string> down-line;
     // The Transform selection hotkey as today's writes it, and the lines
     // that name it.
     in property <string> hotkey;
@@ -87,48 +88,6 @@ component Said inherits SpokenLabel {
     color: Theme.p.text-muted;
 }
 
-// `.llm-status-card code`: a block of its own line, 1 x 5 px of padding,
-// the accent-bright text in the monospace font, 0.92 em on 1.45 lines,
-// broken anywhere (`overflow-wrap: anywhere`), on a faint slate chip with
-// the accent-soft border.
-component CodeLine {
-    in property <string> text;
-    property <length> size: Theme.text-body * 0.92;
-    property <length> line: root.size * Theme.line-height;
-    accessible-role: AccessibleRole.text;
-    accessible-label: root.text;
-    Rectangle {
-        border-width: Theme.hairline;
-        border-radius: 5px;
-        border-color: Theme.p.accent-soft;
-        background: Theme.line(0.14);
-    }
-    HorizontalLayout {
-        padding-top: 1px + Theme.hairline;
-        padding-bottom: 1px + Theme.hairline;
-        padding-left: 5px + Theme.hairline;
-        padding-right: 5px + Theme.hairline;
-        Rectangle {
-            min-height: root.line;
-            preferred-height: max(root.line, floor(code.preferred-height / root.line + 0.01) * root.line);
-            code := Text {
-                x: 0;
-                // CSS's baseline in the monospace font's own metrics.
-                y: floor((root.line - round(root.size * Theme.mono-ascent / 1px) * 1px - round(root.size * Theme.mono-descent / 1px) * 1px) / 2px) * 1px + round(root.size * Theme.mono-ascent / 1px) * 1px - root.size * Theme.mono-ascent;
-                width: parent.width;
-                text: root.text;
-                font-family: Theme.mono-family;
-                font-size: root.size;
-                color: Theme.p.accent-bright;
-                wrap: char-wrap;
-                line-height-factor: Theme.line-height / (Theme.mono-ascent + Theme.mono-descent);
-                vertical-alignment: top;
-                accessible-role: none;
-            }
-        }
-    }
-}
-
 // `LlmConnectionCard` (`.llm-status-card`): the state and Test connection,
 // then the models a reachable server lists, the note of one with none
 // loaded, or what to do when nothing answered.
@@ -137,8 +96,7 @@ component ConnectionCard {
         border-width: Theme.hairline;
         border-radius: 12px;
         border-color: Theme.line(0.16);
-        // `background: rgba(15, 23, 42, 0.35)`, the same in every theme.
-        background: rgba(15, 23, 42, 0.35);
+        background: Theme.inset(0.35);
     }
     VerticalLayout {
         padding-top: 12px + Theme.hairline;
@@ -201,24 +159,8 @@ component ConnectionCard {
         if LocalAiData.head == LocalAiHead.connected && LocalAiData.no-models: Said {
             text: "The server answered but has no model loaded. Load one, for example in LM Studio, so Scribe has something to run.";
         }
-        // Today's two `code` elements are blocks of their own line (the
-        // global `code` rule), so the paragraph is five lines of parts.
-        if LocalAiData.head == LocalAiHead.down: VerticalLayout {
-            Said {
-                text: "No local AI server answered at";
-            }
-            CodeLine {
-                text: LocalAiData.down-endpoint;
-            }
-            Said {
-                text: ". Start LM Studio or Ollama, load a model, and make sure its local server is running at the address above (LM Studio uses";
-            }
-            CodeLine {
-                text: "http://127.0.0.1:1234/v1";
-            }
-            Said {
-                text: LocalAiData.down-error == "" ? ")." : "). " + LocalAiData.down-error;
-            }
+        if LocalAiData.head == LocalAiHead.down: Said {
+            text: LocalAiData.down-line;
         }
     }
 }
@@ -272,6 +214,14 @@ component ServerCard inherits Card {
                     LocalAiData.left(LocalAiField.endpoint);
                 }
             }
+        }
+        // In the amber of the kit's `blocked` line, read out when it appears.
+        if LocalAiData.remote-warning != "": SpokenLabel {
+            text: LocalAiData.remote-warning;
+            font-size: Theme.text-button;
+            line-height: 1.35;
+            color: Theme.p.warning;
+            accessible-live-region: polite;
         }
     }
     SettingBlock {

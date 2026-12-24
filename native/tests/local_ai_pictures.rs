@@ -12,11 +12,14 @@
 //! connection answered by a server with models, with none loaded, and by
 //! none), `error` (a refused address and the error line), `compact`
 //! (`connected` at 960 x 660, the Compact window's tighter cards) and
-//! `narrow` (`connected` at 860 x 660: one column, scrolled by the page).
+//! `narrow` (`connected` at 860 x 660: one column, scrolled by the page),
+//! `remote`, `remote-https` and `remote-compact` (a server on another
+//! computer: the line under its address).
 //!
 //! `connected-midnight-125` and `-150` are the layout on a scaled screen:
 //! the `connected` scene at 125 percent (1120 x 760 logical px) and 150
-//! percent (960 x 660, the most a small laptop leaves).
+//! percent (960 x 660, the most a small laptop leaves). `remote` is drawn
+//! at both scales too, in both themes.
 //!
 //! Refresh with `SCRIBE_LOCAL_AI_GOLDENS=1 cargo test --test local_ai_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -28,7 +31,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
 use scribe_native::nav::Page;
 use scribe_native::pages::local_ai::{
     fixtures::{self, FixtureLocalAi},
@@ -36,7 +39,7 @@ use scribe_native::pages::local_ai::{
     show,
 };
 use scribe_native::state::ShellState;
-use scribe_native::ui::{ScribeWindow, Theme, ThemeName};
+use scribe_native::ui::{CustomColors, ScribeWindow, Theme, ThemeName};
 use scribe_native::update_fonts::UpdateFonts;
 use scribe_native::window::MainWindow;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -47,7 +50,7 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// Each picture: its name, the fixture's scene and the window's size.
-const SCENES: [(&str, &str, (u32, u32)); 8] = [
+const SCENES: [(&str, &str, (u32, u32)); 11] = [
     ("on", "on", (1120, 760)),
     ("off", "off", (1120, 760)),
     ("connected", "connected", (1120, 760)),
@@ -56,6 +59,9 @@ const SCENES: [(&str, &str, (u32, u32)); 8] = [
     ("error", "error", (1120, 760)),
     ("compact", "connected", (960, 660)),
     ("narrow", "connected", (860, 660)),
+    ("remote", "remote", (1120, 760)),
+    ("remote-https", "remote-https", (1120, 760)),
+    ("remote-compact", "remote", (960, 660)),
 ];
 
 struct Headless {
@@ -124,7 +130,8 @@ fn render(window: &MinimalSoftwareWindow, (width, height): (u32, u32)) -> Pictur
     }
 }
 
-fn draw_all() -> Vec<(String, Picture)> {
+/// Every picture, and what cannot be read in some theme.
+fn draw_all() -> (Vec<(String, Picture)>, Vec<String>) {
     let windows: Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>> = Rc::default();
     let clock: Rc<StdCell<Duration>> = Rc::default();
     slint::platform::set_platform(Box::new(Headless {
@@ -165,9 +172,15 @@ fn draw_all() -> Vec<(String, Picture)> {
         }
     }
     // The layout on a scaled screen.
-    for (scale, (w, h)) in SCALED {
-        let midnight = ThemeName::Midnight;
-        let (main, window) = open_scene(&windows, &advance, "connected", midnight, scale, (w, h));
+    for (scene, theme_name, theme, (scale, (w, h))) in [
+        ("connected", "midnight", ThemeName::Midnight),
+        ("remote", "midnight", ThemeName::Midnight),
+        ("remote", "daylight", ThemeName::Daylight),
+    ]
+    .into_iter()
+    .flat_map(|(scene, name, theme)| SCALED.map(|scaled| (scene, name, theme, scaled)))
+    {
+        let (main, window) = open_scene(&windows, &advance, scene, theme, scale, (w, h));
         let size = (
             (w as f32 * scale).round() as u32,
             (h as f32 * scale).round() as u32,
@@ -175,13 +188,165 @@ fn draw_all() -> Vec<(String, Picture)> {
         render(&window, size);
         advance(Duration::from_secs(1));
         pictures.push((
-            format!("connected-midnight-{}", (scale * 100.0).round() as u32),
+            format!("{scene}-{theme_name}-{}", (scale * 100.0).round() as u32),
             render(&window, size),
         ));
         main.close();
         advance(Duration::from_millis(50));
     }
-    pictures
+    let unreadable = check_contrast(&windows, &advance);
+    (pictures, unreadable)
+}
+
+/// WCAG 2's relative luminance of an sRGB color.
+fn luminance(rgb: &[u8]) -> f64 {
+    let linear = |c: u8| {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+}
+
+/// The contrast of the words drawn in `element`'s box: the color most of the
+/// box has (what is behind them) against the color furthest from it (the
+/// middle of a letter's stem). Read from the drawn pixels, so nothing a
+/// widget draws with escapes it.
+fn contrast_in(picture: &Picture, element: &ElementHandle) -> f64 {
+    let (at, size) = (element.absolute_position(), element.size());
+    // Inside the border and its round corners.
+    let inset = 4.0;
+    let mut counts = std::collections::HashMap::<[u8; 3], usize>::new();
+    for y in (at.y + inset) as u32..(at.y + size.height - inset) as u32 {
+        for x in (at.x + inset) as u32..(at.x + size.width - inset) as u32 {
+            let i = ((y * picture.width + x) * 3) as usize;
+            let rgb = [picture.rgb[i], picture.rgb[i + 1], picture.rgb[i + 2]];
+            *counts.entry(rgb).or_default() += 1;
+        }
+    }
+    let behind = counts.iter().max_by_key(|(_, n)| **n).expect("pixels").0;
+    let behind = luminance(behind);
+    counts
+        .keys()
+        .map(|rgb| {
+            let ink = luminance(rgb);
+            (ink.max(behind) + 0.05) / (ink.min(behind) + 0.05)
+        })
+        .fold(1.0, f64::max)
+}
+
+/// The words of the connection box and of the error line's compact button
+/// can be read in every theme, light custom themes included: WCAG AA's 4.5
+/// to 1, or about as well as the theme's own muted words where a mid gray
+/// allows no more. (Both were on a fixed dark fill, at 1.4 to 1 in Pewter.)
+fn check_contrast(
+    windows: &Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>,
+    advance: &dyn Fn(Duration),
+) -> Vec<String> {
+    let custom = |background, surface, accent, text, muted| {
+        let color = |c: u32| slint::Color::from_argb_encoded(0xff00_0000 | c);
+        Some(CustomColors {
+            background: color(background),
+            surface: color(surface),
+            accent: color(accent),
+            text: color(text),
+            text_muted: color(muted),
+        })
+    };
+    let mut failures = Vec::new();
+    for (name, theme, colors) in [
+        ("Midnight", ThemeName::Midnight, None),
+        ("Ocean", ThemeName::Ocean, None),
+        ("Slate", ThemeName::Slate, None),
+        ("Emerald", ThemeName::Emerald, None),
+        ("Violet", ThemeName::Violet, None),
+        ("Pewter", ThemeName::Daylight, None),
+        (
+            "a white custom theme",
+            ThemeName::Custom,
+            custom(0xf0f0f0, 0xffffff, 0x2563eb, 0x111111, 0x555555),
+        ),
+        (
+            "a cream custom theme",
+            ThemeName::Custom,
+            custom(0xf5ecd9, 0xfffaf0, 0xb45309, 0x3b2f1e, 0x6b5a41),
+        ),
+        (
+            "a dark custom theme",
+            ThemeName::Custom,
+            custom(0x1a1410, 0x2a2018, 0xf59e0b, 0xfef3c7, 0xd6b98c),
+        ),
+        // Mid grays, on which the background alone does not say whether the
+        // theme is light or dark: its words do.
+        (
+            "a gray custom theme (#757575) with white words",
+            ThemeName::Custom,
+            custom(0x757575, 0x4a4a4a, 0x93c5fd, 0xffffff, 0xf0f0f0),
+        ),
+        (
+            "a gray custom theme (#7a7a7a) with white words",
+            ThemeName::Custom,
+            custom(0x7a7a7a, 0x4a4a4a, 0x93c5fd, 0xffffff, 0xf0f0f0),
+        ),
+        (
+            "a gray custom theme (#757575) with black words",
+            ThemeName::Custom,
+            custom(0x757575, 0xb8b8b8, 0x1e3a8a, 0x000000, 0x111111),
+        ),
+        (
+            "a gray custom theme (#7a7a7a) with black words",
+            ThemeName::Custom,
+            custom(0x7a7a7a, 0xb8b8b8, 0x1e3a8a, 0x000000, 0x111111),
+        ),
+    ] {
+        for (scene, words, role) in [
+            ("down", "Nothing answered at", AccessibleRole::Text),
+            ("down", "Not running", AccessibleRole::Text),
+            ("error", "Refresh", AccessibleRole::Button),
+            (
+                "error",
+                "notesAnalysisEndpoint must be an http(s) URL when notes analysis is enabled.",
+                AccessibleRole::Text,
+            ),
+        ] {
+            let size = (1120, 760);
+            let (main, window) = open_scene(windows, advance, scene, theme, 1.0, size);
+            let ui = main.window().unwrap();
+            if let Some(colors) = colors.clone() {
+                ui.global::<Theme>().set_custom(colors);
+            }
+            render(&window, size);
+            advance(Duration::from_secs(1));
+            let picture = render(&window, size);
+            let element = ui
+                .root_element()
+                .query_descendants()
+                .match_accessible_role(role)
+                .find_all()
+                .into_iter()
+                .find(|e| e.accessible_label().is_some_and(|l| l.starts_with(words)))
+                .unwrap_or_else(|| panic!("{words:?} in {name}"));
+            let contrast = contrast_in(&picture, &element);
+            println!("{name}: {words:?} {contrast:.1}");
+            // On a mid gray not even black reads at 4.5 to 1 everywhere:
+            // there, about as well as the theme's own muted words on its
+            // background (a tenth less, for the red tint of an error line).
+            let own = colors.as_ref().map_or(f64::INFINITY, |c| {
+                let light = |c: slint::Color| luminance(&[c.red(), c.green(), c.blue()]);
+                let (a, b) = (light(c.text_muted), light(c.background));
+                (a.max(b) + 0.05) / (a.min(b) + 0.05)
+            });
+            if contrast < (own * 0.9).min(4.5) {
+                failures.push(format!("{name}: {words:?} is at {contrast:.1} to 1"));
+            }
+            main.close();
+            advance(Duration::from_millis(50));
+        }
+    }
+    failures
 }
 
 /// The scaled screens drawn: the scale and the window's size (logical px).
@@ -354,8 +519,7 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
 /// One test: Slint's platform is per thread.
 #[test]
 fn every_state_matches_its_golden_pictures() {
-    let mut failures = Vec::new();
-    let pictures = draw_all();
+    let (pictures, mut failures) = draw_all();
     let names: Vec<String> = pictures.iter().map(|(n, _)| format!("{n}.png")).collect();
     for (name, picture) in &pictures {
         failures.extend(check(name, picture));

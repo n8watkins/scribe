@@ -107,7 +107,7 @@ $STAGE6_PAGES = @(
   @{ page = "Words"; proof = "words"; stops = 21; dialog = "Format"; before = "" }
   @{ page = "Microphone"; proof = "microphone"; stops = 6; dialog = ""; before = "" }
   @{ page = "Hotkeys"; proof = "hotkeys"; stops = 13; dialog = ""; before = "" }
-  @{ page = "Your data"; proof = "your_data"; stops = 19; dialog = "All history"; before = "" }
+  @{ page = "Your data"; proof = "your_data"; stops = 19; dialog = "Delete all history"; before = "" }
   @{ page = "Appearance"; proof = "appearance"; stops = 13; dialog = ""; before = "" }
   @{ page = "General"; proof = "general"; stops = 10; dialog = ""; before = "" }
   @{ page = "Developer"; proof = "developer"; stops = 3; dialog = ""; before = "developer on" }

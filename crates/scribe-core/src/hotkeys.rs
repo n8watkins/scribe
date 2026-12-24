@@ -1632,6 +1632,8 @@ pub(crate) fn start_transform(core: &Core) -> Result<(), CommandError> {
         crate::selection_transform::announce_failed(core.host().as_ref(), &error.message);
         return Ok(());
     }
+    // Nothing is copied for an instruction that could not be transcribed.
+    audio::refuse_without_model(core)?;
 
     let captured = match crate::selection_transform::capture_selection() {
         // A copy that changed nothing comes back as None.

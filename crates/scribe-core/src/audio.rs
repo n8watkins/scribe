@@ -353,18 +353,18 @@ impl AudioService {
     /// Logs once per saved choice that it isn't connected. The dashboard
     /// says so once too (`microphoneFallback` on the start event). The choice
     /// is kept, not replaced by the stand-in: a headset that is only
-    /// unplugged for now is used again as soon as it is back.
-    fn note_fallback(&mut self, selected_mic_id: Option<&str>, used: &str) {
+    /// unplugged for now is used again as soon as it is back. Neither
+    /// microphone is named: people's names are in them, and saved ids can
+    /// hold the name.
+    fn note_fallback(&mut self, selected_mic_id: Option<&str>) {
         let selected = format!("{selected_mic_id:?}");
         if self.fallback_logged.as_deref() == Some(selected.as_str()) {
-            log::debug!("The selected microphone is still not connected; recording with {used}");
+            log::debug!("The selected microphone is still not connected; using another");
             return;
         }
         self.fallback_logged = Some(selected);
         log::warn!(
-            "Selected microphone {:?} is not connected; recording with {} instead (logged once until it is back)",
-            selected_mic_id,
-            used
+            "The selected microphone is not connected; recording with another instead (logged once until it is back)"
         );
     }
 
@@ -427,7 +427,7 @@ impl AudioService {
         }
         let microphone_fallback = input.fallback;
         if microphone_fallback {
-            self.note_fallback(selected_mic_id, &input.info.name);
+            self.note_fallback(selected_mic_id);
         } else {
             self.fallback_logged = None;
         }
@@ -549,9 +549,8 @@ impl AudioService {
         self.active = Some(session);
 
         log::info!(
-            "Recording started: session {} (mic '{}', {} Hz, test clip: {}, watched for a mute switch: {}, limits: {:?})",
+            "Recording started: session {} ({} Hz, test clip: {}, watched for a mute switch: {}, limits: {:?})",
             info.session_id,
-            info.microphone_name,
             info.sample_rate,
             is_test_clip,
             watched,
@@ -812,6 +811,7 @@ pub(crate) fn start_requested_recording(
             let snapshot = state.transition_app_state(AppEvent::ResetError)?;
             parts.publish(&snapshot);
         }
+        refuse_without_model(core)?;
 
         let started = state.audio()?.start(
             core,
@@ -863,6 +863,29 @@ pub(crate) fn start_requested_recording(
             format!("Cannot start recording while app is {:?}.", snapshot.status),
         ))
     }
+}
+
+/// Before anything is recorded: a dictation whose speech model is surely not
+/// there is refused, as one with no microphone is, and the user told why
+/// (the error cue and a notification; the caller's report adds the notice in
+/// the app). It could only end as a failed recording. Never asked of a
+/// recording already made.
+pub(crate) fn refuse_without_model(core: &Core) -> Result<(), CommandError> {
+    let Some(error) = crate::model_manager::dictation_blocker(core) else {
+        return Ok(());
+    };
+    log::warn!("Not recording ({}): {}", error.code, error.message);
+    let state = core.backend();
+    crate::sounds::play(state, crate::sounds::Cue::Error);
+    if state
+        .mic_off_notifications()
+        .should_notify(&error.code, Instant::now())
+    {
+        if let Err(failed) = core.host().notify("Scribe didn't record", &error.message) {
+            log::warn!("Could not show why Scribe didn't record: {failed}");
+        }
+    }
+    Err(error)
 }
 
 /// Stops the active recording the way a toggle press does.
@@ -2524,7 +2547,7 @@ fn open_input(selected_mic_id: Option<&str>) -> Result<OpenedInput, CommandError
     let supported_config = candidate
         .device
         .default_input_config()
-        .map_err(|error| microphone_unavailable(candidate.info.name.as_str(), error))?;
+        .map_err(microphone_unavailable)?;
     let sample_format = supported_config.sample_format();
     let config: StreamConfig = supported_config.into();
     // Only a key that names one physical endpoint (a Windows endpoint id)
@@ -2568,10 +2591,11 @@ fn fallback_microphone_id(index: usize, name: &str) -> String {
     format!("cpal:{}:{}", index, name)
 }
 
-fn microphone_unavailable(name: &str, error: impl std::fmt::Display) -> CommandError {
+/// The message is logged, so it does not name the microphone.
+fn microphone_unavailable(error: impl std::fmt::Display) -> CommandError {
     CommandError::new(
         "microphone_unavailable",
-        format!("Microphone '{}' is unavailable. {}", name, error),
+        format!("The microphone is unavailable. {}", error),
     )
 }
 
@@ -3057,9 +3081,9 @@ mod tests {
     fn a_missing_microphone_is_logged_once_until_it_is_back() {
         let mut service = AudioService::new(std::env::temp_dir());
         // The first fallback is logged even with no saved choice.
-        service.note_fallback(None, "Laptop mic");
+        service.note_fallback(None);
         assert_eq!(service.fallback_logged.as_deref(), Some("None"));
-        service.note_fallback(Some("usb-mic"), "Laptop mic");
+        service.note_fallback(Some("usb-mic"));
         assert_eq!(
             service.fallback_logged.as_deref(),
             Some("Some(\"usb-mic\")")
@@ -4272,13 +4296,28 @@ mod live_check_end_to_end {
             let test = TestCore::with_real_dictation();
             let clip = test.dir.path().join("microphone.wav");
             test.core.backend().audio().unwrap().test_clip = Some(clip.clone());
-            Self {
+            let bench = Self {
                 test,
                 clip,
                 since: Instant::now(),
                 calls_from: 0,
                 events_from: 0,
-            }
+            };
+            bench.download_model();
+            bench
+        }
+
+        /// The default speech model's file: it must be there for a
+        /// recording to start, and is never run.
+        fn model_file(&self) -> PathBuf {
+            let model = crate::models::catalog_model(crate::models::DEFAULT_MODEL_ID).unwrap();
+            crate::model_manager::models_dir(self.test.core.host().as_ref()).join(model.filename)
+        }
+
+        fn download_model(&self) {
+            let file = self.model_file();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"not a model").unwrap();
         }
 
         /// What the stand-in microphone sends from the next recording on.
@@ -4405,6 +4444,38 @@ mod live_check_end_to_end {
         }
     }
 
+    /// A microphone is often named after its owner. Neither its name nor its
+    /// saved id, which can hold the name, is logged.
+    #[test]
+    fn the_microphones_name_is_not_logged() {
+        crate::test_log::start();
+        let mut bench = Bench::new();
+        bench.clip = bench.test.dir.path().join("Gazelle's headset.wav");
+        bench.test.core.backend().audio().unwrap().test_clip = Some(bench.clip.clone());
+        bench.microphone(&room_noise(2_000), Some(DEVICE));
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        let named = bench.test.core.backend().audio().unwrap();
+        let name = named.active.as_ref().unwrap().info.microphone_name.clone();
+        drop(named);
+        assert!(name.contains("Gazelle"), "{name}");
+        bench.press(Intent::Cancel);
+        bench.wait_idle(3_000);
+
+        for _ in 0..2 {
+            let mut audio = bench.test.core.backend().audio().unwrap();
+            audio.note_fallback(Some("cpal:0:Gazelle's old headset"));
+        }
+        super::emit_recording_error(
+            bench.test.host.as_ref(),
+            super::microphone_unavailable("The device is in use."),
+        );
+        assert_eq!(crate::test_log::lines_with("Gazelle"), Vec::<String>::new());
+        for said in ["Recording started: session", "is not connected", "in use"] {
+            assert!(!crate::test_log::lines_with(said).is_empty(), "{said}");
+        }
+    }
+
     fn write_wav(path: &Path, samples: &[f32]) {
         let spec = hound::WavSpec {
             channels: 1,
@@ -4437,6 +4508,80 @@ mod live_check_end_to_end {
                 (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * 1e-3
             })
             .collect()
+    }
+
+    /// A new install, before any speech model is downloaded: every way to
+    /// start a dictation says what is needed instead of recording words that
+    /// could only be lost, and once the model is there the next press
+    /// records.
+    #[test]
+    fn a_press_without_a_speech_model_records_nothing_and_says_why() {
+        let mut bench = Bench::new();
+        std::fs::remove_file(bench.model_file()).unwrap();
+        bench.microphone(&room_noise(2_000), None);
+        for (n, intent) in [Intent::Toggle, Intent::ToggleNote, Intent::StartHold]
+            .into_iter()
+            .enumerate()
+        {
+            bench.mark();
+            bench.press(intent);
+            bench.wait_until("the reason", 2_000, || {
+                bench.events().contains(&"audio://recording-error")
+            });
+            bench.wait_idle(2_000);
+            assert!(!bench.events().contains(&"audio://recording-started"));
+            assert_eq!(bench.cue_names(), [Cue::Error]);
+            // One notification, not one per press.
+            let told: &[&str] = if n == 0 {
+                &["Scribe didn't record"]
+            } else {
+                &[]
+            };
+            assert_eq!(bench.notifications(), told);
+        }
+        let errors: Vec<(String, String)> = bench
+            .test
+            .host
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                CoreEvent::RecordingError(error) => {
+                    Some((error.code.clone(), error.message.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let needed = (
+            "speech_model_needed".to_string(),
+            "Scribe needs a speech model first. Download one on the Models & language page."
+                .to_string(),
+        );
+        assert_eq!(errors, vec![needed; 3]);
+
+        bench.download_model();
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        bench.press(Intent::Cancel);
+        bench.wait_idle(3_000);
+        bench.test.core.shutdown();
+    }
+
+    /// The model's file goes while a recording runs: the check is for starts
+    /// only, so what was said is kept, never dropped.
+    #[test]
+    fn a_model_that_goes_while_recording_loses_no_recording() {
+        let bench = Bench::new();
+        voice_detector_answers(&bench, Ok(Duration::from_secs(1)));
+        bench.microphone(&room_noise(3_000), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(900));
+        std::fs::remove_file(bench.model_file()).unwrap();
+        bench.press(Intent::Toggle);
+        bench.wait_settled(5_000);
+        let failed = bench.test.dir.path().join("data").join("failed");
+        assert_eq!(recording_files(&failed).len(), 1);
+        bench.test.core.shutdown();
     }
 
     /// The owner's report: a hardware mute switch on, he presses the toggle

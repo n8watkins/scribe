@@ -3,7 +3,7 @@
 //! so; once it runs, with no kept recording, the dictation worker answers
 //! `nothing_heard_missing` in time; and with one kept, the call goes through
 //! the database, the model pin and the transcription to
-//! `whisper_model_missing` (no model is installed there), in time too. A
+//! `speech_model_needed` (no model was ever there), in time too. A
 //! lock taken twice (the worker waiting on itself) would hang here, which a
 //! fixture engine cannot show, so each call runs on a thread of its own
 //! with a deadline.
@@ -97,11 +97,7 @@ fn transcribe_anyway_runs_on_the_real_engine() {
         },
     ));
     let no_model = within(toasts, Duration::from_secs(20)).unwrap_err();
-    assert_eq!(
-        no_model.code, "whisper_model_missing",
-        "{}",
-        no_model.message
-    );
+    assert_eq!(no_model.code, "speech_model_needed", "{}", no_model.message);
     assert!(
         nothing_heard::last(&dirs).is_some(),
         "a failed transcription keeps the recording"

@@ -153,8 +153,8 @@ pub async fn github_disconnect(core: tauri::State<'_, Core>) -> Result<AppSettin
 
 /// Pushes the current notes (is_note=1 only) to the configured GitHub repo as
 /// dated Markdown, and, when "Back up all transcripts" is on, the full-history
-/// transcript dump (`note_sync::sync_now`). The daily files are regenerated
-/// from the DB, so this is safe to run repeatedly.
+/// transcript dump (`note_sync::sync_now`). Only files that
+/// changed are written, so this is safe to run repeatedly.
 #[tauri::command]
 pub async fn github_sync_now(
     core: tauri::State<'_, Core>,

@@ -835,7 +835,7 @@ fn finish_selection_transform_in(
         }
         Err(error) => {
             transition_after_empty(parts);
-            log::warn!("Selection transform failed: {}", error.message);
+            log::warn!("Selection transform failed ({})", error.code);
             crate::selection_transform::announce_failed(parts.host.as_ref(), &error.message);
         }
     }
@@ -2042,6 +2042,51 @@ mod engine_tests {
                     .to_string(),
             }]
         );
+    }
+
+    /// The server repeats the selection in its refusal, as FastAPI servers
+    /// do: neither the log, the window nor the notification gets a word of
+    /// it, and none gets the password in the address.
+    #[test]
+    fn a_refused_transform_keeps_the_selection_out_of_the_log_and_the_notification() {
+        crate::test_log::start();
+        let server = crate::test_http::Server::start("422 Unprocessable Entity", |request| {
+            let (_, body) = request.split_once("\r\n\r\n").unwrap();
+            let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+            json!({ "detail": [{ "input": sent["messages"][1]["content"] }] }).to_string()
+        });
+        let fixture = Fixture::new();
+        fixture.drive(&TO_TRANSCRIBING);
+        fixture
+            .backend
+            .set_pending_transform(CapturedSelection::of("zebra-selection"));
+        let settings = AppSettings {
+            notes_analysis_enabled: true,
+            notes_analysis_endpoint: format!("http://dana:zebra-password@{}/v1", server.addr),
+            notes_analysis_model: "m".into(),
+            ..AppSettings::default()
+        };
+
+        finish_selection_transform_in(fixture.parts(), &settings, "zebra-instruction", |_, _| {
+            unreachable!("the server refused")
+        })
+        .unwrap();
+
+        assert!(server.seen()[0].contains("zebra-selection"));
+        assert!(server.seen()[0].contains("zebra-instruction"));
+        let shown = format!("{:?} {:?}", fixture.sent(), fixture.recorder.calls());
+        assert!(shown.contains("422"), "{shown}");
+        assert!(!shown.contains("zebra"), "{shown}");
+        assert_eq!(crate::test_log::lines_with("zebra"), Vec::<String>::new());
+        // Logged by its code alone, whatever the message says.
+        let logged = crate::test_log::lines_with("Selection transform failed");
+        assert!(!logged.is_empty());
+        for line in logged {
+            assert!(
+                line.ends_with("Selection transform failed (note_analysis_failed)"),
+                "{line}"
+            );
+        }
     }
 
     #[test]

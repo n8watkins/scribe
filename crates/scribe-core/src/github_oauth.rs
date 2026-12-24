@@ -200,8 +200,12 @@ pub fn request_device_code() -> Result<DeviceCode, CommandError> {
             truncate(&text, 300)
         )));
     }
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| failure(format!("Could not parse GitHub's response. {error}")))?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        failure(format!(
+            "Could not parse GitHub's response: {}.",
+            CommandError::json_problem(&error)
+        ))
+    })?;
 
     Ok(DeviceCode {
         device_code: json_str(&json, "device_code")?,
@@ -279,8 +283,12 @@ fn poll_token_endpoint(
         let text = response
             .text()
             .map_err(|error| failure(format!("Could not read GitHub's response. {error}")))?;
-        let json: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|error| failure(format!("Could not parse GitHub's response. {error}")))?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+            failure(format!(
+                "Could not parse GitHub's response: {}.",
+                CommandError::json_problem(&error)
+            ))
+        })?;
 
         if json.get("access_token").is_some() {
             ensure_attempt_active(cancelled)?;
@@ -428,8 +436,12 @@ pub fn fetch_login(service: &str) -> Result<String, CommandError> {
             truncate(&text, 300)
         )));
     }
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| failure(format!("Could not parse GitHub's response. {error}")))?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        failure(format!(
+            "Could not parse GitHub's response: {}.",
+            CommandError::json_problem(&error)
+        ))
+    })?;
     Ok(json
         .get("login")
         .and_then(|v| v.as_str())
@@ -442,7 +454,7 @@ fn refresh_credential(refresh_token: &str, now: u64) -> Result<StoredCredential,
     refresh_credential_at(ACCESS_TOKEN_URI, client_id, refresh_token, now)
 }
 
-fn refresh_credential_at(
+pub(crate) fn refresh_credential_at(
     endpoint: &str,
     client_id: &str,
     refresh_token: &str,
@@ -460,13 +472,23 @@ fn refresh_credential_at(
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(body)
         .send()
-        .map_err(|error| failure(format!("Could not refresh the GitHub connection. {error}")))?;
+        .map_err(|error| {
+            // Its own code: the sign-in is fine, so the backup tries again.
+            CommandError::new(
+                "github_unreachable",
+                format!("Could not refresh the GitHub connection. {error}"),
+            )
+        })?;
     let status = response.status();
     let text = response
         .text()
         .map_err(|error| failure(format!("Could not read GitHub's response. {error}")))?;
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| failure(format!("Could not parse GitHub's response. {error}")))?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        failure(format!(
+            "Could not parse GitHub's response: {}.",
+            CommandError::json_problem(&error)
+        ))
+    })?;
 
     if matches!(
         json.get("error").and_then(|value| value.as_str()),
@@ -563,8 +585,12 @@ fn decode_credential(encoded: &str) -> Result<StoredCredential, CommandError> {
     if !encoded.trim_start().starts_with('{') {
         return Ok(StoredCredential::legacy(encoded.to_string()));
     }
-    let credential: StoredCredential = serde_json::from_str(encoded)
-        .map_err(|error| failure(format!("The saved GitHub credential is invalid. {error}")))?;
+    let credential: StoredCredential = serde_json::from_str(encoded).map_err(|error| {
+        failure(format!(
+            "The saved GitHub credential is invalid: {}.",
+            CommandError::json_problem(&error)
+        ))
+    })?;
     if credential.version != CREDENTIAL_VERSION || credential.access_token.is_empty() {
         return Err(failure("The saved GitHub credential is invalid."));
     }
@@ -802,7 +828,9 @@ pub fn finish_device_flow(
 
     // The login is for display only: an empty one is fine.
     let login = fetch_login(&service).unwrap_or_default();
-    save_connected_login(core.backend(), core.host().as_ref(), login)
+    let settings = save_connected_login(core.backend(), core.host().as_ref(), login)?;
+    core.note_sync().switched();
+    Ok(settings)
 }
 
 /// The poll, then the check that the attempt is still active, then the
@@ -830,7 +858,9 @@ pub fn cancel_device_flow(core: &Core, device_code: &str) {
 /// cleared, so a later reconnect starts clean. Returns the settings.
 pub fn disconnect(core: &Core) -> Result<AppSettings, CommandError> {
     sign_out(&core.credential_service())?;
-    reset_backup_settings(core.backend(), core.host().as_ref())
+    let settings = reset_backup_settings(core.backend(), core.host().as_ref())?;
+    core.note_sync().switched();
+    Ok(settings)
 }
 
 #[cfg(test)]

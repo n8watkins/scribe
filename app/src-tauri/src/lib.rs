@@ -54,16 +54,11 @@ fn install_panic_logger() {
                 )
             })
             .unwrap_or_else(|| "unknown location".to_string());
-        let message = info
-            .payload()
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("<non-string panic payload>");
+        let message = scribe_desktop::logging::panic_text(info.payload());
         let thread = std::thread::current();
         let thread_name = thread.name().unwrap_or("<unnamed>");
         log::error!(
-            "PANIC on thread '{}' at {}: {}",
+            "PANIC on the thread '{}' at {}: {}",
             thread_name,
             location,
             message
@@ -421,6 +416,9 @@ pub fn run() {
             // native shell (scribe_core::rebrand).
             scribe_core::rebrand::migrate_pre_rebrand_data(&app.config().identifier, &app_data_dir);
             let db = Database::open(app_data_dir.join("scribe.sqlite3"))?;
+            // Before this start saves any settings, which would make a new
+            // install look used and show it "What's new".
+            scribe_core::release_notes::note_new_install(&db, &host.app_version());
             let mut settings = db.get_settings()?;
             let mut settings_migrated = false;
             // One-time migration: replace the old default hotkeys (which
@@ -1416,6 +1414,9 @@ mod startup_order_tests {
             "HotkeyService::start(",
             "TauriHost::new(",
             "Database::open(",
+            // Before the start saves any settings.
+            "release_notes::note_new_install(",
+            "db.get_settings()",
             "autostart::reconcile_at_launch(",
             "BackendState::new(",
             // Before anything can read or keep a "Nothing heard" recording.

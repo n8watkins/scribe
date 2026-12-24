@@ -209,13 +209,17 @@ fn apply_settings_change(
     previous: &AppSettings,
     settings: AppSettings,
 ) -> Result<AppSettings, CommandError> {
-    apply_settings_change_in(
+    let settings = apply_settings_change_in(
         core.backend(),
         core.host().as_ref(),
         &AppEffects { core },
         previous,
         settings,
-    )
+    )?;
+    if previous.github_repo != settings.github_repo {
+        core.note_sync().switched();
+    }
+    Ok(settings)
 }
 
 /// What a settings change does outside the database and the windows: the

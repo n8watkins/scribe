@@ -168,18 +168,19 @@ impl Database {
                     // other choice. Keep each field that still reads and holds,
                     // fall back to the default only for the ones that don't
                     // (for the two windows: to keeping everything), back up the
-                    // raw value for diagnosis, and persist the repaired
+                    // raw value for diagnosis (in the database only: it holds
+                    // the user's words, prompts and addresses, and the log is
+                    // pasted into bug reports), and persist the repaired
                     // settings so later launches are clean.
                     let (settings, dropped) = lenient_settings(&value);
                     log::error!(
-                        "Stored settings could not be read as a whole ({}); reset {} to defaults (a window that was lost: to Forever) and kept the rest. Raw value: {}",
+                        "Stored settings could not be read as a whole: {}. Reset {} to defaults (a window that was lost: to Forever), kept the rest, and kept the old value in the database.",
                         error,
                         if dropped.is_empty() {
                             "everything".to_string()
                         } else {
                             dropped.join(", ")
-                        },
-                        value
+                        }
                     );
                     // A single fixed key (overwritten, not timestamped): if
                     // save_settings below keeps failing across launches, for
@@ -290,7 +291,10 @@ impl Database {
         match serde_json::from_str(&value) {
             Ok(activity) => Ok(Some(activity)),
             Err(error) => {
-                log::warn!("Ignoring corrupt GitHub sync activity: {error}");
+                log::warn!(
+                    "Ignoring the corrupt GitHub sync activity: {}",
+                    CommandError::json_problem(&error)
+                );
                 Ok(None)
             }
         }
@@ -597,6 +601,18 @@ impl Database {
         self.clear_last_transcript_buffer()?;
         self.history_text_removed();
         Ok(())
+    }
+
+    /// [`Self::clear_last_transcript`], unless the last transcript was made
+    /// after the user agreed to it at `confirmed`.
+    pub fn clear_last_transcript_confirmed(
+        &self,
+        confirmed: DateTime<Utc>,
+    ) -> Result<(), CommandError> {
+        match self.buffer_transcript()? {
+            Some(last) if made_since(last.created_at, confirmed) => Ok(()),
+            _ => self.clear_last_transcript(),
+        }
     }
 
     /// The buffer's clip, text and id cleared, without touching the backup
@@ -1128,28 +1144,37 @@ impl Database {
     /// saves and are preserved — matching the confirmation copy and the
     /// separate Notes view; use `clear_notes` to delete those.
     pub fn clear_transcript_history(&self) -> Result<(), CommandError> {
-        let clips = self.clip_paths(
-            "SELECT audio_path FROM transcripts \
-             WHERE audio_path IS NOT NULL AND COALESCE(is_note, 0) = 0",
-            [],
-        )?;
-        self.conn
-            .execute("DELETE FROM transcripts WHERE COALESCE(is_note, 0) = 0", [])
-            .map_err(CommandError::database)?;
-        remove_clip_files(clips);
-        self.history_text_removed();
-        Ok(())
+        self.clear_confirmed(false, Utc::now())
     }
 
     /// Clears notes only (`is_note = 1`), leaving dictation transcripts intact.
     pub fn clear_notes(&self) -> Result<(), CommandError> {
+        self.clear_confirmed(true, Utc::now())
+    }
+
+    /// Clears the notes or the dictations as the user agreed to it at
+    /// `confirmed`: one made since then stays ([`made_since`]).
+    pub fn clear_confirmed(
+        &self,
+        notes: bool,
+        confirmed: DateTime<Utc>,
+    ) -> Result<(), CommandError> {
+        // `created_at` is RFC 3339 in UTC, so it compares as text.
+        const CLEARED: &str = "COALESCE(is_note, 0) = ?1 \
+             AND NOT (created_at > ?2 AND created_at <= ?3)";
+        let (confirmed, now) = (confirmed.to_rfc3339(), Utc::now().to_rfc3339());
         let clips = self.clip_paths(
-            "SELECT audio_path FROM transcripts \
-             WHERE audio_path IS NOT NULL AND is_note = 1",
-            [],
+            &format!(
+                "SELECT audio_path FROM transcripts \
+                 WHERE audio_path IS NOT NULL AND {CLEARED}"
+            ),
+            params![notes, confirmed, now],
         )?;
         self.conn
-            .execute("DELETE FROM transcripts WHERE is_note = 1", [])
+            .execute(
+                &format!("DELETE FROM transcripts WHERE {CLEARED}"),
+                params![notes, confirmed, now],
+            )
             .map_err(CommandError::database)?;
         remove_clip_files(clips);
         self.history_text_removed();
@@ -1586,7 +1611,8 @@ pub fn past_window(transcript: &Transcript, window: Option<u16>) -> bool {
 /// (`AppSettings::validate`) and say how long dictations are kept. Else why
 /// not, for the log.
 fn read_settings(raw: &str) -> Result<AppSettings, String> {
-    let settings: AppSettings = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    let settings: AppSettings =
+        serde_json::from_str(raw).map_err(|error| CommandError::json_problem(&error))?;
     settings.validate().map_err(|error| error.to_string())?;
     // Every version saves it, so one that is missing was lost; reading it as
     // the 30-day default would delete by a choice nobody made. (The value is
@@ -1827,6 +1853,14 @@ fn escape_like_query(query: &str) -> String {
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// Whether something dated `at` was made after the user agreed to a clear at
+/// `confirmed`, so the clear must leave it. A date still to come is a
+/// mistaken clock's or an imported entry's, not a new dictation's: a clear
+/// takes those too.
+pub(crate) fn made_since(at: DateTime<Utc>, confirmed: DateTime<Utc>) -> bool {
+    at > confirmed && at <= Utc::now()
 }
 
 fn transcript_not_found(id: &str) -> CommandError {
@@ -2679,6 +2713,27 @@ mod tests {
             )
             .unwrap();
         assert_eq!(backup_count_after, 1);
+    }
+
+    /// The settings hold the words list, the prompts, the AI address and
+    /// account names. A value that cannot be read is kept in the database,
+    /// never written to the log, not even as part of the parser's error.
+    #[test]
+    fn unreadable_settings_are_not_written_to_the_log() {
+        crate::test_log::start();
+        let db = Database::in_memory().unwrap();
+        for value in [
+            r#"{"historyRetentionDays": "walrus-text", "vocabularyPrompt": "walrus-words"}"#,
+            r#""walrus-whole""#,
+        ] {
+            db.upsert_setting(SETTINGS_KEY, value).unwrap();
+            db.get_settings().unwrap();
+            db.upsert_setting(GITHUB_SYNC_ACTIVITY_KEY, value).unwrap();
+            db.get_github_sync_activity().unwrap();
+        }
+        assert_eq!(crate::test_log::lines_with("walrus"), Vec::<String>::new());
+        assert!(!crate::test_log::lines_with("Stored settings could not be read").is_empty());
+        assert!(!crate::test_log::lines_with("corrupt GitHub sync activity").is_empty());
     }
 
     /// A database with "Forever" and eleven dictations, ten of them old,
