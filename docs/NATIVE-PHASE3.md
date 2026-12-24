@@ -678,7 +678,7 @@ The History page is built in the native main window: today's `HistoryPage` (`app
   Analyze then has a column of its own, so the buttons every row has stand in the same place in all of them.
   Its files go with their entry when the user deletes it (`docs/PARITY.md`, "History, behavior by behavior"), and it is proven on a real clipboard by `native/scripts/dictation.ps1`, group A.
 - `window.rs` builds the controller when History opens and drops it when another page opens or the window closes; a confirm dialog can now stay open showing "Working…" until the page's action is done, as today's.
-- The engine gave everything the page needs; nothing in `crates/` changed.
+- For the page as it was first built the engine gave everything it needs; only "Copy audio" added to `crates/`.
   The clip player is the shell's because the engine's sound path plays only its cues.
 
 ### Proofs

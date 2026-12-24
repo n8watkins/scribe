@@ -543,6 +543,13 @@ pub fn handle_shortcut(core: &Core, shortcut: &HotKey, event: GlobalHotKeyEvent)
     }
 
     let Some(action) = runtime.action_for(shortcut) else {
+        // Shift with the toggle key, which `send_voice` registers while a
+        // recording runs. It wakes a resting watcher as the key alone does
+        // below.
+        #[cfg(any(windows, test))]
+        if event.state == HotKeyState::Pressed {
+            crate::key_watch::KEYS.note();
+        }
         return;
     };
 
@@ -2914,7 +2921,7 @@ mod tests {
         let runtime = test.core.hotkey_runtime();
         runtime.replace_bindings(HashMap::from([(key.id(), HotkeyAction::ToggleDictation)]));
         runtime.toggle_watched.store(true, Ordering::SeqCst);
-        let event = |state| {
+        let event = |key: HotKey, state| {
             let id = key.id();
             handle_shortcut(&test.core, &key, GlobalHotKeyEvent { id, state });
         };
@@ -2940,14 +2947,15 @@ mod tests {
                     },
                 );
             });
-            for _ in 0..4 {
+            // With Shift it has no binding: `send_voice` registers that one.
+            for tapped in [key, key, with_shift(key), with_shift(key)] {
                 // Past the time the last tap kept it awake.
                 thread::sleep(Duration::from_millis(730));
                 down.store(true, Ordering::SeqCst);
-                event(HotKeyState::Pressed);
+                event(tapped, HotKeyState::Pressed);
                 thread::sleep(Duration::from_millis(100));
                 down.store(false, Ordering::SeqCst);
-                event(HotKeyState::Released);
+                event(tapped, HotKeyState::Released);
                 seen.push(presses.load(Ordering::SeqCst));
             }
             stop.store(true, Ordering::SeqCst);

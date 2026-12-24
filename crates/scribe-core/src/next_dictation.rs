@@ -379,10 +379,12 @@ fn run(core: &Core, intent: Intent, requested: Instant, number: u64, heard: Hear
         }
     };
     log::info!("Session {session} records while the last dictation is being finished");
-    next.set(Phase::Recording);
+    // First, because a worker that waits for the phase below takes the
+    // recording over at once, and tells the pill what it sends.
     if intent != Intent::ToggleNote {
         crate::send_voice::began_unseen(core, &session);
     }
+    next.set(Phase::Recording);
 
     // Until the worker takes it over, or the person ends it.
     let mut state = next.lock();
