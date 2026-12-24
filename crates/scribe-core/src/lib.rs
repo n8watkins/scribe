@@ -35,6 +35,7 @@ pub mod host;
 pub mod hotkeys;
 pub mod import;
 pub mod incremental;
+pub mod learned_words;
 pub mod mic_check;
 pub mod model_manager;
 pub mod models;
