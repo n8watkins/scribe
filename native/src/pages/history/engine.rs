@@ -5,6 +5,7 @@
 //! `output.rs`, `sync.rs`); a proof run gets the fixture engine
 //! (`fixtures::FixtureHistory`) and the tests their own.
 
+use chrono::{DateTime, Utc};
 use scribe_core::{
     core::Core,
     data_hygiene,
@@ -60,10 +61,11 @@ pub trait HistoryEngine: Send + Sync + 'static {
     fn open_externally(&self, id: &str) -> Result<(), CommandError>;
     /// `delete_transcript`.
     fn delete(&self, id: &str) -> Result<(), CommandError>;
-    /// `clear_transcript_history` ("Clear all" on Dictations).
-    fn clear_history(&self) -> Result<(), CommandError>;
-    /// `clear_notes`.
-    fn clear_notes(&self) -> Result<(), CommandError>;
+    /// `clear_transcript_history` ("Clear all" on Dictations): what was
+    /// there when the user agreed to it, at `confirmed`.
+    fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
+    /// `clear_notes`, the same.
+    fn clear_notes(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
     /// `get_transcript_audio`: the clip's WAV bytes (today's view gets them
     /// as base64 for the browser's player).
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError>;
@@ -127,12 +129,12 @@ impl HistoryEngine for CoreHistory {
         Ok(())
     }
 
-    fn clear_history(&self) -> Result<(), CommandError> {
-        data_hygiene::clear_history(self.0.backend())
+    fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        data_hygiene::clear_history_confirmed(self.0.backend(), confirmed)
     }
 
-    fn clear_notes(&self) -> Result<(), CommandError> {
-        data_hygiene::clear_notes(self.0.backend())
+    fn clear_notes(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        data_hygiene::clear_notes_confirmed(self.0.backend(), confirmed)
     }
 
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError> {

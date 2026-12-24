@@ -3,40 +3,38 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { TAG_DEFAULT_SHELL, refusal } from "./release-inputs.mjs";
+import { SHELLS, TAG_DEFAULT_SHELL, refusal } from "./release-inputs.mjs";
 
 const script = fileURLToPath(new URL("./release-inputs.mjs", import.meta.url));
 const workflow = readFileSync(new URL("../../workflows/release.yml", import.meta.url), "utf8");
+const beta = readFileSync(new URL("../../workflows/beta.yml", import.meta.url), "utf8");
 
-const run = (event, refType, skipMacosLinux, windowsShell) => ({ event, refType, skipMacosLinux, windowsShell });
+const run = (event, refType, windowsShell) => ({ event, refType, windowsShell });
 
-test("a manual run on a release tag may not skip macOS and Linux", () => {
-  const reason = refusal(run("workflow_dispatch", "tag", "true", "tauri"));
-  assert.match(reason, /skip_macos_linux/);
+test("a manual run on a release tag may not pick another Windows app", () => {
+  const reason = refusal(run("workflow_dispatch", "tag", "tauri"));
+  assert.match(reason, /windows_shell=tauri/);
   assert.match(reason, /Run it from a branch instead/);
 });
 
-test("a manual run on a release tag may not pick another Windows app", () => {
-  assert.match(refusal(run("workflow_dispatch", "tag", "false", "native")), /windows_shell=native/);
-  // Both at once name both.
-  const both = refusal(run("workflow_dispatch", "tag", "true", "native"));
-  assert.match(both, /skip_macos_linux/);
-  assert.match(both, /windows_shell=native/);
+test("a manual run on a release tag with the tag push's app goes on", () => {
+  assert.equal(refusal(run("workflow_dispatch", "tag", TAG_DEFAULT_SHELL)), null);
 });
 
-test("a manual run on a release tag with the tag push's inputs goes on", () => {
-  assert.equal(refusal(run("workflow_dispatch", "tag", "false", TAG_DEFAULT_SHELL)), null);
-  assert.equal(refusal(run("workflow_dispatch", "tag", "false", "")), null);
+test("a wrong or missing Windows app is refused, except on a push, which has no inputs", () => {
+  for (const refType of ["branch", "tag"]) {
+    assert.match(refusal(run("workflow_dispatch", refType, "slint")), /windows_shell=slint is not a Windows app .* native or tauri/);
+    assert.match(refusal(run("workflow_dispatch", refType, "")), /No Windows app was chosen/);
+  }
 });
 
 test("a tag push, a branch's manual run and beta.yml's call go on", () => {
-  // A tag push has no inputs.
-  assert.equal(refusal(run("push", "tag", "", "")), null);
-  // The Windows-only proof runs from a branch.
-  assert.equal(refusal(run("workflow_dispatch", "branch", "true", "native")), null);
-  assert.equal(refusal(run("workflow_dispatch", "branch", "true", "tauri")), null);
-  // beta.yml (started by hand on main) calls with windows_shell and no skip input.
-  assert.equal(refusal(run("workflow_dispatch", "branch", "", "native")), null);
+  // A tag push and its rehearsal (release/vX.Y.Z) have no inputs.
+  assert.equal(refusal(run("push", "tag", "")), null);
+  assert.equal(refusal(run("push", "branch", "")), null);
+  // A manual run from a branch, and beta.yml's call (started by hand on main).
+  assert.equal(refusal(run("workflow_dispatch", "branch", "native")), null);
+  assert.equal(refusal(run("workflow_dispatch", "branch", "tauri")), null);
 });
 
 test("the command line refuses the tag case with exit code 1 and passes the rest", () => {
@@ -47,12 +45,13 @@ test("the command line refuses the tag case with exit code 1 and passes the rest
       return { code: error.status, out: error.stdout };
     }
   };
-  const refused = cli({ EVENT: "workflow_dispatch", REF_TYPE: "tag", SKIP_MACOS_LINUX: "true", WINDOWS_SHELL: "tauri" });
+  const refused = cli({ EVENT: "workflow_dispatch", REF_TYPE: "tag", WINDOWS_SHELL: "tauri" });
   assert.equal(refused.code, 1);
   assert.match(refused.out, /^::error::A manual run on a release tag/);
-  assert.equal(cli({ EVENT: "workflow_dispatch", REF_TYPE: "tag", SKIP_MACOS_LINUX: "false", WINDOWS_SHELL: "native" }).code, 1);
-  assert.equal(cli({ EVENT: "push", REF_TYPE: "tag", SKIP_MACOS_LINUX: "", WINDOWS_SHELL: "" }).code, 0);
-  assert.equal(cli({ EVENT: "workflow_dispatch", REF_TYPE: "branch", SKIP_MACOS_LINUX: "true", WINDOWS_SHELL: "native" }).code, 0);
+  assert.equal(cli({ EVENT: "workflow_dispatch", REF_TYPE: "tag", WINDOWS_SHELL: "native" }).code, 0);
+  assert.equal(cli({ EVENT: "push", REF_TYPE: "tag", WINDOWS_SHELL: "" }).code, 0);
+  assert.equal(cli({ EVENT: "workflow_dispatch", REF_TYPE: "branch", WINDOWS_SHELL: "tauri" }).code, 0);
+  assert.equal(cli({ EVENT: "workflow_dispatch", REF_TYPE: "branch", WINDOWS_SHELL: "" }).code, 1);
 });
 
 // What release.yml must keep for the rule above to hold (string pins: they
@@ -63,23 +62,36 @@ test("release.yml's gate runs this check, with the inputs it needs", () => {
   for (const line of [
     "EVENT: ${{ github.event_name }}",
     "REF_TYPE: ${{ github.ref_type }}",
-    "SKIP_MACOS_LINUX: ${{ inputs.skip_macos_linux }}",
     "WINDOWS_SHELL: ${{ inputs.windows_shell }}",
   ]) {
     assert.ok(gate.includes(line), `the gate passes ${line}`);
   }
   // Before the step that may let a release tag on.
   assert.ok(gate.indexOf("release-inputs.mjs") < gate.indexOf("release-environment.sh"));
-  // The default app a tag push builds is the one this script compares with.
-  assert.ok(workflow.includes(`inputs.windows_shell || '${TAG_DEFAULT_SHELL}'`));
 });
 
-test("release.yml skips macOS and Linux only off a tag", () => {
-  const uses = workflow.split("\n").filter((line) => line.includes("inputs.skip_macos_linux") && !line.includes("SKIP_MACOS_LINUX:"));
-  assert.equal(uses.length, 4, "linux, macos, assemble's if and WINDOWS_ONLY");
-  for (const line of uses) {
-    assert.ok(line.includes("github.ref_type != 'tag'"), `ignored on a tag: ${line.trim()}`);
+test("stable releases are native, and every default in the workflows says so", () => {
+  assert.equal(TAG_DEFAULT_SHELL, "native");
+  // A tag push and its rehearsal take these: the concurrency group, the
+  // gate, the build's time limit and the build itself.
+  const fallbacks = [...workflow.matchAll(/inputs\.windows_shell \|\| '([^']*)'/g)].map((m) => m[1]);
+  assert.deepEqual(fallbacks, Array(4).fill(TAG_DEFAULT_SHELL));
+  // A manual run without a choice, of either workflow.
+  const choice = `type: choice\n        options: [${SHELLS.join(", ")}]\n        default: ${TAG_DEFAULT_SHELL}\n`;
+  for (const text of [workflow, beta]) {
+    const input = text.slice(text.indexOf("\n      windows_shell:\n"));
+    assert.equal(input.slice(input.indexOf("type:"), input.indexOf("type:") + choice.length), choice);
   }
+  // A called run has no default to fall back on, and beta.yml passes its own.
+  const called = workflow.slice(workflow.indexOf("\n  workflow_call:"), workflow.indexOf("\npermissions:"));
+  assert.match(called, /windows_shell:\n\s+description: .*\n\s+type: string\n\s+required: true\n/);
+  assert.doesNotMatch(called, /^\s+default:/m);
+  assert.ok(beta.includes("      windows_shell: ${{ inputs.windows_shell }}\n"));
+});
+
+test("release.yml rehearses a release on its release/vX.Y.Z branch", () => {
+  const push = workflow.slice(workflow.indexOf("\n  push:"), workflow.indexOf("\n  workflow_dispatch:"));
+  assert.ok(push.includes('- "release/v[0-9]+.[0-9]+.[0-9]+"'));
 });
 
 test("release.yml has one concurrency group per release tag", () => {

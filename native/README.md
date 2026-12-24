@@ -6,10 +6,9 @@ There is no Tauri and no web view in it.
 
 It has every page, the floating pill, the tray icon and the update screens, all on the real engine; what differs from the Tauri app is in `docs/PARITY.md`, and how it was built is in `docs/NATIVE-PHASE3.md`.
 
-**It ships as a beta.**
-`0.22.0-rc.1` is the first published native build, for copies with "Get beta versions" on (`docs/BETA.md`).
-The stable release (`v0.21.2`) is still the Tauri app, and `release.yml` and `beta.yml` build that one unless they are started with `windows_shell=native`.
-What making the native app the default takes is in `docs/NATIVE-PHASE4.md`.
+**It is what Scribe's stable release ships on Windows from `0.22.0` on.**
+`v0.21.2` is the last stable release with the Tauri app, and the first native beta was `0.22.0-rc.1` (`docs/BETA.md`).
+`release.yml` and `beta.yml` build the native app unless they are started by hand with `windows_shell=tauri`; the switch, and the way back from it, are in `docs/NATIVE-PHASE4.md`.
 
 It is for Windows only, and compiles on Linux so that its tests run there.
 The macOS and Linux versions are the Tauri app, and are paused.
@@ -524,6 +523,7 @@ Do not define a function with one of these names in a page script: it replaces t
 Two independent code reviews of the seven pages found these faults more than once; check each before marking the pull request ready.
 
 - Saves and other queued actions outlive the page: a job holding only a `Weak` to the controller drops them when the page closes (Appearance 9174414, About 4ed12ed, Words 724f61d, Your data af91a6e).
+  A confirmed delete also starts at once, never behind slow work, takes only what was there at the confirm, and is counted in `Outstanding` so that a quit waits for it (`tests/history_closing.rs`).
 - No file dialog and no clipboard write on the UI thread or on the page's single job thread: a dialog gets a thread of its own, as today's `on_dialog_thread` (Your data af91a6e, Words 724f61d).
 - Labels live once: no Rust label constant repeated as a Slint literal; pass it in, or keep it in one of the two.
 - Every fact in a check's evidence is in its verdict (lesson 5).

@@ -29,8 +29,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use chrono::{DateTime, Utc};
+
 use crate::{
-    backend::BackendState, core::Core, error::CommandError, host::Host, rebrand::LogPaths,
+    backend::BackendState, core::Core, db::made_since, error::CommandError, host::Host,
+    rebrand::LogPaths,
 };
 
 /// Temp recordings and segment WAVs older than this are leftovers from a
@@ -528,30 +531,49 @@ pub fn clear_last_transcript(state: &BackendState) -> Result<(), CommandError> {
 /// heard" recording and editor copies; then compacts the database. Notes are
 /// kept.
 pub fn clear_history(state: &BackendState) -> Result<(), CommandError> {
-    state.set_unsaved_last_transcript(None);
+    clear_history_confirmed(state, Utc::now())
+}
+
+/// [`clear_history`] as the user agreed to it at `confirmed`. A clear can
+/// wait (for its thread, for the database); what was made meanwhile stays.
+pub fn clear_history_confirmed(
+    state: &BackendState,
+    confirmed: DateTime<Utc>,
+) -> Result<(), CommandError> {
+    state.forget_unsaved_confirmed(confirmed);
     {
         let db = state.db()?;
-        db.clear_transcript_history()?;
-        db.clear_last_transcript()?;
+        db.clear_confirmed(false, confirmed)?;
+        db.clear_last_transcript_confirmed(confirmed)?;
     }
-    clear_history_files(state.dirs());
+    clear_history_files(state.dirs(), confirmed);
     let notes_clips = state.db()?.referenced_clip_paths()?;
     remove_unknown_clips(state.dirs(), &notes_clips, SystemTime::now() - ORPHAN_GRACE);
     state.db()?.vacuum()
 }
 
 /// The files "Clear history" removes.
-fn clear_history_files(dirs: &DataDirs) {
-    clear_files(&dirs.failed_recordings());
-    crate::nothing_heard::forget(dirs);
-    clear_files(&dirs.editor_copies());
+fn clear_history_files(dirs: &DataDirs, confirmed: DateTime<Utc>) {
+    let cleared = |_: &Path, modified: SystemTime| !made_since(modified.into(), confirmed);
+    remove_files_where(&dirs.failed_recordings(), false, cleared);
+    crate::nothing_heard::forget_confirmed(dirs, false, confirmed);
+    remove_files_where(&dirs.editor_copies(), false, cleared);
 }
 
 /// "Clear notes": the notes, and a kept "Nothing heard" recording that was a
 /// note; then compacts the database.
 pub fn clear_notes(state: &BackendState) -> Result<(), CommandError> {
-    state.db()?.clear_notes()?;
-    crate::nothing_heard::forget_note(state.dirs());
+    clear_notes_confirmed(state, Utc::now())
+}
+
+/// [`clear_notes`] as the user agreed to it at `confirmed`
+/// ([`clear_history_confirmed`]).
+pub fn clear_notes_confirmed(
+    state: &BackendState,
+    confirmed: DateTime<Utc>,
+) -> Result<(), CommandError> {
+    state.db()?.clear_confirmed(true, confirmed)?;
+    crate::nothing_heard::forget_confirmed(state.dirs(), true, confirmed);
     state.db()?.vacuum()
 }
 
@@ -1174,6 +1196,76 @@ mod tests {
         assert!(db.get_transcript_by_id(&note.id).unwrap().is_some());
         assert!(!dirs.failed_recordings().join("s1.wav").exists());
         assert!(!dirs.editor_copy("t1").exists());
+    }
+
+    /// A clear that had to wait takes what was there when the user agreed to
+    /// it, and nothing made while it waited: not a dictation, a note, the
+    /// last transcript, a failed or "Nothing heard" recording, or a copy
+    /// opened in an editor. An entry dated in the future goes too.
+    #[test]
+    fn a_late_clear_leaves_what_was_made_after_the_confirm() {
+        use crate::nothing_heard::{last, Keeping};
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let dirs = state.dirs().clone();
+        let save = |text: &str, is_note: bool| {
+            let mut made = Transcript::new_last_buffer(text, None, None, None).unwrap();
+            made.is_note = is_note;
+            let db = state.db().unwrap();
+            if is_note {
+                db.save_note_transcript(&made).unwrap();
+            } else {
+                db.save_last_transcript_with_history(&made, true).unwrap();
+            }
+            made.id
+        };
+        let has = |id: &str| {
+            let db = state.db().unwrap();
+            db.get_transcript_by_id(id).unwrap().is_some()
+        };
+        let old = [save("old", false), save("old note", true)];
+        let mut ahead = Transcript::new_last_buffer("ahead", None, None, None).unwrap();
+        ahead.created_at += chrono::Duration::days(400);
+        state.db().unwrap().save_note_transcript(&ahead).unwrap();
+        write_aged(&dirs.failed_recordings().join("old.wav"), DAY);
+        write_aged(&dirs.editor_copy("old"), DAY);
+        // A file dated in the future (a mistaken clock) goes too.
+        let ahead_file = dirs.failed_recordings().join("ahead.wav");
+        write(&ahead_file, b"x");
+        let file = fs::File::options().write(true).open(&ahead_file).unwrap();
+        file.set_modified(SystemTime::now() + DAY).unwrap();
+
+        let confirmed = Utc::now();
+        // Past a file system's coarse clock.
+        std::thread::sleep(Duration::from_millis(50));
+        let new = [save("new", false), save("new note", true)];
+        state.set_unsaved_last_transcript(Transcript::new_last_buffer("lost", None, None, None));
+        write(&dirs.failed_recordings().join("new.wav"), b"x");
+        write(&dirs.editor_copy("new"), b"text");
+        keep_nothing_heard(&dirs, Keeping::Saved, Duration::from_secs(30));
+
+        clear_history_confirmed(&state, confirmed).unwrap();
+        assert!(!has(&old[0]) && !has(&ahead.id));
+        assert!(has(&old[1]), "notes are kept");
+        clear_notes_confirmed(&state, confirmed).unwrap();
+        assert!(!has(&old[1]));
+        assert!(new.iter().all(|id| has(id)));
+        assert_eq!(state.last_transcript().unwrap().unwrap().text, "lost");
+        let saved = state.db().unwrap().get_last_transcript().unwrap();
+        assert_eq!(saved.unwrap().id, new[0]);
+        assert!(!dirs.failed_recordings().join("old.wav").exists());
+        assert!(!ahead_file.exists());
+        assert!(dirs.failed_recordings().join("new.wav").exists());
+        assert!(!dirs.editor_copy("old").exists() && dirs.editor_copy("new").exists());
+        assert!(last(&dirs).is_some());
+
+        // Agreed to now, they all go.
+        clear_history(&state).unwrap();
+        clear_notes(&state).unwrap();
+        assert!(!new.iter().any(|id| has(id)));
+        assert!(state.last_transcript().unwrap().is_none());
+        assert!(!dirs.failed_recordings().join("new.wav").exists());
+        assert!(!dirs.editor_copy("new").exists() && last(&dirs).is_none());
     }
 
     fn keep_nothing_heard(dirs: &DataDirs, keeping: crate::nothing_heard::Keeping, age: Duration) {

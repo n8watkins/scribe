@@ -4,7 +4,7 @@
 The last version keeps working as it is, with no updates for now.
 The first time you open it, it shows a notice that says so (General and About can show it again).
 Scribe continues on Windows, and the macOS and Linux versions may come back later.
-Its files are on the last release that has them, on the [releases page](https://github.com/n8watkins/scribe/releases).
+New versions are for Windows only for now, so the macOS files are on [Scribe 0.21.2](https://github.com/n8watkins/scribe/releases/tag/v0.21.2), the last release that has them.
 
 macOS 13.3 (Ventura) or later.
 One universal app runs natively on Apple Silicon and on Intel Macs.
@@ -16,8 +16,8 @@ Please report what you find in [Issues](https://github.com/n8watkins/scribe/issu
 
 ## Install
 
-1. Download [`Scribe-macos-universal.dmg`](https://github.com/n8watkins/scribe/releases/latest/download/Scribe-macos-universal.dmg) from the latest release.
-   The same file is also there under its versioned name, `Scribe_<version>_universal.dmg`.
+1. Download [`Scribe-macos-universal.dmg`](https://github.com/n8watkins/scribe/releases/download/v0.21.2/Scribe-macos-universal.dmg) from Scribe 0.21.2.
+   The same file is also there under its versioned name, `Scribe_0.21.2_universal.dmg`.
 2. Open the `.dmg` and drag **Scribe** into **Applications**.
 3. Open Scribe from Applications.
 

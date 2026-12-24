@@ -67,6 +67,7 @@ use crate::pages::{
         engine::{CoreHistory, HistoryEngine},
         fixtures::{FixtureHistory, FixturePlayer},
         model::{Confirm, Zone},
+        outstanding::Outstanding,
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, PageShell},
     },
@@ -596,6 +597,10 @@ struct Inner {
     github_backup_source: RefCell<Option<Arc<dyn GitHubBackupEngine>>>,
     github_backup_fixture: RefCell<Option<Arc<FixtureGitHubBackup>>>,
     github_backup_network: Arc<Network>,
+    /// The deletes confirmed on History and Your data, which go on when the
+    /// page or the window closes and which the quit waits for.
+    history_deletes: Outstanding,
+    your_data_deletes: Outstanding,
     github_backup_zone: Cell<Option<chrono::FixedOffset>>,
     /// The same four for the Models and language page (`pages::models`).
     models: RefCell<Option<ModelsController>>,
@@ -652,6 +657,9 @@ struct Inner {
     /// The open dialog keeps showing ("Working…") after its confirm until
     /// the page closes it ([`PageShell::confirm`]).
     dialog_waits: Cell<bool>,
+    /// Which dialog opened last, so that a page's late answer closes only
+    /// the dialog it was asked in.
+    dialog_turn: Cell<u64>,
     dialog: RefCell<Dialog>,
     /// The notices (`toasts`), kept while the window is closed.
     toasts: Toasts,
@@ -679,6 +687,7 @@ impl MainWindow {
     /// `proof_folder` (`--frame-proof`) it reads requests from
     /// [`REQUEST_FILE`] in that folder.
     pub fn new(dev: bool, state: Arc<ShellState>, proof_folder: Option<PathBuf>) -> Self {
+        let history_deletes = Outstanding::default();
         let inner = Rc::new(Inner {
             window: RefCell::new(None),
             dev,
@@ -729,6 +738,8 @@ impl MainWindow {
             github_backup_source: RefCell::new(None),
             github_backup_fixture: RefCell::new(None),
             github_backup_network: Network::new(),
+            your_data_deletes: Outstanding::telling(&history_deletes),
+            history_deletes,
             github_backup_zone: Cell::new(None),
             models: RefCell::new(None),
             models_events: Arc::default(),
@@ -764,6 +775,7 @@ impl MainWindow {
             local_ai_kept: LocalAiKept::new(),
             local_ai_fixture: RefCell::new(None),
             dialog_waits: Cell::new(false),
+            dialog_turn: Cell::new(0),
             dialog: RefCell::default(),
             toasts: Toasts::new(&state),
         });
@@ -1175,10 +1187,15 @@ impl MainWindow {
     /// nothing stays on screen, answering no messages, while the quit waits
     /// and the engine stops. Returns what the quit waits for before the
     /// engine stops (`EngineShutdown::run_after`): the GitHub backup page's
-    /// work, which outlives the page and the window.
+    /// work and the deletes confirmed on History and Your data, which
+    /// outlive the page and the window.
     pub fn close_for_quit(&self) -> Arc<dyn crate::shutdown::QuitWait> {
         self.inner.destroy();
-        self.inner.github_backup_network.clone()
+        let deletes = (
+            Arc::new(self.inner.history_deletes.clone()),
+            self.inner.your_data_deletes.clone(),
+        );
+        Arc::new((self.inner.github_backup_network.clone(), deletes))
     }
 
     /// The Models and language page runs on `engine` from its next opening
@@ -1409,11 +1426,12 @@ impl Inner {
                 log::warn!("The History page has no engine yet");
                 return;
             };
-            let controller = HistoryController::with(
+            let controller = HistoryController::keeping(
                 engine,
                 player,
                 self.history_zone.get(),
                 pages::history::DEBOUNCE,
+                self.history_deletes.clone(),
             );
             pages::history::show::bind(ui, &controller, Rc::new(FramePageShell));
             *self
@@ -1773,7 +1791,7 @@ impl Inner {
                 log::warn!("The Your data page has no engine yet");
                 return;
             };
-            let controller = YourDataController::new(engine);
+            let controller = YourDataController::keeping(engine, self.your_data_deletes.clone());
             pages::your_data::show::bind(ui, &controller, Rc::new(FramePageShell));
             *self
                 .your_data_events
@@ -2302,23 +2320,28 @@ impl Inner {
     /// A confirm dialog that keeps showing, busy, after its confirm until
     /// the page says it is done (`then` gets that `done`).
     fn ask_waiting(&self, dialog: &Dialog, then: OnConfirm) {
+        let asked_in = Rc::new(Cell::new(0));
+        let turn = asked_in.clone();
         self.ask(
             dialog,
             Box::new(move |yes| {
                 if yes {
-                    then(Box::new(|| {
-                        let _ = slint::invoke_from_event_loop(|| {
-                            with_frame(|inner| inner.close_waiting_dialog());
+                    let turn = turn.get();
+                    then(Box::new(move || {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with_frame(|inner| inner.close_waiting_dialog(turn));
                         });
                     }));
                 }
             }),
         );
+        asked_in.set(self.dialog_turn.get());
         self.dialog_waits.set(true);
     }
 
-    fn close_waiting_dialog(&self) {
-        if self.dialog_waits.replace(false)
+    fn close_waiting_dialog(&self, turn: u64) {
+        if self.dialog_turn.get() == turn
+            && self.dialog_waits.replace(false)
             && let Some(ui) = self.window.borrow().as_ref()
         {
             ui.set_dialog_open(false);
@@ -2869,6 +2892,7 @@ impl Inner {
             previous(false);
         }
         self.dialog_waits.set(false);
+        self.dialog_turn.set(self.dialog_turn.get() + 1);
         *self.dialog.borrow_mut() = dialog.clone();
         *self.answer.borrow_mut() = Some(answered);
         ui.set_dialog(dialog.spec());

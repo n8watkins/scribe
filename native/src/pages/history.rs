@@ -10,16 +10,25 @@
 //! - `show`: the model handed to Slint (`ui/pages/history.slint`) and the
 //!   page's buttons wired back.
 //!
-//! [`HistoryController`] holds the model and runs every engine call on one
+//! - `outstanding`: the confirmed deletes still running, for the quit.
+//!
+//! [`HistoryController`] holds the model and runs its engine calls on one
 //! thread of its own, in order, so the interface never waits on the
 //! database; each change of the model calls the change hook, which `show`
 //! turns into a redraw on the interface thread. The window builds one when
 //! History opens and drops it when the page or the window closes, so the
 //! page's memory goes back.
+//!
+//! Two kinds of call do not run there. An analysis can take minutes (a
+//! local LLM), so analyses have a queue of their own and hold up nothing.
+//! And a confirmed delete or clear starts at once on its own thread, which
+//! holds the engine: it happens whatever the page is doing and even when
+//! the page closes, and never late, when it could meet newer dictations.
 
 pub mod engine;
 pub mod fixtures;
 pub mod model;
+pub mod outstanding;
 pub mod player;
 pub mod show;
 #[cfg(test)]
@@ -30,11 +39,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use chrono::NaiveDate;
-use scribe_core::{events::CoreEvent, transcript::TranscriptSort};
+use chrono::{NaiveDate, Utc};
+use scribe_core::{error::CommandError, events::CoreEvent, transcript::TranscriptSort};
 
 use engine::{HistoryEngine, HistorySettings};
 use model::{HistoryModel, PAGE_SIZE, Tab, Zone, error_text};
+use outstanding::Outstanding;
 use player::ClipPlayer;
 
 /// How long typing (and any other filter change) waits before the search
@@ -55,6 +65,12 @@ struct Inner {
     /// does not reset the row.
     play_token: AtomicU64,
     jobs: Mutex<crate::jobs::Sender<Job>>,
+    /// The analyses' own queue, one after another.
+    analyses: Mutex<crate::jobs::Sender<Job>>,
+    /// The analyses asked for and not answered yet (`wait_idle`).
+    analyzing: Outstanding,
+    /// The confirmed deletes, which outlive the page.
+    deletes: Outstanding,
     debounce: Duration,
     /// The debounce waits still running, so `wait_idle` waits for the load
     /// each of them may queue, not for a guess at how long they take.
@@ -100,12 +116,25 @@ impl HistoryController {
         zone: Zone,
         debounce: Duration,
     ) -> Self {
-        let (send, receive) = crate::jobs::channel::<Job>();
-        // The page's one engine thread; it ends when the controller goes.
-        let spawned = crate::jobs::serve("history", receive, |job| job());
-        if let Err(error) = spawned {
-            log::warn!("The History page's thread could not start: {error}");
-        }
+        Self::keeping(engine, player, zone, debounce, Outstanding::default())
+    }
+
+    /// The page with the window's `deletes`, which every opening shares.
+    pub fn keeping(
+        engine: Arc<dyn HistoryEngine>,
+        player: Arc<dyn ClipPlayer>,
+        zone: Zone,
+        debounce: Duration,
+        deletes: Outstanding,
+    ) -> Self {
+        // The page's engine threads; they end when the controller goes.
+        let queue = |name| {
+            let (send, receive) = crate::jobs::channel::<Job>();
+            if let Err(error) = crate::jobs::serve(name, receive, |job| job()) {
+                log::warn!("The History page's thread could not start: {error}");
+            }
+            Mutex::new(send)
+        };
         let model = HistoryModel {
             zone,
             ..HistoryModel::default()
@@ -118,11 +147,32 @@ impl HistoryController {
                 changed: Mutex::new(None),
                 generation: AtomicU64::new(0),
                 play_token: AtomicU64::new(0),
-                jobs: Mutex::new(send),
+                jobs: queue("history"),
+                analyses: queue("history-analysis"),
+                analyzing: Outstanding::default(),
+                deletes,
                 debounce,
                 debouncing: Mutex::new(Vec::new()),
             }),
         }
+    }
+
+    /// A delete that an earlier opening asked for ended: the list is read
+    /// again, and a failure shown. False when this page cannot say it.
+    fn settled(&self, error: Option<String>) -> bool {
+        let weak = self.downgrade();
+        let deletes = self.inner.deletes.clone();
+        let show: Job = Box::new(move || match weak.upgrade() {
+            Some(this) => {
+                this.reload_now();
+                if error.is_some() {
+                    this.change(|m| m.error = error);
+                }
+            }
+            // Closed before its turn: the next opening is told.
+            None => deletes.settled(error),
+        });
+        lock(&self.inner.jobs).send(show).is_ok()
     }
 
     /// A handle that does not keep the page alive (for callbacks the window
@@ -166,6 +216,62 @@ impl HistoryController {
         }
     }
 
+    /// Runs a delete the user confirmed, now, on a thread of its own that
+    /// holds the engine. Its answer goes to `then` on the page's thread, a
+    /// failure as what to show (`refused` says what did not happen); with
+    /// the page closed, to the one open by then, or to the next
+    /// ([`Outstanding::settled`]). `done` runs after either.
+    fn run_confirmed(
+        &self,
+        refused: &'static str,
+        act: impl FnOnce(&dyn HistoryEngine) -> Result<(), CommandError> + Send + 'static,
+        then: impl FnOnce(&HistoryController, Result<(), String>) + Send + 'static,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        let engine = self.inner.engine.clone();
+        let deletes = self.inner.deletes.clone();
+        let running = deletes.begin("a History delete");
+        let weak = Arc::downgrade(&self.inner);
+        let jobs = lock(&self.inner.jobs).clone();
+        let work = move || {
+            let act = std::panic::AssertUnwindSafe(|| act(engine.as_ref()));
+            // A panic is a refusal, so the dialog closes and says so.
+            let result = std::panic::catch_unwind(act).unwrap_or_else(|_| {
+                let message = crate::friendly_error::NOTHING_TO_SHOW;
+                Err(CommandError::new("internal_error", message))
+            });
+            let result = result.map_err(|error| {
+                log::warn!("A confirmed History delete failed ({})", error.code);
+                format!("{refused} {}", error_text(&error))
+            });
+            let answer: Job = Box::new(move || {
+                match weak.upgrade() {
+                    Some(inner) => then(&HistoryController { inner }, result),
+                    None => deletes.settled(result.err()),
+                }
+                done();
+            });
+            if let Err(mpsc::SendError(answer)) = jobs.send(answer) {
+                answer();
+            }
+            drop(running);
+        };
+        let work: Arc<Mutex<Option<Job>>> = Arc::new(Mutex::new(Some(Box::new(work))));
+        let run = |work: &Mutex<Option<Job>>| {
+            let work = lock(work).take();
+            if let Some(work) = work {
+                work();
+            }
+        };
+        let shared = work.clone();
+        let spawned = crate::jobs::spawn("history-delete", move || run(&shared));
+        if let Err(error) = spawned {
+            // Without a thread for it, it runs here: slow, but not lost.
+            log::warn!("The History page could not start a delete's thread: {error}");
+            run(&work);
+        }
+    }
+
     /// Waits until every job asked for so far has run, a search still in
     /// its debounce included (tests and proofs).
     pub fn wait_idle(&self) {
@@ -173,6 +279,9 @@ impl HistoryController {
         for handle in waiting {
             let _ = handle.join();
         }
+        let until = crate::clock::Instant::now() + Duration::from_secs(20);
+        self.inner.deletes.wait_until(until);
+        self.inner.analyzing.wait_until(until);
         let (done, wait) = mpsc::channel::<()>();
         self.run(move |_| {
             let _ = done.send(());
@@ -186,7 +295,17 @@ impl HistoryController {
             Ok(settings) => this.change(|m| m.settings = settings),
             Err(error) => log::warn!("History could not read the settings: {}", error.message),
         });
-        self.load(0);
+        let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.run(move |this| {
+            // A delete that ends from here on is heard, after this load;
+            // one that ended before is in it, or left its failure.
+            let (weak, deletes) = (this.downgrade(), &this.inner.deletes);
+            deletes.opened(move |error| weak.upgrade().is_some_and(|page| page.settled(error)));
+            this.load_now(generation, 0);
+            if let Some(error) = deletes.take_left() {
+                this.change(|m| m.error = Some(error));
+            }
+        });
     }
 
     // ---- loading --------------------------------------------------------------
@@ -401,7 +520,7 @@ impl HistoryController {
                 }
                 Err(error) => this.change(|m| m.error = Some(error_text(&error))),
             }
-            this.change(|m| m.busy = None);
+            this.change(|m| m.free(&id));
         });
     }
 
@@ -440,71 +559,123 @@ impl HistoryController {
         });
     }
 
-    /// Deletes a row (after the shell's confirm dialog); `done` runs on the
-    /// engine thread once it is gone and the page is fresh, whatever
-    /// happened, as today's dialog closes in `finally`.
+    /// Deletes a row (after the shell's confirm dialog), also when the page
+    /// closes meanwhile; `done` runs once it is gone and the page, if still
+    /// open, is fresh, whatever happened, as today's dialog closes in
+    /// `finally`.
     pub fn delete(&self, id: &str, done: impl FnOnce() + Send + 'static) {
         let id = id.to_string();
         if lock(&self.inner.model).playing.as_deref() == Some(id.as_str()) {
             self.stop_playback();
         }
-        self.row_action(
-            &id,
-            |engine, id| engine.delete(id).map(|()| None),
-            |m, id| m.deselect(id),
+        self.change(|m| {
+            m.busy = Some(id.clone());
+            m.analyzing.retain(|a| *a != id);
+            m.error = None;
+        });
+        let row = id.clone();
+        self.run_confirmed(
+            "The entry could not be deleted.",
+            move |engine| engine.delete(&id),
+            move |this, result| {
+                match result {
+                    Ok(()) => {
+                        this.change(|m| m.deselect(&row));
+                        this.reload_now();
+                    }
+                    Err(error) => this.change(|m| m.error = Some(error)),
+                }
+                this.change(|m| m.free(&row));
+            },
+            done,
         );
-        self.run(move |_| done());
     }
 
-    /// Clears the tab's history (after the confirm dialog); `done` as for
-    /// [`Self::delete`].
+    /// Clears the tab's history as it is now (after the confirm dialog):
+    /// what is dictated from here on stays. `done` as for [`Self::delete`].
     pub fn clear(&self, done: impl FnOnce() + Send + 'static) {
+        let confirmed = Utc::now();
         self.stop_playback();
+        let notes = lock(&self.inner.model).notes_only();
         self.change(|m| {
             m.clearing = true;
             m.error = None;
-        });
-        self.run(move |this| {
-            let notes = lock(&this.inner.model).notes_only();
-            let engine = &this.inner.engine;
-            let result = if notes {
-                engine.clear_notes()
-            } else {
-                engine.clear_history()
-            };
-            match result {
-                Ok(()) => {
-                    this.change(|m| {
-                        m.offset = 0;
-                        m.selected.clear();
-                    });
-                    this.reload_now();
-                }
-                Err(error) => this.change(|m| m.error = Some(error_text(&error))),
+            if notes {
+                m.analyzing.clear();
             }
-            this.change(|m| m.clearing = false);
-            done();
         });
+        self.run_confirmed(
+            if notes {
+                "The notes could not be cleared."
+            } else {
+                "The transcript history could not be cleared."
+            },
+            move |engine| {
+                if notes {
+                    engine.clear_notes(confirmed)
+                } else {
+                    engine.clear_history(confirmed)
+                }
+            },
+            |this, result| {
+                match result {
+                    Ok(()) => {
+                        this.change(|m| {
+                            m.offset = 0;
+                            m.selected.clear();
+                        });
+                        this.reload_now();
+                    }
+                    Err(error) => this.change(|m| m.error = Some(error)),
+                }
+                this.change(|m| m.clearing = false);
+            },
+            done,
+        );
     }
 
-    /// Analyze with local LLM (Notes): the row takes the new analysis.
+    /// Analyze with local LLM (Notes): the row takes the new analysis. The
+    /// answer is shown on the page's thread, so a load that read the note
+    /// before the analysis was stored never covers it.
     pub fn analyze(&self, id: &str) {
         let id = id.to_string();
+        if lock(&self.inner.model).analyzing.contains(&id) {
+            return;
+        }
         self.change(|m| {
-            m.busy = Some(id.clone());
+            m.analyzing.push(id.clone());
             m.error = None;
         });
-        self.run(move |this| {
-            match this.inner.engine.analyze(&id) {
-                Ok(updated) => this.change(|m| {
-                    for t in m.transcripts.iter_mut().filter(|t| t.id == updated.id) {
-                        *t = updated.clone();
+        let weak = Arc::downgrade(&self.inner);
+        let running = self.inner.analyzing.begin("an analysis");
+        let sent = lock(&self.inner.analyses).send(Box::new(move || {
+            let _running = running;
+            // The page closed before this one's turn: nobody waits for it.
+            let Some(engine) = weak.upgrade().map(|inner| inner.engine.clone()) else {
+                return;
+            };
+            let result = engine.analyze(&id);
+            let Some(inner) = weak.upgrade() else { return };
+            HistoryController { inner }.run(move |this| {
+                this.change(|m| {
+                    let waited_for = m.analyzing.contains(&id);
+                    m.analyzing.retain(|a| *a != id);
+                    match result {
+                        Ok(updated) => {
+                            for t in m.transcripts.iter_mut().filter(|t| t.id == updated.id) {
+                                *t = updated.clone();
+                            }
+                        }
+                        // The user deleted the note meanwhile.
+                        Err(error) if !waited_for && error.code == "transcript_not_found" => {}
+                        Err(error) => m.error = Some(error_text(&error)),
                     }
-                }),
-                Err(error) => this.change(|m| m.error = Some(error_text(&error))),
-            }
-            this.change(|m| m.busy = None);
-        });
+                });
+            });
+        }));
+        if sent.is_err() {
+            log::warn!("The History page's analysis thread is gone; an analysis was dropped");
+        }
     }
 
     // ---- playback -------------------------------------------------------------

@@ -22,7 +22,7 @@ Mark each one **pass**, **fail** or **skip**, and add a note for anything that s
 
 ### Install and first open
 
-1. Download the file from the latest release and install it as the guide says.
+1. Download the file from [Scribe 0.21.2](https://github.com/n8watkins/scribe/releases/tag/v0.21.2), the last release with macOS and Linux files, and install it as the guide says.
    - Mac: which Gatekeeper message did you get, and which step opened it (Open Anyway, Control-click → Open, or `xattr`)?
    - Linux: `.deb`, AppImage or both? Did the AppImage need `libfuse2`?
 2. Scribe's window opens, and its icon appears in the menu bar (Mac) or tray (Linux).

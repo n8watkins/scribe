@@ -340,15 +340,15 @@ impl HistoryEngine for FixtureHistory {
         Ok(())
     }
 
-    fn clear_history(&self) -> Result<(), CommandError> {
+    fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.record("clear-history".into())?;
-        lock(&self.transcripts).retain(|t| t.is_note);
+        lock(&self.transcripts).retain(|t| t.is_note || t.created_at > confirmed);
         Ok(())
     }
 
-    fn clear_notes(&self) -> Result<(), CommandError> {
+    fn clear_notes(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.record("clear-notes".into())?;
-        lock(&self.transcripts).retain(|t| !t.is_note);
+        lock(&self.transcripts).retain(|t| !t.is_note || t.created_at > confirmed);
         Ok(())
     }
 
