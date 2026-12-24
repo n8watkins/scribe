@@ -15,9 +15,11 @@
 //! app state, which knows one dictation at a time, never goes backward.
 //!
 //! What the two recordings share is split at the press: the last word's
-//! grace of the first ends the moment the second one's microphone is open
-//! ([`NextDictation::grace`]), so no audio is lost between them and none is
-//! in both.
+//! grace of the first ends once it holds everything up to where the second
+//! one begins ([`NextDictation::grace`]). Not when the second one's
+//! microphone is open: a stream delivers nothing for a while after its
+//! start returned, and closing one loses what it had not delivered yet. So
+//! no audio is lost between them, and only a few buffers are in both.
 //!
 //! One dictation can wait this way. Another press on top of that, or a
 //! Transform Selection (which needs the selection of the app in front, and
@@ -38,9 +40,26 @@ use crate::{
     sounds::{self, Cue},
 };
 
-/// The longest a stop's grace waits for the next recording's microphone to
-/// open, from the stop.
-const OPENING_LIMIT: Duration = Duration::from_millis(1_500);
+/// The longest a stop's grace waits for the next recording to hear
+/// something, from the stop. As long as a disk may stop answering without
+/// failing a recording (`recording_file::DISK_STALL_LIMIT`), which holds up
+/// opening the microphone too: the first recording has the words meanwhile,
+/// and they are in no other.
+const OPENING_LIMIT: Duration = Duration::from_secs(5);
+
+/// How far past the next recording's first sample the one before it must
+/// reach: the times come from the audio device, and each may be off by
+/// about a buffer.
+const HANDOVER_MARGIN: Duration = Duration::from_millis(20);
+
+/// How much longer than [`STOP_GRACE`] a stop waits for audio that is still
+/// on its way: a Bluetooth headset sends it a fraction of a second late, and
+/// a busy PC hands it over late. A microphone that went quiet for good holds
+/// up a stop no longer than this.
+const LATE_AUDIO: Duration = Duration::from_millis(500);
+
+/// How often a grace looks how far its recording reaches by now.
+const LOOK_AT_AUDIO: Duration = Duration::from_millis(5);
 
 /// The longest a finished text waits for a held key to come up
 /// ([`NextDictation::wait_while_held`]).
@@ -74,6 +93,8 @@ struct State {
     stop: Option<Instant>,
     /// The person discarded it.
     cancel: bool,
+    /// When its first sample was heard, once that arrived.
+    begins: Option<Instant>,
 }
 
 /// The dictation waiting for the one before it, if any.
@@ -81,6 +102,9 @@ struct State {
 pub struct NextDictation {
     state: Mutex<State>,
     changed: Condvar,
+    /// Tests: a longer [`STOP_GRACE`], so a press surely comes in it.
+    #[cfg(test)]
+    pub(crate) test_grace: Mutex<Option<Duration>>,
 }
 
 impl NextDictation {
@@ -98,27 +122,76 @@ impl NextDictation {
     }
 
     fn set(&self, phase: Phase) {
-        self.lock().phase = phase;
+        let mut state = self.lock();
+        state.phase = phase;
+        if phase == Phase::None {
+            state.begins = None;
+        }
+        drop(state);
         self.changed.notify_all();
     }
 
-    /// Keeps the recording that is stopping open for its last word: for
-    /// `grace`, or until the next dictation's microphone is open, which
-    /// hears everything from then on.
-    pub(crate) fn grace(&self, grace: Duration) {
-        let started = Instant::now();
+    fn stop_grace(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(grace) = *self.test_grace.lock().unwrap() {
+            return grace;
+        }
+        STOP_GRACE
+    }
+
+    /// The next dictation's first audio arrived: its recording holds
+    /// everything from `begins` on.
+    pub(crate) fn hears_from(&self, begins: Instant) {
+        let mut state = self.lock();
+        if state.phase != Phase::None {
+            state.begins = Some(begins);
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// How long to wait before looking again whether a recording stopped at
+    /// `stopped` holds its last word: everything heard until [`STOP_GRACE`]
+    /// after the stop, not only what arrived by then. `None` once it does,
+    /// or when that audio is not coming ([`LATE_AUDIO`]).
+    fn last_word_in(
+        &self,
+        stopped: Instant,
+        reached: impl Fn() -> Option<Instant>,
+    ) -> Option<Duration> {
+        let ends = stopped + self.stop_grace();
+        let now = Instant::now();
+        if now < ends {
+            return Some(ends - now);
+        }
+        let holds_it = reached().is_some_and(|reached| reached >= ends);
+        (!holds_it && now < ends + LATE_AUDIO).then_some(LOOK_AT_AUDIO)
+    }
+
+    /// Keeps the recording that was stopped at `stopped` open for its last
+    /// word ([`Self::last_word_in`]), or, once a next dictation is on its
+    /// way, until this recording holds everything up to where that one
+    /// begins. `reached` says how far this one's audio reaches.
+    pub(crate) fn grace(&self, stopped: Instant, reached: impl Fn() -> Option<Instant>) {
         let mut state = self.lock();
         loop {
-            let limit = match state.phase {
-                Phase::None => grace,
-                Phase::Opening => OPENING_LIMIT.max(grace),
-                Phase::Recording | Phase::Stopped => return,
+            let look_in = match (state.phase, state.begins) {
+                (Phase::None, _) => self.last_word_in(stopped, &reached),
+                (_, Some(begins))
+                    if reached().is_some_and(|reached| reached >= begins + HANDOVER_MARGIN) =>
+                {
+                    None
+                }
+                (_, begins) => {
+                    let left = OPENING_LIMIT.saturating_sub(stopped.elapsed());
+                    let look_in = begins.map_or(left, |_| left.min(LOOK_AT_AUDIO));
+                    (!left.is_zero()).then_some(look_in)
+                }
             };
-            let left = limit.saturating_sub(started.elapsed());
-            if left.is_zero() {
+            let Some(look_in) = look_in else {
                 return;
-            }
-            state = self.wait(state, left);
+            };
+            state = self.wait(state, look_in);
         }
     }
 
@@ -282,9 +355,19 @@ fn run(core: &Core, intent: Intent, requested: Instant, number: u64) {
     drop(state);
     // The app in front now is where its text goes.
     audio::stop_next_recording(core, &session, stop);
+    let reached = audio::reached(core, &session);
     next.set(Phase::Stopped);
-    std::thread::sleep((stop + STOP_GRACE).saturating_duration_since(Instant::now()));
-    audio::end_next_capture(core, &session);
+    let mut state = next.lock();
+    while state.phase == Phase::Stopped && state.number == number {
+        let Some(look_in) = next.last_word_in(stop, || reached.get()) else {
+            drop(state);
+            audio::end_next_capture(core, &session);
+            return;
+        };
+        state = next.wait(state, look_in);
+    }
+    // Taken over meanwhile: its own stop closes the microphone, which may
+    // have to wait for yet another dictation's.
 }
 
 /// What the worker does with the dictation that waited.
@@ -358,4 +441,27 @@ pub(crate) fn refuse(core: &Core, error: CommandError) {
         sounds::play(core.backend(), Cue::Error);
     }
     audio::emit_recording_error(core.host().as_ref(), error);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first recording's audio comes a buffer at a time: its grace ends
+    /// with the buffer that reaches past the start of the second one, not
+    /// before it, and not after the next buffer.
+    #[test]
+    fn a_grace_ends_once_the_recording_reaches_into_the_next_one() {
+        let next = NextDictation::default();
+        let stopped = Instant::now();
+        next.set(Phase::Recording);
+        next.hears_from(stopped);
+        let buffers = std::cell::Cell::new(0);
+        next.grace(stopped, || {
+            buffers.set(buffers.get() + 1);
+            Some(stopped + Duration::from_millis(10) * buffers.get() - Duration::from_millis(55))
+        });
+        // 10 ms a buffer, from 55 ms before: the 8th reaches 25 ms past.
+        assert_eq!(buffers.get(), 8);
+    }
 }

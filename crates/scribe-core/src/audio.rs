@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex, PoisonError,
     },
     time::Instant,
 };
@@ -89,9 +89,11 @@ impl FaintSound {
     }
 }
 
-/// How long capture keeps running after a user-initiated stop. People press
-/// stop while the last word is still leaving their mouth (and in WASAPI
-/// buffers); cutting the stream at the keypress clips it.
+/// How much of what is said after a user-initiated stop is still recorded.
+/// People press stop while the last word is still leaving their mouth (and in
+/// WASAPI buffers); cutting the stream at the keypress clips it. Counted in
+/// what the microphone heard, not in what arrived
+/// (`next_dictation::LATE_AUDIO`).
 pub(crate) const STOP_GRACE: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,14 +232,46 @@ struct AudioChunk {
     /// When the buffer left the microphone (how long the worker may wait
     /// for room in the writer's queue, `recording_file::QUEUE_WAIT`).
     captured: Instant,
+    /// When its last sample was heard, which is before the buffer arrives:
+    /// where one recording ends and the next begins is decided by this
+    /// ([`Reached`]).
+    reaches: Instant,
 }
 
 impl AudioChunk {
+    /// A buffer whose device does not say when it was heard: just now.
+    #[cfg(any(test, feature = "e2e-audio"))]
     fn new(samples: Vec<f32>) -> Self {
+        Self::heard(samples, Instant::now())
+    }
+
+    fn heard(samples: Vec<f32>, reaches: Instant) -> Self {
         Self {
             samples,
             captured: Instant::now(),
+            reaches,
         }
+    }
+
+    /// When its first sample was heard.
+    fn begins(&self, sample_rate: u32) -> Instant {
+        let length = Duration::from_millis(duration_ms(self.samples.len(), sample_rate));
+        self.reaches.checked_sub(length).unwrap_or(self.reaches)
+    }
+}
+
+/// How far a recording's audio reaches: when the last sample it was given
+/// was heard. Written by its worker, read by its stop.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Reached(Arc<Mutex<Option<Instant>>>);
+
+impl Reached {
+    fn set(&self, at: Instant) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
+    }
+
+    pub(crate) fn get(&self) -> Option<Instant> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -256,6 +290,9 @@ pub struct AudioService {
     /// Tests: record from this clip in place of a microphone.
     #[cfg(test)]
     pub(crate) test_clip: Option<PathBuf>,
+    /// Tests: record in this room in place of a microphone.
+    #[cfg(test)]
+    test_room: Option<Arc<crate::test_room::Room>>,
     /// Tests: shorter no-audio limits than the shipped ones.
     #[cfg(test)]
     no_audio: mic_check::NoAudioLimits,
@@ -279,6 +316,11 @@ struct LiveSetup {
     requested: Option<Instant>,
     /// How long the stream may deliver nothing.
     no_audio: mic_check::NoAudioLimits,
+    /// Shared with the session: how far the audio reaches.
+    reached: Reached,
+    /// It records beside the dictation before it ([`Start::next`]), which
+    /// keeps its microphone until this one hears something.
+    next: bool,
 }
 
 /// Logged when the start cue waits for the microphone's first sound. The
@@ -295,6 +337,7 @@ struct RecordingSession {
     /// Set once the start cue has played (at once, or at a watched
     /// microphone's first sound).
     start_cue_played: Arc<AtomicBool>,
+    reached: Reached,
     /// Started by the stop: the recording's writer has
     /// `recording_file::FINISH_LIMIT` from then, in all.
     stop_clock: StopClock,
@@ -345,6 +388,8 @@ impl AudioService {
             fallback_logged: None,
             #[cfg(test)]
             test_clip: None,
+            #[cfg(test)]
+            test_room: None,
             #[cfg(test)]
             no_audio: mic_check::NoAudioLimits::default(),
         }
@@ -414,9 +459,10 @@ impl AudioService {
             .as_deref()
             .or(settings.selected_mic_id.as_deref());
         #[cfg(test)]
-        let input = match &self.test_clip {
-            Some(path) => OpenedInput::from_clip(crate::test_audio::Clip::load(path)?)?,
-            None => open_input(selected_mic_id)?,
+        let input = match (&self.test_room, &self.test_clip) {
+            (Some(room), _) => OpenedInput::in_room(room.clone()),
+            (None, Some(path)) => OpenedInput::from_clip(crate::test_audio::Clip::load(path)?)?,
+            (None, None) => open_input(selected_mic_id)?,
         };
         #[cfg(not(test))]
         let input = open_input(selected_mic_id)?;
@@ -437,6 +483,7 @@ impl AudioService {
         let mic_memory = core.backend().mic_memory().clone();
         let watched = input.live_check && mic_memory.watches(&input.info.id);
         let start_cue_played = Arc::new(AtomicBool::new(!watched));
+        let reached = Reached::default();
         let live = LiveSetup {
             watched,
             memory: input.live_check.then_some(mic_memory),
@@ -447,6 +494,8 @@ impl AudioService {
             no_audio: self.no_audio,
             #[cfg(not(test))]
             no_audio: mic_check::NoAudioLimits::default(),
+            reached: reached.clone(),
+            next: how.next,
         };
         let source_sample_rate = input.sample_rate;
         let source_channels = input.channels;
@@ -543,6 +592,7 @@ impl AudioService {
             control_tx,
             worker,
             start_cue_played,
+            reached,
             stop_clock,
             stopped_early: None,
         };
@@ -630,14 +680,13 @@ fn finish_session(
     // release): keep capturing briefly so the tail of the final word is
     // not cut off at the keypress. Cancel and timeout tear down at once,
     // and test clips must stay exactly as long as requested. The next
-    // dictation, once it records, hears everything from there on.
-    if reason == StopReason::Completed && !session.info.is_test_clip {
-        match session.stopped_early {
-            Some(early) => {
-                thread::sleep((early.at + STOP_GRACE).saturating_duration_since(Instant::now()))
-            }
-            None => next.grace(STOP_GRACE),
-        }
+    // dictation, once it hears something, hears everything from there on.
+    // Nothing to wait for when the microphone was closed already.
+    if reason == StopReason::Completed && !session.info.is_test_clip && session.stream.is_some() {
+        let stopped = session
+            .stopped_early
+            .map_or_else(Instant::now, |early| early.at);
+        next.grace(stopped, || session.reached.get());
     }
     // From here the recording's writer has `FINISH_LIMIT` in all, even
     // for a buffer the worker is still waiting to queue.
@@ -717,6 +766,15 @@ pub(crate) fn stop_next_recording(core: &Core, session_id: &str, at: Instant) {
     if cue {
         crate::sounds::play(state, crate::sounds::Cue::Stop);
     }
+}
+
+/// How far the audio of the next dictation reaches; nowhere when it is gone.
+pub(crate) fn reached(core: &Core, session_id: &str) -> Reached {
+    core.backend()
+        .audio()
+        .ok()
+        .and_then(|mut audio| Some(audio.active(session_id)?.reached.clone()))
+        .unwrap_or_default()
 }
 
 /// Closes the microphone of the next dictation, which was stopped while it
@@ -1083,6 +1141,10 @@ fn emit_recording_lost(parts: Parts, result: &RecordingResult) {
 }
 
 fn emit_recording_ended(parts: Parts, result: &RecordingResult, play_cue: bool) {
+    #[cfg(test)]
+    if let Some(room) = parts.backend.audio().unwrap().test_room.clone() {
+        room.save(result.wav_path.as_deref());
+    }
     parts.host.emit(CoreEvent::RecordingStopped(result.clone()));
     // A recording stopped before its held start cue played gets no stop cue
     // either: the cues come in pairs.
@@ -1469,6 +1531,12 @@ fn recording_worker(
                 match message {
                     Ok(chunk) => {
                         first_sound.observe(&chunk, &info);
+                        live.reached.set(chunk.reaches);
+                        if live.next && !got_audio {
+                            core.backend()
+                                .next_dictation()
+                                .hears_from(chunk.begins(source_sample_rate));
+                        }
                         last_audio = Instant::now();
                         got_audio = true;
                         maybe_emit_level(core.host().as_ref(), &info.session_id, &chunk.samples, &mut last_level_emit);
@@ -2083,6 +2151,20 @@ impl CaptureStream {
             InputSource::TestClip(clip) => {
                 Self::start_test_clip(clip, chunk_tx, worker, session_id)
             }
+            #[cfg(test)]
+            InputSource::Room(room) => {
+                let (stop_tx, stop_rx) = bounded::<()>(1);
+                let started = Instant::now();
+                let thread = thread::spawn(move || {
+                    room.play(started, &stop_rx, |samples, reaches| {
+                        chunk_tx.send(AudioChunk::heard(samples, reaches)).is_ok()
+                    })
+                });
+                Ok(Self {
+                    stop_tx: Some(stop_tx),
+                    thread: Some(thread),
+                })
+            }
         }
     }
 
@@ -2300,12 +2382,20 @@ where
     F: Fn(T) -> f32 + Send + Sync + 'static,
 {
     let mut downmix = Downmix::new(channels);
+    let sample_rate = config.sample_rate.0;
     device
         .build_input_stream(
             config,
-            move |data: &[T], _| {
+            move |data: &[T], info| {
+                let now = Instant::now();
                 let mono = downmix.mix(data, |sample| convert(sample).clamp(-1.0, 1.0));
-                let _ = chunk_tx.send(AudioChunk::new(mono));
+                let timestamp = info.timestamp();
+                let reaches = last_sample_heard(
+                    now,
+                    timestamp.callback.duration_since(&timestamp.capture),
+                    Duration::from_millis(duration_ms(mono.len(), sample_rate)),
+                );
+                let _ = chunk_tx.send(AudioChunk::heard(mono, reaches));
             },
             err_fn,
             None,
@@ -2316,6 +2406,19 @@ where
                 format!("Could not build microphone input stream. {}", error),
             )
         })
+}
+
+/// When the last sample of a buffer that arrived at `now` was heard: its
+/// first was heard `first_heard` ago, by the device's clock, and it is
+/// `length` long. A device whose clock says nothing usable (some drivers
+/// give no time, or one from long ago) counts as heard when it arrived.
+fn last_sample_heard(now: Instant, first_heard: Option<Duration>, length: Duration) -> Instant {
+    /// No buffer is on its way for longer than this.
+    const LONGEST: Duration = Duration::from_secs(1);
+    let ago = first_heard
+        .filter(|ago| *ago <= LONGEST)
+        .map_or(Duration::ZERO, |ago| ago.saturating_sub(length));
+    now.checked_sub(ago).unwrap_or(now)
 }
 
 /// Turns a device's channels into one: the average of the channels that
@@ -2470,6 +2573,8 @@ enum InputSource {
     /// only.
     #[cfg(any(test, feature = "e2e-audio"))]
     TestClip(crate::test_audio::Clip),
+    #[cfg(test)]
+    Room(Arc<crate::test_room::Room>),
 }
 
 /// The input a recording is about to start from.
@@ -2514,6 +2619,30 @@ impl OpenedInput {
             InputSource::TestClip(clip) => {
                 mic_check::check_before_recording(&clip.simulated, CaptureEndpoint::Unknown)
             }
+            #[cfg(test)]
+            InputSource::Room(_) => None,
+        }
+    }
+
+    /// A microphone in the test room.
+    #[cfg(test)]
+    fn in_room(room: Arc<crate::test_room::Room>) -> Self {
+        room.open();
+        OpenedInput {
+            info: MicrophoneInfo {
+                id: "room".into(),
+                name: "Room".into(),
+                endpoint_id: None,
+                is_default: true,
+                is_selected: true,
+                is_available: true,
+            },
+            fallback: false,
+            sample_rate: crate::test_room::RATE,
+            channels: 1,
+            shares_its_name: false,
+            live_check: false,
+            source: InputSource::Room(room),
         }
     }
 
@@ -3368,6 +3497,20 @@ mod tests {
         assert_eq!(Downmix::new(1).mix(&[0.25_f32, -0.5], |s| s), [0.25, -0.5]);
     }
 
+    /// A buffer of 10 ms: its first sample was heard 35 ms before it
+    /// arrived, so its last one 25 ms before. A device clock that can't be
+    /// right is not used.
+    #[test]
+    fn a_buffer_is_placed_by_the_devices_clock_when_it_makes_sense() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let ago = |first| now - last_sample_heard(now, first, ms(10));
+        assert_eq!(ago(Some(ms(35))), ms(25));
+        assert_eq!(ago(Some(ms(4))), ms(0));
+        assert_eq!(ago(Some(ms(40_000_000))), ms(0));
+        assert_eq!(ago(None), ms(0));
+    }
+
     #[test]
     fn duration_uses_source_sample_rate() {
         assert_eq!(duration_ms(4_800, 48_000), 100);
@@ -3653,6 +3796,8 @@ mod stop_timing {
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
             no_audio: mic_check::NoAudioLimits::default(),
+            reached: Reached::default(),
+            next: false,
         };
         let (link, sent) =
             crate::incremental::test_link(&temp_dir, &info.session_id, RATE, Some(3_000), 25_000);
@@ -3879,6 +4024,8 @@ mod recording_memory {
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
             no_audio: mic_check::NoAudioLimits::default(),
+            reached: Reached::default(),
+            next: false,
         };
         let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
         let (control_tx, control_rx) = unbounded::<WorkerControl>();
@@ -4152,6 +4299,8 @@ mod ceiling_by_clock {
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
             no_audio: mic_check::NoAudioLimits::default(),
+            reached: Reached::default(),
+            next: false,
         };
         let (chunk_tx, chunk_rx) = unbounded::<AudioChunk>();
         let (control_tx, control_rx) = unbounded::<WorkerControl>();
@@ -4282,6 +4431,8 @@ mod live_check_end_to_end {
 
     const RATE: u32 = 16_000;
     const DEVICE: &str = "fifine";
+
+    mod no_sample_lost;
 
     struct Bench {
         test: TestCore,
@@ -4903,41 +5054,6 @@ mod live_check_end_to_end {
         assert_eq!(
             bench.test.core.backend().take_paste_target(),
             Some(target(2))
-        );
-        bench.test.core.shutdown();
-    }
-
-    /// A press during the last word's grace: the first recording ends where
-    /// the second begins. Together they hold everything that was said, with
-    /// no more than a buffer or two in both.
-    #[test]
-    fn a_press_in_the_grace_splits_the_audio_with_none_lost_or_doubled() {
-        let mut bench = Bench::new();
-        voice_detector_answers(&bench, Ok(Duration::ZERO));
-        bench.microphone(&room_noise(3_000), None);
-        bench.mark();
-        bench.press(Intent::Toggle);
-        bench.wait_recording();
-        std::thread::sleep(Duration::from_millis(600));
-        bench.press(Intent::Toggle);
-        wait_status(&bench, AppStatus::Stopping);
-        bench.press(Intent::Toggle);
-        bench.wait_until("the first to end", 2_000, || ended_ms(&bench).len() == 1);
-        std::thread::sleep(Duration::from_millis(500));
-        bench.wait_recording();
-        bench.press(Intent::Toggle);
-        bench.wait_until("the second to end", 3_000, || ended_ms(&bench).len() == 2);
-        bench.wait_settled(5_000);
-        // From the first start cue the microphone was never closed. No stop
-        // cue after the second start cue, which would sound like its end.
-        let cues = bench.cues();
-        assert_eq!(bench.cue_names(), [Cue::Start, Cue::Start, Cue::Stop]);
-        let whole = (cues[2].1 - cues[0].1) as i64;
-        let recorded: u64 = ended_ms(&bench).iter().sum();
-        // The whole 400 ms grace of the first would be in both.
-        assert!(
-            (recorded as i64 - whole).abs() <= 200,
-            "{recorded} ms recorded in {whole} ms"
         );
         bench.test.core.shutdown();
     }
