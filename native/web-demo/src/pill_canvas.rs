@@ -17,8 +17,8 @@ use scribe_core::events::CoreEvent;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::pill::{
-    CONFIRM_HIDE_DELAY, COPIED_RESET, EffectKey, Layout, PillModel, PillSettings, PillView,
-    READY_HIDE_DELAY, TEXT_MAX_HEIGHT, Tone, browser_text_height, hex_rgb,
+    COPIED_RESET, EffectKey, Layout, PillModel, PillSettings, PillView, READY_HIDE_DELAY,
+    TEXT_MAX_HEIGHT, Tone, browser_text_height, hex_rgb,
 };
 use crate::ui::{PillLayout, PillTone, PillWindow};
 use crate::wave::{BAR_COUNT, BAR_MIN_SCALE, Wave};
@@ -109,8 +109,9 @@ impl Pill {
         }
         if follow.confirm_timer {
             let weak = Rc::downgrade(self);
+            let delay = self.model.borrow().confirm_delay();
             self.confirm_timer
-                .start(TimerMode::SingleShot, CONFIRM_HIDE_DELAY, move || {
+                .start(TimerMode::SingleShot, delay, move || {
                     if let Some(pill) = weak.upgrade() {
                         pill.model.borrow_mut().confirmation_expired();
                         pill.refresh();

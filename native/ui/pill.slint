@@ -323,6 +323,7 @@ export component PillWindow inherits Window {
             y: root.is-text ? shell.pad-y : (shell.height - 28px) / 2;
             height: root.is-text ? shell.ch : 28px;
             Bars {
+                x: 0;
                 y: 0;
                 width: parent.width - (root.voice-tone ? voice-word.width + 8px : 0px);
                 scales: root.bars;
