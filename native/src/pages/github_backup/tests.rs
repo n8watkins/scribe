@@ -16,7 +16,7 @@ use scribe_core::sync_history::{GitHubSyncActivity, SyncSource};
 use super::engine::{BackupSettings, Connection, GitHubBackupEngine, Patch, SignIn};
 use super::fixtures::{self, Account, FixtureGitHubBackup};
 use super::model::{
-    GitHubBackupModel, Readiness, activity_error, activity_text, coverage, repo_valid,
+    GitHubBackupModel, Readiness, activity_error, activity_text, coverage, repo_valid, synced_text,
 };
 use super::{GitHubBackupController, Network};
 
@@ -110,6 +110,18 @@ fn the_last_attempt_reads_as_todays_for_this_repository_only() {
         activity_text(Some(&one), fixtures::REPO, &Utc),
         "Manual: 1 item, 1 file on Dec 8, 2026, 2:38 PM"
     );
+    // Nothing had changed since the backup before it.
+    let none = GitHubSyncActivity {
+        synced_items: 0,
+        files_written: 0,
+        ..fixtures::last_backup()
+    };
+    assert_eq!(
+        activity_text(Some(&none), fixtures::REPO, &Utc),
+        "Automatic: nothing new on Dec 8, 2026, 2:38 PM"
+    );
+    assert_eq!(synced_text(0, 0), "Nothing new to back up.");
+    assert_eq!(synced_text(5, 1), "Backed up 5 items into 1 file.");
     let failed = fixtures::failed_backup();
     assert_eq!(
         activity_text(Some(&failed), fixtures::REPO, &Utc),
@@ -727,6 +739,9 @@ fn a_token_stored_as_cancel_was_pressed_shows_as_connected() {
     // GitHub's answer was already on its way: the token is stored.
     engine.give_the_token();
     wait_for("the token", || fixture.account() == Account::Connected);
+    // The canceled sign-in's thread tells the page after that, and
+    // `wait_idle` does not wait for a canceled sign-in.
+    wait_for("the page to show it", || page.model().connected());
     page.wait_idle();
     let m = page.model();
     assert!(m.connected(), "the page shows the account that is stored");

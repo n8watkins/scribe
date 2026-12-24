@@ -161,6 +161,53 @@ fn a_second_start_in_the_same_folder_finds_what_the_first_left() {
     core.shutdown();
 }
 
+/// The version whose "What's new" line the window shows, asked as it asks:
+/// after the engine started.
+fn whats_new(root: &Path) -> Option<String> {
+    let core = engine::start(host_in(root, Flavor::Stable)).expect("the engine starts");
+    let pending = scribe_core::release_notes::pending_version(&core).unwrap();
+    core.shutdown();
+    pending
+}
+
+/// Someone who has never used Scribe is not told what changed in it, on
+/// the first start or a later one. (The engine reads the settings as it
+/// starts, which saves the defaults: that used to make every install look
+/// like an older one.)
+#[test]
+fn a_new_install_is_not_shown_whats_new() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(whats_new(dir.path()), None);
+    assert_eq!(whats_new(dir.path()), None);
+}
+
+/// An upgrade still shows it: from a version whose line was closed, and
+/// from one that never recorded any (its line was never closed, or it is
+/// older than the line).
+#[test]
+fn an_upgrade_is_shown_whats_new() {
+    for closed in [Some("0.20.0"), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        {
+            let db = scribe_core::db::Database::open(data.join("scribe.sqlite3")).unwrap();
+            db.save_settings(&scribe_core::settings::AppSettings::default())
+                .unwrap();
+            if let Some(version) = closed {
+                db.set_whats_new_seen_version(version).unwrap();
+            }
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                whats_new(dir.path()).as_deref(),
+                Some(APP_VERSION),
+                "closed before: {closed:?}"
+            );
+        }
+    }
+}
+
 /// A pre-rebrand Dev folder beside `root`'s data folder (`data/`), made
 /// from a database the engine wrote with "Minimize to tray" flipped, plus
 /// one clip. Returns the old folder and the flipped setting's value.

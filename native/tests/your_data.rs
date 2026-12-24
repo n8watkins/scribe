@@ -275,11 +275,11 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     );
 
     // ---- the deletes ----
-    click(&button(&ui, "Last transcript"));
+    click(&button(&ui, "Delete last transcript"));
     pump(&main);
     assert!(heard(&engine, "clear-last"));
     // A held Space on All history opens the dialog and confirms nothing:
-    // its repeats land on the focused "Clear history" and are ignored.
+    // its repeats land on the focused Cancel and are ignored.
     press(&ui, Key::Tab);
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: " ".into() });
@@ -300,7 +300,7 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     press(&ui, Key::Escape);
     pump(&main);
     // The same with a held Enter.
-    click(&button(&ui, "Last transcript"));
+    click(&button(&ui, "Delete last transcript"));
     pump(&main);
     let enter: slint::SharedString = Key::Return.into();
     press(&ui, Key::Tab);
@@ -324,7 +324,7 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     assert!(!heard(&engine, "clear-history"));
     press(&ui, Key::Escape);
     pump(&main);
-    click(&button(&ui, "Last transcript"));
+    click(&button(&ui, "Delete last transcript"));
     pump(&main);
     // Keyboard: Tab from Last transcript to All history, Enter: the danger
     // dialog; Escape cancels and nothing is cleared.
@@ -338,27 +338,43 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     pump(&main);
     assert!(!ui.get_dialog_open());
     assert!(!heard(&engine, "clear-history"));
-    // Mouse, then Enter on the focused confirm button: cleared, closed.
-    click(&button(&ui, "All history"));
+    // Enter twice: the second lands on Cancel, so nothing is cleared.
+    click(&button(&ui, "Delete last transcript"));
     pump(&main);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(ui.get_dialog_open());
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert!(!heard(&engine, "clear-history"), "Enter twice cleared all");
+    // Mouse, then Tab from Cancel to the confirm button and Enter: cleared,
+    // closed.
+    click(&button(&ui, "Delete all history"));
+    pump(&main);
+    press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump(&main);
     assert!(heard(&engine, "clear-history"));
     assert!(!ui.get_dialog_open());
     // A refused clear: the dialog closes and the card says why.
-    engine.fail_next("The history could not be cleared.");
-    click(&button(&ui, "All history"));
+    engine.fail_next("The database is locked.");
+    click(&button(&ui, "Delete all history"));
     pump(&main);
     click(&button(&ui, "Clear history"));
     pump(&main);
-    assert!(says(&ui, "The history could not be cleared."));
+    assert!(says(
+        &ui,
+        "The transcript history could not be cleared. The database is locked."
+    ));
     assert!(!ui.get_dialog_open());
 
     // ---- export: the drop-downs by keyboard, the button by mouse ----
     // From Last transcript, Tab twice reaches Export format: Down picks CSV;
     // Tab, Down: Notes only. (The open list's own keys are the kit's
     // `DropDown`, tested there.)
-    click(&button(&ui, "Last transcript"));
+    click(&button(&ui, "Delete last transcript"));
     pump(&main);
     press(&ui, Key::Tab);
     press(&ui, Key::Tab);
@@ -536,7 +552,14 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     pump(&main);
     assert!(!ui.get_dialog_open());
     assert_eq!(engine.stored().keep_dictations, kept, "nothing changed");
+    // Cancel has the focus: Enter alone deletes nothing.
     pick(0);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert_eq!(engine.stored().keep_dictations, kept, "Enter cancels");
+    pick(0);
+    press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump(&main);
     assert!(!ui.get_dialog_open());

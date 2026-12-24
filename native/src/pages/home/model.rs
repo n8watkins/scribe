@@ -13,7 +13,7 @@ use scribe_core::{
     app_state::AppStatus,
     error::CommandError,
     hotkeys::HotkeyAction,
-    models::PARAKEET_V3_ID,
+    models::{DEFAULT_MODEL_ID, PARAKEET_V3_ID},
     output::{ClipboardPreservation, OutputResult},
     settings::{AppSettings, GpuAcceleration, OutputMode, PasteMethod},
     speech_engine::{EngineStatus, LoadState, memory_label},
@@ -31,8 +31,9 @@ use crate::pages::history::model::{
 /// Whisper sees in full.
 pub const HINT_CHAR_LIMIT: usize = 450;
 
-/// `NO_MICROPHONE_LABEL` (`lib/format.ts`).
-pub const NO_MICROPHONE: &str = "No microphone found";
+/// The Microphone card with no microphone: today's "No microphone found"
+/// (`lib/format.ts`) is cut off in a window 960 px wide.
+pub const NO_MICROPHONE: &str = "None found";
 
 /// `HOME_HOTKEYS`: the hotkeys Home always lists; any other shows up only
 /// when it failed to register.
@@ -157,19 +158,50 @@ pub fn resolve_microphone(mics: Option<&[Microphone]>, selected: Option<&str>) -
     }
 }
 
-/// `isSelectedModelReady`.
-pub fn model_ready(models: Option<&[Model]>, selected: Option<&str>) -> bool {
-    let Some(selected) = selected else {
-        return false;
-    };
+/// Whether a dictation started now has its speech model, by the engine's own
+/// rule (`model_manager::dictation_blocker`, which has the last word when it
+/// starts).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Speech {
+    /// It is here, or the list is still being read: no false alarm.
+    Ready,
+    /// The model with this name is downloading: the chosen one, or the first
+    /// one here, which becomes the chosen one when it is done.
+    Downloading(String),
+    /// The chosen model is not here; another one is.
+    Choose,
+    /// No model is here.
+    Needed,
+}
+
+/// With no model chosen, the engine uses the default one.
+pub fn speech(models: Option<&[Model]>, selected: Option<&str>) -> Speech {
     let Some(models) = models else {
-        // Still loading: no false call to action.
-        return true;
+        return Speech::Ready;
     };
-    models
-        .iter()
-        .find(|m| m.id == selected || m.selected)
-        .is_some_and(|m| m.downloaded)
+    let chosen = selected.unwrap_or(DEFAULT_MODEL_ID);
+    let chosen = models.iter().find(|m| m.id == chosen);
+    if chosen.is_some_and(|m| m.downloaded) {
+        return Speech::Ready;
+    }
+    if let Some(m) = chosen.filter(|m| m.downloading) {
+        return Speech::Downloading(m.name.clone());
+    }
+    if models.iter().any(|m| m.downloaded) {
+        return Speech::Choose;
+    }
+    match models.iter().find(|m| m.downloading) {
+        Some(m) => Speech::Downloading(m.name.clone()),
+        None => Speech::Needed,
+    }
+}
+
+/// The banner over the status cards while there is no speech model to use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Banner {
+    pub title: String,
+    pub detail: String,
+    pub button: &'static str,
 }
 
 /// `engineStateLabel`.
@@ -459,11 +491,74 @@ impl HomeModel {
 
     // ---- what is shown ---------------------------------------------------
 
-    pub fn model_ready(&self) -> bool {
-        model_ready(
+    pub fn speech(&self) -> Speech {
+        speech(
             self.models.as_deref(),
             self.settings.selected_model_id.as_deref(),
         )
+    }
+
+    /// The banner, once the page has loaded.
+    pub fn banner(&self) -> Option<Banner> {
+        if !self.loaded {
+            return None;
+        }
+        match self.speech() {
+            Speech::Ready => None,
+            Speech::Downloading(name) => Some(Banner {
+                title: format!("{name} is downloading"),
+                detail: "You can dictate as soon as it's done.".into(),
+                button: "See progress",
+            }),
+            Speech::Choose => Some(Banner {
+                title: "Choose a speech model to start dictating".into(),
+                detail: "The chosen model is not on this device, but another one is.".into(),
+                button: "Choose a model",
+            }),
+            Speech::Needed => Some(Banner {
+                title: "Download a model to start dictating".into(),
+                detail: "Transcription needs a local speech model on this device.".into(),
+                button: "Get a model",
+            }),
+        }
+    }
+
+    /// The Status card: what the engine is doing, or, before a dictation,
+    /// what one still needs. A value longer than "Ready for dictation" is
+    /// cut off in a window 960 px wide (the `compact` pictures).
+    fn status_card(&self, microphone: &Resolved) -> Card {
+        let status = self.status();
+        let waiting = matches!(
+            status,
+            AppStatus::Idle | AppStatus::Ready | AppStatus::Error
+        );
+        let needs = |value: &str, action, target| Card {
+            label: "Status",
+            value: value.into(),
+            dot: Dot::Warning,
+            action,
+            target: Some(target),
+            ..Card::default()
+        };
+        const MODELS: &str = "Open Models and language";
+        match self.speech() {
+            Speech::Needed | Speech::Choose if waiting => {
+                needs("Needs a model", MODELS, Page::ModelsLanguage)
+            }
+            Speech::Downloading(_) if waiting => {
+                needs("Getting the model", MODELS, Page::ModelsLanguage)
+            }
+            _ if waiting && *microphone == Resolved::None => {
+                needs("No microphone", "Open Microphone", Page::Microphone)
+            }
+            _ => Card {
+                label: "Status",
+                value: status_value(&status).into(),
+                action: "Open Dictation settings",
+                target: Some(Page::Dictation),
+                ..Card::default()
+            },
+        }
     }
 
     fn parakeet(&self) -> bool {
@@ -518,9 +613,18 @@ impl HomeModel {
         } else {
             "Whisper"
         };
-        let model_detail = match engine {
-            Some(e) if self.model_ready() => format!("{engine_name} · {}", engine_state_label(e)),
-            _ => engine_name.to_string(),
+        // About the model the card names, which another one's download is not.
+        let downloading = self
+            .models
+            .iter()
+            .flatten()
+            .any(|m| Some(m.id.as_str()) == selected && m.downloading);
+        let model_detail = match (self.speech(), engine) {
+            (Speech::Ready, Some(e)) => format!("{engine_name} · {}", engine_state_label(e)),
+            (Speech::Ready, None) => engine_name.to_string(),
+            _ if selected.is_none() => String::new(),
+            _ if downloading => "Downloading".into(),
+            _ => "Not downloaded".into(),
         };
         let after = match self.settings.output_mode {
             OutputMode::AutoPaste | OutputMode::CopyAndPaste => "Insert at cursor",
@@ -528,13 +632,7 @@ impl HomeModel {
             OutputMode::SaveOnly => "Save only",
         };
         [
-            Card {
-                label: "Status",
-                value: status_value(&self.status()).into(),
-                action: "Open Dictation settings",
-                target: Some(Page::Dictation),
-                ..Card::default()
-            },
+            self.status_card(&microphone),
             Card {
                 label: "Microphone",
                 value: mic_value,
@@ -736,9 +834,11 @@ impl HomeModel {
     }
 
     /// The card's badge: what happened to this transcript when known, else
-    /// what the settings will do.
+    /// what the settings will do. None without a transcript: nothing was
+    /// done with a clipboard.
     pub fn clipboard_label(&self) -> &'static str {
         match (&self.last, &self.last_output) {
+            (None, _) => "",
             (Some(t), Some(out)) if out.transcript_id == t.id => clipboard_outcome(out),
             _ => clipboard_status(&self.settings),
         }

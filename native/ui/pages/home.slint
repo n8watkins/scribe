@@ -72,8 +72,11 @@ export struct HomeHotkey {
 export global HomeData {
     // The dashboard arrived once (today's window waits for it).
     in property <bool> ready;
-    // No downloaded model is selected: the "Get a model" banner.
+    // No speech model to use: the banner, and what it says.
     in property <bool> banner;
+    in property <string> banner-title;
+    in property <string> banner-detail;
+    in property <string> banner-button;
     in property <[HomeCard]> cards;
     in property <[HomeCell]> cells;
     in property <[HomeStat]> stats;
@@ -787,8 +790,8 @@ export component HomePage {
             border-color: Theme.p.accent-soft;
             background: @linear-gradient(90deg, Theme.p.accent-ring 0%, rgba(139, 92, 246, 0.09) 100%);
             accessible-role: groupbox;
-            accessible-label: "Download a model to start dictating";
-            accessible-description: "Transcription needs a local speech model on this device.";
+            accessible-label: HomeData.banner-title;
+            accessible-description: HomeData.banner-detail;
             // `role="alert"`: read out at once when it appears.
             accessible-live-region: AccessibleLiveness.assertive;
             Icon {
@@ -802,7 +805,7 @@ export component HomePage {
                 x: 11px + Theme.hairline + 16px + 10px;
                 y: 8px + Theme.hairline;
                 width: get.x - self.x - 10px;
-                text: "Download a model to start dictating";
+                text: HomeData.banner-title;
                 font-size: 12.5px;
                 font-weight: Theme.weight-strong;
                 color: Theme.p.text;
@@ -811,7 +814,7 @@ export component HomePage {
                 x: 11px + Theme.hairline + 16px + 10px;
                 y: 8px + Theme.hairline + 12.5px * 1.45 + 1px;
                 width: get.x - self.x - 10px;
-                text: "Transcription needs a local speech model on this device.";
+                text: HomeData.banner-detail;
                 font-size: 11px;
                 color: Theme.p.text-muted;
             }
@@ -819,7 +822,7 @@ export component HomePage {
                 x: parent.width - 11px - Theme.hairline - self.width;
                 y: (parent.height - self.height) / 2;
                 width: self.preferred-width;
-                text: "Get a model";
+                text: HomeData.banner-button;
                 kind: ButtonKind.primary;
                 clicked => {
                     HomeData.open(HomeTarget.models);

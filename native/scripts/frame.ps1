@@ -474,7 +474,10 @@ function Run-Proofs {
   }
   Try-Check "D" "enter-and-scrim" "Enter confirms; a click on the panel keeps it; a click on the scrim cancels" {
     Request "dialog danger"
-    $first = Focused; Press Enter; Start-Sleep -Milliseconds 300; $a1 = Answer
+    # A dialog that deletes opens on Cancel: Enter alone deletes nothing.
+    $first = Focused; Press Enter; Start-Sleep -Milliseconds 300; $a0 = Answer
+    Request "dialog danger"
+    Press Tab; Press Enter; Start-Sleep -Milliseconds 300; $a1 = Answer
     Request "dialog confirm"
     $panel = Find-El $h "Combine 2 dictations?" "Group"; $r = Rect-Of $panel
     Click-At ($r.x + 30) ($r.y + [int]($r.h / 2)); $still = [bool](Find-El $h "Combine 2 dictations?" "Group")
@@ -484,8 +487,8 @@ function Run-Proofs {
     $info = Focused; [void](Shot-Client $h "dialog-info")
     Press Escape; Start-Sleep -Milliseconds 300; $a3 = Answer
     Mouse-Away
-    $ok = ($first.name -eq "Delete") -and ($a1 -eq "confirm") -and $still -and ($a2 -eq "cancel") -and ($info.name -eq "Close") -and ($a3 -eq "confirm")
-    Check "D" "enter-and-scrim" "Enter confirms; a click on the panel keeps it; a click on the scrim cancels" (Verdict $ok) "the danger dialog opened on $(Short $first) and Enter answered '$a1'; a click on the panel left it open: $still; a click on the scrim answered '$a2'; the information dialog opened on $(Short $info) and Escape answered '$a3'"
+    $ok = ($first.name -eq "Cancel") -and ($a0 -eq "cancel") -and ($a1 -eq "confirm") -and $still -and ($a2 -eq "cancel") -and ($info.name -eq "Close") -and ($a3 -eq "confirm")
+    Check "D" "enter-and-scrim" "Enter confirms; a click on the panel keeps it; a click on the scrim cancels" (Verdict $ok) "the danger dialog opened on $(Short $first) and Enter answered '$a0', Tab and Enter '$a1'; a click on the panel left it open: $still; a click on the scrim answered '$a2'; the information dialog opened on $(Short $info) and Escape answered '$a3'"
   }
 
   # ---- C: closing to the tray --------------------------------------------------

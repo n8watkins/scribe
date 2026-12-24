@@ -232,8 +232,7 @@ fn last_in(folder: &Path) -> Option<(PathBuf, KeptRecording)> {
     Some((audio, about))
 }
 
-/// Forgets the kept recording, wherever it is (after it was transcribed,
-/// and on "Clear history").
+/// Forgets the kept recording, wherever it is (after it was transcribed).
 pub fn forget(dirs: &DataDirs) {
     let _lock = lock();
     forget_unlocked(dirs);
@@ -251,12 +250,21 @@ pub fn forget_this_run(dirs: &DataDirs) {
     forget_in(&Keeping::ThisRunOnly.folder(dirs));
 }
 
-/// Forgets the kept recording when it is a note ("Clear notes"), and any
-/// half-kept leftovers.
-pub fn forget_note(dirs: &DataDirs) {
+/// Forgets the kept recording on a clear the user agreed to at `confirmed`,
+/// unless it was kept since then: on "Clear history", and on "Clear notes"
+/// (`notes_only`) when it is a note. Half-kept leftovers go either way.
+pub fn forget_confirmed(dirs: &DataDirs, notes_only: bool, confirmed: DateTime<Utc>) {
     let _lock = lock();
     tidy(dirs);
-    if last_unlocked(dirs).is_some_and(|(_, about, _)| about.is_note) {
+    let Some((audio, about, _)) = last_unlocked(dirs) else {
+        return;
+    };
+    // The description is written as the recording is kept; its
+    // `recorded_at` is when the recording began.
+    let kept_since = fs::metadata(audio.with_file_name(ABOUT))
+        .and_then(|file| file.modified())
+        .is_ok_and(|at| crate::db::made_since(at.into(), confirmed));
+    if !kept_since && (about.is_note || !notes_only) {
         forget_unlocked(dirs);
     }
 }
@@ -817,7 +825,7 @@ mod tests {
         ));
         forget_this_run(&dirs);
         assert!(last(&dirs).is_some(), "a saved recording outlives the run");
-        forget_note(&dirs);
+        forget_confirmed(&dirs, true, Utc::now());
         assert!(last(&dirs).is_some(), "not a note");
 
         let note = KeptRecording {
@@ -830,7 +838,7 @@ mod tests {
             &wav(dir.path(), "n.wav", b"RIFF"),
             &note
         ));
-        forget_note(&dirs);
+        forget_confirmed(&dirs, true, Utc::now());
         assert!(last(&dirs).is_none());
     }
 }
