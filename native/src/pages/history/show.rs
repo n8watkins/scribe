@@ -319,6 +319,12 @@ pub fn bind_with(
         }
     });
     let w = controller.downgrade();
+    data.on_copy_audio(move |id| {
+        if let Some(c) = with(&w) {
+            c.copy_audio(&id);
+        }
+    });
+    let w = controller.downgrade();
     data.on_copy(move |id| {
         if let Some(c) = with(&w) {
             c.copy(&id);

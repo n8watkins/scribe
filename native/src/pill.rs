@@ -286,7 +286,10 @@ impl PillModel {
             CoreEvent::SettingsChanged(settings) => self.settings = Some(settings.into()),
             CoreEvent::PartialTranscript(partial) => self.partial = partial.text.clone(),
             CoreEvent::OutputStarted(started) => {
-                self.copying = started.action == OutputAction::CopyClipboard;
+                self.copying = matches!(
+                    started.action,
+                    OutputAction::CopyClipboard | OutputAction::CopyAudio
+                );
                 self.undelivered = None;
             }
             CoreEvent::OutputCompleted(result) => {
@@ -663,6 +666,7 @@ mod tests {
             ),
             (OutputAction::Paste, failed(), "Not pasted"),
             (OutputAction::CopyClipboard, failed(), "Not copied"),
+            (OutputAction::CopyAudio, failed(), "Not copied"),
         ] {
             let mut model = shown(PillDisplayMode::Visualizer);
             model.event(&started(action.clone()));

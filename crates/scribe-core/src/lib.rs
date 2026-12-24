@@ -86,5 +86,6 @@ pub mod text_replace;
 pub mod transcript;
 pub mod updates;
 pub mod voice;
+pub mod voice_files;
 pub mod whisper;
 pub mod whisper_server;

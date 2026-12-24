@@ -1,4 +1,8 @@
-use std::{thread, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +11,7 @@ use crate::{
     app_state::{AppEvent, AppStateSnapshot, AppStatus},
     backend::BackendState,
     core::Core,
+    db::transcript_audio_missing,
     dictation_state::emit_state_snapshot,
     error::CommandError,
     events::CoreEvent,
@@ -23,6 +28,8 @@ pub enum OutputAction {
     CopyClipboard,
     Paste,
     CopyAndPaste,
+    /// The recording, as a file ([`copy_transcript_audio`]).
+    CopyAudio,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +215,9 @@ trait OutputPlatform {
     ) -> Result<Option<PasteBlock>, CommandError>;
     fn set_private_clipboard_text(&self, text: &str) -> Result<(), CommandError>;
     fn set_clipboard_text(&self, text: &str) -> Result<(), CommandError>;
+    /// Whether this system can copy a file at all.
+    fn can_copy_files(&self) -> Result<(), CommandError>;
+    fn set_clipboard_file(&self, path: &Path) -> Result<(), CommandError>;
     fn send_paste_shortcut(&self) -> Result<(), CommandError>;
     fn save_clipboard_snapshot(&self) -> Result<Self::Snapshot, CommandError>;
     fn lend_clipboard_text(&self, text: &str) -> Result<Self::Loan, CommandError>;
@@ -270,6 +280,14 @@ impl OutputPlatform for SystemOutput {
         set_clipboard_text(text)
     }
 
+    fn can_copy_files(&self) -> Result<(), CommandError> {
+        platform::can_copy_files()
+    }
+
+    fn set_clipboard_file(&self, path: &Path) -> Result<(), CommandError> {
+        platform::set_clipboard_file(path)
+    }
+
     fn send_paste_shortcut(&self) -> Result<(), CommandError> {
         platform::send_paste_shortcut()
     }
@@ -317,7 +335,8 @@ pub enum ClipboardPreservation {
     /// still on the clipboard.
     RestoreFailed,
     /// The transcript was placed on the system clipboard and left there on
-    /// purpose (the Copy and Copy + Paste output modes).
+    /// purpose (the Copy and Copy + Paste output modes, and Copy audio, which
+    /// leaves its recording).
     ReplacedWithTranscript,
 }
 
@@ -518,6 +537,109 @@ fn copy_saved(
         .ok_or_else(|| transcript_not_found(id))?;
 
     copy_transcript_text(host, system, &transcript, OutputMode::CopyClipboard, true)
+}
+
+/// The entry `id` with its recording's path, and whether it is a saved entry.
+/// With history off a dictation lives only in the Last Transcript Buffer,
+/// which can still have a recording.
+fn with_recording(
+    state: &BackendState,
+    id: &str,
+) -> Result<Option<(Transcript, bool)>, CommandError> {
+    let saved = state.db()?.get_transcript_by_id(id)?;
+    let is_saved = saved.is_some();
+    let entry = match saved {
+        Some(entry) => Some(entry),
+        // One that could not be saved is newer than the buffer's.
+        None => match state.last_transcript()?.filter(|last| last.id == id) {
+            Some(unsaved) => Some(unsaved),
+            None => state
+                .db()?
+                .get_last_transcript()?
+                .filter(|last| last.id == id),
+        },
+    };
+    Ok(entry
+        .filter(|entry| entry.audio_path.is_some())
+        .map(|entry| (entry, is_saved)))
+}
+
+/// The entry's recording as WAV bytes, for playing it.
+pub fn transcript_audio(core: &Core, id: &str) -> Result<Vec<u8>, CommandError> {
+    let path = with_recording(core.backend(), id)?.and_then(|(entry, _)| entry.audio_path);
+    path.and_then(|path| std::fs::read(path).ok())
+        .ok_or_else(transcript_audio_missing)
+}
+
+/// Copies the entry's recording to the clipboard as a file, for other apps to
+/// paste ([`crate::voice_files`]). Blocks while the file is copied; call it
+/// off the main thread.
+pub fn copy_transcript_audio(core: &Core, id: &str) -> Result<OutputResult, CommandError> {
+    copy_audio_in(core.backend(), core.host().as_ref(), &SystemOutput, id)
+}
+
+/// Makes the entry's voice file, unless the entry is deleted meanwhile.
+///
+/// `before_copy` runs between the lookup and the copy: a test deletes there.
+fn voice_file_of(
+    state: &BackendState,
+    id: &str,
+    before_copy: impl FnOnce(),
+) -> Result<(Transcript, PathBuf), CommandError> {
+    let (entry, was_saved) = with_recording(state, id)?.ok_or_else(transcript_audio_missing)?;
+    crate::data_hygiene::sweep_voice_files(state);
+    before_copy();
+    let file = crate::voice_files::make(state.dirs(), &entry)?;
+    // Deleted while the file was being made: the delete may have looked for
+    // voice files before this one was there, and the copy still found a
+    // recording that could not be deleted (Play had it open). From here on a
+    // delete finds this file.
+    let still_there = with_recording(state, id).map(|now| {
+        now.is_some_and(|(entry, saved)| {
+            saved == was_saved
+                && entry
+                    .audio_path
+                    .is_some_and(|path| Path::new(&path).exists())
+        })
+    });
+    if !matches!(still_there, Ok(true)) {
+        crate::voice_files::forget(state.dirs(), id);
+        still_there?;
+        return Err(transcript_audio_missing());
+    }
+    Ok((entry, file))
+}
+
+fn copy_audio_in(
+    state: &BackendState,
+    host: &dyn Host,
+    system: &impl OutputPlatform,
+    id: &str,
+) -> Result<OutputResult, CommandError> {
+    system.can_copy_files()?;
+    let (entry, file) = voice_file_of(state, id, || ())?;
+
+    emit_output_started(
+        host,
+        &entry,
+        OutputAction::CopyAudio,
+        &OutputMode::CopyClipboard,
+        None,
+    );
+    let result = system.set_clipboard_file(&file).map(|()| OutputResult {
+        transcript_id: entry.id.clone(),
+        action: OutputAction::CopyAudio,
+        status: OutputStatus::Completed,
+        output_mode: OutputMode::CopyClipboard,
+        paste_method: None,
+        copied: true,
+        pasted: false,
+        clipboard_restored: None,
+        clipboard_preservation: ClipboardPreservation::ReplacedWithTranscript,
+        clipboard_restore_error: None,
+        message: "Copied the audio as a file. Paste it into a folder or a chat.".to_string(),
+    });
+    finish_output(host, &entry.id, result, true, COPY_FAILED_TITLE)
 }
 
 fn paste_transcript_text(
@@ -1727,6 +1849,8 @@ mod tests {
         TypeText(String),
         SetPrivateClipboardText(String),
         SetClipboardText(String),
+        /// With the file's name.
+        SetClipboardFile(String),
         SendPasteShortcut,
         SaveClipboardSnapshot,
         LendClipboardText(String),
@@ -1870,6 +1994,19 @@ mod tests {
 
         fn set_clipboard_text(&self, text: &str) -> Result<(), CommandError> {
             self.record(Sys::SetClipboardText(text.to_string()))
+        }
+
+        fn can_copy_files(&self) -> Result<(), CommandError> {
+            match self.unavailable {
+                Some(reason) => Err(CommandError::new("file_clipboard_unsupported", reason)),
+                None => Ok(()),
+            }
+        }
+
+        fn set_clipboard_file(&self, path: &Path) -> Result<(), CommandError> {
+            assert!(path.is_absolute() && path.is_file());
+            let name = path.file_name().unwrap().to_string_lossy();
+            self.record(Sys::SetClipboardFile(name.into_owned()))
         }
 
         fn send_paste_shortcut(&self) -> Result<(), CommandError> {
@@ -2813,6 +2950,164 @@ mod tests {
             [&paste[..], &paste[..], &copy[..], &copy[..]].concat()
         );
         assert_eq!(status(test.core.backend()), AppStatus::Idle);
+        test.core.shutdown();
+    }
+
+    /// An entry with a recording, saved to History or only to the buffer.
+    fn recorded(test: &TestCore, text: &str, history: bool) -> Transcript {
+        let state = test.core.backend();
+        let mut entry = Transcript::new_last_buffer(text, None, None, None).unwrap();
+        let clip = state.dirs().clips().join(format!("{}.wav", entry.id));
+        std::fs::create_dir_all(state.dirs().clips()).unwrap();
+        std::fs::write(&clip, format!("RIFF {text}")).unwrap();
+        entry.audio_path = Some(clip.to_string_lossy().into_owned());
+        let db = state.db().unwrap();
+        db.save_last_transcript_with_history(&entry, history)
+            .unwrap();
+        entry
+    }
+
+    fn voice_files(test: &TestCore) -> usize {
+        let root = test.core.backend().dirs().cache_dir.join("voice-files");
+        let mut folders = vec![root];
+        let mut files = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                if entry.path().is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    files += 1;
+                }
+            }
+        }
+        files
+    }
+
+    /// Copy audio puts a file with the text's first words on the clipboard
+    /// and announces it as Copy does, twice in a row too, and with History
+    /// off, where the last dictation still has its recording.
+    #[test]
+    fn a_recording_is_copied_as_a_file_and_announced() {
+        let test = TestCore::new();
+        let system = FakeSystem::new(&test.host);
+        let host = test.host.as_ref();
+        let state = test.core.backend();
+        let saved = recorded(&test, "Can you check the login flow?", true);
+        let buffered = recorded(&test, "Only the last one", false);
+        assert!(state
+            .db()
+            .unwrap()
+            .get_transcript_by_id(&buffered.id)
+            .unwrap()
+            .is_none());
+
+        for id in [&saved.id, &saved.id, &buffered.id] {
+            let result = copy_audio_in(state, host, &system, id).unwrap();
+            assert_eq!(result.action, OutputAction::CopyAudio);
+            assert_eq!(result.status, OutputStatus::Completed);
+            assert_eq!(
+                result.message,
+                "Copied the audio as a file. Paste it into a folder or a chat."
+            );
+        }
+        let copy = |name: &str| {
+            [
+                "scribe:output-started".to_string(),
+                format!("SetClipboardFile({name:?})"),
+                "scribe:output-completed".to_string(),
+            ]
+        };
+        let login = copy("Can you check the login flow.wav");
+        assert_eq!(
+            trace(host, &system),
+            [&login[..], &login[..], &copy("Only the last one.wav")[..]].concat()
+        );
+        // Two, each with the record of its name.
+        assert_eq!(voice_files(&test), 4);
+        assert_eq!(
+            transcript_audio(&test.core, &buffered.id).unwrap(),
+            b"RIFF Only the last one"
+        );
+        test.core.shutdown();
+    }
+
+    /// A recording that is gone gets the message Play gives, with nothing
+    /// announced or left behind; so does an entry that is gone.
+    #[test]
+    fn a_recording_that_is_gone_is_not_copied() {
+        let test = TestCore::new();
+        let system = FakeSystem::new(&test.host);
+        let host = test.host.as_ref();
+        let state = test.core.backend();
+        let entry = recorded(&test, "words", true);
+        std::fs::remove_file(entry.audio_path.as_ref().unwrap()).unwrap();
+        let without = Transcript::new_last_buffer("no clip", None, None, None).unwrap();
+        state.db().unwrap().save_last_transcript(&without).unwrap();
+
+        for id in [entry.id.as_str(), &without.id, "nobody"] {
+            let error = copy_audio_in(state, host, &system, id).unwrap_err();
+            assert_eq!(error.message, transcript_audio_missing().message);
+            assert_eq!(
+                transcript_audio(&test.core, id).unwrap_err().message,
+                error.message
+            );
+        }
+        assert!(trace(host, &system).is_empty());
+        assert_eq!(voice_files(&test), 0);
+        test.core.shutdown();
+    }
+
+    /// A clipboard another app holds fails as Copy does; a system that can't
+    /// copy files says so before a file is made.
+    #[test]
+    fn a_recording_that_cannot_be_put_on_the_clipboard_says_so() {
+        let test = TestCore::new();
+        let host = test.host.as_ref();
+        let state = test.core.backend();
+        let entry = recorded(&test, "words", true);
+
+        let unable = FakeSystem::new(&test.host).unable_to_paste("Not here.");
+        let error = copy_audio_in(state, host, &unable, &entry.id).unwrap_err();
+        assert_eq!(error.message, "Not here.");
+        assert!(trace(host, &unable).is_empty());
+        assert_eq!(voice_files(&test), 0);
+
+        let busy = FakeSystem::new(&test.host).failing(Sys::SetClipboardFile(String::new()));
+        copy_audio_in(state, host, &busy, &entry.id).unwrap_err();
+        assert_eq!(
+            trace(host, &busy),
+            [
+                "scribe:output-started",
+                "SetClipboardFile(\"words.wav\")",
+                "scribe:output-failed",
+                "notify Scribe couldn't copy",
+            ]
+        );
+        test.core.shutdown();
+    }
+
+    /// An entry deleted between the lookup and the copy leaves no voice file
+    /// and is not handed out, even when its recording could not be deleted
+    /// (something had it open), so that the copy still finds it. The Last
+    /// Transcript Buffer still has the dictation in the first round, and in
+    /// the second another one is in it.
+    #[test]
+    fn a_delete_during_a_copy_leaves_no_voice_file() {
+        let test = TestCore::new();
+        let state = test.core.backend();
+        for replaced in [false, true] {
+            let entry = recorded(&test, "words", true);
+            if replaced {
+                recorded(&test, "the next one", true);
+            }
+            let clip = entry.audio_path.clone().unwrap();
+            let copied = voice_file_of(state, &entry.id, || {
+                crate::data_hygiene::delete_transcript(state, &entry.id).unwrap();
+                std::fs::write(&clip, b"RIFF still open").unwrap();
+            });
+            assert_eq!(copied.unwrap_err().code, "transcript_audio_missing");
+            assert_eq!(voice_files(&test), 0, "replaced: {replaced}");
+        }
         test.core.shutdown();
     }
 }

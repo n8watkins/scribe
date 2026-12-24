@@ -10,8 +10,8 @@ pub use self::clipboard_loan::{lend_clipboard_text, ClipboardLoan};
 pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
 use super::{
-    app_process, choose_stop_target, in_front_for_the_paste, window_kind, PasteTarget, SeenWindow,
-    StackedWindow, StopTarget, WindowId, WindowKind, UWP_FRAME_CLASS,
+    app_process, choose_stop_target, file_drop::file_list, in_front_for_the_paste, window_kind,
+    PasteTarget, SeenWindow, StackedWindow, StopTarget, WindowId, WindowKind, UWP_FRAME_CLASS,
 };
 use crate::error::CommandError;
 use std::{collections::HashMap, ffi::c_void, mem::size_of, thread, time::Duration};
@@ -780,6 +780,55 @@ fn global_copy(bytes: &[u8]) -> Result<HGLOBAL, CommandError> {
         let _ = GlobalUnlock(block);
     }
     Ok(block)
+}
+
+/// Puts the file at `path` (absolute) on the clipboard, as Explorer's Copy
+/// does: the file list, and "copy" as what a paste should do, so no app moves
+/// the file away. It stays there like any copy: nothing is lent, and a
+/// dictation's paste saves and puts back both formats
+/// ([`try_save_clipboard_snapshot`]).
+pub fn set_clipboard_file(path: &std::path::Path) -> Result<(), CommandError> {
+    use std::os::windows::ffi::OsStrExt;
+    const CF_HDROP: u32 = 15;
+    const DROPEFFECT_COPY: u32 = 1;
+    let not_set = |error: &dyn std::fmt::Display| {
+        CommandError::new(
+            "clipboard_write_failed",
+            format!("Could not write the clipboard. {error}"),
+        )
+    };
+
+    let effect_format = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+    if effect_format == 0 {
+        return Err(not_set(&windows::core::Error::from_win32()));
+    }
+    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+
+    // The memory is ready before the clipboard is cleared, so running out of
+    // it loses nothing. A block Windows took is Windows' own to free.
+    let files = global_copy(&file_list(&path))?;
+    let effect = match global_copy(&DROPEFFECT_COPY.to_le_bytes()) {
+        Ok(block) => block,
+        Err(error) => {
+            let _ = unsafe { GlobalFree(files) };
+            return Err(error);
+        }
+    };
+    let mut blocks = vec![(effect_format, effect), (CF_HDROP, files)];
+    let result = (|| {
+        let _guard = open_clipboard_with_retry()?;
+        unsafe { EmptyClipboard() }.map_err(|error| not_set(&error))?;
+        while let Some((format, block)) = blocks.first().copied() {
+            unsafe { SetClipboardData(format, HANDLE(block.0)) }
+                .map_err(|error| not_set(&error))?;
+            blocks.remove(0);
+        }
+        Ok(())
+    })();
+    for (_, block) in blocks {
+        let _ = unsafe { GlobalFree(block) };
+    }
+    result
 }
 
 /// Adds the formats that keep the current clipboard item out of Clipboard
