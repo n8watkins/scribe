@@ -146,7 +146,7 @@ fn mouse_move() -> WindowEvent {
 }
 
 /// The app dragging a file can close or crash, and Windows then says no
-/// leave. The mouse moves in the window only when no drag is under way.
+/// leave. The mouse moves in the window only when nothing is held over it.
 #[test]
 fn a_mouse_move_ends_a_drag_that_never_left() {
     let folder = tempfile::tempdir().unwrap();
