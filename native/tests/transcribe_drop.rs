@@ -4,9 +4,10 @@
 //! Explorer hands them. The headless tests (`transcribe.rs`) start one step
 //! later, at the events this test shows arriving.
 //!
-//! The mouse is not used, but a window opens, so it runs on a GitHub-hosted
-//! Windows runner only. It has its own `main` (`harness = false`): winit's
-//! event loop runs on the process's first thread.
+//! A window opens, and the pointer is moved out of its way, so it runs on a
+//! GitHub-hosted Windows runner only. It has its own `main`
+//! (`harness = false`): winit's event loop runs on the process's first
+//! thread.
 
 #[cfg(not(windows))]
 fn main() {
@@ -70,6 +71,12 @@ mod proof {
         std::fs::write(&clip, b"not read").unwrap();
         let one = vec![clip.clone()];
         let two = vec![clip.clone(), folder.path().join("second.mp3")];
+
+        // A window that opens under the pointer is told of a mouse move a
+        // moment later, and a mouse move ends a drag (`FileDrag::of`): it
+        // ended the first one here in about one run of eleven. During a real
+        // drag Windows sends none.
+        super::drag::park_pointer();
 
         select_backend().unwrap();
         let main = MainWindow::new(true, Arc::new(ShellState::new()), None);
@@ -195,11 +202,21 @@ mod drag {
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
     };
     use windows_sys::Win32::UI::Shell::DROPFILES;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, SendMessageW, WM_MOUSEMOVE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetPropW, SendMessageW, SetCursorPos, WM_MOUSEMOVE,
+    };
     use windows_sys::core::{HRESULT, w};
 
     const S_OK: HRESULT = 0;
     const DROPEFFECT_COPY: u32 = 1;
+
+    /// Puts the pointer in the screen's top right corner, where the window
+    /// does not reach. It rests in the middle otherwise, under the window.
+    pub fn park_pointer() {
+        // SAFETY: two numbers; Windows keeps the pointer on the screen.
+        let moved = unsafe { SetCursorPos(32_000, 0) };
+        assert_ne!(moved, 0, "the pointer could not be moved");
+    }
 
     #[repr(C)]
     struct Target {
