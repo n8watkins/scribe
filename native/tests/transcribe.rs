@@ -501,5 +501,12 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     main.file_drag(FileDrag::Over(other.clone()));
     ui.set_dialog_open(true);
     let_go("a dialog opened during the drag");
+    // One that ended without a word, then one that came in under a dialog.
+    main.file_drag(FileDrag::Over(other.clone()));
+    main.file_drag(FileDrag::MouseMoved);
+    ui.set_dialog_open(true);
+    main.file_drag(FileDrag::Over(other.clone()));
+    ui.set_dialog_open(false);
+    let_go("the drag came in under a dialog");
     assert_eq!(engine.calls().len(), calls, "{:?}", engine.calls());
 }
