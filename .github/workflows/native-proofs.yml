@@ -57,11 +57,12 @@ name: Native proofs (Windows)
 #   a pull request of documents no code reads: nothing;
 #   a draft pull request: shell and gallery;
 #   one that is ready for review: those and build, a page's proof and its
-#     Stage 6 when that page's own files change, and every proof but memory
-#     when anything shared changes;
-#   a push to main: shell and gallery, which save the caches, and the two on
-#     the real speech engine (dictation, e2e-native) when the pull request
-#     left them out. It does not repeat what the pull request ran;
+#     Stage 6 when that page's own files change, the two on the real speech
+#     engine (dictation, e2e-native) when crates/ changes, and every proof
+#     but memory when anything shared changes;
+#   a push to main: shell and gallery, which save the caches. The proofs ran
+#     on the pull request the commit came from, and `result` waits for them.
+#     With no such pull request, every proof but memory;
 #   nightly, and by hand on any branch: everything, as a release is built,
 #     with the long repeats nothing else does (High Contrast on every page,
 #     the memory job's second pass). By hand with `quick`, a ready pull
@@ -69,8 +70,9 @@ name: Native proofs (Windows)
 #
 # A job is left out by its `if`, never by a path filter: a skipped job passes
 # a required check, a skipped workflow leaves it waiting. The `result` job
-# ("Native checks") fails the commit's check when a job failed, or was on the
-# list and did not run.
+# ("Native checks", with a word in brackets when it does not count for main)
+# fails the commit's check when a job failed, or was on the list and did not
+# run.
 #
 # The results, with the pictures the proofs take, are artifacts.
 on:
@@ -123,8 +125,8 @@ env:
 concurrency:
   # A newer push to a pull request replaces its run. Every other run has a
   # group of its own: in a shared one, a run that waits is cancelled when
-  # another queues behind it, whatever cancel-in-progress says, and each
-  # merge's run has jobs its own files ask for, which no later run makes up.
+  # another queues behind it, whatever cancel-in-progress says, and "Native
+  # checks" has to say of each commit on main whether its proofs passed.
   group: native-proofs-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -135,7 +137,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read # the pull request's changed files, and whether it is a draft
+      # The pull request's changed files, whether it is a draft, and which
+      # one a commit on main came from.
+      pull-requests: read
     outputs:
       jobs: ${{ steps.changes.outputs.jobs }}
       shared: ${{ steps.changes.outputs.shared }}
@@ -144,21 +148,28 @@ jobs:
       quick: ${{ steps.changes.outputs.quick }}
       draft: ${{ steps.changes.outputs.draft }}
       nightly: ${{ steps.changes.outputs.nightly }}
+      pull: ${{ steps.changes.outputs.pull }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # The rules' tests read the end-to-end runner's native tables, the
           # hotkey defaults it copies (scribe-core's settings.rs) and the
-          # workflows.
+          # workflows; nextest's settings are tested against native/Cargo.toml
+          # and the tests' source. Patterns, not folders: the golden pictures
+          # beside the tests are ten times all the rest.
           sparse-checkout: |
             .github/scripts
             .github/workflows
             app/e2e/windows
             crates/scribe-core/src
+            native/.config
+            native/Cargo.toml
+            native/tests/*.rs
+          sparse-checkout-cone-mode: false
 
       - name: Test the rules
-        run: node --test .github/scripts/native-ci.test.mjs
+        run: node --test .github/scripts/native-ci.test.mjs .github/scripts/nextest-config.test.mjs
 
       - name: List the changed files and decide
         id: changes
@@ -252,13 +263,17 @@ jobs:
       # own; `cargo test` runs one file after the other. Which tests run
       # alone, and why none is retried: native/.config/nextest.toml.
       - name: Run the native shell's tests
+        id: nextest
         working-directory: native
         run: cargo nextest run --locked
 
       # The two programs nextest cannot list (native/.config/nextest.toml):
-      # they open a window and need the process's first thread for it.
+      # they open a window and need the process's first thread for it. They
+      # run when a test before them failed too, so one round shows every
+      # failure.
       - name: Run the tests with a main of their own
-        run: cargo test --manifest-path native/Cargo.toml --locked --test pill_resolution --test transcribe_drop
+        if: ${{ !cancelled() && steps.nextest.outcome != 'skipped' }}
+        run: cargo test --manifest-path native/Cargo.toml --locked --no-fail-fast --test pill_resolution --test transcribe_drop
 
       # nextest runs no doctests. There are none yet; one added later runs
       # here.
@@ -877,21 +892,26 @@ jobs:
   # One check that says whether everything this run had to do ran and passed:
   # it fails when a job failed, was cancelled, or was on the run's list and
   # did not run, so a broken main cannot pass silently. On a pull request it
-  # is the single native check to look at, and it also fails when the pull
-  # request is ready for review but a run took it for a draft and left its
-  # proofs out: this one, or another workflow's that skips a draft. A nightly
-  # run, and a manual one unless it is quick, also fails when nothing shows
-  # that its two long repeats ran.
+  # is the single check of this workflow to look at, and it also fails when
+  # the pull request is ready for review but a run took it for a draft and
+  # left its proofs out: this one, or another workflow's that skips a draft.
+  # On main it passes only when the check of this name passed on the pull
+  # request the commit came from, and waits up to an hour for it: a merge can
+  # come before the proofs have ended. So a round that proves nothing for main
+  # needs a name of its own: one cancelled before its jobs were known, a
+  # draft's, and one against another branch. A nightly run, and a manual one
+  # unless it is quick, also fails when nothing shows that its two long
+  # repeats ran.
   result:
-    name: Native checks
+    name: ${{ needs.changes.result == 'cancelled' && 'Native checks (canceled)' || needs.changes.outputs.draft == 'true' && 'Native checks (draft, no proofs)' || github.base_ref && github.base_ref != 'main' && 'Native checks (not against main)' || 'Native checks' }}
     needs: [changes, shell, build, gallery, window, frame, memory, page, dictation, stage6, e2e-native]
     if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 75
     permissions:
       contents: read
       pull-requests: read # whether it is still a draft
-      checks: read # what the other workflows skipped
+      checks: read # what the other workflows skipped, and the pull request's result
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

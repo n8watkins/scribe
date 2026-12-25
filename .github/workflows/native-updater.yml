@@ -13,7 +13,9 @@ name: Native updater
 # for going back to the published release.
 #
 # It never publishes anything and never reads the real signing key. A draft
-# pull request waits: the job runs once it is marked ready for review.
+# pull request waits: the job runs once it is marked ready for review. The
+# nightly run proves main with every change since, also those outside the
+# paths below, and saves a new cache after a Rust update.
 on:
   pull_request:
     paths:
@@ -53,6 +55,9 @@ on:
       - "native/installer/hooks.nsh"
       - ".github/scripts/updater/**"
       - ".github/workflows/native-updater.yml"
+  schedule:
+    # Clear of the other nightly runs: the last before it is Native proofs' (08:41).
+    - cron: "13 10 * * *"
   workflow_dispatch:
 
 permissions:
@@ -116,8 +121,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
       # Not the cache native-proofs.yml's shell job saves: the profile above
-      # differs. Saved here on main; native-installer.yml and the quick builds
-      # of native-proofs.yml read it too.
+      # differs. Saved here on main, by the nightly run at the latest when a new
+      # Rust version makes the old one useless; native-installer.yml and the
+      # quick builds of native-proofs.yml read it too.
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           shared-key: native-fast

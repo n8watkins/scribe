@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appDependencies, classify, decide, docsOnly, draftSkippers, extraMissing, isDraft, isNightly, JOBS, leftOutAsDraft, NIGHTLY_EXTRAS, pageGroups, pageListChange, pagePatterns, problems, touchesNative } from "./native-ci.mjs";
+import { appDependencies, classify, decide, docsOnly, draftSkippers, extraMissing, isDraft, isNightly, JOBS, leftOutAsDraft, mergedPull, NIGHTLY_EXTRAS, pageGroups, pageListChange, pagePatterns, problems, pullProblems, RESULT, touchesNative, wholeList } from "./native-ci.mjs";
 
 const pages = ["history", "words"];
 const run = (files) => classify(files, { pages });
@@ -194,12 +194,17 @@ const changed = {
   shared: ["native/ui/kit/buttons.slint"],
   page: ["native/src/pages/words/model.rs"],
   engine: ["crates/scribe-core/src/lib.rs"],
+  pageAndEngine: ["native/src/pages/words/model.rs", "crates/scribe-core/src/lib.rs"],
+  engineNotes: ["crates/scribe-core/NOTES.md"],
   app: ["app/src/App.tsx"],
   webDemo: ["native/web-demo/Cargo.lock", "native/web-demo/src/lib.rs"],
   unknown: null,
+  none: [],
 };
+/** The pull request a push came from. */
+const pull = { number: 372, head: "80efd731" };
 
-test("the jobs of a run go by its event and its files", () => {
+test("the jobs of a run go by its event and its files, and a push's by its pull request first", () => {
   const all = [...proofJobs, "memory"];
   for (const [event, files, options, jobs, quick = true] of [
     ["pull_request", "documents", { draft: true }, []],
@@ -209,16 +214,22 @@ test("the jobs of a run go by its event and its files", () => {
     ["pull_request", "shared", {}, proofJobs],
     ["pull_request", "unknown", {}, proofJobs],
     ["pull_request", "page", {}, [...shellJobs, "build", "page", "stage6"]],
-    ["pull_request", "engine", {}, [...shellJobs, "build"]],
+    ["pull_request", "engine", {}, [...shellJobs, "build", ...engineJobs]],
+    ["pull_request", "pageAndEngine", {}, [...shellJobs, "build", "page", "stage6", ...engineJobs]],
+    ["pull_request", "engineNotes", {}, [...shellJobs, "build"]],
     ["pull_request", "app", {}, [...shellJobs, "build"]],
     ["pull_request", "webDemo", {}, [...shellJobs, "build"]],
+    ...Object.keys(changed).map((files) => ["push", files, { pull }, shellJobs]),
+    // No pull request proved these.
     ["push", "documents", {}, shellJobs],
-    ["push", "shared", {}, shellJobs],
+    ["push", "engineNotes", {}, shellJobs],
     ["push", "app", {}, shellJobs],
     ["push", "webDemo", {}, shellJobs],
-    ["push", "page", {}, [...shellJobs, ...engineJobs]],
-    ["push", "engine", {}, [...shellJobs, ...engineJobs]],
-    ["push", "unknown", {}, [...shellJobs, ...engineJobs]],
+    ["push", "shared", {}, proofJobs],
+    ["push", "page", {}, proofJobs],
+    ["push", "engine", {}, proofJobs],
+    ["push", "unknown", {}, proofJobs],
+    ["push", "none", {}, proofJobs],
     ["workflow_dispatch", "unknown", { inputs: { quick: "true" } }, proofJobs],
     ["workflow_dispatch", "unknown", { inputs: { quick: "false" } }, all, false],
     ["workflow_dispatch", "unknown", {}, all, false],
@@ -232,19 +243,8 @@ test("the jobs of a run go by its event and its files", () => {
     // A page job has pages to run, and Stage 6 every page or those.
     assert.equal(r.pages.length > 0, jobs.includes("page"), what);
     assert.equal(r.shared, jobs.includes("window"), what);
+    if (r.shared) assert.deepEqual(r.pages, pages, what);
   }
-});
-
-test("a change the real speech engine can feel is dictated with before the merge or right after it", () => {
-  for (const f of ["native/ui/kit/buttons.slint", "native/src/window.rs", "native/src/pages/words/model.rs", "native/Cargo.lock", "crates/scribe-core/src/lib.rs", "app/e2e/windows/run.py", ".github/workflows/native-proofs.yml"]) {
-    const jobs = ["pull_request", "push"].map((event) => decide(event, { files: [f], pages }).jobs);
-    for (const job of engineJobs) assert.equal(jobs.filter((list) => list.includes(job)).length, 1, `${job} for ${f}`);
-  }
-  // A page's name added to the list and nothing else: the pull request runs
-  // that page only.
-  const listOnly = { files: [".github/workflows/native-proofs.yml"], pages, pageList: { added: ["words"], removed: [] } };
-  assert.equal(decide("pull_request", listOnly).jobs.includes("dictation"), false);
-  assert.equal(decide("push", listOnly).jobs.includes("dictation"), true);
 });
 
 test("each job goes by its own name on the run's list, and the last one waits for all of them", () => {
@@ -258,9 +258,37 @@ test("each job goes by its own name on the run's list, and the last one waits fo
   }
   assert.ok(result.includes("\n    if: ${{ always() }}\n"));
   assert.deepEqual(result.match(/\n    needs: \[(.+)\]\n/)[1].split(", ").sort(), ["changes", ...JOBS].sort());
-  for (const [, name] of workflowText("native-proofs.yml").matchAll(/needs\.changes\.outputs\.(\w+)/g)) {
+  // The last job reads `pull` from its results, not in an expression.
+  for (const name of ["pull", ...[...workflowText("native-proofs.yml").matchAll(/needs\.changes\.outputs\.(\w+)/g)].map((m) => m[1])]) {
     assert.ok(changes.includes(`\n      ${name}: \${{ steps.changes.outputs.${name} }}\n`), name);
   }
+});
+
+test("only a round that proves a commit for main has the name main looks for, and main's has the time to wait for it", () => {
+  const { result } = jobsOf("native-proofs.yml");
+  // The expression means the same in JavaScript.
+  const name = new Function("needs", "github", `return ${result.match(/\n    name: \$\{\{ (.+) \}\}\n/)[1]}`);
+  const named = (base_ref, draft, changes = "success") => name({ changes: { result: changes, outputs: { draft } } }, { base_ref });
+  assert.equal(named("main", "false"), RESULT);
+  assert.equal(named("", "false"), RESULT);
+  // The rules could not be worked out: a failure, as before.
+  assert.equal(named("main", undefined, "failure"), RESULT);
+  assert.equal(named("main", "true"), `${RESULT} (draft, no proofs)`);
+  assert.equal(named("feat/kit", "false"), `${RESULT} (not against main)`);
+  assert.equal(named("main", undefined, "cancelled"), `${RESULT} (canceled)`);
+  assert.ok(Number(result.match(/\n    timeout-minutes: (\d+)\n/)[1]) > 60);
+});
+
+test("the tests with a main of their own run after a failed test too, but not when nextest did not start", () => {
+  const { shell } = jobsOf("native-proofs.yml");
+  assert.match(shell, /\n        id: nextest\n.*\n        run: cargo nextest run /);
+  assert.match(shell, /- name: Run the tests with a main of their own\n        if: \$\{\{ !cancelled\(\) && steps\.nextest\.outcome != 'skipped' \}\}\n        run: cargo test .*--no-fail-fast /);
+});
+
+test("the updater runs nightly too, and no two schedules are the same", () => {
+  const starts = readdirSync(new URL("../workflows/", import.meta.url)).flatMap((file) => [...workflowText(file).matchAll(/\n    - cron: "([^"]+)"/g)].map((m) => [m[1], file]));
+  assert.ok(starts.some(([, file]) => file === "native-updater.yml"));
+  assert.equal(new Set(starts.map(([time]) => time)).size, starts.length, JSON.stringify(starts));
 });
 
 test("the quick build has the profile whose cache it starts from, set before the cache is looked up", () => {
@@ -296,8 +324,8 @@ test("anything outside native/ runs the app's jobs", () => {
     assert.equal(r.rustAudit, true, f);
     assert.deepEqual(r.pages, ["history"], f);
   }
-  // crates/ alone: the native shell's jobs cover it on a pull request, and
-  // main dictates with it after the merge.
+  // crates/ alone asks for no page's proof, and of the shared ones only for
+  // the two on the real speech engine (`decide`).
   const crates = run(["crates/scribe-core/src/lib.rs"]);
   assert.equal(crates.shared, false);
   assert.deepEqual(crates.pages, []);
@@ -325,7 +353,7 @@ test("an unknown or empty file list runs everything", () => {
 
 test("the native shell is built from native/ and crates/, and its proofs read the workflow", () => {
   for (const f of ["native/ui/pages/history.slint", "crates/scribe-core/src/lib.rs", ".github/workflows/native-proofs.yml"]) assert.equal(touchesNative(f), true, f);
-  for (const f of ["app/src/App.tsx", "docs/NATIVE-PHASE3.md", "native/README.md"]) assert.equal(touchesNative(f), false, f);
+  for (const f of ["app/src/App.tsx", "docs/NATIVE-PHASE3.md", "native/README.md", "crates/scribe-core/NOTES.md"]) assert.equal(touchesNative(f), false, f);
 });
 
 test("the nightly run and a manual one do the long repeats, unless the manual one is quick", () => {
@@ -419,6 +447,69 @@ test("a ready pull request lacks what a run left out because it took it for a dr
   assert.deepEqual(leftOutAsDraft({ ranAsDraft: false, skippers: [], checks: checks364 }), []);
 });
 
+/** Stands in for GitHub: one of these answers per question, the last one from then on. An Error is thrown. */
+const answering = (...answers) => () => {
+  const answer = answers.length > 1 ? answers.shift() : answers[0];
+  if (answer instanceof Error) throw answer;
+  return answer;
+};
+const noAnswer = new Error("HTTP 502");
+
+test("a push's pull request is the merged one with that very commit, asked for again while GitHub names none", (t) => {
+  t.mock.method(console, "log", () => {});
+  const merged = { number: 372, merged_at: "2026-12-24T22:47:52Z", merge_commit_sha: "df821c2b", head: { sha: "80efd731" } };
+  // Others that hold the commit: one still open, one merged elsewhere, and one
+  // whose own head was pushed to main.
+  const others = [{ ...merged, number: 1, merged_at: null }, { ...merged, number: 2, merge_commit_sha: "bfc559c0" }, { ...merged, number: 3, head: { sha: "df821c2b" } }];
+  for (const [answers, found, pauses] of [
+    [[[...others, merged]], pull, 0],
+    [[[], noAnswer, [merged]], pull, 2],
+    [[[]], null, 2],
+    [[others], null, 2],
+    [[noAnswer], null, 2],
+  ]) {
+    const pause = t.mock.fn();
+    assert.deepEqual(mergedPull("df821c2b", answering(...answers), pause), found);
+    assert.equal(pause.mock.callCount(), pauses);
+  }
+});
+
+test("main's commit is proved by the newest result on its pull request's head, waited for up to an hour", (t) => {
+  t.mock.method(console, "log", () => {});
+  const check = (id, conclusion, name = RESULT) => ({ id, name, conclusion });
+  const draft = check(9, "success", `${RESULT} (draft, no proofs)`);
+  for (const [what, answers, found, pauses] of [
+    ["passed", [[check(1, "success")]], null, 0],
+    // A round that a newer one cancelled leaves a failure on the same commit.
+    ["passed in a newer round", [[check(2, "success"), check(1, "failure")]], null, 0],
+    ["failed in a newer round", [[check(1, "success"), check(2, "failure")]], /ended with failure/, 0],
+    ["not there, then under way, then no answer, then passed", [[], [check(1, null)], noAnswer, [check(1, "success")]], null, 3],
+    ["under way, then failed", [[check(1, null)], [check(1, "failure")]], /ended with failure/, 1],
+    ...["cancelled", "skipped", "neutral", "timed_out"].map((other) => [other, [[check(1, other)]], new RegExp(`ended with ${other}`), 0]),
+    ["never there", [[]], /is not there yet/, 60],
+    ["only a draft's", [[draft]], /is not there yet/, 60],
+    ["never ended", [[check(1, null)]], /has not ended/, 60],
+    ["never an answer", [noAnswer], /could not be read \(HTTP 502\)/, 60],
+  ]) {
+    const pause = t.mock.fn();
+    const seen = pullProblems(pull, answering(...answers), { pause });
+    assert.equal(seen.length, found ? 1 : 0, what);
+    assert.equal(pause.mock.callCount(), pauses, what);
+    if (!found) continue;
+    assert.match(seen[0], found, what);
+    assert.match(seen[0], /pull request #372 .*: fix it, or run the proofs on main by hand with gh workflow run native-proofs\.yml -R n8watkins\/scribe --ref main -f quick=true$/, what);
+  }
+});
+
+test("a file list shorter than GitHub's own count, or as long as it can get, is not known", (t) => {
+  t.mock.method(console, "log", () => {});
+  const listed = [["native/src/pages/words/new.rs", "native/src/pages/words/old.rs"], ["README.md"]];
+  assert.deepEqual(wholeList(listed, 2), ["native/src/pages/words/new.rs", "native/src/pages/words/old.rs", "README.md"]);
+  // Three names, but two files of three.
+  assert.equal(wholeList(listed, 3), null);
+  assert.equal(wholeList(Array(3000).fill(["README.md"]), 3000), null);
+});
+
 test("every job that skips a draft is one the last check looks up", () => {
   const found = {};
   for (const file of readdirSync(new URL("../workflows/", import.meta.url))) {
@@ -473,8 +564,8 @@ console.log(found[1]);
     rmSync(dir, { recursive: true });
   }
 }
-const draftEvent = { pull_request: { number: 364, draft: true, head: { sha: "aeca621" } } };
-const files364 = { "pulls/364/files": "native/ui/kit/buttons.slint" };
+const draftEvent = { pull_request: { number: 364, draft: true, changed_files: 1, head: { sha: "aeca621" } } };
+const files364 = { "pulls/364/files": '["native/ui/kit/buttons.slint"]' };
 
 test("a push seconds after the ready click runs the proofs, though its event says draft (#364)", () => {
   const ready = command("changes", { payload: draftEvent, answers: { ...files364, "pulls/364 --jq .draft": "false" } });
@@ -505,8 +596,48 @@ test("the last check fails when the pull request is ready and a run left its pro
   const other = command("result", { payload: draftEvent, needs: needsOf(proofJobs, {}, { draft: "false" }), answers: { ...checks, "pulls/364 --jq .draft": "false" } });
   assert.equal(other.status, 1, other.stdout);
   assert.doesNotMatch(other.stdout, /this run left its proofs out/);
-  // Not a pull request: nothing is asked.
-  assert.equal(command("result", { event: "push", needs: needsOf(shellJobs) }).status, 0);
+  // Neither a pull request nor a push that came from one: nothing is asked.
+  assert.equal(command("result", { event: "push", needs: needsOf(shellJobs, {}, { pull: "" }) }).status, 0);
+});
+
+test("a pull request whose file list is too short runs every proof", () => {
+  const ready = (changed_files) => command("changes", { payload: { pull_request: { number: 1, changed_files } }, answers: { "pulls/1/files": '["native/src/pages/words/model.rs","native/src/pages/words/old.rs"]' } });
+  assert.deepEqual(ready(1).jobs, [...shellJobs, "build", "page", "stage6"]);
+  assert.equal(ready(1).outputs.pull, "");
+  assert.deepEqual(ready(2).jobs, proofJobs);
+});
+
+test("a merge hands its pull request on, and main's last check goes by that one's", () => {
+  const payload = { before: "bfc559c0", after: "df821c2b" };
+  const { status, stderr, stdout, jobs, outputs } = command("changes", {
+    event: "push",
+    payload,
+    answers: {
+      "compare/bfc559c0...df821c2b": "native/ui/kit/buttons.slint",
+      "commits/df821c2b/pulls": JSON.stringify([{ number: 372, merged_at: "2026-12-24T22:47:52Z", merge_commit_sha: "df821c2b", head: { sha: "80efd731" } }]),
+    },
+  });
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(jobs, shellJobs);
+  assert.deepEqual(JSON.parse(outputs.pull), pull);
+  assert.match(stdout, /pull request #372/);
+
+  const result = (conclusion, others) => command("result", {
+    event: "push",
+    payload,
+    needs: needsOf(shellJobs, others, { pull: outputs.pull }),
+    answers: { "commits/80efd731/check-runs": JSON.stringify({ id: 1, name: RESULT, conclusion }) },
+  });
+  const passed = result("success");
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.match(passed.stdout, /pull request #372 \(80efd731\) ended with success/);
+  const failed = result("failure");
+  assert.equal(failed.status, 1, failed.stdout);
+  assert.match(failed.stdout, /::error::.*pull request #372 .*ended with failure/);
+  // A run that is red already looks once and does not wait.
+  const red = result(null, { shell: { result: "failure" } });
+  assert.equal(red.status, 1, red.stdout);
+  assert.match(red.stdout, /::error::Native checks: shell failure; .*pull request #372 .*has not ended/);
 });
 
 test("page names are taken literally", () => {

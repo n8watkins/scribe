@@ -1,8 +1,10 @@
-# How cargo-nextest runs the native shell's tests (native/README.md, "Run
-# the tests"; CI's "Native shell (Windows)" job). Each test is a process of
+# How cargo-nextest runs the native shell's tests (native/README.md, "Build
+# and test"; CI's "Native shell (Windows)" job). Each test is a process of
 # its own, and tests of different files run at the same time, which
 # `cargo test` never does. So a `static` lock no longer keeps two tests
 # apart: tests that share something of the machine go in a group below.
+#
+# .github/scripts/nextest-config.test.mjs checks the names in this file.
 #
 # No retries, here or in the workflow: a test that fails now and then must
 # stay visible, and its cause gets fixed.

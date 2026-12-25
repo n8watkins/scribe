@@ -205,7 +205,8 @@ No decision is needed for rich text, an audio waveform or a markdown library, si
 6. **Windows-only code cannot be compiled under WSL.**
    The native Windows job becomes a required check.
 7. **A check that fails only on main goes unseen.**
-   The candidate build refuses a commit whose bridge job is not green, and a scheduled run opens an issue on failure.
+   The candidate build refuses a commit whose bridge job is not green.
+   Main's "Native checks" is red when the proofs of a merged pull request did not pass, and the nightly run on main, which does every proof, is read before a beta or a release (`docs/BETA.md`).
 8. **Focus stealing.**
    Slint re-activates any window it shows, so the pill must be shown through Windows calls only (`spikes/slint-trial/RESULTS.md`, surprise 1; N8 Tray D39).
 9. **Two interfaces drift apart.**
@@ -228,8 +229,9 @@ What keeping two interfaces costs afterwards:
 
 All native checks are in `.github/workflows/native-proofs.yml`; `native/README.md`, "How the native checks run, and how to add a page's checks", has the rules in full.
 The release exe is built once per run and shared by every proof but dictation's, which builds its own with the test audio input.
-A pull request runs the native shell's lint and tests and the kit's golden pictures every time, and once it is ready for review also the release build and smoke, a page's proof when that page's own files change, and every proof but the memory one when shared code (the kit, the frame, the host, `native/src` outside one page, the Cargo files, shared scripts, the workflow) changes.
-Since #370 main does not repeat that after the merge: a push runs the lint, the tests and the kit's pictures, and dictation and the end-to-end test when the pull request left them out.
+A pull request runs the native shell's lint and tests and the kit's golden pictures every time, and once it is ready for review also the release build and smoke, a page's proof when that page's own files change, dictation and the end-to-end test when `crates/` changes, and every proof but the memory one when shared code (the kit, the frame, the host, `native/src` outside one page, the Cargo files, shared scripts, the workflow) changes.
+Since #370 main does not repeat that after the merge: a push runs the lint, the tests and the kit's pictures, and its "Native checks" passes only when the pull request's did.
+A push that came from no pull request runs every proof but the memory one, unless nothing native changed.
 A nightly run on main runs everything, on the exe as a release builds it, with the memory proof and two long repeats no other run has: the memory trips with a UI Automation walk, and High Contrast on every page.
 On every run the "Native checks" job fails when anything failed or did not run.
 A native-only pull request skips the app's jobs in `ci.yml`.
@@ -932,7 +934,7 @@ The pages are one table at the top of `native/scripts/stage6.ps1` (`$STAGE6_PAGE
   It runs for every page on a pull request that changes shared native code and in the nightly run, and on a pull request that changes only pages for those pages alone (`-Pages`, the names of `.github/scripts/native-ci.mjs`'s `pages`), so a page change is checked by Stage 6 too, not only by its own proof.
   Since 2026-12-22 the High Contrast round runs on one page (History, which has the most kinds of controls) on pull requests, and on every page in the nightly run; the report names each page left to that run.
 - "Native proofs, end to end (Windows)" runs the Windows end-to-end test, `app/e2e/windows/run.py`, against the dictation job's exe (built with the test audio input) in a data folder of its own (`--native-data-dir`), and uploads `native-proofs-e2e`.
-  It runs on a pull request that changes shared native code, the runner or its fixtures, after the merge of any other change to `native/` or `crates/`, and in the nightly run.
+  It runs on a pull request that changes shared native code, `crates/`, the runner or its fixtures, and in the nightly run.
 
 | Stage 6 item | Check | What it reads |
 | --- | --- | --- |

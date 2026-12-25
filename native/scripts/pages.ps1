@@ -2,9 +2,11 @@
 # (native-proofs.yml, the page job): for each page of -Pages its own script,
 # native\scripts\<page>.ps1, in a process and an output folder of its own.
 #
-# - Every page runs, whatever became of the one before it. One that takes
-#   longer than -PageLimitMinutes is stopped with everything it started: its
-#   script's own time limit cannot end a call that never comes back.
+# - Every page runs, whatever became of the one before it. Its script gets a
+#   time limit a little under -PageLimitMinutes (-LimitSeconds), at which it
+#   leaves its remaining checks out and writes its report. A page that takes
+#   longer than -PageLimitMinutes is stopped with everything it started: the
+#   script's own limit cannot end a call that never comes back.
 # - After each page, what it left behind is cleared away for the next one:
 #   programs from the exe's folder, and a key or mouse button still held.
 # - Every page that failed has an error of its own, which names its failed
@@ -49,6 +51,10 @@ $names = @($Pages -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ 
 if (-not $names.Count) { throw "-Pages names no page" }
 # The release exe, and the proof programs built beside it.
 $programs = @(Get-ChildItem (Split-Path -Parent $exePath) -Filter *.exe | ForEach-Object { $_.BaseName })
+# The scripts' own limit: three minutes less, a little more than the longest
+# check takes, and with a page limit too short for that (the self-test's)
+# half of it.
+$limitSeconds = [int][math]::Max($PageLimitMinutes * 60 - 180, $PageLimitMinutes * 30)
 
 Add-Type -Namespace Pages -Name Held -MemberDefinition @"
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
@@ -61,7 +67,7 @@ Add-Type -Namespace Pages -Name Held -MemberDefinition @"
 function Run-Script([string]$file, [string]$folder) {
   $psi = New-Object Diagnostics.ProcessStartInfo "powershell.exe"
   $psi.UseShellExecute = $false
-  $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$file`" -Exe `"$exePath`" -Out `"$folder`""
+  $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$file`" -Exe `"$exePath`" -Out `"$folder`" -LimitSeconds $limitSeconds"
   $run = [Diagnostics.Process]::Start($psi)
   if ($run.WaitForExit([int]($PageLimitMinutes * 60000))) { return $run.ExitCode }
   Write-Host "not done after $PageLimitMinutes minutes: stopping it and what it started"

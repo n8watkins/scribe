@@ -11,8 +11,11 @@
 // All but `extra` read the event from the environment GitHub Actions sets
 // (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY) and ask GitHub
 // with `gh api` (GH_TOKEN). The native pages are NATIVE_PAGES, one page name
-// per line (the workflow's list). Anything `changes` cannot work out (no
-// file list, too many files, an unknown event) runs everything.
+// per line (the workflow's list). What `changes` cannot find out never
+// leaves a proof out: a pull request whose files are not known (no list, one
+// too long, or one shorter than GitHub's own count) and a push from no known
+// pull request have every proof a pull request can have, and an unknown event
+// has the nightly run's.
 //
 // The rules (native/README.md, "How the native checks run"). `changes` lists
 // the jobs of a run (`jobs`), each job looks for its own name in that list,
@@ -24,13 +27,20 @@
 //   one. In every other case the shell's job and the kit's run.
 // - a draft pull request runs those two only. Whether it is a draft is asked
 //   of GitHub, not read from the event alone (`isDraft`), and `result` asks
-//   again at the end (`leftOutAsDraft`).
+//   again at the end (`leftOutAsDraft`). Its result has a name of its own
+//   (the workflow's `result` job), so a "Native checks" that passed never
+//   left the proofs out as a draft's.
 // - a pull request that is ready for review adds the release build, and the
 //   proofs its files can affect (below).
-// - a push to main does not repeat what the pull request ran: the shell's job
-//   and the kit's run, which save the caches every pull request starts from,
-//   and the two proofs on the real speech engine (dictation, end to end) when
-//   the rules below left them out of the pull request.
+// - a push to main proves nothing again that the pull request it came from
+//   proved (`mergedPull`): the shell's job and the kit's run, which save the
+//   caches every pull request starts from, and `result` reads the pull
+//   request's own "Native checks", and waits for it when the merge came first
+//   (`pullProblems`). With no such pull request nobody proved the commit, so
+//   it has every proof a pull request can have, unless its files are known
+//   and none is native code or read by a proof (`touchesNative`). So "Native
+//   checks" on main says that the commit's proofs passed, on the pull request
+//   or here.
 // - the nightly run (`schedule`) and a manual run do everything, with the
 //   optimization a release has. Only they run the memory proof, and the two
 //   long repeats (`nightly`): its pass with a UI Automation walk each trip
@@ -62,7 +72,8 @@
 //   runner and its fixtures, outside native/) runs every proof too.
 // - the shared proofs (`shared`: the window, frame, dictation and native
 //   end-to-end jobs) run only when everything runs, never for one page's
-//   files.
+//   files. The two of them on the real speech engine (dictation, end to end)
+//   also run on any change to crates/, Markdown aside.
 // - Stage 6 runs on every pull request with a native page in `pages`: for
 //   those pages alone (stage6.ps1 -Pages) when nothing shared changed, for
 //   every page when it did.
@@ -83,10 +94,13 @@ const WORKFLOW_FILES = [WORKFLOW, ".github/scripts/native-ci.mjs", ".github/scri
 const SHELL_JOBS = ["shell", "gallery"];
 /** The two that dictate with the real speech engine. */
 const ENGINE_JOBS = ["dictation", "e2e-native"];
-/** What a ready pull request runs when anything shared changed. */
+/** What a ready pull request runs when anything shared changed, and main when no pull request proved the commit. */
 const PROOF_JOBS = [...SHELL_JOBS, "build", "window", "frame", "page", "stage6", ...ENGINE_JOBS];
 /** All of them: the memory proof measures the exe a release ships, which only a full build gives. */
 export const JOBS = [...PROOF_JOBS, "memory"];
+
+/** The name of the workflow's `result` job in a round that proves a commit for main: what main reads on the pull request. */
+export const RESULT = "Native checks";
 
 // Where a page is wired into the shell: a pull request that adds or changes
 // a page adds a few lines to these. With a page's own files beside them they
@@ -246,39 +260,44 @@ export function isNightly(event, payload = {}) {
   return event === "schedule" || (event === "workflow_dispatch" && String(payload.inputs?.quick) !== "true");
 }
 
-/** What the native shell is built from or its proofs read: not the Markdown under native/, nor the web demo. */
+/** What the speech engine is built from. */
+const touchesEngine = (file) => file.startsWith("crates/") && !file.endsWith(".md");
+
+/** What the native shell is built from or its proofs read: not the Markdown under native/ and crates/, nor the web demo. */
 export function touchesNative(file) {
   if (file.startsWith("native/")) return !file.endsWith(".md") && !file.startsWith(WEB_DEMO);
-  return file.startsWith("crates/") || WORKFLOW_FILES.includes(file) || NATIVE_READS.some((re) => re.test(file));
+  return touchesEngine(file) || WORKFLOW_FILES.includes(file) || NATIVE_READS.some((re) => re.test(file));
 }
 
 /**
  * What an event's run does, from its changed files (null: not known, or not
  * looked up, as for the nightly run and a manual one): its `jobs`, whether
  * they use the `quick` build, and whether the proofs are left out because
- * the pull request is a `draft`. `say` is why, for the log.
+ * the pull request is a `draft`. `say` is why, for the log. On a push it goes
+ * by `pull` first, the pull request the commit came from (`mergedPull`).
  * @param {string} event  GITHUB_EVENT_NAME
- * @param {{ files?: string[] | null, pages: string[], pageList?: { added: string[], removed: string[] } | null, draft?: boolean, inputs?: { quick?: string | boolean } | null }} options
+ * @param {{ files?: string[] | null, pages: string[], pageList?: { added: string[], removed: string[] } | null, draft?: boolean, inputs?: { quick?: string | boolean } | null, pull?: { number: number, head: string } | null }} options
  */
-export function decide(event, { files = null, pages, pageList = null, draft = false, inputs = null }) {
-  const byFiles = classify(files, { pages, pageList });
+export function decide(event, { files = null, pages, pageList = null, draft = false, inputs = null, pull = null }) {
   if (event === "pull_request") {
-    const run = { ...byFiles, quick: true, draft: false };
+    const run = { ...classify(files, { pages, pageList }), quick: true, draft: false };
     if (!run.native) return { ...run, jobs: [], say: "Only documents no code reads: neither the app's jobs nor the native ones run" };
     if (draft) return { ...run, shared: false, pages: [], jobs: SHELL_JOBS, draft: true, say: "A draft pull request: the release build and the proofs wait until it is marked ready for review" };
     if (run.shared) {
       const why = run.sharedBy.length ? `, for:\n  ${run.sharedBy.join("\n  ")}` : ": the changed files are not known";
       return { ...run, jobs: PROOF_JOBS, say: `Every proof a pull request can have runs${why}` };
     }
-    if (run.pages.length) return { ...run, jobs: [...SHELL_JOBS, "build", "page", "stage6"], say: `Only these pages' proofs run: ${run.pages.join(", ")}` };
-    return { ...run, jobs: [...SHELL_JOBS, "build"], say: "No proof runs: no page's own files changed, nor anything the pages share" };
+    const engine = files.some(touchesEngine) ? ENGINE_JOBS : [];
+    const too = engine.length ? ". The two on the real speech engine run: crates/ changed" : "";
+    if (run.pages.length) return { ...run, jobs: [...SHELL_JOBS, "build", "page", "stage6", ...engine], say: `Only these pages' proofs run: ${run.pages.join(", ")}${too}` };
+    return { ...run, jobs: [...SHELL_JOBS, "build", ...engine], say: `No page's proof runs: no page's own files changed, nor anything the pages share${too}` };
   }
   const everything = { ...classify(null, { pages }), quick: true, draft: false };
   if (event === "push") {
-    // By the same rules, whether the pull request left the two out.
-    const left = !files || (files.some(touchesNative) && !byFiles.shared);
-    const say = left ? "The shell's jobs run, and the proofs on the real speech engine, which the pull request left out" : "Only the shell's jobs run: the pull request ran every proof this change has";
-    return { ...everything, shared: false, pages: [], jobs: left ? [...SHELL_JOBS, ...ENGINE_JOBS] : SHELL_JOBS, say };
+    const shell = { ...everything, shared: false, pages: [], jobs: SHELL_JOBS };
+    if (pull) return { ...shell, say: `Only the shell's jobs run: this commit came from pull request #${pull.number}, and "${RESULT}" passes only when that one's did` };
+    if (files?.length && !files.some(touchesNative)) return { ...shell, say: "Only the shell's jobs run: no native code changed, nor anything its proofs read" };
+    return { ...everything, jobs: PROOF_JOBS, say: "Every proof a pull request can have runs: this commit came from no known pull request, so nothing shows that its proofs passed" };
   }
   if (event === "workflow_dispatch" && !isNightly(event, { inputs })) {
     return { ...everything, jobs: PROOF_JOBS, say: "Every proof a pull request can have runs, on its quick build (by hand)" };
@@ -361,6 +380,9 @@ export function draftSkippers(workflow) {
   return jobs.filter((job) => /^    if: .*\bdraft != '?true\b/m.test(job)).map((job) => job.match(/^    name: (.+)$/m)[1]);
 }
 
+/** The newest of a commit's checks with this name: each round adds one. */
+const newest = (checks, name) => checks.filter((check) => check.name === name).sort((a, b) => b.id - a.id)[0];
+
 /**
  * What a pull request that is ready for review lacks because a run took it
  * for a draft: this run's own proofs, and the jobs of the other workflows
@@ -369,25 +391,36 @@ export function draftSkippers(workflow) {
  * @param {{ ranAsDraft: boolean, skippers: string[], checks: { id: number, name: string, conclusion: string | null }[] }} seen
  */
 export function leftOutAsDraft({ ranAsDraft, skippers, checks }) {
-  const newest = (name) => checks.filter((check) => check.name === name).sort((a, b) => b.id - a.id)[0];
   return [
     ...(ranAsDraft ? ["the pull request is ready for review, but this run left its proofs out as a draft's: run all its jobs again"] : []),
     ...skippers
-      .filter((name) => newest(name)?.conclusion === "skipped")
+      .filter((name) => newest(checks, name)?.conclusion === "skipped")
       .map((name) => `the pull request is ready for review, but "${name}" was skipped as a draft's: push again, or close and reopen the pull request`),
   ];
+}
+
+/**
+ * The names in a pull request's file list, the old name of a renamed file
+ * too. null when the list may not be whole: GitHub lists at most 3000 files,
+ * and a list shorter than its own count of them lacks some.
+ * @param {string[][]} listed  per file its name, and its old one when it was renamed
+ * @param {number} count  the event's `changed_files`
+ */
+export function wholeList(listed, count) {
+  if (listed.length >= 3000 || listed.length < count) {
+    console.log(`::warning::GitHub lists ${listed.length} of ${count} changed files; taking everything as changed`);
+    return null;
+  }
+  return listed.flat();
 }
 
 /** The changed files of this event, or null when they cannot be listed. */
 function changedFiles(event, payload, repo) {
   try {
     if (event === "pull_request") {
-      const n = payload.pull_request.number;
-      const out = gh(["api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "--jq", ".[] | .filename, (.previous_filename // empty)"]);
-      const files = out.split("\n").filter(Boolean);
-      // The API lists at most 3000 files.
-      if (files.length >= 3000) return null;
-      return files;
+      const { number, changed_files: count } = payload.pull_request;
+      const out = gh(["api", "--paginate", `repos/${repo}/pulls/${number}/files?per_page=100`, "--jq", ".[] | [.filename, (.previous_filename // empty)] | @json"]);
+      return wholeList(out.split("\n").filter(Boolean).map((line) => JSON.parse(line)), count);
     }
     if (event === "push") {
       if (!payload.before || /^0+$/.test(payload.before)) return null;
@@ -398,27 +431,45 @@ function changedFiles(event, payload, repo) {
       return files;
     }
   } catch (error) {
-    console.log(`::warning::Could not list the changed files (${firstLine(error)}); running everything`);
+    console.log(`::warning::Could not list the changed files (${firstLine(error)}); taking everything as changed`);
   }
   return null;
 }
 
 /**
- * How an event changed the workflow's NATIVE_PAGES (pageListChange): a pull
- * request since its merge base, a push since the commit before it. null when
- * anything else in the workflow changed.
+ * How a pull request changed the workflow's NATIVE_PAGES since its merge base
+ * (pageListChange). null when anything else in the workflow changed.
  */
-function workflowPageList(event, payload, repo) {
-  let [before, after] = [payload.before, payload.after];
-  if (event === "pull_request") {
-    const { base, head } = payload.pull_request;
-    before = gh(["api", `repos/${repo}/compare/${base.sha}...${head.sha}`, "--jq", ".merge_base_commit.sha"]).trim();
-    after = head.sha;
-  }
+function workflowPageList({ base, head }, repo) {
+  const before = gh(["api", `repos/${repo}/compare/${base.sha}...${head.sha}`, "--jq", ".merge_base_commit.sha"]).trim();
   const read = (ref) => gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${WORKFLOW}?ref=${ref}`]);
-  const change = pageListChange(read(before), read(after));
+  const change = pageListChange(read(before), read(head.sha));
   console.log(change ? `The workflow changed only its page list: added ${JSON.stringify(change.added)}, removed ${JSON.stringify(change.removed)}` : "The workflow changed beyond its page list");
   return change;
+}
+
+/**
+ * The merged pull request a commit on main came from: its number, and its
+ * `head`, the commit its own checks are on. null when there is none, or when
+ * GitHub does not answer. GitHub can be a few seconds late to name it, so an
+ * answer without one is tried again like an error. One whose head was pushed
+ * to main as it is does not count: its checks are on the same commit as this
+ * run's own, which would wait for itself.
+ * @param {string} sha  the pushed commit
+ * @param {() => { number: number, merged_at: string | null, merge_commit_sha: string | null, head: { sha: string } }[]} read  its pull requests, from GitHub
+ * @param {() => void} [pause]  between two tries
+ */
+export function mergedPull(sha, read, pause) {
+  try {
+    return patiently(() => {
+      const pull = read().find((p) => p.merged_at && p.merge_commit_sha === sha && p.head.sha !== sha);
+      if (!pull) throw new Error("GitHub names none");
+      return { number: pull.number, head: pull.head.sha };
+    }, pause);
+  } catch (error) {
+    console.log(`::warning::No merged pull request is known for ${sha} (${firstLine(error)})`);
+    return null;
+  }
 }
 
 function output(values) {
@@ -433,15 +484,16 @@ function changes() {
   let files = changedFiles(event, payload, repo);
   if (files) console.log(`${files.length} changed files:\n  ${files.slice(0, 200).join("\n  ")}`);
   let pageList = null;
-  if (files?.includes(WORKFLOW)) {
+  if (event === "pull_request" && files?.includes(WORKFLOW)) {
     try {
-      pageList = workflowPageList(event, payload, repo);
+      pageList = workflowPageList(payload.pull_request, repo);
     } catch (error) {
-      console.log(`::warning::Could not compare the workflow (${firstLine(error)}); running everything`);
+      console.log(`::warning::Could not compare the workflow (${firstLine(error)}); taking everything as changed`);
       files = null;
     }
   }
-  const run = decide(event, { files, pages, pageList, draft: isDraft(payload, () => draftNow(payload, repo)), inputs: payload.inputs });
+  const pull = event === "push" ? mergedPull(payload.after, () => JSON.parse(gh(["api", `repos/${repo}/commits/${payload.after}/pulls`]))) : null;
+  const run = decide(event, { files, pages, pageList, draft: isDraft(payload, () => draftNow(payload, repo)), inputs: payload.inputs, pull });
   console.log(run.say);
   output({
     app: String(run.app),
@@ -454,6 +506,7 @@ function changes() {
     quick: String(run.quick),
     draft: String(run.draft),
     nightly: String(isNightly(event, payload)),
+    pull: pull ?? "",
   });
 }
 
@@ -518,17 +571,25 @@ function extra(name, file) {
   output({ [name]: String(!missing) });
 }
 
+/** Stands still for so many seconds. */
+const wait = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+
 /** A call to GitHub, tried three times with a pause between. */
-function patiently(read) {
+function patiently(read, pause = () => wait(5)) {
   for (let tries = 1; ; tries++) {
     try {
       return read();
     } catch (error) {
       if (tries === 3) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+      pause();
     }
   }
 }
+
+/** The checks on a commit, as GitHub lists them. */
+const checksOn = (sha, repo) =>
+  gh(["api", "--paginate", `repos/${repo}/commits/${sha}/check-runs?per_page=100`, "--jq", ".check_runs[] | {id, name, conclusion} | @json"])
+    .split("\n").filter(Boolean).map((line) => JSON.parse(line));
 
 /** leftOutAsDraft for the event's pull request: nothing while it is a draft, and never a guess when GitHub does not answer. */
 function draftProblems(needs, payload, repo) {
@@ -536,10 +597,39 @@ function draftProblems(needs, payload, repo) {
     if (patiently(() => draftNow(payload, repo))) return [];
     const folder = new URL("../workflows/", import.meta.url);
     const skippers = readdirSync(folder).flatMap((file) => draftSkippers(readFileSync(new URL(file, folder), "utf8")));
-    const checks = patiently(() => gh(["api", "--paginate", `repos/${repo}/commits/${payload.pull_request.head.sha}/check-runs?per_page=100`, "--jq", ".check_runs[] | {id, name, conclusion} | @json"]));
-    return leftOutAsDraft({ ranAsDraft: needs.changes?.outputs?.draft === "true", skippers, checks: checks.split("\n").filter(Boolean).map((line) => JSON.parse(line)) });
+    const checks = patiently(() => checksOn(payload.pull_request.head.sha, repo));
+    return leftOutAsDraft({ ranAsDraft: needs.changes?.outputs?.draft === "true", skippers, checks });
   } catch (error) {
     return [`could not ask GitHub whether a proof was left out as a draft's (${firstLine(error)}): run this job again`];
+  }
+}
+
+/**
+ * What is wrong with a push whose proofs a pull request has: nothing when the
+ * newest "Native checks" on that pull request's head passed. A merge can come
+ * before that check has ended, or before it is there at all, so it is looked
+ * for once a minute, for up to an hour. An error from GitHub is waited out
+ * the same way, and never taken as a pass.
+ * @param {{ number: number, head: string }} pull  mergedPull of the pushed commit
+ * @param {() => { id: number, name: string, conclusion: string | null }[]} read  the checks on its head, from GitHub
+ * @param {{ minutes?: number, pause?: () => void }} [options]  how long to wait, and the wait between two looks
+ */
+export function pullProblems(pull, read, { minutes = 60, pause = () => wait(60) } = {}) {
+  const its = `"${RESULT}" on pull request #${pull.number} (${pull.head.slice(0, 8)})`;
+  for (let minute = 0; ; minute++) {
+    let conclusion;
+    let found;
+    try {
+      const check = newest(read(), RESULT);
+      conclusion = check?.conclusion;
+      found = conclusion ? `ended with ${conclusion}` : check ? "has not ended" : "is not there yet";
+    } catch (error) {
+      found = `could not be read (${firstLine(error)})`;
+    }
+    console.log(`${its} ${found}`);
+    if (conclusion === "success") return [];
+    if (conclusion || minute === minutes) return [`${its} ${found}: fix it, or run the proofs on main by hand with gh workflow run native-proofs.yml -R n8watkins/scribe --ref main -f quick=true`];
+    pause();
   }
 }
 
@@ -549,8 +639,11 @@ function result() {
   for (const [job, { result: r }] of Object.entries(needs)) console.log(`${r.padEnd(9)} ${job}`);
   const bad = problems(needs, { nightly: isNightly(event, payload) });
   if (event === "pull_request") bad.push(...draftProblems(needs, payload, repo));
+  // The pull request a push came from. A run that is red already does not wait for it.
+  const pull = JSON.parse(needs.changes?.outputs?.pull || "null");
+  if (pull) bad.push(...pullProblems(pull, () => checksOn(pull.head, repo), bad.length ? { minutes: 0 } : {}));
   if (bad.length) {
-    console.log(`::error::Native checks: ${bad.join("; ")}`);
+    console.log(`::error::${RESULT}: ${bad.join("; ")}`);
     process.exit(1);
   }
 }

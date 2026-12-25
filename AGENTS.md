@@ -25,8 +25,13 @@
 - `.github/workflows/native-proofs.yml` runs on a pull request only what its native changes can affect; `.github/scripts/native-ci.mjs` decides, and `native/README.md`, "How the native checks run", has the rules.
 - A pull request that adds or changes one page runs the shell, the release build, the kit's golden pictures and that page's own proof and Stage 6 round, and skips the rest, when its other native changes are only the registration files (`REGISTRATION_FILES` in `native-ci.mjs`) and its page's line under `NATIVE_PAGES`.
 - A change to the kit (icons included), the frame, the Cargo files or any other shared file runs every proof but the memory one, so land the kit changes a page needs in a pull request of their own first, then the page.
-- Before merging a pull request that is ready for review, wait for its "Native checks" job to pass: GitHub does not require it, and main does not repeat the proofs after the merge.
-- What a pull request leaves out, and the optimized exe's memory, is proved by the nightly run on main, so a red nightly run is a fault to fix, not noise. A run by hand (`gh workflow run native-proofs.yml -R n8watkins/scribe --ref <branch>`) does the same on any branch.
+- A change to `crates/` also runs the two proofs on the real speech engine, dictation and end to end.
+- Before merging a pull request that is ready for review, wait for its "Native checks" to pass, and for "Native installer" and "Native updater" when they ran: GitHub requires none of them.
+  A result with something in brackets after that name, such as a draft's "Native checks (draft, no proofs)", does not count.
+- Main does not repeat the proofs after the merge: its own "Native checks" passes only when the pull request's did, and waits for that one when the merge came first.
+  A push that came from no pull request runs every proof but the memory one, unless nothing native changed.
+- What a pull request leaves out, the optimized exe's memory, and the updates that merge by themselves are proved by the nightly run on main, so a red nightly run is a fault to fix, not noise.
+  A run by hand (`gh workflow run native-proofs.yml -R n8watkins/scribe --ref <branch>`) does the same on any branch.
 
 ## Two user interfaces
 

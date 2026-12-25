@@ -31,7 +31,7 @@ function Still-Running { @(Get-Process -Name "pages-selftest-program" -ErrorActi
 # A page's script: the parameters each of them takes, and the report each
 # writes. A check is written "id:result".
 $PAGE_HEAD = @'
-param([Parameter(Mandatory)] [string]$Exe, [string]$Out)
+param([Parameter(Mandatory)] [string]$Exe, [string]$Out, [int]$LimitSeconds)
 function Report([string[]]$checks, [string]$stopped = "") {
   $report = [ordered]@{ checks = @($checks | ForEach-Object { $id, $result = $_ -split ":"; [ordered]@{ id = $id; result = $result; evidence = "$id is 50% there" } }) }
   if ($stopped) { $report.stopped = $stopped }
@@ -39,7 +39,7 @@ function Report([string[]]$checks, [string]$stopped = "") {
 }
 '@
 function New-Page([string]$name, [string]$body) { Set-Content (Join-Path $scripts "$name.ps1") ($PAGE_HEAD + "`r`n" + $body) -Encoding ascii }
-New-Page "good" 'Write-Host "the good page speaks"; Report @("one:pass", "two:pass"); exit 0'
+New-Page "good" 'Write-Host "the good page speaks"; Write-Host "its limit: $LimitSeconds"; Report @("one:pass", "two:pass"); exit 0'
 New-Page "bad" 'Report @("one:pass", "row-menu:fail"); exit 1'
 New-Page "unrun" 'Report @("one:pass", "export:not-run"); exit 0'
 New-Page "stopped" 'Report @("one:pass") "the window went away"; exit 1'
@@ -72,6 +72,7 @@ $ran = @("good", "bad", "unrun", "stopped", "leaves", "last" | Where-Object { Ha
 Expect "every page ran, whatever became of the one before it" ($ran.Count -eq 6) "ran: $($ran -join ', ')"
 $at = @("::group::The good page", "the good page speaks", "::endgroup::" | ForEach-Object { [array]::IndexOf($run.said, $_) })
 Expect "what a page prints is in the log, in the page's group" ($at[0] -ge 0 -and $at[1] -gt $at[0] -and $at[2] -gt $at[1]) "lines $($at -join ', ')"
+Expect "a page's script gets a time limit three minutes under the page's" ($run.said -contains "its limit: 1020") "$($run.said -like 'its limit: *')"
 $at = @($wanted[0], "::group::The unrun page" | ForEach-Object { [array]::IndexOf($run.said, $_) })
 Expect "a page's error is in the log before the next page starts, for a job that is stopped later" ($at[0] -ge 0 -and $at[1] -gt $at[0]) "lines $($at -join ', ')"
 Expect "a program a page left running is stopped" ((Still-Running) -eq 0 -and @($run.said | Where-Object { $_ -like "still running: pages-selftest-program *" }).Count -eq 1) "$(Still-Running) running"
@@ -83,6 +84,7 @@ $run = Run-Pages "slow,good" 0.2
 Expect "a page that does not end is stopped, and named" ($run.code -eq 1 -and ($run.errors -join "`n") -eq "::error title=The slow page failed::slow: it left no report; it was stopped after 0.2 minutes") ($run.errors -join " / ")
 Expect "what it had started is stopped with it" ((Still-Running) -eq 0) "$(Still-Running) running"
 Expect "the page after it runs" (Has-Report $run "good")
+Expect "with so short a page limit, its script gets half of it" ($run.said -contains "its limit: 6") "$($run.said -like 'its limit: *')"
 
 $run = Run-Pages "good,unwritten,last"
 Expect "a run with no failed page passes, without an error" ($run.code -eq 0 -and $run.errors.Count -eq 0) "exit code $($run.code)"
