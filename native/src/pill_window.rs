@@ -21,6 +21,11 @@
 //! to stop, its drag and Copy. It is decided as the pill is shown and again
 //! at each foreground change while it is shown (`win::show_pill`).
 //!
+//! It is placed at every show, and again when the monitors, the resolution
+//! or the scaling change while it is shown (`Controller::place`), so it is
+//! never left off screen and returns to the user's own place with that
+//! place's monitor.
+//!
 //! The window is made the first time the pill has something to show, and
 //! kept, hidden, after that.
 #![forbid(unsafe_code)]
@@ -38,9 +43,8 @@ use scribe_core::{
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::pill::{
-    CONFIRM_HIDE_DELAY, COPIED_RESET, DRAG_THRESHOLD_PX, EffectKey, Layout, MOVE_PERSIST_DEBOUNCE,
-    PillModel, PillSettings, PillView, READY_HIDE_DELAY, TEXT_MAX_HEIGHT, Tone,
-    browser_text_height, hex_rgb,
+    COPIED_RESET, DRAG_THRESHOLD_PX, EffectKey, Layout, MOVE_PERSIST_DEBOUNCE, PillModel,
+    PillSettings, PillView, READY_HIDE_DELAY, TEXT_MAX_HEIGHT, Tone, browser_text_height, hex_rgb,
 };
 use crate::place::{self, Rect};
 use crate::state::ShellState;
@@ -63,6 +67,17 @@ thread_local! {
     /// pill was last put.
     #[cfg(not(windows))]
     static PLACED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    /// Off Windows the test says which monitors there are, the main one
+    /// first (none: unknown).
+    #[cfg(not(windows))]
+    static MONITORS: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The seam of the headless tests: the monitors there are from now on, the
+/// main one first.
+#[cfg(not(windows))]
+pub fn set_monitors(monitors: Vec<Rect>) {
+    MONITORS.with(|m| *m.borrow_mut() = monitors);
 }
 
 /// The seam of the headless tests: says where the next press or move the
@@ -183,6 +198,24 @@ pub fn restyled() {
     });
 }
 
+/// The monitors, their resolution or their scaling changed: a pill on screen
+/// is placed again. A hidden one is at its next show, and one in the user's
+/// hand goes where it is let go.
+pub fn displays_changed() {
+    with(|pill| {
+        if pill.shown && pill.press.is_none() {
+            pill.place();
+        }
+    });
+}
+
+/// Whether the pill is being worked on right now: what Windows tells its
+/// window then (a new scale after a move) comes from the pill's own calls.
+#[cfg(windows)]
+pub fn busy() -> bool {
+    PILL.with(|pill| pill.try_borrow_mut().is_err())
+}
+
 /// What a screen reader says the pill does: over a full-screen app the
 /// clicks go to the app, so it says to stop with the hotkey instead.
 fn hint(view: &PillView) -> String {
@@ -215,6 +248,7 @@ fn matters(event: &CoreEvent) -> bool {
             | CoreEvent::OutputStarted(_)
             | CoreEvent::OutputCompleted(_)
             | CoreEvent::OutputFailed(_)
+            | CoreEvent::VoiceSend(_)
     )
 }
 
@@ -271,6 +305,9 @@ pub struct Controller {
     /// The logical height the window was last sized to.
     height: f32,
     positioned: bool,
+    /// The user's own place, from the settings or a drag: the pill's left
+    /// and bottom edges (it grows upward). None: bottom center.
+    own: Option<(i32, i32)>,
     shown: bool,
     press: Option<Press>,
     /// Bumped to have the whole pill drawn again (`restyled`).
@@ -300,6 +337,7 @@ impl Controller {
             sized: None,
             height: Layout::Bar.size().1,
             positioned: false,
+            own: None,
             shown: false,
             press: None,
             repaints: 0,
@@ -341,7 +379,7 @@ impl Controller {
         }
         if follow.confirm_timer {
             self.confirm_timer
-                .start(TimerMode::SingleShot, CONFIRM_HIDE_DELAY, || {
+                .start(TimerMode::SingleShot, self.model.confirm_delay(), || {
                     with(|pill| {
                         pill.model.confirmation_expired();
                         pill.refresh();
@@ -404,9 +442,17 @@ impl Controller {
         }
         if !self.positioned {
             self.positioned = true;
-            self.place_first();
+            let saved = self.model.settings().and_then(|settings| settings.saved);
+            self.own = saved.map(|(x, y)| (x, y + phys(self.height, self.scale_at((x, y)))));
         }
-        self.show_window();
+        if !self.shown {
+            // A press the last hide cut short is over.
+            self.press = None;
+            self.place();
+            self.show_window();
+            // Windows may tell a hidden window of a new scale only now.
+            self.place();
+        }
 
         if effect_ran || !view.ready_timer {
             self.ready_timer.stop();
@@ -428,9 +474,11 @@ impl Controller {
         }
     }
 
-    /// The first placement: the saved position when it is on a monitor,
-    /// else centered near the bottom of the primary monitor.
-    fn place_first(&mut self) {
+    /// Puts the pill in the user's own place when it can be seen there, else
+    /// centered near the bottom of the primary monitor, at its size for the
+    /// scale there. The own place is kept, so the pill goes back to it once
+    /// its monitor is back. A pill already where it belongs is not touched.
+    fn place(&self) {
         let monitors = self.monitors();
         let fallback = self.primary().unwrap_or(Rect {
             x: 0,
@@ -438,20 +486,36 @@ impl Controller {
             w: 1920,
             h: 1080,
         });
-        let saved = self.model.settings().and_then(|settings| settings.saved);
-        let bounds = self.bounds();
-        let (x, y) = place::first_position(&monitors, saved, fallback, (bounds.w, bounds.h));
-        let used_saved = saved.is_some_and(|(sx, sy)| place::on_screen(&monitors, sx, sy));
-        log::info!(
-            "The pill is placed at {x},{y} ({}; {} monitor(s))",
-            if used_saved {
-                "its saved position"
-            } else {
-                "bottom center"
-            },
-            monitors.len()
-        );
-        self.set_bounds(Rect { x, y, ..bounds });
+        let width = self.sized.unwrap_or(Layout::Bar).size().0;
+        // Twice at most: a move to a monitor with another scale changes the
+        // pill's size.
+        for _ in 0..2 {
+            let scale = self.scale();
+            let size = (phys(width, scale), phys(self.height, scale));
+            let own = self.own.map(|(x, bottom)| (x, bottom - size.1));
+            let (x, y) = place::position(&monitors, own, fallback, size);
+            let next = Rect {
+                x,
+                y,
+                w: size.0,
+                h: size.1,
+            };
+            if next != self.bounds() {
+                log::info!(
+                    "The pill is placed at {x},{y} ({}; {} monitor(s))",
+                    if own == Some((x, y)) {
+                        "its saved position"
+                    } else {
+                        "where it can be seen"
+                    },
+                    monitors.len()
+                );
+                self.set_bounds(next);
+            }
+            if self.scale() == scale {
+                break;
+            }
+        }
     }
 
     /// The text layout grows (or shrinks) between 80 and 150 logical
@@ -504,7 +568,7 @@ impl Controller {
         let Some(ui) = &self.ui else { return };
         ui.set_layout(match view.layout {
             Layout::Dot => PillLayout::Dot,
-            Layout::Bar => PillLayout::Bar,
+            Layout::Bar | Layout::Wide => PillLayout::Bar,
             Layout::Text => PillLayout::Text,
         });
         ui.set_tone(match view.tone {
@@ -520,10 +584,11 @@ impl Controller {
         ui.set_dot_mode(view.dot_mode);
         ui.set_with_text(view.with_text);
         ui.set_note_tone(view.note_tone);
+        ui.set_voice_tone(view.voice_tone);
         ui.set_label(view.label.as_str().into());
         ui.set_live_text(view.live_text.as_str().into());
         ui.set_confirm_text(view.confirm_text.as_str().into());
-        ui.set_confirm_label(view.confirm_label.into());
+        ui.set_confirm_label(view.confirm_label.as_str().into());
         ui.set_undelivered(view.undelivered);
         ui.set_hint(hint(view).into());
         ui.set_bar_color(color(&view.color_normal, (0xfb, 0xbf, 0x24)));
@@ -595,6 +660,7 @@ impl Controller {
         if let Some((x, y)) = press.follow(released, self.scale()) {
             self.move_to(x, y);
             let bounds = self.bounds();
+            self.own = Some((bounds.x, bounds.y + bounds.h));
             log::info!(
                 "The pill was dragged to {},{} ({} moves seen; released at {},{})",
                 bounds.x,
@@ -605,7 +671,7 @@ impl Controller {
             );
             self.persist_timer
                 .start(TimerMode::SingleShot, MOVE_PERSIST_DEBOUNCE, move || {
-                    with(|pill| pill.save_position(bounds.x, bounds.y));
+                    with(|pill| pill.save_position(bounds));
                 });
         } else {
             self.on_click();
@@ -627,13 +693,14 @@ impl Controller {
         }
     }
 
-    /// Saves a dragged position, unless it is off every monitor (Windows
-    /// parks hidden windows at -32000) or what is stored already. Only the
-    /// position is written, off the UI thread, as `updateSettings` does.
-    fn save_position(&mut self, x: i32, y: i32) {
-        if !place::on_screen(&self.monitors(), x, y) {
+    /// Saves where a pill dragged to `at` is shown from now on, unless it is
+    /// off every monitor (Windows parks hidden windows at -32000) or that is
+    /// stored already. Only the position is written, off the UI thread, as
+    /// `updateSettings` does.
+    fn save_position(&mut self, at: Rect) {
+        let Some((x, y)) = place::own_place(&self.monitors(), (at.x, at.y), (at.w, at.h)) else {
             return;
-        }
+        };
         let Some(settings) = self.model.settings() else {
             return;
         };
@@ -791,6 +858,17 @@ impl Controller {
             .map_or(1.0, |ui| ui.window().scale_factor())
     }
 
+    /// The scale of the monitor a point is on (the nearest one's when it is
+    /// on none).
+    fn scale_at(&self, point: (i32, i32)) -> f32 {
+        #[cfg(windows)]
+        if self.hwnd.is_some() {
+            return crate::win::scale_at(point);
+        }
+        let _ = point;
+        self.scale()
+    }
+
     fn bounds(&self) -> Rect {
         #[cfg(windows)]
         if let Some(hwnd) = self.hwnd {
@@ -870,7 +948,7 @@ impl Controller {
         }
         #[cfg(not(windows))]
         {
-            Vec::new()
+            MONITORS.with(|m| m.borrow().clone())
         }
     }
 
@@ -881,7 +959,7 @@ impl Controller {
         }
         #[cfg(not(windows))]
         {
-            None
+            self.monitors().first().copied()
         }
     }
 

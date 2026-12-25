@@ -2009,7 +2009,9 @@ fn stop_only(core: &Core, session_id: &str) {
 /// Stops this recording, whose file can't be written: at once also while it
 /// waits for the dictation before it, so nobody goes on talking to it.
 fn stop_failed(core: &Core, session_id: &str, heard: &Heard) {
-    if !core.backend().next_dictation().stop_waiting(heard) {
+    if core.backend().next_dictation().stop_waiting(heard) {
+        crate::send_voice::ended(core, session_id);
+    } else {
         stop_only(core, session_id);
     }
 }
@@ -4482,6 +4484,9 @@ mod live_check_end_to_end {
 
     const RATE: u32 = 16_000;
     const DEVICE: &str = "fifine";
+    /// A stop waits this long for a disk that stands still, and so does a
+    /// wait for its end.
+    const DISK_STALL_MS: u64 = crate::recording_file::DISK_STALL_LIMIT.as_millis() as u64;
 
     mod no_sample_lost;
 
@@ -4555,7 +4560,11 @@ mod live_check_end_to_end {
         fn wait_until(&self, what: &str, timeout_ms: u64, done: impl Fn() -> bool) {
             let deadline = Instant::now() + Duration::from_millis(timeout_ms);
             while !done() {
-                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {what} while {:?}",
+                    self.status()
+                );
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -4571,6 +4580,7 @@ mod live_check_end_to_end {
         /// Idle, or Error when it went to a speech model, which tests don't
         /// have (so it was kept, not dropped).
         fn wait_settled(&self, timeout_ms: u64) {
+            let timeout_ms = timeout_ms + DISK_STALL_MS;
             self.wait_until("the recording to be handed on", timeout_ms, || {
                 matches!(
                     self.status(),
@@ -5019,8 +5029,19 @@ mod live_check_end_to_end {
             .collect()
     }
 
+    /// Waits for `count` recordings to have ended.
+    fn wait_ended(bench: &Bench, count: usize) {
+        let what = format!("{count} recordings to end");
+        bench.wait_until(&what, 5_000 + DISK_STALL_MS, || {
+            ended_ms(bench).len() == count
+        });
+    }
+
+    /// Waits for the status a stop leads to.
     fn wait_status(bench: &Bench, status: AppStatus) {
-        bench.wait_until(&format!("{status:?}"), 3_000, || bench.status() == status);
+        bench.wait_until(&format!("{status:?}"), 3_000 + DISK_STALL_MS, || {
+            bench.status() == status
+        });
     }
 
     /// The owner's "I stop, think of one more thing and press again": the
@@ -5096,7 +5117,7 @@ mod live_check_end_to_end {
         assert_eq!(ended_ms(&bench).len(), 1);
         assert_eq!(bench.status(), AppStatus::Transcribing);
         release.send(()).unwrap();
-        bench.wait_until("the second to end", 5_000, || ended_ms(&bench).len() == 2);
+        wait_ended(&bench, 2);
         bench.wait_settled(5_000);
 
         let second = ended_ms(&bench)[1];
@@ -5181,7 +5202,7 @@ mod live_check_end_to_end {
         assert_eq!(refused(&bench), 2);
         assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop, Cue::Error]);
         release.send(()).unwrap();
-        bench.wait_until("both to end", 5_000, || ended_ms(&bench).len() == 2);
+        wait_ended(&bench, 2);
         bench.wait_settled(5_000);
         bench.test.core.shutdown();
     }
@@ -5240,7 +5261,7 @@ mod live_check_end_to_end {
         bench.press(Intent::Stop);
         bench.wait_until("the wait to end", 2_000, || waiting.is_finished());
         release.send(()).unwrap();
-        bench.wait_until("both to end", 5_000, || ended_ms(&bench).len() == 2);
+        wait_ended(&bench, 2);
         bench.wait_settled(5_000);
         bench.test.core.shutdown();
     }

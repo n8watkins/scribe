@@ -12,8 +12,10 @@ name: Native updater
 # the next one, a changed download refused, and the steps docs/BETA.md gives
 # for going back to the published release.
 #
-# It never publishes anything and never reads the real signing key. It runs
-# on draft pull requests too, since only the files below start it.
+# It never publishes anything and never reads the real signing key. A draft
+# pull request waits: the job runs once it is marked ready for review. The
+# nightly run proves main with every change since, also those outside the
+# paths below, and saves a new cache after a Rust update.
 on:
   pull_request:
     paths:
@@ -53,6 +55,9 @@ on:
       - "native/installer/hooks.nsh"
       - ".github/scripts/updater/**"
       - ".github/workflows/native-updater.yml"
+  schedule:
+    # Clear of the other nightly runs: the last before it is Native proofs' (08:41).
+    - cron: "13 10 * * *"
   workflow_dispatch:
 
 permissions:
@@ -68,14 +73,38 @@ env:
   # differ by one string, and each would otherwise link for many minutes.
   # The fully optimized exe is proved by release.yml's `bridge` job, which
   # beta.yml runs too: it installs the exact candidate over the old releases
-  # before anything is published. native-installer.yml sets the same two
-  # values, to share this job's cache.
+  # before anything is published. native-installer.yml and the quick builds of
+  # native-proofs.yml set the same two values, to share this job's cache.
   CARGO_PROFILE_RELEASE_LTO: "off"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
+  # Whether the pull request is still a draft, as in native-installer.yml.
+  draft:
+    name: Is the pull request still a draft
+    if: ${{ github.event.pull_request.draft == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      draft: ${{ steps.draft.outputs.draft }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/native-ci.mjs draft
+
   updater:
     name: Native app's updater (Windows)
+    needs: draft
+    if: ${{ !cancelled() && needs.draft.outputs.draft != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -91,8 +120,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
-      # Not the native jobs' cache: the profile above differs from theirs.
-      # Saved here on main, and read by native-installer.yml too.
+      # Not the cache native-proofs.yml's shell job saves: the profile above
+      # differs. Saved here on main, by the nightly run at the latest when a new
+      # Rust version makes the old one useless; native-installer.yml and the
+      # quick builds of native-proofs.yml read it too.
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           shared-key: native-fast

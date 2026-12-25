@@ -151,6 +151,13 @@ pub trait Host: Send + Sync + 'static {
         true
     }
 
+    /// Whether Shift sends a dictation's voice in this app
+    /// ([`crate::send_voice`]). It needs a pill that shows which one is sent,
+    /// so false unless a host says otherwise.
+    fn sends_voice(&self) -> bool {
+        false
+    }
+
     /// Whether the system starts this app at sign-in: the startup entry
     /// exists (on Windows, the `Run` value named after
     /// [`Flavor::product_name`], starting this exe).
@@ -253,6 +260,7 @@ pub struct RecordingHost {
     launch_at_login: Mutex<bool>,
     failing: Mutex<HashSet<Failing>>,
     hotkeys_off: std::sync::atomic::AtomicBool,
+    voice_on: std::sync::atomic::AtomicBool,
     levels_off: std::sync::atomic::AtomicBool,
 }
 
@@ -277,6 +285,7 @@ impl RecordingHost {
             launch_at_login: Mutex::new(false),
             failing: Mutex::new(HashSet::new()),
             hotkeys_off: std::sync::atomic::AtomicBool::new(false),
+            voice_on: std::sync::atomic::AtomicBool::new(false),
             levels_off: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -295,6 +304,12 @@ impl RecordingHost {
     pub fn turn_hotkeys_off(&self) {
         self.hotkeys_off
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the host says Shift sends the voice from now on
+    /// ([`Host::sends_voice`]), as the native app.
+    pub fn turn_voice(&self, on: bool) {
+        self.voice_on.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The same host, answering `version` as the app's version.
@@ -450,6 +465,10 @@ impl Host for RecordingHost {
 
     fn hotkeys_enabled(&self) -> bool {
         !self.hotkeys_off.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn sends_voice(&self) -> bool {
+        self.voice_on.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn launch_at_login(&self) -> Result<bool, String> {

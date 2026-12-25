@@ -90,6 +90,8 @@ unsafe extern "system" fn on_foreground_change(
     _thread: u32,
     _time: u32,
 ) {
+    // Whether the keyboard watchers may rest depends on the app in front.
+    super::keys().note();
     remember(window);
 }
 

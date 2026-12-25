@@ -137,6 +137,7 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(said.contains("tomato seedlings"), "{said}");
     for control in [
         "Play recording",
+        "Copy audio",
         "Copy to clipboard",
         "Open in external editor",
         "Insert into focused app",
@@ -234,6 +235,9 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(with_role(&ui, "Stop playback", AccessibleRole::Button).is_none());
 
     // ---- the row's other buttons ----
+    with_role(&ui, "Copy audio", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
     with_role(&ui, "Copy to clipboard", AccessibleRole::Button)
         .unwrap()
         .invoke_accessible_default_action();
@@ -244,7 +248,14 @@ fn the_history_page_works_on_the_fixture_engine() {
         .unwrap()
         .invoke_accessible_default_action();
     pump(&main);
-    for call in ["copy fx00001", "open fx00001", "paste fx00001"] {
+    // Only the entries with a recording offer it (every third here).
+    assert!(all(&ui, "Copy audio").len() < rows(&ui));
+    for call in [
+        "copy-audio fx00001",
+        "copy fx00001",
+        "open fx00001",
+        "paste fx00001",
+    ] {
         assert!(engine.calls().contains(&call.to_string()), "{call}");
     }
 

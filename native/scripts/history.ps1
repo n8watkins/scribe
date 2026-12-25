@@ -130,17 +130,18 @@ function Run-Proofs {
       if ($f.name -eq "Minimize" -or $f.type -eq "(none)") { [void]$stops.Add((Short $f)); break }
       [void]$stops.Add((Short $f))
       $r = [ordered]@{ x = $f.rect[0]; y = $f.rect[1]; w = $f.rect[2]; h = $f.rect[3] }
-      if ($f.name -in @("Select transcript for combine", "See more", "Play recording", "Copy to clipboard", "Open in external editor", "Insert into focused app", "Delete transcript") -and -not (Inside $r $listBox)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
+      if ($f.name -in @("Select transcript for combine", "See more", "Play recording", "Copy audio", "Copy to clipboard", "Open in external editor", "Insert into focused app", "Delete transcript") -and -not (Inside $r $listBox)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
     }
     $want = @("Edit 'Search transcripts'", "Button 'Clear all'", "Button 'Settings'", "Edit 'Filter from date'", "Edit 'Filter to date'", "ComboBox 'Sort transcripts'", "Button 'Select all'")
     $head = @($stops | Select-Object -First $want.Count)
     $boxes = @($stops | Where-Object { $_ -eq "CheckBox 'Select transcript for combine'" }).Count
     $deletes = @($stops | Where-Object { $_ -eq "Button 'Delete transcript'" }).Count
     $plays = @($stops | Where-Object { $_ -eq "Button 'Play recording'" }).Count
+    $audios = @($stops | Where-Object { $_ -eq "Button 'Copy audio'" }).Count
     $mores = @($stops | Where-Object { $_ -eq "Button 'See more'" }).Count
-    $ok = ($first.type -eq "TabItem" -and $first.name -eq "Dictations") -and (($head -join "|") -eq ($want -join "|")) -and $boxes -eq 12 -and $deletes -eq 12 -and $plays -eq 4 -and $mores -eq 2 -and $outOfView.Count -eq 0 -and $stops[-1] -eq "Button 'Minimize'"
+    $ok = ($first.type -eq "TabItem" -and $first.name -eq "Dictations") -and (($head -join "|") -eq ($want -join "|")) -and $boxes -eq 12 -and $deletes -eq 12 -and $plays -eq 4 -and $audios -eq 4 -and $mores -eq 2 -and $outOfView.Count -eq 0 -and $stops[-1] -eq "Button 'Minimize'"
     $report.timings.tabStops = $stops.Count
-    Check "K" "tab-order" "Tab reaches every control in today's order, and each one is in view" (Verdict $ok) "Shift+Tab from the search reached $(Short $first); then $($stops.Count) Tabs: $($head -join ', '), ...; 12 rows gave $boxes check boxes, $plays Play, $mores See more and $deletes Delete buttons; the last Tab left the page for $($stops[-1]); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' })"
+    Check "K" "tab-order" "Tab reaches every control in today's order, and each one is in view" (Verdict $ok) "Shift+Tab from the search reached $(Short $first); then $($stops.Count) Tabs: $($head -join ', '), ...; 12 rows gave $boxes check boxes, $plays Play, $audios Copy audio, $mores See more and $deletes Delete buttons; the last Tab left the page for $($stops[-1]); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' })"
     Set-Content (Join-Path $out "tab-stops.txt") $stops -Encoding utf8
   }
 
@@ -281,15 +282,16 @@ function Run-Proofs {
     Check "H" "save-combined" "Save as new entry saves the combined text and lists it first" (Verdict ($saved -and $listed -and $gone)) "saved: $saved; 13 entries now: $listed; the preview closed: $gone"
   }
 
-  Try-Check "H" "row-buttons" "Copy and Open by mouse, Insert by keyboard, reach the engine" {
+  Try-Check "H" "row-buttons" "Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" {
     Fresh-History $h
+    Click-El (Btns $h "Copy audio")[0]; $audio = Heard "copy-audio fx00001"
     Click-El (Btns $h "Copy to clipboard")[0]; $copy = Heard "copy fx00001"
     Click-El (Btns $h "Open in external editor")[0]; $open = Heard "open fx00001"
-    # From the first row's check box: Play, Copy, Open, Insert.
+    # From the first row's check box: Play, Copy audio, Copy, Open, Insert.
     $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[0]
-    Click-El $box; Press "Tab" @() 4; $f = Focused; Press "Enter"; $paste = Heard "paste fx00001"
+    Click-El $box; Press "Tab" @() 5; $f = Focused; Press "Enter"; $paste = Heard "paste fx00001"
     Click-El $box
-    Check "H" "row-buttons" "Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Copy to clipboard: $copy; Open in external editor: $open; four Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
+    Check "H" "row-buttons" "Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($audio -and $copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Copy audio: $audio; Copy to clipboard: $copy; Open in external editor: $open; five Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
   }
 
   Try-Check "H" "playback" "Play plays the clip and goes back when it ends; Space plays and stops" {

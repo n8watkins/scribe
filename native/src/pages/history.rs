@@ -542,6 +542,17 @@ impl HistoryController {
         );
     }
 
+    /// Copy audio: the recording on the clipboard as a file. The engine says
+    /// it worked (a notice, as for Copy); a recording that is gone is said on
+    /// the error line, as Play says it. Nothing about the row changes.
+    pub fn copy_audio(&self, id: &str) {
+        self.row_action(
+            id,
+            |engine, id| engine.copy_audio(id).map(|()| None),
+            |_, _| {},
+        );
+    }
+
     /// Insert into focused app; a clipboard that could not be put back is
     /// said on the error line.
     pub fn paste(&self, id: &str) {

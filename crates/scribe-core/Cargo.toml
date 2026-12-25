@@ -44,6 +44,9 @@ hound = "3.5"
 cpal = "0.15"
 rubato = "0.15"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "multipart"] }
+# Runs a model download so that Cancel ends it at once, whatever the server
+# does (src/model_manager.rs). Already in the tree: reqwest runs on it.
+tokio = { version = "1", default-features = false, features = ["net", "rt", "time"] }
 # The native updater's mechanism (feed, download, minisign check, NSIS
 # arguments), shared with N8 Tray (src/updates.rs). By release tag;
 # updater.yml runs against the tag pinned here.

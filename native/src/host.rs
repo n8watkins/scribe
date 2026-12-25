@@ -421,6 +421,11 @@ impl Host for NativeHost {
         self.hotkeys.is_some()
     }
 
+    /// The pill shows whether text or voice is sent.
+    fn sends_voice(&self) -> bool {
+        true
+    }
+
     /// Real in the installed copy: whether the entry starts this exe and
     /// Windows' Startup apps switch is on. Any other copy answers "no".
     fn launch_at_login(&self) -> Result<bool, String> {

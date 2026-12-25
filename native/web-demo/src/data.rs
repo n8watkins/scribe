@@ -196,6 +196,9 @@ impl HistoryEngine for DemoHistory {
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError> {
         self.0.clip(id)
     }
+    fn copy_audio(&self, id: &str) -> Result<(), CommandError> {
+        self.0.copy_audio(id)
+    }
     fn combine(&self, ids: &[String]) -> Result<String, CommandError> {
         self.0.combine(ids)
     }

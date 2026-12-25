@@ -1,0 +1,58 @@
+# How cargo-nextest runs the native shell's tests (native/README.md, "Build
+# and test"; CI's "Native shell (Windows)" job). Each test is a process of
+# its own, and tests of different files run at the same time, which
+# `cargo test` never does. So a `static` lock no longer keeps two tests
+# apart: tests that share something of the machine go in a group below.
+#
+# .github/scripts/nextest-config.test.mjs checks the names in this file.
+#
+# No retries, here or in the workflow: a test that fails now and then must
+# stay visible, and its cause gets fixed.
+nextest-version = "0.9.154"
+
+[test-groups]
+# What a Windows session has once for all processes. No test of this crate
+# writes the clipboard, takes the focus or binds a fixed port (the fixture
+# engines stand in for the first two, and every server asks for port 0): a
+# new test that does belongs here.
+system = { max-threads = 1 }
+
+[profile.default]
+# Not these two: they have a `main` of their own (`harness = false`), so
+# nextest cannot list them. CI runs them with `cargo test`, in a step after
+# this one, with nothing beside them: both open a window, and one changes the
+# screen's resolution.
+default-filter = '''
+  not (binary_id(scribe-native::pill_resolution) or binary_id(scribe-native::transcribe_drop))
+'''
+
+# Say every failure of a run, not only the first.
+fail-fast = false
+
+# The global hotkey service of a host started with hotkeys on, and the sound
+# system.
+[[profile.default.overrides]]
+filter = '''
+  (binary_id(scribe-native::installed_copy) and test(=the_installed_copy_always_takes_hotkeys_and_home_never_says_otherwise))
+  or (binary_id(scribe-native::startup) and test(=a_start_that_fails_after_the_engine_runs_stops_it))
+  or binary_id(scribe-native::hotkeys_engine)
+  or binary_id(scribe-native::microphone_engine)
+'''
+test-group = "system"
+
+# These assert that something ends within a second or two of real time. Run
+# with nothing beside them, as `cargo test` ran them: a busy runner must not
+# decide them. They take a few seconds together.
+[[profile.default.overrides]]
+filter = '''
+  binary_id(scribe-native::engine_stop)
+  or binary_id(scribe-native::github_backup_quit)
+  or binary_id(scribe-native::history_closing)
+'''
+threads-required = "num-test-threads"
+
+# The golden pictures take the longest: first, so the run does not end
+# waiting for one of them alone.
+[[profile.default.overrides]]
+filter = 'binary(/_pictures$/)'
+priority = 50

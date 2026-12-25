@@ -8,7 +8,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -269,50 +269,33 @@ fn run_watch(opts: &ResolveOptions, args: &WatchArgs) -> ExitCode {
         ..Default::default()
     };
 
-    // Resolve first. If offline, emit one not-dictating line up front; then,
-    // unless --no-reconnect, keep trying to discover a live server.
-    let human = args.human;
+    // Discovery runs again before every connection, so a Scribe that starts
+    // later, or starts again on a new port, is found.
+    let mut found = false;
+    let mut offline_shown = false;
     let mut stdout = std::io::stdout();
-
-    loop {
-        match config::resolve(opts) {
-            Resolution::Online(target) => {
-                client::watch(&target, &watch_opts, stop.clone(), |item| {
-                    emit_watch_item(&mut stdout, &item, human);
-                    true
-                });
-                // watch returns on stop or (with --no-reconnect) first end.
-                if stop.load(Ordering::Relaxed) || args.no_reconnect {
-                    return ExitCode::from(EXIT_OK);
-                }
-                // reconnect==true means watch only returns via stop; fallthrough
-                // here is defensive.
-            }
-            Resolution::Offline(reason) => {
-                let snap = Snapshot::offline();
-                let raw = serde_json::to_value(&snap).unwrap();
-                emit_watch_item(
-                    &mut stdout,
-                    &WatchItem::Offline {
-                        snapshot: snap,
-                        raw,
-                        reason: reason.reason(),
-                    },
-                    human,
-                );
-                if args.no_reconnect {
-                    return ExitCode::from(EXIT_OFFLINE);
-                }
-                // Wait before re-checking discovery.
-                if !sleep_until_stop(std::time::Duration::from_secs(2), &stop) {
-                    return ExitCode::from(EXIT_OK);
-                }
-            }
-        }
-    }
+    client::follow(
+        || {
+            let resolution = config::resolve(opts);
+            found = matches!(resolution, Resolution::Online(_));
+            resolution
+        },
+        &watch_opts,
+        stop,
+        |item| {
+            emit_watch_item(&mut stdout, &item, args.human, offline_shown);
+            offline_shown = matches!(item, WatchItem::Offline { .. });
+            true
+        },
+    );
+    // Only --no-reconnect gets here: its one stream ended, or there was none.
+    ExitCode::from(if found { EXIT_OK } else { EXIT_OFFLINE })
 }
 
-fn emit_watch_item(out: &mut std::io::Stdout, item: &WatchItem, human: bool) {
+/// One line per item. In JSON mode the reason Scribe is away goes to stderr,
+/// and the not-dictating snapshot is printed once however often the reason
+/// changes while it is away (`offline_shown`).
+fn emit_watch_item(out: &mut std::io::Stdout, item: &WatchItem, human: bool, offline_shown: bool) {
     let line = match item {
         WatchItem::Event {
             event,
@@ -332,10 +315,14 @@ fn emit_watch_item(out: &mut std::io::Stdout, item: &WatchItem, human: bool) {
         } => {
             if human {
                 format!(
-                    "{}   ({reason})",
+                    "{}   {reason}",
                     output::human_watch_line("offline", snapshot)
                 )
             } else {
+                eprintln!("scribe: {reason}");
+                if offline_shown {
+                    return;
+                }
                 output::json_line(raw)
             }
         }
@@ -343,18 +330,4 @@ fn emit_watch_item(out: &mut std::io::Stdout, item: &WatchItem, human: bool) {
     // Ignore broken-pipe: a downstream `head` closing the pipe is normal.
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
-}
-
-fn sleep_until_stop(dur: std::time::Duration, stop: &Arc<AtomicBool>) -> bool {
-    let step = std::time::Duration::from_millis(100);
-    let mut remaining = dur;
-    while remaining > std::time::Duration::ZERO {
-        if stop.load(Ordering::Relaxed) {
-            return false;
-        }
-        let s = step.min(remaining);
-        std::thread::sleep(s);
-        remaining = remaining.saturating_sub(s);
-    }
-    !stop.load(Ordering::Relaxed)
 }

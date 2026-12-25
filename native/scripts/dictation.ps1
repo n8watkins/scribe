@@ -13,6 +13,11 @@
 #      SCRIBE_MODEL_DIR) transcribes a WAV clip that stands in for the
 #      microphone (the test-only `e2e-audio` build) and the words are pasted
 #      into a stand-in app (app/e2e/windows/target.ps1) that kept the focus.
+#   A  Copy audio in History: the recording of a dictation on the real
+#      clipboard as a file, read back as another app reads it (the file
+#      list, the "Preferred DropEffect" and the file's bytes), pasted into a
+#      folder by Explorer, and still there after the next dictation borrowed
+#      the clipboard for its paste.
 #   M  memory: the shell's own process, started as at sign-in (no window),
 #      with the engine and the tray; while the pill animates; and idle again
 #      after dictations, with the pill made and hidden.
@@ -229,6 +234,21 @@ function Click-At([int]$x, [int]$y) {
   [K]::MouseButton($true); Start-Sleep -Milliseconds 40; [K]::MouseButton($false); Start-Sleep -Milliseconds 250
 }
 function Clipboard-Text { for ($i = 0; $i -lt 10; $i++) { try { return [Windows.Forms.Clipboard]::GetText() } catch { Start-Sleep -Milliseconds 100 } }; "" }
+# The files on the clipboard as another app gets them: the paths of the file
+# list (CF_HDROP) and the bytes of "Preferred DropEffect". Nothing when the
+# clipboard holds no files.
+function Clipboard-Files {
+  for ($i = 0; $i -lt 10; $i++) {
+    try {
+      if (-not [Windows.Forms.Clipboard]::ContainsData("FileDrop")) { return $null }
+      $paths = @([Windows.Forms.Clipboard]::GetFileDropList() | ForEach-Object { "$_" })
+      $stream = [Windows.Forms.Clipboard]::GetData("Preferred DropEffect")
+      $effect = if ($stream -is [IO.MemoryStream]) { ($stream.ToArray() | ForEach-Object { $_.ToString("x2") }) -join " " } else { "none" }
+      return [ordered]@{ paths = $paths; effect = $effect }
+    } catch { Start-Sleep -Milliseconds 100 }
+  }
+  $null
+}
 function Clipboard-Set([string]$text) { for ($i = 0; $i -lt 10; $i++) { try { [Windows.Forms.Clipboard]::SetText($text); return } catch { Start-Sleep -Milliseconds 100 } } }
 
 # ---- the shell ---------------------------------------------------------------
@@ -751,6 +771,64 @@ try {
     $front = ([W]::GetForegroundWindow() -eq $w)
     Check "T" "open" "Open Scribe from the tray menu shows the window in front" (Verdict $front) "window 0x$('{0:x}' -f $w.ToInt64()) visible; in front: $front"
   }
+  # ---- A: Copy audio ---------------------------------------------------------------
+  # The real engine and the real clipboard, with the dictations above in
+  # History. Names go into the report only here, where the words are the
+  # clip's; the shell's own log must hold none of them.
+  $COPIED_AUDIO = "Copied the audio as a file. Paste it into a folder or a chat."
+  Try-Check "A" "copied" "Copy audio puts the recording on the clipboard as a file, to be copied and not moved" {
+    Invoke-TrayItem "Open History"
+    $w = Wait-Until "the window" { $h = [W]::Find([uint32]$script:proc.Id, "Scribe Dev"); if ($h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h)) { $h } } 15
+    $button = Wait-Until "a Copy audio button" { foreach ($e in (All-Els $w)) { try { if ($e.Current.Name -eq "Copy audio") { return $e } } catch {} } } 20
+    Clipboard-Set "clipboard before Copy audio"
+    $b = $button.Current.BoundingRectangle
+    Click-At ([int]($b.X + $b.Width / 2)) ([int]($b.Y + $b.Height / 2))
+    $files = Wait-Until "a file on the clipboard" { Clipboard-Files } 15
+    $said = $false; try { $said = [bool](Wait-Until "the notice" { foreach ($e in (All-Els $w)) { try { if ($e.Current.Name -like "*$COPIED_AUDIO*") { return $true } } catch {} } } 5) } catch {}
+    Shot-Screen "copy-audio"
+    $path = $files.paths[0]; $name = [IO.Path]::GetFileName($path)
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $hash = (Get-FileHash $path).Hash
+    # The recording it is a copy of: a WAV of the same bytes in another place.
+    $original = @(Get-ChildItem $dataDir -Recurse -File -Filter *.wav | Where-Object { $_.FullName -ne $path -and $_.FullName -notlike "*voice-files*" -and (Get-FileHash $_.FullName).Hash -eq $hash })
+    $riff = [Text.Encoding]::ASCII.GetString($bytes, 0, 4); $rate = [BitConverter]::ToInt32($bytes, 24)
+    $script:copied = [ordered]@{ path = $path; hash = $hash; effect = $files.effect; name = $name }
+    $ok = $files.paths.Count -eq 1 -and $files.effect -eq "01 00 00 00" -and $name.EndsWith(".wav") -and (Words-In $name).Count -ge 2 -and $original.Count -ge 1 -and $riff -eq "RIFF" -and $rate -eq 16000 -and $said
+    Check "A" "copied" "Copy audio puts the recording on the clipboard as a file, to be copied and not moved" (Verdict $ok) "files on the clipboard: $($files.paths.Count), '$name' ($($bytes.Length) bytes, $riff at $rate Hz); Preferred DropEffect: $($files.effect); recordings with the same bytes: $($original.Count); the window said it was copied: $said (picture: screen-copy-audio.png)"
+  }
+  Try-Check "A" "pasted" "Explorer pastes it into a folder as a copy" {
+    if (-not $script:copied) { Check "A" "pasted" "Explorer pastes it into a folder as a copy" "not-run" "nothing was copied"; return }
+    $folder = Join-Path $work "pasted"; New-Item -ItemType Directory -Force $folder | Out-Null
+    (New-Object -ComObject Shell.Application).NameSpace($folder).Self.InvokeVerb("Paste")
+    $there = Join-Path $folder $script:copied.name
+    $same = Wait-Until "the pasted file" { try { (Test-Path -LiteralPath $there) -and (Get-FileHash -LiteralPath $there).Hash -eq $script:copied.hash } catch { $false } } 20
+    $kept = Test-Path -LiteralPath $script:copied.path
+    Check "A" "pasted" "Explorer pastes it into a folder as a copy" (Verdict ($same -and $kept)) "'$($script:copied.name)' in the folder with the same bytes: $same; Scribe's file still there: $kept"
+  }
+  Try-Check "A" "borrowed" "A dictation right after Copy audio pastes its words and puts the file back" {
+    if (-not $script:copied) { Check "A" "borrowed" "A dictation right after Copy audio pastes its words and puts the file back" "not-run" "nothing was copied"; return }
+    $front = Target-Front
+    $textBefore = Target-Text
+    $before = Count-In (Shell-Log) $CLIP_FINISHED
+    Second-Launch @("toggle")
+    Wait-Until "Recording" { (Status) -eq "Recording" } 30 | Out-Null
+    Wait-Until "the clip to finish" { (Count-In (Shell-Log) $CLIP_FINISHED) -gt $before } 90 | Out-Null
+    Second-Launch @("toggle")
+    Wait-Until "the paste" { (Target-Text).Length -gt $textBefore.Length + 20 } 120 | Out-Null
+    $files = Wait-Until "the file back on the clipboard" { Clipboard-Files } 15
+    $same = $files.paths.Count -eq 1 -and $files.paths[0] -eq $script:copied.path
+    $bytes = (Test-Path -LiteralPath $files.paths[0]) -and (Get-FileHash -LiteralPath $files.paths[0]).Hash -eq $script:copied.hash
+    Wait-Until "the pill to hide" { -not (Pill-Shown) } 30 | Out-Null
+    Check "A" "borrowed" "A dictation right after Copy audio pastes its words and puts the file back" (Verdict ($front -and $same -and $bytes -and $files.effect -eq $script:copied.effect)) "the words were pasted into the stand-in app; on the clipboard afterwards: the same file: $same, its bytes: $bytes, Preferred DropEffect: $($files.effect)"
+  }
+  Try-Check "A" "quiet" "The logs name neither the file nor its folder" {
+    if (-not $script:copied) { Check "A" "quiet" "The logs name neither the file nor its folder" "not-run" "nothing was copied"; return }
+    $logs = @(Get-ChildItem (Join-Path $dataDir "logs") -Recurse -File -Filter *.log | ForEach-Object { [IO.File]::Open($_.FullName, "Open", "Read", "ReadWrite") } | ForEach-Object { $r = New-Object IO.StreamReader $_; $r.ReadToEnd(); $r.Close() }) -join "`n"
+    $stem = [IO.Path]::GetFileNameWithoutExtension($script:copied.name)
+    $named = $logs.Contains("$stem.wav"); $folder = $logs.Contains("voice-files")
+    Check "A" "quiet" "The logs name neither the file nor its folder" (Verdict ($logs.Length -gt 0 -and -not $named -and -not $folder)) "$($logs.Length) characters of log; the file's name in them: $named; the voice folder: $folder"
+  }
+
   Try-Check "T" "launch" "Ticking Launch at startup is refused before the switch, and the tick goes back" {
     Invoke-TrayItem "Launch at startup"
     Wait-Until "the refusal in the log" { (Shell-Log).Contains("Could not change launch at startup") } 15 | Out-Null
