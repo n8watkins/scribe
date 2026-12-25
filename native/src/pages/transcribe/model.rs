@@ -95,8 +95,8 @@ pub struct TranscribeModel {
     pub refused: Option<String>,
     /// What is dragged over the page now.
     pub dragged: Option<Dragged>,
-    /// What was, until the mouse moved in the window: the button is up, and
-    /// a drop that comes now is still that drag's.
+    /// What was dragged over the page until the mouse moved in the window.
+    /// That drag is over, and a drop that comes now is still its own.
     pub let_go: Option<Dragged>,
     /// The folder of the last file used, where Browse starts.
     pub folder: Option<PathBuf>,

@@ -61,8 +61,9 @@ mod proof {
         Enter(Vec<PathBuf>),
         Leave,
         Drop(Vec<PathBuf>),
-        /// Windows sends the window a mouse that still moves from the moment
-        /// the button is up, so before the drop.
+        /// Let go with the mouse still moving: from the moment the button is
+        /// up Windows sends the moves to the window, so one comes before the
+        /// drop.
         DropMoving(Vec<PathBuf>),
         MoveMouse,
         Done,

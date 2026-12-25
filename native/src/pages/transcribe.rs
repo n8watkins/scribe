@@ -69,11 +69,11 @@ pub enum FileDrag {
 }
 
 impl FileDrag {
-    /// What a window event says of a drag, if anything. While the button is
-    /// held, Windows sends the mouse to the app the files come from, so a
-    /// mouse move here says it is up. Either the files were let go a moment
-    /// ago, and the drop is still to come, or that app closed, which Windows
-    /// does not say, and the sign would stay.
+    /// What a window event says of a drag, if anything. During a drag Windows
+    /// sends the mouse to the app the files come from, so a mouse move here
+    /// says the drag is over. Either the files were let go a moment ago, and
+    /// the drop is still to come, or that app closed: Windows does not say
+    /// so, and the sign would stay.
     pub fn of(event: &WindowEvent) -> Option<Self> {
         match event {
             WindowEvent::HoveredFile(path) => Some(Self::Over(path.clone())),

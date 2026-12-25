@@ -1920,8 +1920,8 @@ impl Inner {
 
     /// Files dragged over the window go to the Transcribe a file page, while
     /// it is open with nothing over it. The page takes only a drop it saw
-    /// come in, so one that began anywhere else does nothing; one let go
-    /// after the page went only ends the drag.
+    /// come in. A file that comes in or is let go while the page is covered
+    /// or gone only ends the drag the page still remembers.
     fn file_drag(&self, mut drag: FileDrag) {
         if matches!(drag, FileDrag::Over(_) | FileDrag::Dropped(_)) {
             let covered = self.window.borrow().as_ref().is_none_or(|ui| {

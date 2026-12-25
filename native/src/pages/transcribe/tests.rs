@@ -189,6 +189,7 @@ fn a_file_let_go_with_the_mouse_moving_is_taken() {
     hear(&page, [mouse_move()]);
     hear(&page, two().map(WindowEvent::DroppedFile));
     assert_eq!(page.model().problem(), Some(DROP_SEVERAL));
+    assert!(!page.model().awaits_drop(), "the drop ended the drag");
     assert_eq!(page.model().path, clip.to_string_lossy());
 
     // One that left is over, whatever the mouse does then.
@@ -236,6 +237,9 @@ fn the_sign_says_what_letting_go_would_do() {
     model.drag_over(Path::new("notes.txt"));
     assert_eq!(model.dragged, Some(Dragged::Other));
     assert!(model.drop_sign().is_some_and(|sign| !sign.welcome));
+    assert!(model.mouse_moved());
+    assert_eq!(model.drop_sign(), None);
+    assert!(!model.mouse_moved(), "nothing new to draw");
 }
 
 #[test]
