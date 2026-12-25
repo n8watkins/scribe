@@ -20,14 +20,14 @@ on:
       - "crates/scribe-core/**"
       - "docs/media/slint/**"
       - ".github/workflows/web-demo.yml"
+  # A release tag: `publish` uploads what this run packs.
   push:
-    branches: [main]
     tags: ["v*"]
-    paths:
-      - "native/**"
-      - "crates/scribe-core/**"
-      - "docs/media/slint/**"
-      - ".github/workflows/web-demo.yml"
+  # Main, once a night: it tests the day's merges together and saves the cache
+  # pull requests start from (only main saves one). Not on every push to main:
+  # the pull request already ran it.
+  schedule:
+    - cron: "11 7 * * *"
   workflow_dispatch:
 
 permissions:

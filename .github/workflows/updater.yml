@@ -37,16 +37,11 @@ on:
       - ".github/workflows/updater.yml"
       - ".github/scripts/updater/**"
     types: [opened, synchronize, reopened, ready_for_review]
-  push:
-    branches: [main]
-    paths:
-      - "crates/scribe-core/src/updates.rs"
-      - "crates/scribe-desktop/src/start.rs"
-      - "app/src-tauri/src/lib.rs"
-      - "app/src-tauri/src/update_fallback.rs"
-      - "Cargo.lock"
-      - ".github/workflows/updater.yml"
-      - ".github/scripts/updater/**"
+  # Main, once a night: it tests the day's merges together and saves the cache
+  # pull requests start from (only main saves one). Not on every push to main:
+  # the pull request already ran it.
+  schedule:
+    - cron: "53 6 * * *"
   workflow_dispatch:
 
 permissions:

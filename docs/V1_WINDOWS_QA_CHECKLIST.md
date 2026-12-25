@@ -10,7 +10,7 @@ CI (`.github/workflows/ci.yml`) on every pull request:
 
 - Backend formatting, clippy and tests on Windows (with and without the test-only `e2e-audio` feature); frontend lint, tests and build; CLI and MCP server tests; npm and Rust dependency audits.
 
-Windows end-to-end (`.github/workflows/e2e-windows.yml`) on pull requests and pushes to main that change the app, nightly, and on demand:
+Windows end-to-end (`.github/workflows/e2e-windows.yml`) on pull requests that change the app, nightly on main, and on demand:
 
 Hosted runners have an interactive desktop but no audio devices.
 The job builds Scribe Dev with the `e2e-audio` feature, which records a WAV file in place of the microphone (`crates/scribe-core/src/test_audio.rs`), so hotkeys, recording, Whisper and output all run for real.
