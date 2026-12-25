@@ -107,6 +107,27 @@ Scribe removes it after 30 days, and sooner when you clear your history.
 Betas, like stable releases, are published only on the owner's word, which he gives by approving the run in GitHub (see "The owner's approval").
 
 1. Pick a commit of main whose required checks passed (the Actions tab, or `gh run list -R n8watkins/scribe --branch main`).
+   Those are the quick checks.
+   The runs that use the native app as a person does are not among them, and the Beta workflow runs none of them, so look at these three yourself:
+
+   ```sh
+   gh run list -R n8watkins/scribe --workflow native-proofs.yml --event schedule --limit 1 --json headSha,conclusion,createdAt,url
+   gh run list -R n8watkins/scribe --workflow native-updater.yml --branch main --limit 1 --json headSha,conclusion,createdAt,url
+   gh run list -R n8watkins/scribe --workflow native-proofs.yml --commit <your commit, the full SHA> --limit 1 --json event,conclusion,createdAt,url
+   ```
+
+   - The nightly "Native proofs (Windows)" is the only run that proves the window, every page, the keyboard and screen reader round, dictation, the end-to-end test and the memory on the exe as a release builds it.
+     After a merge main does not repeat what the pull request proved, so this run is also the first to see several merges together.
+     It must be green, with no change to `native/` or `crates/` between its commit and yours (`git diff --stat <its commit> <your commit> -- native crates` prints nothing).
+     Otherwise start one by hand, which takes about 45 minutes, and pick the commit it ran on once it is green: `gh workflow run native-proofs.yml -R n8watkins/scribe --ref main`.
+   - "Native updater" proves that one native version updates itself to the next.
+     It runs on main nightly, and after a merge that changes the updater's own files.
+     Its newest run on main must be green, with no change to `native/` or `crates/` since, as above.
+     Otherwise start one by hand, which takes about 20 minutes: `gh workflow run native-updater.yml -R n8watkins/scribe --ref main`.
+   - The last command shows the newest "Native proofs (Windows)" run on your commit itself, which must be green too.
+     Its "Native checks" says that the commit's own proofs passed, on its pull request or on main (`native/README.md`, "How the native checks run").
+     An update that merged by itself has no such run; for that one the nightly run is enough.
+
 2. Try it as a dry run first.
    It builds, install-tests, signs with a throwaway key, writes the feed, and publishes nothing:
 
@@ -185,7 +206,10 @@ This is for after a native `0.22.0` is out; `docs/NATIVE-PHASE4.md`, "Rollback",
 
 1. On an up-to-date `main`, run `npm ci` in the repository root, so the release-kit in `node_modules` is the version `package.json` pins.
    Do not skip it: a checkout can still hold release-kit 2.7.0, which has no rehearsal.
-2. Release through a pull request, naming the bump yourself.
+2. Look at the newest nightly "Native proofs (Windows)" run and the newest "Native updater" run on main, with the first two commands of "Publishing a beta", step 1.
+   Both must be green, with no change to `native/` or `crates/` between their commits and main's newest; otherwise start them by hand, as described there, and wait.
+   Nothing below asks for them: `npm run release:check` and the release's pull request go by the checks main requires.
+3. Release through a pull request, naming the bump yourself.
    For `0.22.0`, the first native release, this is the whole command:
 
    ```sh
@@ -212,8 +236,9 @@ Either way `npm run release:check` runs first and stops the release when:
 - `npm audit` finds what the Release workflow would refuse (`npm run release:audit`, the same two commands).
 
 An update pull request that merges by itself starts no checks on main, because GitHub starts none for a merge made with a workflow's token.
-The Main checks workflow (`main-checks.yml`) starts them a moment later, so main's newest commit can be released or built as a beta.
+The Main checks workflow (`main-checks.yml`) starts the ones main requires a moment later, so main's newest commit can be released or built as a beta.
 If it has not, run it by hand: `gh workflow run main-checks.yml -R n8watkins/scribe`.
+It does not start the native proofs: the nightly run is what proves such an update.
 
 ## What repairs a broken beta
 
@@ -242,6 +267,8 @@ Every stable release and every published beta waits for the owner's click in Git
 2. The run then pauses at "Sign with the updater key", shown as "Waiting", and GitHub emails the owner (and notifies the GitHub mobile app).
 3. Before approving, he checks what he is approving, on the run's page: the tag (a release run's name is its tag, such as `v0.18.0`) or the beta version, and the commit, which must be the one he expects on main.
    Any `v*` tag, on any commit, starts that commit's own `release.yml`, and after the click that workflow gets the key; so an approval is for this tag on this commit, not for "a release".
+   For a stable release, main's "Native checks" on that commit must be green as well (on the commit's page, or with the last command of "Publishing a beta", step 1).
+   The release tool does not wait for it: it merges the release's pull request once the required checks pass, and main's "Native checks" then waits for that pull request's proofs.
 4. He clicks **Review deployments**, ticks `release`, and clicks **Approve and deploy**.
    One approval covers the whole run: it signs, writes the feed and publishes.
    **Reject** stops the run with nothing signed or published.

@@ -17,8 +17,8 @@ name: Native installer
 # it in place and it is started plainly (native/src/this_copy.rs). The fully
 # optimized exe goes through these same scenarios in release.yml's `bridge`
 # job, which installs the exact candidate of every beta and stable release
-# before anything is published. It runs on draft pull requests too, since
-# only the files below start it.
+# before anything is published. A draft pull request waits: the job runs once
+# it is marked ready for review.
 #
 # The paths: what decides the installer (the hooks, the configs, the
 # engine lists in release.yml) and what decides whether the installed exe
@@ -65,8 +65,35 @@ env:
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
+  # Whether the pull request is still a draft. Asked of GitHub, and only when
+  # the event says draft: a push seconds after "Ready for review" can still
+  # say so, and its run replaces the ready one (`isDraft` in native-ci.mjs).
+  # Without an answer the job below runs.
+  draft:
+    name: Is the pull request still a draft
+    if: ${{ github.event.pull_request.draft == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      draft: ${{ steps.draft.outputs.draft }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/native-ci.mjs draft
+
   bridge:
     name: Native installer over the old releases (Windows)
+    needs: draft
+    if: ${{ !cancelled() && needs.draft.outputs.draft != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
