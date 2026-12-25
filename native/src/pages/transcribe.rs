@@ -63,19 +63,23 @@ struct Inner {
 pub enum FileDrag {
     Over(PathBuf),
     Left,
+    /// The mouse moved in the window, so nothing is held over it.
+    MouseMoved,
     Dropped(PathBuf),
 }
 
 impl FileDrag {
-    /// What a window event says of a drag, if anything. A mouse move says
-    /// none is under way: during one, Windows sends the mouse to the app the
-    /// files come from. That app can close without Windows saying the drag
-    /// left, and the sign would stay.
+    /// What a window event says of a drag, if anything. While the button is
+    /// held, Windows sends the mouse to the app the files come from, so a
+    /// mouse move here says it is up. Either the files were let go a moment
+    /// ago, and the drop is still to come, or that app closed, which Windows
+    /// does not say, and the sign would stay.
     pub fn of(event: &WindowEvent) -> Option<Self> {
         match event {
             WindowEvent::HoveredFile(path) => Some(Self::Over(path.clone())),
             WindowEvent::DroppedFile(path) => Some(Self::Dropped(path.clone())),
-            WindowEvent::HoveredFileCancelled | WindowEvent::CursorMoved { .. } => Some(Self::Left),
+            WindowEvent::HoveredFileCancelled => Some(Self::Left),
+            WindowEvent::CursorMoved { .. } => Some(Self::MouseMoved),
             _ => None,
         }
     }
@@ -244,10 +248,11 @@ impl TranscribeController {
         let changed = match drag {
             FileDrag::Over(path) => lock(&self.inner.model).drag_over(&path),
             FileDrag::Left => lock(&self.inner.model).drag_left(),
+            FileDrag::MouseMoved => lock(&self.inner.model).mouse_moved(),
             FileDrag::Dropped(path) => {
                 // The rest of a drop of several has no drag left to end.
-                let dragged = self.model().dragged.is_some();
-                if dragged && let Some(choice) = self.change(TranscribeModel::drop_first) {
+                let awaited = lock(&self.inner.model).awaits_drop();
+                if awaited && let Some(choice) = self.change(TranscribeModel::drop_first) {
                     self.look_at(choice, path);
                 }
                 false

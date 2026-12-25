@@ -3,6 +3,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use scribe_core::error::CommandError;
+use slint::winit_030::winit::{
+    dpi::PhysicalPosition,
+    event::{DeviceId, WindowEvent},
+};
 
 use super::engine::{FileText, TranscribeEngine};
 use super::fixtures::{FixtureTranscribe, LATENCY_MS, PATH, TEXT};
@@ -124,36 +128,82 @@ fn a_refused_drop_ends_the_error_before_it() {
     }
 }
 
+/// The page hears of each window event as the window does.
+fn hear(page: &TranscribeController, events: impl IntoIterator<Item = WindowEvent>) {
+    for event in events {
+        if let Some(drag) = FileDrag::of(&event) {
+            page.drag(drag);
+        }
+    }
+    assert!(page.wait_idle(WAIT));
+}
+
+fn mouse_move() -> WindowEvent {
+    WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(10.0, 10.0),
+    }
+}
+
 /// The app dragging a file can close or crash, and Windows then says no
 /// leave. The mouse moves in the window only when no drag is under way.
 #[test]
 fn a_mouse_move_ends_a_drag_that_never_left() {
-    use slint::winit_030::winit::{
-        dpi::PhysicalPosition,
-        event::{DeviceId, WindowEvent},
-    };
     let folder = tempfile::tempdir().unwrap();
     let clip = folder.path().join("clip.mp3");
     std::fs::write(&clip, b"not read").unwrap();
     let page = TranscribeController::new(Arc::new(FixtureTranscribe::new(None)));
-    let hear = |event: WindowEvent| {
-        if let Some(drag) = FileDrag::of(&event) {
-            page.drag(drag);
-        }
-    };
-    hear(WindowEvent::HoveredFile(clip.clone()));
+    hear(&page, [WindowEvent::HoveredFile(clip.clone())]);
     assert!(page.model().drop_sign().is_some());
-    hear(WindowEvent::CursorMoved {
-        device_id: DeviceId::dummy(),
-        position: PhysicalPosition::new(10.0, 10.0),
-    });
+    hear(&page, [mouse_move()]);
     assert_eq!(page.model().drop_sign(), None, "the sign went");
     // The next file is one file, not the second of the drag that died.
-    hear(WindowEvent::HoveredFile(clip.clone()));
+    hear(&page, [WindowEvent::HoveredFile(clip.clone())]);
     assert_eq!(page.model().dragged, Some(Dragged::Media));
-    hear(WindowEvent::DroppedFile(clip.clone()));
-    assert!(page.wait_idle(WAIT));
+    hear(&page, [WindowEvent::DroppedFile(clip.clone())]);
     assert_eq!(page.model().path, clip.to_string_lossy());
+}
+
+/// Letting go of a file with the mouse still moving: Windows sends the
+/// moves here from the moment the button is up, and the drop comes after.
+#[test]
+fn a_file_let_go_with_the_mouse_moving_is_taken() {
+    let folder = tempfile::tempdir().unwrap();
+    let clip = folder.path().join("clip.mp3");
+    std::fs::write(&clip, b"not read").unwrap();
+    let page = TranscribeController::new(Arc::new(FixtureTranscribe::new(None)));
+    hear(
+        &page,
+        [
+            WindowEvent::HoveredFile(clip.clone()),
+            mouse_move(),
+            mouse_move(),
+            WindowEvent::DroppedFile(clip.clone()),
+        ],
+    );
+    assert_eq!(page.model().path, clip.to_string_lossy());
+
+    // Several are still refused, once, with the field as it was.
+    let two = || [PathBuf::from("a.mp3"), PathBuf::from("b.mp3")];
+    hear(&page, two().map(WindowEvent::HoveredFile));
+    hear(&page, [mouse_move()]);
+    hear(&page, two().map(WindowEvent::DroppedFile));
+    assert_eq!(page.model().problem(), Some(DROP_SEVERAL));
+    assert_eq!(page.model().path, clip.to_string_lossy());
+
+    // One that left is over, whatever the mouse does then.
+    page.edit("typed.wav");
+    hear(
+        &page,
+        [
+            WindowEvent::HoveredFile(clip.clone()),
+            mouse_move(),
+            WindowEvent::HoveredFileCancelled,
+            mouse_move(),
+            WindowEvent::DroppedFile(clip),
+        ],
+    );
+    assert_eq!(page.model().path, "typed.wav");
 }
 
 #[test]

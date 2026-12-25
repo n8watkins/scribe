@@ -95,6 +95,9 @@ pub struct TranscribeModel {
     pub refused: Option<String>,
     /// What is dragged over the page now.
     pub dragged: Option<Dragged>,
+    /// What was, until the mouse moved in the window: the button is up, and
+    /// a drop that comes now is still that drag's.
+    pub let_go: Option<Dragged>,
     /// The folder of the last file used, where Browse starts.
     pub folder: Option<PathBuf>,
     /// Counts what the field was given (typed, picked, dropped), so a
@@ -170,6 +173,7 @@ impl TranscribeModel {
     /// One more file is dragged in (Windows names them one by one). True
     /// when what is shown changed.
     pub fn drag_over(&mut self, path: &Path) -> bool {
+        self.let_go = None;
         let dragged = match self.dragged {
             Some(_) => Dragged::Several,
             None if is_known_media(path) => Dragged::Media,
@@ -178,16 +182,31 @@ impl TranscribeModel {
         self.dragged.replace(dragged) != Some(dragged)
     }
 
-    /// The drag left. True when there was one.
+    /// The drag left. True when what is shown changed.
     pub fn drag_left(&mut self) -> bool {
+        self.let_go = None;
         self.dragged.take().is_some()
+    }
+
+    /// The mouse moved in the window, so nothing is held over it: the sign
+    /// goes, and the drop may still come. True when what is shown changed.
+    pub fn mouse_moved(&mut self) -> bool {
+        let dragged = self.dragged.take();
+        self.let_go = dragged.or(self.let_go);
+        dragged.is_some()
+    }
+
+    /// A drop now would end a drag the page saw come in.
+    pub fn awaits_drop(&self) -> bool {
+        self.dragged.or(self.let_go).is_some()
     }
 
     /// The first file of a drop, which ends the drag. Gives the choice to
     /// look at on the disk ([`Self::dropped`] hears the answer), or `None`
     /// when the drop is refused already.
     pub fn drop_first(&mut self) -> Option<u64> {
-        let dragged = self.dragged.take()?;
+        let let_go = self.let_go.take();
+        let dragged = self.dragged.take().or(let_go)?;
         let refusal = if self.busy {
             DROP_BUSY
         } else if dragged == Dragged::Several {

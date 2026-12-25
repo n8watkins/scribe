@@ -61,6 +61,9 @@ mod proof {
         Enter(Vec<PathBuf>),
         Leave,
         Drop(Vec<PathBuf>),
+        /// Windows sends the window a mouse that still moves from the moment
+        /// the button is up, so before the drop.
+        DropMoving(Vec<PathBuf>),
         MoveMouse,
         Done,
     }
@@ -73,9 +76,9 @@ mod proof {
         let two = vec![clip.clone(), folder.path().join("second.mp3")];
 
         // A window that opens under the pointer is told of a mouse move a
-        // moment later, and a mouse move ends a drag (`FileDrag::of`): it
-        // ended the first one here in about one run of eleven. During a real
-        // drag Windows sends none.
+        // moment later, and a mouse move takes the sign away (`FileDrag::of`):
+        // it did so with the first one here in about one run of eleven. While
+        // a real button is held Windows sends none.
         super::drag::park_pointer();
 
         select_backend().unwrap();
@@ -121,7 +124,7 @@ mod proof {
                 what: "the file dragged in again",
                 model: |m, _| m.dragged == Some(Dragged::Media),
                 sign: true,
-                then: Then::Drop(one),
+                then: Then::DropMoving(one),
             },
             Step {
                 what: "the dropped file in the field",
@@ -170,7 +173,11 @@ mod proof {
                 Then::Enter(files) => target.enter(files),
                 Then::Leave => target.leave(),
                 Then::Drop(files) => target.drop(files),
-                Then::MoveMouse => target.move_mouse(),
+                Then::DropMoving(files) => {
+                    target.move_mouse(300);
+                    target.drop(files);
+                }
+                Then::MoveMouse => target.move_mouse(200),
                 Then::Done => {
                     let _ = slint::quit_event_loop();
                     return;
@@ -300,9 +307,10 @@ mod drag {
             (!target.is_null()).then(|| Self(target.cast(), window as HWND))
         }
 
-        /// The message a mouse move in the window is; the pointer stays.
-        pub fn move_mouse(&self) {
-            let place = (200 << 16) | 200;
+        /// The message a mouse move in the window is; the pointer stays. Of
+        /// two moves to the same place winit reports one.
+        pub fn move_mouse(&self, x: isize) {
+            let place = (200 << 16) | x;
             // SAFETY: a message with no pointers to this process's own window.
             unsafe { SendMessageW(self.1, WM_MOUSEMOVE, 0, place) };
         }
