@@ -1,12 +1,13 @@
 use std::path::Path;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{
     day_file::Removed,
     error::CommandError,
     import::ImportReport,
+    local_day::{created_at_bound, today_bounds},
     models::{ModelRecord, ModelStatus},
     settings::AppSettings,
     stats::BasicStats,
@@ -945,8 +946,18 @@ impl Database {
         Ok(())
     }
 
+    /// Home's numbers. "Today" is the computer's local day.
     pub fn get_basic_stats(&self) -> Result<BasicStats, CommandError> {
-        let today = Utc::now().date_naive();
+        self.basic_stats_at(Utc::now(), &chrono::Local)
+    }
+
+    /// [`Self::get_basic_stats`] when it is `now` on a computer in `zone`.
+    fn basic_stats_at<Tz: TimeZone>(
+        &self,
+        now: DateTime<Utc>,
+        zone: &Tz,
+    ) -> Result<BasicStats, CommandError> {
+        let (from, to) = today_bounds(now, zone);
 
         let (words_today, dictations_today, recording_today, latency_today): (
             Option<i64>,
@@ -962,8 +973,8 @@ impl Database {
                     SUM(COALESCE(duration_ms, 0)),
                     SUM(COALESCE(transcription_latency_ms, 0))
                  FROM transcripts
-                 WHERE substr(created_at, 1, 10) = ?1",
-                [today.to_string()],
+                 WHERE created_at >= ?1 AND created_at < ?2",
+                [created_at_bound(from), created_at_bound(to)],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .map_err(CommandError::database)?;
@@ -2988,6 +2999,173 @@ mod tests {
 
         db.clear_transcript_history().unwrap();
         assert_eq!(db.get_basic_stats().unwrap(), BasicStats::default());
+    }
+
+    use crate::local_day::test_zones::{east, pacific, santiago};
+
+    /// A time of day (`HH:MM:SS`) on a day of December 2026 in `zone`.
+    fn december(zone: chrono::FixedOffset, day: u32, time: &str) -> DateTime<Utc> {
+        let time: chrono::NaiveTime = time.parse().unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        zone.from_local_datetime(&date.and_time(time))
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    /// Saves a three-word dictation whose text was ready at `at`, without
+    /// the retention sweep, which goes by the machine's clock.
+    fn dictated(db: &Database, at: DateTime<Utc>) {
+        let mut transcript = transcript_with_text("one two three");
+        transcript.created_at = at;
+        db.insert_transcript(&transcript).unwrap();
+    }
+
+    /// What Home counts today when it is `now` in `zone`, checked against
+    /// what History lists for that day.
+    fn counted_today<Tz: TimeZone>(db: &Database, now: DateTime<Utc>, zone: &Tz) -> u32 {
+        let stats = db.basic_stats_at(now, zone).unwrap();
+        let (from, to) = today_bounds(now, zone);
+        let listed = db
+            .search_transcripts(
+                None,
+                false,
+                Some(&created_at_bound(from)),
+                Some(&created_at_bound(to)),
+                TranscriptSort::default(),
+                1,
+                0,
+            )
+            .unwrap();
+        assert_eq!(stats.dictations_today, listed.total, "Home and History");
+        assert_eq!(stats.words_today, 3 * stats.dictations_today);
+        stats.dictations_today
+    }
+
+    /// 4 in the afternoon at UTC-8 is midnight UTC: the day goes on.
+    #[test]
+    fn today_goes_on_after_midnight_utc() {
+        let west = east(-8 * 60);
+        let db = Database::in_memory().unwrap();
+        dictated(&db, december(west, 28, "15:59:00"));
+        dictated(&db, december(west, 28, "16:01:00"));
+        assert_eq!(counted_today(&db, december(west, 28, "16:02:00"), &west), 2);
+    }
+
+    #[test]
+    fn today_ends_at_local_midnight_wherever_the_computer_is() {
+        for zone in [east(-8 * 60), east(9 * 60), east(5 * 60 + 30), east(0)] {
+            let db = Database::in_memory().unwrap();
+            for time in ["00:01:00", "08:59:00", "09:01:00", "15:59:00", "16:01:00"] {
+                dictated(&db, december(zone, 28, time));
+            }
+            dictated(&db, december(zone, 28, "23:59:00"));
+            let late = december(zone, 28, "23:59:30");
+            assert_eq!(counted_today(&db, late, &zone), 6, "{zone}");
+
+            // Past midnight the count begins again.
+            let next = december(zone, 29, "00:00:00");
+            assert_eq!(counted_today(&db, next, &zone), 0, "{zone}");
+            dictated(&db, december(zone, 29, "00:01:00"));
+            let next = december(zone, 29, "00:02:00");
+            assert_eq!(counted_today(&db, next, &zone), 1, "{zone}");
+            assert_eq!(counted_today(&db, late, &zone), 6, "{zone}");
+        }
+    }
+
+    /// The averages are of the same dictations as the count.
+    #[test]
+    fn todays_averages_leave_yesterday_out() {
+        let west = east(-8 * 60);
+        let db = Database::in_memory().unwrap();
+        for (day, duration, latency) in [(27, 90_000, 900), (28, 60_000, 300), (28, 30_000, 100)] {
+            let mut transcript = transcript_with_text("one two three");
+            transcript.created_at = december(west, day, "17:00:00");
+            transcript.duration_ms = Some(duration);
+            transcript.transcription_latency_ms = Some(latency);
+            db.insert_transcript(&transcript).unwrap();
+        }
+        let stats = db
+            .basic_stats_at(december(west, 28, "18:00:00"), &west)
+            .unwrap();
+        assert_eq!(stats.dictations_today, 2);
+        assert_eq!(stats.average_wpm, Some(4.0));
+        assert_eq!(stats.average_recording_duration_ms, Some(45_000.0));
+        assert_eq!(stats.average_transcription_latency_ms, Some(200.0));
+        assert_eq!(stats.total_words_transcribed, 9);
+    }
+
+    /// A dictation every half hour over the days the clocks change, one of
+    /// which has no midnight and one an hour twice: each counts on one day.
+    #[test]
+    fn every_dictation_counts_on_one_day_when_the_clocks_change() {
+        for (zone, first, hours) in [
+            (pacific(), "2026-03-07T08:00:00Z", [24, 23, 24]),
+            (pacific(), "2026-10-31T07:00:00Z", [24, 25, 24]),
+            (santiago(), "2026-04-03T03:00:00Z", [24, 25, 24]),
+            (santiago(), "2026-09-05T04:00:00Z", [24, 23, 24]),
+        ] {
+            let db = Database::in_memory().unwrap();
+            let first: DateTime<Utc> = first.parse().unwrap();
+            for half in 0..2 * hours.iter().sum::<u32>() {
+                dictated(&db, first + Duration::minutes(i64::from(30 * half)));
+            }
+            let mut begins = first;
+            for length in hours {
+                let ends = begins + Duration::hours(i64::from(length));
+                // The same all day long.
+                for now in [
+                    begins,
+                    ends - Duration::hours(2),
+                    ends - Duration::seconds(1),
+                ] {
+                    assert_eq!(counted_today(&db, now, &zone), 2 * length, "{now}");
+                }
+                begins = ends;
+            }
+        }
+    }
+
+    /// It began on the 28th and its text was ready on the 29th.
+    #[test]
+    fn a_dictation_past_midnight_counts_on_the_day_its_text_was_ready() {
+        let west = east(-8 * 60);
+        let db = Database::in_memory().unwrap();
+        let mut transcript = transcript_with_text("one two three");
+        transcript.duration_ms = Some(10 * 60 * 1000);
+        transcript.created_at = december(west, 29, "00:04:00");
+        db.insert_transcript(&transcript).unwrap();
+        assert_eq!(counted_today(&db, december(west, 28, "23:59:59"), &west), 0);
+        assert_eq!(counted_today(&db, december(west, 29, "00:05:00"), &west), 1);
+    }
+
+    /// A stored time has no fraction of a second, or 3, 6 or 9 digits of
+    /// one, and a backup's may be in another zone, which a restore turns
+    /// into UTC: the first moment of a day is in it in every form.
+    #[test]
+    fn the_first_moment_of_today_counts_in_every_stored_form() {
+        let west = east(-8 * 60);
+        let mut db = Database::in_memory().unwrap();
+        let midnight = december(west, 28, "00:00:00");
+        for nanoseconds in [0, 1, 1_000, 1_000_000] {
+            dictated(&db, midnight + Duration::nanoseconds(nanoseconds));
+            // The same moments before midnight are yesterday's.
+            dictated(&db, midnight - Duration::nanoseconds(nanoseconds + 1));
+        }
+        let now = december(west, 28, "12:00:00");
+        assert_eq!(counted_today(&db, now, &west), 4);
+
+        // 00:30 on the 28th at UTC-8, and 23:30 on the 27th.
+        let restored = |created_at: &str| -> Transcript {
+            let mut json = serde_json::to_value(transcript_with_text("one two three")).unwrap();
+            json["createdAt"] = created_at.into();
+            serde_json::from_value(json).unwrap()
+        };
+        let backup = [
+            restored("2026-12-28T17:30:00+09:00"),
+            restored("2026-12-27T23:30:00-08:00"),
+        ];
+        db.restore_transcripts(&backup, false).unwrap();
+        assert_eq!(counted_today(&db, now, &west), 5);
     }
 
     #[test]

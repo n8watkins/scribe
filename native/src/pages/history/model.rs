@@ -6,9 +6,10 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, Timelike, Utc};
 use scribe_core::{
     error::CommandError,
+    local_day::{created_at_bound, day_start},
     transcript::{Transcript, TranscriptSearchResult, TranscriptSort},
 };
 
@@ -42,18 +43,12 @@ impl Zone {
         }
     }
 
-    /// Local midnight of `date` as a UTC instant.
-    fn midnight(self, date: NaiveDate) -> Option<DateTime<Utc>> {
-        let naive = date.and_hms_opt(0, 0, 0)?;
+    /// The first instant of `date` here, by the rule Home's numbers for
+    /// today go by.
+    fn day_start(self, date: NaiveDate) -> Option<DateTime<Utc>> {
         match self {
-            Zone::Local => Local
-                .from_local_datetime(&naive)
-                .earliest()
-                .map(|t| t.with_timezone(&Utc)),
-            Zone::Fixed(offset) => offset
-                .from_local_datetime(&naive)
-                .earliest()
-                .map(|t| t.with_timezone(&Utc)),
+            Zone::Local => day_start(date, &Local),
+            Zone::Fixed(offset) => day_start(date, &offset),
         }
     }
 
@@ -176,12 +171,13 @@ pub fn delete_message(transcript: &Transcript) -> String {
     format!("{removed} from this device. This {what} can't be recovered.")
 }
 
-/// `localDayBound`: the UTC instant of local midnight `day_offset` days
-/// after `date`, in JavaScript's `toISOString` form.
+/// `localDayBound`: the UTC instant the local day `day_offset` days after
+/// `date` begins, in the form the engine compares stored times with (today's
+/// view sends JavaScript's `toISOString`, which leaves out an entry from the
+/// day's first millisecond).
 pub fn local_day_bound(date: NaiveDate, day_offset: i64, zone: Zone) -> Option<String> {
     let day = date.checked_add_signed(chrono::Duration::days(day_offset))?;
-    zone.midnight(day)
-        .map(|instant| instant.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+    zone.day_start(day).map(created_at_bound)
 }
 
 /// What a confirm dialog the page asks for says (`ConfirmDialog`).
