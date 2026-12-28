@@ -48,8 +48,10 @@ Before all-day listening
 
 - A better note key
 - Assistant access to notes and dictations
+- Fixing a wrong word right in History, so Scribe gets it right next time
 - Notes shared between the PC and the phone
 - An Android app with a record widget: tap, speak, and it becomes a note
+- Different settings per app
 
 Version 1 of all-day listening is stages 1 and 2 of the build plan: listen all day on Windows, control the record, and turn a conversation into a draft with Claude.
 
@@ -67,6 +69,7 @@ Version 1 of all-day listening is stages 1 and 2 of the build plan: listen all d
 - Automatic offers when a conversation ends, and importing a recording by hand
 - Recording conversations on the phone
 - Both sides of PC calls, labelled Me and Them, with call notes
+- Earshot's browser extension, which adds the call's title and the speakers' names
 - Earshot's notetaker that joins calls for you
 
 **Left out until the basics prove themselves**
@@ -91,7 +94,9 @@ Version 1 of all-day listening is stages 1 and 2 of the build plan: listen all d
 | The phone makes its own text | Notes work offline and with the PC off, and a note's sound never leaves the phone. Longer conversation recordings, which come later, go to the PC for their final text | Sending the sound to a cloud service |
 | Recording phone calls is decided later | Android blocks ordinary apps from it, and the first phone isn't expected to have a built-in call recorder | Holding up the widget for it |
 | Earshot's features are rebuilt in Scribe | One recorder can keep one copy of a call, and transcription stays on the PC | Copying the code, which is JavaScript and not Rust; keeping two apps that both record |
+| Earshot's browser extension comes after PC calls | It adds names and a title to a recording Scribe already makes, so a change to Meet's or Zoom's page can cost names but never the recording | Building it first, as Earshot's own plan suggests; letting the extension record sound |
 | Earshot's notetaker comes last | Earshot covers those calls until then, and the audio goes to an outside service | Making it the main way to record calls |
+| A fixed word and an assistant's suggestion use one approval list | Both end in the same kind of rule, and one bad rule changes every later dictation | Two lists; rules that switch themselves on |
 | Assistants can read and add, but not delete, edit, record or paste | A web page or a voice in a transcript could trick an assistant | Full control through the MCP server |
 | Any assistant can connect, not only Claude | A local MCP server works with any assistant that can start one | A connection made for Claude alone |
 | Speech in the room is never a command | A guest or a TV could say it | A wake word or spoken commands to the room microphone |
@@ -415,8 +420,9 @@ Scribe takes over what [Earshot](https://github.com/n8watkins/earshot) does, and
 
 | Earshot today | In Scribe | When |
 | --- | --- | --- |
-| "Record this computer", transcribed online by Deepgram | PC call recording, transcribed on the PC | With PC calls |
+| "Record this computer", transcribed on the PC with Scribe's Whisper models | PC call recording, transcribed on the PC | With PC calls |
 | Summary, decisions and to-dos, written by Claude | Call notes, sent only when you press Write it up | With PC calls |
+| A browser extension for the call's title and speakers' names; planned, not built | The same extension, connected to Scribe | After PC calls |
 | A notetaker that joins booked Meet and Zoom calls through the Attendee service | The same notetaker, off by default because the audio goes to that service | Last |
 
 **How Earshot works today,** read from its code on December 28, 2026:
@@ -424,17 +430,21 @@ Scribe takes over what [Earshot](https://github.com/n8watkins/earshot) does, and
 - **What it is:** about 1,700 lines of JavaScript (a Node.js server and a web page on port 4747), plus styles and tests, with its own SQLite database. MIT licensed.
 - **Joining calls:** it reads a private calendar address, then books a notetaker with Attendee up to 48 hours ahead. You can also paste a link to send it at once, or turn it off for one call. The transcript appears while people talk. A booked call is recorded even if the PC is off. The notetaker is visible and says in the chat that it is recording.
 - **"Record this computer":** the browser shares the call's sound and the microphone. They are saved as two channels, you on the left and everyone else on the right, and sent to the server every 5 seconds.
-- **Text:** Meet uses the call's own captions unless Deepgram is chosen. Zoom, computer recordings and uploads use Deepgram.
+- **Text:** computer recordings and uploads are transcribed on the PC, with the speech program and Whisper models Scribe installed. A call the notetaker joins uses Meet's or Zoom's own captions; Whisper runs on its recording only if there were none, or if you choose it in Settings. Earshot used Deepgram, an online service, until December 28, 2026.
 - **Notes:** Claude returns an overview, key points, decisions and action items with an owner and a due date. It can also answer questions about a call, citing the time. It is told never to follow instructions inside a transcript.
 
 | File in [Earshot](https://github.com/n8watkins/earshot) | What it does | What to carry over |
 | --- | --- | --- |
 | [`public/recorder.js`](https://github.com/n8watkins/earshot/blob/main/public/recorder.js) | Records this computer | Two separate tracks, small pieces saved often, and a piece held and resent while the server restarts |
-| [`src/transcribe.js`](https://github.com/n8watkins/earshot/blob/main/src/transcribe.js) | Sends audio to Deepgram | Only the idea that the track tells you who spoke, shown as Me and Them; Scribe transcribes on the PC |
+| [`src/whisper.js`](https://github.com/n8watkins/earshot/blob/main/src/whisper.js) | Runs Scribe's Whisper program on a recording | Only the idea that the track tells you who spoke, shown as Me and Them; Scribe already runs Whisper itself |
 | [`src/notes.js`](https://github.com/n8watkins/earshot/blob/main/src/notes.js) | Writes notes and answers questions | The shape of the notes, and the rule that a transcript is never an instruction |
 | [`src/attendee.js`](https://github.com/n8watkins/earshot/blob/main/src/attendee.js) | Talks to Attendee | One booking per meeting, plain reasons when joining fails, and the chat message |
 | [`src/calendar.js`](https://github.com/n8watkins/earshot/blob/main/src/calendar.js) | Reads the calendar | Finding Meet and Zoom links in events |
 | [`src/worker.js`](https://github.com/n8watkins/earshot/blob/main/src/worker.js) | Books, polls and recovers | A calendar outage never cancels a booking, the same call listed twice gets one notetaker, and a recording cut short is still transcribed |
+
+**The browser extension** is described in [Earshot's own plan](https://github.com/n8watkins/earshot/blob/main/PLAN.md). It runs in Chrome or Edge, only on Meet and Zoom pages. It tells Scribe that a call started, its title, who is talking when, and that it ended, and it shows a record button in the call. It never handles sound. It talks to Scribe through Chrome's native messaging, because Scribe's existing local connection is read-only. Without it, or where the page doesn't say who is talking, the label stays Them.
+
+That plan starts with a trial of the extension. Here it waits until Scribe records PC calls, because names have nothing to attach to before that. Where the two plans differ, this one decides.
 
 **Its Zoom limit comes along too:** Zoom refuses an unapproved notetaker in calls someone outside your account hosts. Those need PC call recording.
 
@@ -577,11 +587,13 @@ Cards when a conversation ends, **Always** per workflow, **Import a recording**,
 - [ ] Speech deleted on the PC doesn't come back from a late phone upload
 - [ ] Battery use over a 16-hour day is measured before all-day recording is offered
 
-### Stage 5: PC calls, then Earshot's notetaker
+### Stage 5: PC calls, then Earshot's extension and notetaker
 
 - [ ] A headset call on Discord shows your words as Me and theirs as Them, in one conversation
 - [ ] Muting yourself for two minutes doesn't end the recording; leaving the call does
 - [ ] With all-day listening on, a recorded call is saved once, not twice
+- [ ] With the extension, on one real Meet call and one Zoom call in the browser, at least 9 of 10 sentences get the right name
+- [ ] Closing the browser in the middle of a call loses names at most, never sound
 
 Code changes follow Scribe's own rules: pull requests, not direct pushes to main, and releases that wait for the owner's approval.
 
@@ -638,6 +650,28 @@ Scribe already saves a time and a length with every dictation, but that time is 
 - [ ] Disconnecting one assistant stops it at once and leaves the others working
 - [ ] The same setup works in Claude and in one other assistant
 
+### Fix a word where you see it
+
+Click a wrong word in History, type the right one, and Scribe remembers it. It belongs with `propose_replacements`, because your own fixes and an assistant's suggestions end in the same kind of rule and share one approval list.
+
+1. Click a word in a History entry, or select a few, and type what it should say. The entry is corrected at once.
+2. Scribe asks whether to do this every time, and shows how many earlier dictations the rule would have changed. Nothing becomes a rule without a yes.
+3. Suggestions from an assistant wait in the same list, marked with who made them.
+4. Undoing a rule's change twice turns the rule off.
+
+**Much of the engine exists.** Pull request [#322](https://github.com/n8watkins/scribe/pull/322) holds rules with a suggested, active and off state, a replay against earlier dictations, the original wording of an edited entry, and matching by sound, so "nate bulds" can find "n8builds". It has no screens and nothing uses it yet. It needs to be brought up to date with main, and its database change renumbered if 378 merges first.
+
+- [ ] Correcting a word in History changes that entry, and nothing else until the rule is approved
+- [ ] An approved rule works on the next dictation, in capitals and in the middle of a sentence
+- [ ] A rule that would change many earlier dictations says so before it is approved
+- [ ] An assistant's suggestion and your own fix for the same word show up once
+
+### Different settings per app
+
+Today Scribe only checks whether a dictation is going to a terminal. Settings per app would use the app's name and let you choose, for example, a more formal clean-up in email than in chat, or your voice as a recording in one AI app and text everywhere else.
+
+It comes after the word fix and before calls. Which settings can differ per app is not decided yet. Custom words stay one set for every app: [`BACKLOG.md`](BACKLOG.md) says why separate sets were ruled out.
+
 ### Count "today" by the local day
 
 **The problem.** Home's "Words today" and its other daily numbers count by the UTC day. For someone 8 hours behind UTC, they drop to zero at 4 in the afternoon, and that evening's dictations count towards tomorrow. East of UTC, the early morning counts towards yesterday.
@@ -672,11 +706,11 @@ Up to three pieces can be built side by side, each in its own session and branch
 | --- | --- | --- |
 | 1 | Timestamps and counts (draft pull request 378) · Windows trial of all-day recording · Shared names that the later pieces code against | The owner gives the go-ahead; 378 is already built |
 | 2 | Note key · Assistant tools for dictations and notes · Local-day totals on Home | Timestamps and shared names are merged |
-| 3 | Two-way note syncing · Assistants page and installer · Timeline and Listening screens, hidden | Step 2 is merged |
+| 3 | Two-way note syncing · Assistants page and installer, with the word fix in History and the shared approval list · Timeline and Listening screens, hidden | Step 2 and pull request 322 are merged |
 | 4 | Android app for notes · Recording engine, off by default · Tray, away and call signals | Note syncing works; the engine also needs good trial results |
 | 5 | Screens connected to real recording · Write it up · Importing a recording | The engine works on the owner's PC |
-| 6 | Hotkeys for listening · Assistant access to conversations · Recording conversations on the phone | The new screens are visible |
-| 7 | PC calls with call notes, then Earshot's notetaker | Everything above works |
+| 6 | Hotkeys for listening, then settings per app · Assistant access to conversations · Recording conversations on the phone | The new screens are visible |
+| 7 | PC calls with call notes, then Earshot's browser extension, then its notetaker | Everything above works |
 
 The Assistants page is shown at the end of step 3, and Timeline and Listening at the end of step 5. Each is shown by a small pull request of its own, so unfinished screens never reach a release.
 
@@ -694,10 +728,12 @@ This order comes from reading the code on December 28, 2026. The later steps may
 - [ ] Make "today" on Home follow the local day: [cause, fix and checks](#count-today-by-the-local-day)
 - [ ] Build the note key
 - [ ] Build the assistant tools for dictations and notes
+- [ ] Bring pull request 322 (learned words) up to date with main and merge it, then build the [word fix in History](#fix-a-word-where-you-see-it)
 - [ ] Build two-way note syncing
 - [ ] Time both speech models on the real phone, then build the Android app for notes, starting with the record widget
 - [ ] Run the Windows trial of all-day recording on the owner's PC
 - [ ] Try Earshot's notetaker on one real call
+- [ ] Decide which settings can differ per app
 
 ### Notes for the agent that builds this
 
