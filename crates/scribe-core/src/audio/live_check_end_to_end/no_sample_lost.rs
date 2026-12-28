@@ -4,12 +4,16 @@
 //! Its time moves only when the test says so, and never past anyone who
 //! still has to act on it: the numbers here are exact on any machine.
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{atomic::Ordering, Arc},
+};
 
 use super::*;
 use crate::{
     audio::{act_on_stop_signal, stop_failed, StopLimits, StopSignal},
-    test_room::{wait_for, Microphone, Room, BUFFER},
+    mic_check::{Observation, LEARNED_AFTER},
+    test_room::{wait_for, Microphone, Room, Sends, BUFFER},
 };
 
 const fn ms(ms: u64) -> Duration {
@@ -69,6 +73,50 @@ impl Scene {
         drop(audio);
         *backend.next_dictation().test_clock.lock().unwrap() = Some(room.clock.clone());
         Self { bench, room }
+    }
+
+    /// A microphone Scribe has learned answers at once, so it is watched for
+    /// a mute switch.
+    fn watched() -> Self {
+        let scene = Self::new(&[ORDINARY]);
+        scene.room.live_check.store(true, Ordering::SeqCst);
+        let memory = scene.bench.test.core.backend().mic_memory();
+        for _ in 0..LEARNED_AFTER {
+            memory.learn(
+                Room::DEVICE,
+                Observation {
+                    heard_sound: true,
+                    prompt: true,
+                    ..Observation::default()
+                },
+            );
+        }
+        assert!(memory.watches(Room::DEVICE));
+        scene
+    }
+
+    /// The microphone sends this for `ms`, and the recording, while it runs,
+    /// takes it all.
+    fn sends(&self, sends: Sends, ms: u64) {
+        /// Little enough at once that the recording's file keeps up.
+        const STEP: u64 = 500;
+        let late = ORDINARY.arrives + 3 * crate::test_room::TICK;
+        let core = &self.bench.test.core;
+        *self.room.sends.lock().unwrap() = sends;
+        let mut left = ms;
+        while left > 0 {
+            let step = left.min(STEP);
+            self.room.pass(step);
+            left -= step;
+            wait_for("the recording to take the audio", || {
+                let audio = core.backend().audio().unwrap();
+                let taken = audio.active.as_ref().is_none_or(|session| {
+                    let until = session.heard.get().until;
+                    until.is_some_and(|until| until + late >= self.room.clock.now())
+                });
+                taken && !core.dictation_worker().has_work()
+            });
+        }
     }
 
     /// Presses the key; the sample said at that moment.
@@ -535,4 +583,193 @@ fn a_buffer_lost_on_its_way_is_seen_in_the_recording() {
     };
     assert_eq!((before.end, after.start), (lost, lost + BUFFER));
     scene.bench.test.core.shutdown();
+}
+
+/// The owner's report: his dictations ended after 1.5 s of quiet, whatever
+/// silence limit he set. His microphone sends exact zeros in a pause, which
+/// Scribe took for its mute switch. Speech, 5 s of zeros, speech: one
+/// recording, with both parts in it and the pause between them as long as it
+/// was.
+#[test]
+fn a_pause_of_zeros_does_not_end_the_dictation() {
+    for start in [Intent::Toggle, Intent::StartHold] {
+        let mut scene = Scene::watched();
+        scene.bench.mark();
+        scene.press(start);
+        scene.wait_status(AppStatus::Recording);
+        scene.sends(Sends::Speech, 1_000);
+        scene.sends(Sends::Zeros, 5_000);
+        assert_eq!(
+            (scene.bench.status(), scene.bench.cue_names()),
+            (AppStatus::Recording, vec![Cue::Start]),
+            "{start:?}: 5 s into the pause"
+        );
+        scene.sends(Sends::Speech, 1_000);
+        let stopped = scene.press(Intent::Stop);
+        scene.wait_watchers(&["stop"]);
+        scene.room.pass_until_closed(1);
+        scene.wait_ended(1);
+        scene.wait_settled();
+        assert_eq!(scene.bench.cue_names(), [Cue::Start, Cue::Stop]);
+        assert!(scene.bench.notifications().is_empty());
+        let recordings = scene.room.recordings();
+        let [before, after] = &recordings[0][..] else {
+            panic!("{start:?}: {recordings:?}");
+        };
+        assert!(before.len() >= samples(900), "{start:?}: {before:?}");
+        assert_eq!(after.start - before.end, samples(5_000), "{start:?}");
+        assert!(after.end >= stopped + samples(400), "{start:?}: {after:?}");
+        scene.bench.test.core.shutdown();
+    }
+}
+
+/// The words of the notifications shown since the mark.
+fn told(scene: &Scene) -> Vec<String> {
+    let calls = scene.bench.test.host.calls();
+    let since = calls.into_iter().skip(scene.bench.calls_from);
+    since
+        .filter_map(|call| match call {
+            HostCall::Notify { body, .. } => Some(body),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A mute switch flipped mid-sentence, or a long pause on a microphone that
+/// sends zeros in one: told after 10 s, once, and nothing ends. Hold to talk
+/// runs until the key is let go, and what is said after the zeros is in the
+/// recording.
+#[test]
+fn hold_to_talk_runs_through_15_s_of_zeros_which_are_told_once() {
+    let mut scene = Scene::watched();
+    scene.bench.mark();
+    scene.press(Intent::StartHold);
+    scene.wait_status(AppStatus::Recording);
+    scene.sends(Sends::Speech, 1_000);
+    scene.sends(Sends::Zeros, 9_900);
+    assert_eq!(scene.bench.cue_names(), [Cue::Start], "9.9 s of zeros");
+    scene.sends(Sends::Zeros, 200);
+    wait_for("the warning", || !told(&scene).is_empty());
+    let warning =
+        ["Your microphone went silent. Check its mute switch. Scribe is still recording."];
+    assert_eq!(told(&scene), warning);
+    assert!(scene.bench.events().contains(&"scribe:microphone-off"));
+    scene.sends(Sends::Zeros, 4_900);
+    scene.sends(Sends::Speech, 1_000);
+    // Muted a second time.
+    scene.sends(Sends::Zeros, 12_000);
+    scene.sends(Sends::Speech, 1_000);
+    assert_eq!(scene.bench.status(), AppStatus::Recording);
+    assert_eq!(scene.bench.cue_names(), [Cue::Start, Cue::Error]);
+    assert_eq!(told(&scene), warning);
+
+    let released = scene.press(Intent::Stop);
+    scene.wait_watchers(&["stop"]);
+    scene.room.pass_until_closed(1);
+    scene.wait_ended(1);
+    scene.wait_settled();
+    assert_eq!(scene.bench.cue_names(), [Cue::Start, Cue::Error, Cue::Stop]);
+    let recordings = scene.room.recordings();
+    let [first, second, third] = &recordings[0][..] else {
+        panic!("{recordings:?}");
+    };
+    assert_eq!(second.start - first.end, samples(15_000));
+    assert_eq!(third.start - second.end, samples(12_000));
+    assert!(third.end >= released + samples(400), "{third:?}");
+    scene.bench.test.core.shutdown();
+}
+
+/// The silence limit the person set is what ends a toggled dictation in a
+/// stretch of zeros, as it ends one in any other silence: the text is pasted
+/// as usual. One no longer than the warning takes ends it with no warning.
+#[test]
+fn only_the_silence_limit_ends_a_dictation_in_a_stretch_of_zeros() {
+    let shipped = crate::settings::AppSettings::default().silence_auto_stop_ms;
+    assert_eq!(shipped, 60_000);
+    for (limit, cues) in [
+        (shipped, &[Cue::Start, Cue::Error, Cue::Stop][..]),
+        (10_000, &[Cue::Start, Cue::Stop]),
+    ] {
+        let mut scene = Scene::watched();
+        {
+            let db = scene.bench.test.core.backend().db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.silence_auto_stop_ms = limit;
+            db.save_settings(&settings).unwrap();
+        }
+        let limit = u64::from(limit);
+        scene.bench.mark();
+        scene.press(Intent::Toggle);
+        scene.wait_status(AppStatus::Recording);
+        scene.sends(Sends::Speech, 1_000);
+        scene.sends(Sends::Zeros, limit - 100);
+        assert_eq!(scene.bench.status(), AppStatus::Recording, "{limit} ms");
+        scene.room.pass(200);
+        scene.wait_watchers(&["stop"]);
+        scene.room.pass_until_closed(1);
+        scene.wait_ended(1);
+        scene.wait_settled();
+        assert_eq!(scene.bench.cue_names(), cues, "{limit} ms");
+        let ended = scene.bench.test.host.events().iter().find_map(|event| {
+            let CoreEvent::RecordingStopped(result) = event else {
+                return None;
+            };
+            Some((result.duration_ms, result.disconnected))
+        });
+        let (ms, disconnected) = ended.unwrap();
+        assert!((limit + 900..limit + 1_600).contains(&ms), "{ms} ms");
+        assert!(!disconnected, "not pasted");
+        scene.bench.test.core.shutdown();
+    }
+}
+
+/// The key is pressed just before the warning is due: the zeros of the last
+/// word's grace do not bring it, since nothing is recording any more.
+#[test]
+fn a_dictation_stopped_before_the_warning_is_not_told_of_its_zeros() {
+    let mut scene = Scene::watched();
+    scene.bench.mark();
+    scene.press(Intent::Toggle);
+    scene.wait_status(AppStatus::Recording);
+    scene.sends(Sends::Speech, 1_000);
+    scene.sends(Sends::Zeros, 9_800);
+    scene.stop();
+    scene.room.pass_until_closed(1);
+    scene.wait_ended(1);
+    scene.wait_settled();
+    assert_eq!(scene.bench.cue_names(), [Cue::Start, Cue::Stop]);
+    assert_eq!(told(&scene), Vec::<String>::new());
+    scene.bench.test.core.shutdown();
+}
+
+/// A microphone Scribe has not learned, or knows to send zeros in pauses:
+/// zeros in the middle are never told, and a recording of nothing else is
+/// told at the stop, as ever.
+#[test]
+fn an_unwatched_microphone_is_told_only_at_the_stop_of_an_all_zeros_recording() {
+    for (first, cues, titles) in [
+        (Sends::Speech, &[Cue::Start, Cue::Stop][..], &[][..]),
+        (
+            Sends::Zeros,
+            &[Cue::Start, Cue::Stop, Cue::Error],
+            &["Scribe can't hear your microphone"],
+        ),
+    ] {
+        let mut scene = Scene::new(&[ORDINARY]);
+        scene.room.live_check.store(true, Ordering::SeqCst);
+        scene.bench.mark();
+        scene.press(Intent::Toggle);
+        scene.wait_status(AppStatus::Recording);
+        scene.sends(first, 1_000);
+        scene.sends(Sends::Zeros, 15_000);
+        assert_eq!(scene.bench.status(), AppStatus::Recording);
+        assert_eq!(scene.bench.cue_names(), [Cue::Start], "{first:?}");
+        scene.stop();
+        scene.room.pass_until_closed(1);
+        scene.wait_ended(1);
+        scene.wait_settled();
+        assert_eq!(scene.bench.cue_names(), cues, "{first:?}");
+        assert_eq!(scene.bench.notifications(), titles, "{first:?}");
+        scene.bench.test.core.shutdown();
+    }
 }

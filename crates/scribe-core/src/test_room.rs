@@ -18,7 +18,7 @@ use std::{
     collections::HashMap,
     ops::Range,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard, PoisonError,
     },
     thread::{JoinHandle, ThreadId},
@@ -70,12 +70,22 @@ fn position(samples: &[i16]) -> Option<usize> {
 }
 
 /// The parts of the room a recording holds, in the recording's order. One
-/// part means nothing is missing and nothing is doubled inside it.
+/// part means nothing is missing and nothing is doubled inside it. Zeros
+/// between two parts ([`Sends::Zeros`]) must be as many as the samples they
+/// stand for.
 pub(crate) fn heard(recording: &[i16]) -> Vec<Range<usize>> {
-    let mut parts = Vec::new();
+    let mut parts: Vec<Range<usize>> = Vec::new();
     let mut rest = recording;
     while !rest.is_empty() {
+        let zeros = rest.iter().take_while(|sample| **sample == 0).count();
+        rest = &rest[zeros..];
+        if rest.is_empty() {
+            break;
+        }
         let from = position(rest).expect("a recording of the room");
+        if let Some(before) = parts.last().filter(|_| zeros > 0) {
+            assert_eq!(before.end + zeros, from, "zeros of another length");
+        }
         let len = rest
             .iter()
             .enumerate()
@@ -209,6 +219,22 @@ pub(crate) struct Microphone {
     pub(crate) arrives: Duration,
 }
 
+/// What the microphones make of the room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sends {
+    /// A quiet room, below the level of speech.
+    Quiet,
+    /// Someone speaks: [`SPEECH`] times as loud.
+    Speech,
+    /// Exact zeros: a closed noise gate, or a mute switch.
+    Zeros,
+}
+
+/// How much louder speech is than the room. Its quietest sample is louder
+/// than the loudest of the quiet room, so a recording tells them apart.
+const SPEECH: i16 = 4;
+const LOUDEST_QUIET: i16 = QUIETEST + 2 * DIGITS as i16;
+
 struct Stream {
     number: usize,
     arrives: Duration,
@@ -229,6 +255,11 @@ pub(crate) struct Room {
     streams: Mutex<Vec<Stream>>,
     /// The buffer that holds this sample is lost on its way.
     pub(crate) loses: Mutex<Option<usize>>,
+    /// What the microphones send from now on.
+    pub(crate) sends: Mutex<Sends>,
+    /// Scribe watches the microphones for a mute switch and learns about
+    /// them, as [`Room::DEVICE`].
+    pub(crate) live_check: AtomicBool,
     /// When each stream was closed, in order.
     closed: Mutex<Vec<(usize, Instant)>>,
     /// What every finished recording held.
@@ -236,6 +267,9 @@ pub(crate) struct Room {
 }
 
 impl Room {
+    /// The microphones' id.
+    pub(crate) const DEVICE: &'static str = "room";
+
     /// The last of `microphones` stands for all after it too.
     pub(crate) fn new(microphones: &[Microphone]) -> Self {
         let now = Instant::now();
@@ -250,6 +284,8 @@ impl Room {
             opened: AtomicUsize::new(0),
             streams: Mutex::default(),
             loses: Mutex::default(),
+            sends: Mutex::new(Sends::Quiet),
+            live_check: AtomicBool::new(false),
             closed: Mutex::default(),
             saved: Mutex::default(),
         }
@@ -328,6 +364,7 @@ impl Room {
     }
 
     fn deliver(&self, now: Instant) {
+        let sends = *self.sends.lock().unwrap();
         for stream in self.streams.lock().unwrap().iter_mut() {
             while !stream.dead && self.time_of(stream.buffer + 1) + stream.arrives <= now {
                 let from = stream.buffer * BUFFER;
@@ -340,8 +377,14 @@ impl Room {
                 {
                     continue;
                 }
+                let louder = match sends {
+                    _ if !hears => 0,
+                    Sends::Quiet => 1,
+                    Sends::Speech => SPEECH,
+                    Sends::Zeros => 0,
+                };
                 let samples = (from..from + BUFFER)
-                    .map(|at| f32::from(if hears { sample(at) } else { 0 }) / f32::from(i16::MAX))
+                    .map(|at| f32::from(sample(at) * louder) / f32::from(i16::MAX))
                     .collect();
                 (stream.send)(samples, self.time_of(stream.buffer));
             }
@@ -395,6 +438,13 @@ impl Room {
                 .unwrap()
                 .into_samples::<i16>()
                 .map(Result::unwrap)
+                .map(|sample| {
+                    if sample.abs() > LOUDEST_QUIET {
+                        sample / SPEECH
+                    } else {
+                        sample
+                    }
+                })
                 // The zeros before the microphone heard anything.
                 .skip_while(|sample| *sample == 0)
                 .collect()
@@ -421,6 +471,9 @@ fn a_recording_says_exactly_what_it_holds() {
     assert_eq!(heard(&lost), [320..640, 800..1_600]);
     let doubled = [room(320..640), room(480..1_600)].concat();
     assert_eq!(heard(&doubled), [320..640, 480..1_600]);
+    // Zeros in between, for as long as they lasted.
+    let paused = [room(320..640), vec![0; 160], room(800..1_600)].concat();
+    assert_eq!(heard(&paused), [320..640, 800..1_600]);
     // Low enough to pass for a quiet room.
     assert!(room(0..9_000).iter().all(|value| value.abs() < 560));
 }

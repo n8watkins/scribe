@@ -333,7 +333,7 @@ pub struct AudioService {
 /// (`mic_check::LiveWatch`, `mic_check::MicMemory`).
 struct LiveSetup {
     /// The device answers at once: the start cue waits for its first sound,
-    /// and silence ends the recording.
+    /// and nothing but zeros until then ends the recording.
     watched: bool,
     /// Where to record what this recording showed about the device; `None`
     /// for an input that is not a microphone (the end-to-end test audio
@@ -508,8 +508,8 @@ impl AudioService {
             self.fallback_logged = None;
         }
         // A microphone known to answer at once is watched from its first
-        // moments: the start cue waits for its first sound, and silence ends
-        // the recording (`mic_check::LiveWatch`).
+        // moments: the start cue waits for its first sound, and nothing but
+        // zeros until then ends the recording (`mic_check::LiveWatch`).
         let mic_memory = core.backend().mic_memory().clone();
         let watched = input.live_check && mic_memory.watches(&input.info.id);
         let start_cue_played = Arc::new(AtomicBool::new(!watched));
@@ -1161,9 +1161,9 @@ fn emit_recording_stopped(parts: Parts, result: &RecordingResult) {
     emit_recording_ended(parts, result, true);
 }
 
-/// Tells the UI a recording ended because the microphone went away or went
-/// silent: no stop cue, since the error cue ([`mic_check::announce`])
-/// follows and one event gets one sound.
+/// Tells the UI a recording ended because the microphone went away or sent
+/// only zeros from the start: no stop cue, since the error cue
+/// ([`mic_check::announce`]) follows and one event gets one sound.
 fn emit_recording_lost(parts: Parts, result: &RecordingResult) {
     emit_recording_ended(parts, result, false);
 }
@@ -1249,28 +1249,10 @@ fn stop_timed_out_recording(
     Ok(Some(result))
 }
 
-/// Recovers from a capture stream that errored (the microphone was unplugged
-/// or disabled) or stopped delivering audio, mid-recording. Runs on the
-/// dictation worker. See [`finish_lost_microphone`].
-pub(crate) fn finish_disconnected_recording(
-    core: &Core,
-    session_id: &str,
-) -> Result<(), CommandError> {
-    finish_lost_microphone(core, session_id, MicOff::Lost)
-}
-
-/// A watched microphone sent only zeros (`mic_check::LiveWatch`): from its
-/// first moments (`heard_sound` false), or for a long stretch after it had
-/// sent sound (its mute switch was flipped while recording). Runs on the
-/// dictation worker; a no-op when `session_id` is no longer recording.
-pub(crate) fn finish_silent_recording(
-    core: &Core,
-    session_id: &str,
-    heard_sound: bool,
-) -> Result<(), CommandError> {
-    if heard_sound {
-        return finish_lost_microphone(core, session_id, MicOff::Silent);
-    }
+/// A watched microphone sent only zeros in its first moments
+/// (`mic_check::LiveWatch`). Runs on the dictation worker; a no-op when
+/// `session_id` is no longer recording.
+pub(crate) fn finish_silent_recording(core: &Core, session_id: &str) -> Result<(), CommandError> {
     let parts = Parts::of(core);
     let state = parts.backend;
     if !is_active_session(parts, session_id)? {
@@ -1307,15 +1289,19 @@ fn is_active_session(parts: Parts, session_id: &str) -> Result<bool, CommandErro
         .is_some_and(|active| active == session_id))
 }
 
-/// Ends a recording whose microphone went away (`off` is [`MicOff::Lost`])
-/// or went silent after sending sound ([`MicOff::Silent`]): at once, with
-/// the error cue and notification in place of the stop cue. What was
+/// Ends a recording whose microphone went away mid-recording: its capture
+/// stream errored (unplugged, disabled) or stopped delivering audio. At once,
+/// with the error cue and notification in place of the stop cue. What was
 /// captured before is kept: when it holds speech it is transcribed and saved
 /// to History, not pasted (the user is told so; they may have moved on, and
 /// a cut-off sentence is not what they meant to type); when it doesn't,
-/// nothing is saved. A no-op when the session already ended (the user
-/// stopped first, or a duplicate error callback slipped past the guard).
-fn finish_lost_microphone(core: &Core, session_id: &str, off: MicOff) -> Result<(), CommandError> {
+/// nothing is saved. Runs on the dictation worker; a no-op when the session
+/// already ended (the user stopped first, or a duplicate error callback
+/// slipped past the guard).
+pub(crate) fn finish_disconnected_recording(
+    core: &Core,
+    session_id: &str,
+) -> Result<(), CommandError> {
     let parts = Parts::of(core);
     if !is_active_session(parts, session_id)? {
         log::info!(
@@ -1335,7 +1321,7 @@ fn finish_lost_microphone(core: &Core, session_id: &str, off: MicOff) -> Result<
             return Ok(());
         }
     };
-    mic_check::announce(parts, off);
+    mic_check::announce(parts, MicOff::Lost);
 
     // Stopping moved the state machine into Transcribing (valid audio) or Idle
     // (too short, already said why). Finish the same way the manual-stop /
@@ -1563,10 +1549,17 @@ fn recording_worker(
                         last_audio = Instant::now();
                         got_audio = true;
                         maybe_emit_level(core.host().as_ref(), &info.session_id, &chunk.samples, &mut last_level_emit);
-                        if let Some(signal) = watch.observe(&chunk.samples) {
+                        let live_signal = watch.observe(&chunk.samples);
+                        let stop_signal = stop_policy.observe(&chunk.samples);
+                        // Zeros that end the recording (a short silence
+                        // limit) are not also told as a mute.
+                        let live_signal = live_signal.filter(|signal| {
+                            *signal != mic_check::LiveSignal::WentSilent || !stop_policy.fired
+                        });
+                        if let Some(signal) = live_signal {
                             act_on_live_signal(&core, &info.session_id, signal, &live);
                         }
-                        if let Some(signal) = stop_policy.observe(&chunk.samples) {
+                        if let Some(signal) = stop_signal {
                             act_on_stop_signal(&core, &info.session_id, signal, limits);
                         }
                         if let Some(link) = incremental.as_mut() {
@@ -1915,7 +1908,8 @@ impl StopPolicy {
 }
 
 /// Carries out a [`mic_check::LiveSignal`] from the recording worker. A stop
-/// is queued on the dictation worker, like [`act_on_stop_signal`]'s.
+/// is queued on the dictation worker, like [`act_on_stop_signal`]'s; telling
+/// the user waits for nothing, so it is done here.
 fn act_on_live_signal(
     core: &Core,
     session_id: &str,
@@ -1939,19 +1933,23 @@ fn act_on_live_signal(
             core.dictation_worker()
                 .send(DictationCommand::FinishSilent {
                     session_id: session_id.to_string(),
-                    heard_sound: false,
                 });
         }
         mic_check::LiveSignal::WentSilent => {
+            // Stopped already, and only kept open for the last word: "still
+            // recording" would be wrong.
+            let stopping = core
+                .backend()
+                .app_state()
+                .is_ok_and(|state| *state.status() == AppStatus::Stopping);
+            if stopping {
+                return;
+            }
             log::warn!(
-                "Session {session_id}: the microphone went to zeros for {:?} after sending sound; ending it",
+                "Session {session_id}: the microphone sent only zeros for {:?} after sending sound; still recording",
                 mic_check::SILENT_STRETCH
             );
-            core.dictation_worker()
-                .send(DictationCommand::FinishSilent {
-                    session_id: session_id.to_string(),
-                    heard_sound: true,
-                });
+            mic_check::announce(Parts::of(core), MicOff::WentSilent);
         }
     }
 }
@@ -2686,7 +2684,7 @@ impl OpenedInput {
         room.open();
         OpenedInput {
             info: MicrophoneInfo {
-                id: "room".into(),
+                id: crate::test_room::Room::DEVICE.into(),
                 name: "Room".into(),
                 endpoint_id: None,
                 is_default: true,
@@ -2697,7 +2695,7 @@ impl OpenedInput {
             sample_rate: crate::test_room::RATE,
             channels: 1,
             shares_its_name: false,
-            live_check: false,
+            live_check: room.live_check.load(Ordering::SeqCst),
             source: InputSource::Room(room),
         }
     }
@@ -4893,40 +4891,6 @@ mod live_check_end_to_end {
 
         assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop, Cue::Error]);
         assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
-        assert!(bench
-            .test
-            .core
-            .backend()
-            .last_transcript()
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn a_mute_switch_flipped_mid_recording_ends_it_with_the_error_cue() {
-        let mut bench = Bench::new();
-        bench.learn_working_microphone();
-        let mut audio = room_noise(500);
-        audio.extend(zeros(4_000));
-        bench.microphone(&audio, Some(DEVICE));
-        bench.mark();
-
-        bench.press(Intent::Toggle);
-        bench.wait_until("the error cue", 4_000, || {
-            bench.cue_names().contains(&Cue::Error)
-        });
-        bench.wait_settled(5_000);
-        let cues = bench.cues();
-        assert_eq!(bench.cue_names(), [Cue::Start, Cue::Error], "no stop cue");
-        // 0.5 s of sound, then 1.5 s of zeros, plus a little scheduling.
-        assert!(
-            (1_900..3_000).contains(&cues[1].1),
-            "after {} ms",
-            cues[1].1
-        );
-        assert_eq!(bench.notifications(), ["Scribe can't hear your microphone"]);
-        // What came before the mute is handed on to be transcribed, never
-        // dropped for the mute; with no speech model here nothing is saved.
         assert!(bench
             .test
             .core

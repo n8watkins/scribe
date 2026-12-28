@@ -19,12 +19,13 @@ pub const TEST_CLIP_MS: u64 = 1600;
 /// The microphone-off codes the engine has already announced with its cue
 /// and notification (`MICROPHONE_OFF_CODES` in `app/src/backend.ts`), so the
 /// page says nothing more for them.
-pub const MICROPHONE_OFF_CODES: [&str; 6] = [
+pub const MICROPHONE_OFF_CODES: [&str; 7] = [
     "microphone_muted",
     "microphone_access_off",
     "microphone_blocked",
     "no_microphone_selected",
     "microphone_silent",
+    "microphone_went_silent",
     "microphone_lost",
 ];
 

@@ -152,8 +152,9 @@ pub enum Heard {
     SaveFailed { message: String },
     /// `scribe:dictation-empty`.
     NothingHeard { message: String, recoverable: bool },
-    /// `scribe:microphone-off`; `quiets` for a microphone lost or silent
-    /// mid-recording, whose salvaged dictation follows.
+    /// `scribe:microphone-off`; `quiets` for a microphone lost or silent,
+    /// which ended the recording: a salvaged dictation may follow. Not for
+    /// one that went silent in a recording that goes on.
     MicrophoneOff { message: String, quiets: bool },
     /// `scribe:output-failed`.
     OutputFailed { message: String },

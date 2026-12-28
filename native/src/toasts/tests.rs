@@ -270,6 +270,25 @@ fn a_lost_microphone_quiets_the_routine_notices_until_the_next_recording() {
 }
 
 #[test]
+fn a_microphone_that_went_silent_is_told_and_its_recording_goes_on_as_usual() {
+    let mut gates = Gates::new();
+    gates.set_settings(true, true);
+    let told = f::microphone_off(MicOff::WentSilent, MicOff::WentSilent.message());
+    let outcome = gates.take(Heard::of(&told).unwrap());
+    assert!(!outcome.quiet);
+    assert_eq!(
+        outcome.notice,
+        Some(Notice::new(
+            Tone::Error,
+            "Your microphone went silent. Check its mute switch. Scribe is still recording."
+        ))
+    );
+    for routine in [f::transcribed("hi"), f::output("completed", "Pasted.")] {
+        assert!(gates.take(Heard::of(&routine).unwrap()).notice.is_some());
+    }
+}
+
+#[test]
 fn the_microphone_fallback_is_told_once_per_unplugging() {
     let mut gates = Gates::new();
     let fallback = || Heard::of(&f::recording_started("Laptop Mic", true)).unwrap();

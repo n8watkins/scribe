@@ -559,7 +559,8 @@ function App() {
           "scribe:microphone-off",
           (event) => {
             // A microphone lost mid-recording is followed by the salvage
-            // transcription, whose routine notices would bury this one.
+            // transcription, whose routine notices would bury this one. After
+            // "went_silent" the recording goes on, and so do its notices.
             if (event.payload.reason === "lost" || event.payload.reason === "silent") {
               suppressRoutineNoticesUntilRef.current =
                 Date.now() + DISCONNECT_NOTICE_SUPPRESS_MS;
