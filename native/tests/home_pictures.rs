@@ -376,6 +376,18 @@ fn every_state_matches_its_golden_pictures() {
             }
         }
     }
+    // Temporary: the changed pictures, taken from the run's log.
+    for file in std::fs::read_dir(diffs()).into_iter().flatten().flatten() {
+        use base64::Engine as _;
+        let name = file.file_name().to_string_lossy().to_string();
+        if name.ends_with("-actual.png") {
+            let bytes = std::fs::read(file.path()).unwrap();
+            let text = base64::engine::general_purpose::STANDARD.encode(bytes);
+            for (i, part) in text.as_bytes().chunks(6000).enumerate() {
+                println!("PICTURE home {name} {i} {}", String::from_utf8_lossy(part));
+            }
+        }
+    }
     assert!(
         failures.is_empty(),
         "{}\nThe pictures are in {}; if the change is meant, refresh with SCRIBE_HOME_GOLDENS=1",
