@@ -7,14 +7,16 @@
 //! dialog taking the focus, a press on blank space, the window going to
 //! the back, another page, the window closing), a screen reader's press,
 //! the engine's refusals in today's words with the
-//! working shortcut kept, Reset to defaults, Refresh, and Tab, Shift+Tab,
-//! Enter and Space outside a recording. One test, so the testing backend is
+//! working shortcut kept, Reset to defaults, Refresh, Tab, Shift+Tab,
+//! Enter and Space outside a recording, and the row whose key cannot be
+//! changed ("Paste your voice"). One test, so the testing backend is
 //! set up once.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use scribe_core::events::CoreEvent;
 use scribe_native::{
     nav::Page,
     pages::hotkeys::fixtures::FixtureHotkeys,
@@ -154,6 +156,74 @@ fn the_hotkeys_page_works_on_the_fixture_engine() {
         triggers, 5,
         "every row but Hold to talk has Press and Release"
     );
+
+    // ---- "Paste your voice", under Toggle dictation: a row like the
+    // others whose key is only said, with nothing to press or choose ----
+    let row_top = |row: &str| {
+        with_role(&ui, row, AccessibleRole::Groupbox)
+            .unwrap_or_else(|| panic!("the {row} row"))
+            .absolute_position()
+            .y
+    };
+    assert!(row_top("Toggle dictation") < row_top("Paste your voice"));
+    assert!(row_top("Paste your voice") < row_top("Paste last transcript"));
+    assert_eq!(
+        row_line(&ui, "Paste your voice"),
+        "Tap it while you talk. The pill turns green and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
+    );
+    let key = {
+        let keys: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "FixedKey").collect();
+        assert_eq!(keys.len(), 1, "one key that cannot be changed");
+        keys.into_iter().next().unwrap()
+    };
+    assert_eq!(key.accessible_role(), Some(AccessibleRole::Text));
+    assert_eq!(
+        key.accessible_label().as_deref(),
+        Some("Paste your voice: Shift. This key can't be changed.")
+    );
+    let binds = ElementHandle::find_by_element_type_name(&ui, "BindKey").count();
+    assert_eq!(binds, 6, "six keys that can");
+    // A click on it records nothing.
+    key.mock_single_click(PointerEventButton::Left);
+    pump(&main);
+    assert!(!engine.calls().contains(&"suspend".to_string()));
+    // Tab passes it by: from Toggle's button to Paste's choice, then to
+    // Paste's button, which records Paste's own shortcut.
+    bind(&ui, "Toggle dictation").mock_single_click(PointerEventButton::Left);
+    pump(&main);
+    assert!(recording(&ui, "Toggle dictation"));
+    // A click on its key ends a recording, as one on any row's words does.
+    key.mock_single_click(PointerEventButton::Left);
+    pump(&main);
+    assert!(!recording(&ui, "Toggle dictation"));
+    assert!(!engine.suspended());
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(
+        recording(&ui, "Paste last transcript"),
+        "Tab, Tab from Toggle's button reached Paste's"
+    );
+    press(&ui, Key::Escape);
+    pump(&main);
+    assert!(!engine.suspended());
+    // It says what to turn on while recordings are not kept, and follows
+    // the settings while the page is open.
+    let page = main.hotkeys().unwrap();
+    let settings = engine.edit_settings(|s| s.save_audio_clips = false);
+    page.on_event(&CoreEvent::SettingsChanged(settings));
+    pump(&main);
+    assert_eq!(
+        row_line(&ui, "Paste your voice"),
+        "Off while Save audio clips is off. Turn it on in Your data to paste your voice as a .wav file."
+    );
+    let settings = engine.edit_settings(|s| s.save_audio_clips = true);
+    page.on_event(&CoreEvent::SettingsChanged(settings));
+    pump(&main);
+    assert!(row_line(&ui, "Paste your voice").starts_with("Tap it while you talk."));
+    // Not kept: the page's state goes when the page does.
+    drop(page);
 
     // ---- by mouse: a click records; Ctrl+Alt+K is saved ----
     bind(&ui, "Paste last transcript").mock_single_click(PointerEventButton::Left);

@@ -3,7 +3,7 @@
 Private, local-first dictation for Windows.
 Scribe for macOS and Linux is paused (December 2026): Scribe continues on Windows, and the macOS and Linux versions may come back later.
 Hold a hotkey, talk, and release to transcribe on your own machine with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and insert the result wherever your cursor is.
-Your audio never leaves your PC, and no account is required.
+Your audio stays on your PC unless you paste a recording somewhere yourself, and no account is required.
 Optional GitHub backup is off by default and uploads text only to a private repository you control: notes and your replacements list (`replacements.txt`) by default and, if enabled, every transcript, but never audio.
 Scribe is free and open source under the MIT license.
 
@@ -16,7 +16,7 @@ Scribe is free and open source under the MIT license.
 - **Live transcription:** phrases are transcribed in the background while you're still talking, so text is ready the moment you stop.
   You can watch it build up on the pill.
 - **Floating pill:** a small always-on-top status pill shows recording/transcribing state even while the app is hidden in the tray, with a live waveform. Drag it anywhere; it remembers its spot. Click it to stop recording. Colors and background are configurable.
-- **Send your voice (new Windows app):** tap `Shift` while you talk, or hold it as you finish, and the pill turns green: Scribe pastes the recording as a sound file, for AI chats that can listen, instead of the text.
+- **Paste your voice (new Windows app):** tap `Shift` while you talk, or hold it as you finish, and the pill turns green: Scribe pastes the recording as a `.wav` file, for AI chats that can listen, instead of the text.
   The transcript is in History as always.
   When the app takes no files, when it is a terminal, or when **Save audio clips** is off, Scribe types the text and says why.
 - **Paste last transcript:** a hotkey re-inserts your most recent dictation anywhere, instantly.
@@ -111,6 +111,7 @@ These are the Windows defaults; macOS uses `Control+Option` and Linux `Ctrl+Alt`
 | Hold to talk | `Ctrl+Win` (hold) |
 | Toggle dictation | `` ` `` (left of `1`) |
 | Dictate a note | hold the toggle key + tap `Q` |
+| Paste your voice (new Windows app) | tap `Shift` while you talk; this key can't be changed |
 | Paste last transcript | `Ctrl+Alt+V` |
 | Transform selection | `Ctrl+Alt+R` |
 | Discard / cancel recording | `Ctrl+Alt+X` |
@@ -120,12 +121,13 @@ If a hotkey conflicts with another app, rebind it on the **Hotkeys** page, where
 
 ### Privacy
 
-Your audio is recorded and transcribed on your PC and is never uploaded.
+Your audio is recorded and transcribed on your PC, and Scribe never uploads it.
+A recording leaves your PC only when you paste it somewhere yourself, such as an AI chat: with **Paste your voice**, or with **Copy audio** in History.
 By default Scribe keeps each recording with its transcript so you can play it back, and deletes both automatically after 30 days.
 Notes keep their text until you delete them, but their recordings are deleted after the same 30 days.
 Recordings that no transcript points at any more move to the `clips-set-aside` folder in the data folder, and are deleted after 30 days or with **Clear history**.
 **Copy audio** in History makes a copy of the recording for other apps to paste: it is deleted at once when you delete the entry, and when the recording is deleted automatically it goes with the next dictation or start of Scribe, though never within an hour of being copied.
-The sound file of a dictation you send as your voice is such a copy too, and is deleted by the same rules.
+The sound file of a dictation you paste as your voice is such a copy too, and is deleted by the same rules.
 A copy that another program holds open is deleted at the next of those clean-ups after the program lets go of it.
 A copy you renamed, or a file you saved beside it, is yours and stays.
 Recordings that fail to transcribe are kept (up to 20) so you can retry them, and are deleted on the same schedule.

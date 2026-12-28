@@ -9,7 +9,8 @@
 //! Scenes: `default` (today's Windows defaults, 1120 x 760), `capturing`
 //! (Paste last transcript recording with Ctrl and Alt held), `error` (a
 //! binding Windows refused, a refused change on another row and a status
-//! that could not be read) and `compact` (960 x 660).
+//! that could not be read), `compact` (960 x 660) and `voice-off` (the same
+//! with "Save audio clips" off: "Paste your voice" says what to turn on).
 //!
 //! `default-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `default` scene with Local AI on (Transform selection's own hint wraps to
@@ -45,11 +46,12 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes and the window size each is drawn at.
-const SCENES: [(&str, (u32, u32)); 4] = [
+const SCENES: [(&str, (u32, u32)); 5] = [
     ("default", (1120, 760)),
     ("capturing", (1120, 760)),
     ("error", (1120, 760)),
     ("compact", (960, 660)),
+    ("voice-off", (960, 660)),
 ];
 
 fn held(key: KeyName, ctrl: bool, alt: bool) -> Keystroke {
@@ -156,6 +158,9 @@ fn draw_all() -> Vec<(String, Picture)> {
             let engine = Arc::new(FixtureHotkeys::new(None));
             if scene == "error" {
                 engine.refuse("Ctrl+Alt+V");
+            }
+            if scene == "voice-off" {
+                engine.edit_settings(|s| s.save_audio_clips = false);
             }
             main.use_hotkeys(engine.clone());
             main.open_without_focus().unwrap();
@@ -272,7 +277,11 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
     }
     let golden = match Picture::read(&path) {
         Ok(golden) => golden,
-        Err(e) => return Some(format!("{name}: {e}")),
+        Err(e) => {
+            // A new scene: its picture is among the others of the failure.
+            actual.write(&diffs().join(format!("{name}-actual.png")));
+            return Some(format!("{name}: {e}"));
+        }
     };
     if (golden.width, golden.height) != (actual.width, actual.height) {
         actual.write(&diffs().join(format!("{name}-actual.png")));

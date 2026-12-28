@@ -1,7 +1,7 @@
 //! What the Hotkeys page asks of the engine: today's `get_hotkey_status`,
 //! `rebind_hotkey`, `set_hotkey_trigger` and `reset_hotkeys_to_defaults`
 //! (`app/src-tauri/src/commands/hotkeys.rs`, whose bodies live in
-//! `scribe_core::hotkeys`), the stored hotkeys (the settings today's page is
+//! `scribe_core::hotkeys`), the stored settings (which today's page is
 //! given), and the release of the hotkeys while a new combination is
 //! recorded (`scribe_core::hotkeys::suspend_for_capture`). [`CoreHotkeys`]
 //! is the real engine; a proof run gets the fixture engine
@@ -11,14 +11,15 @@ use scribe_core::{
     core::Core,
     error::CommandError,
     hotkeys::{self, HotkeyAction, HotkeyRegistrationFailure, HotkeyStatus},
-    settings::{HotkeySettings, TriggerEdge},
+    settings::{AppSettings, TriggerEdge},
 };
 
 /// The engine's commands behind the page. Every call blocks; the page runs
 /// them on a thread of its own (`HotkeysController`).
 pub trait HotkeysEngine: Send + Sync + 'static {
-    /// The stored hotkeys (the rows shown when the status cannot be read).
-    fn stored(&self) -> Result<HotkeySettings, CommandError>;
+    /// The stored settings: the hotkeys (the rows shown when the status
+    /// cannot be read), and what "Paste your voice" depends on.
+    fn stored(&self) -> Result<AppSettings, CommandError>;
     /// `get_hotkey_status`.
     fn status(&self) -> Result<HotkeyStatus, CommandError>;
     /// `rebind_hotkey`: on a binding Windows refuses, the working shortcut
@@ -49,8 +50,8 @@ pub struct CoreHotkeys(pub Core);
 // Not in the web demo (`native/web-demo`), which has no engine.
 #[cfg(not(target_arch = "wasm32"))]
 impl HotkeysEngine for CoreHotkeys {
-    fn stored(&self) -> Result<HotkeySettings, CommandError> {
-        Ok(self.0.backend().db()?.get_settings()?.hotkeys)
+    fn stored(&self) -> Result<AppSettings, CommandError> {
+        self.0.backend().db()?.get_settings()
     }
 
     fn status(&self) -> Result<HotkeyStatus, CommandError> {

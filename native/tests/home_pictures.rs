@@ -19,8 +19,9 @@
 //! no row warned, the note in the muted color), `compact` (960 x 660, the
 //! Compact window's tighter cards) and `narrow` (860 x 660: two cards a row,
 //! one column below, scrolled by the page). `compact-first-run`,
-//! `compact-downloading` and `compact-no-microphone` are those scenes at
-//! 960 x 660, where a card has the least room for its words.
+//! `compact-downloading`, `compact-no-microphone` and `compact-warnings` are
+//! those scenes at 960 x 660, where a card has the least room for its words
+//! (and, with the warning's two lines, the Hotkeys card for its rows).
 //!
 //! `default-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `default` scene at 125 percent (1120 x 760 logical px) and 150 percent
@@ -60,7 +61,7 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes, the fixture scene each starts from, and the window size.
-const SCENES: [(&str, &str, (u32, u32)); 17] = [
+const SCENES: [(&str, &str, (u32, u32)); 18] = [
     ("default", "default", (1120, 760)),
     ("no-model", "no-model", (1120, 760)),
     ("first-run", "first-run", (1120, 760)),
@@ -77,6 +78,7 @@ const SCENES: [(&str, &str, (u32, u32)); 17] = [
     ("compact-first-run", "first-run", (960, 660)),
     ("compact-downloading", "downloading", (960, 660)),
     ("compact-no-microphone", "no-microphone", (960, 660)),
+    ("compact-warnings", "warnings", (960, 660)),
     ("narrow", "default", (860, 660)),
 ];
 
@@ -316,7 +318,11 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
     }
     let golden = match Picture::read(&path) {
         Ok(golden) => golden,
-        Err(e) => return Some(format!("{name}: {e}")),
+        Err(e) => {
+            // A new scene: its picture is among the others of the failure.
+            actual.write(&diffs().join(format!("{name}-actual.png")));
+            return Some(format!("{name}: {e}"));
+        }
     };
     if (golden.width, golden.height) != (actual.width, actual.height) {
         actual.write(&diffs().join(format!("{name}-actual.png")));

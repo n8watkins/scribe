@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use scribe_core::{
     error::CommandError,
     hotkeys::{self, HotkeyAction, HotkeyBindingStatus, HotkeyRegistrationFailure, HotkeyStatus},
-    settings::{HotkeySettings, TriggerEdge},
+    settings::{AppSettings, HotkeySettings, TriggerEdge},
 };
 
 use super::engine::HotkeysEngine;
@@ -47,6 +47,8 @@ pub fn windows_defaults() -> HotkeySettings {
 
 struct State {
     hotkeys: HotkeySettings,
+    /// The other settings, the app's defaults (their `hotkeys` unused).
+    settings: AppSettings,
     local_ai: bool,
     suspended: bool,
     /// Shortcuts "Windows refuses" (another app holds them).
@@ -69,6 +71,7 @@ impl FixtureHotkeys {
         Self {
             state: Mutex::new(State {
                 hotkeys: windows_defaults(),
+                settings: AppSettings::default(),
                 local_ai: false,
                 suspended: false,
                 refused: HashSet::new(),
@@ -87,6 +90,21 @@ impl FixtureHotkeys {
 
     pub fn stored_hotkeys(&self) -> HotkeySettings {
         lock(&self.state).hotkeys.clone()
+    }
+
+    /// Changes the settings other than the hotkeys, as another page would,
+    /// and returns what is stored now (for the engine's event).
+    pub fn edit_settings(&self, edit: impl FnOnce(&mut AppSettings)) -> AppSettings {
+        edit(&mut lock(&self.state).settings);
+        self.stored_settings()
+    }
+
+    fn stored_settings(&self) -> AppSettings {
+        let state = lock(&self.state);
+        AppSettings {
+            hotkeys: state.hotkeys.clone(),
+            ..state.settings.clone()
+        }
     }
 
     /// Local AI on registers Transform selection too.
@@ -210,9 +228,9 @@ impl FixtureHotkeys {
 }
 
 impl HotkeysEngine for FixtureHotkeys {
-    fn stored(&self) -> Result<HotkeySettings, CommandError> {
+    fn stored(&self) -> Result<AppSettings, CommandError> {
         self.record("stored".into())?;
-        Ok(self.stored_hotkeys())
+        Ok(self.stored_settings())
     }
 
     fn status(&self) -> Result<HotkeyStatus, CommandError> {
