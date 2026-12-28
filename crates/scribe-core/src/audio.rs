@@ -2131,7 +2131,7 @@ fn recording_times(began: Moment, ended: Moment) -> Option<RecordingTimes> {
     let ran = ended.steady.saturating_duration_since(began.steady);
     let by_clock = (ended.clock - began.clock).to_std().ok()?;
     let there = began.clock.with_timezone(&Local);
-    (by_clock.abs_diff(ran) <= CLOCK_SLACK).then(|| RecordingTimes {
+    (by_clock.abs_diff(ran) <= CLOCK_SLACK).then_some(RecordingTimes {
         started_at: began.clock,
         stopped_at: ended.clock,
         utc_offset_minutes: there.offset().local_minus_utc() / 60,
