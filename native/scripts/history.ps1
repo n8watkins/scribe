@@ -164,7 +164,7 @@ function Run-Proofs {
     Press "Right"; Press "Right"; Press "Down"
     $value = (Describe (Find-El $h "Filter to date" "Edit")).value
     $none = Wait-Records $h "0-0 of 0 local records"
-    $heard = Heard-Like "search * to=20*T*Z sort=* offset=0"
+    $heard = Heard-Like "search * to=20??-??-??T??:??:?? sort=* offset=0"
     Press "Delete"; $all = Wait-Records $h "1-12 of 12 local records"
     Check "H" "date-filter" "The To date by keyboard filters the list, and Delete clears it" (Verdict ($none -and $heard -and $all -and $value -match '^\d\d/\d\d/\d{4}$')) "Down on the year set To to '$value' (a year back from today): no entries ($none), the engine searched with a 'to' bound ($heard); Delete emptied the field and the 12 came back: $all"
   }

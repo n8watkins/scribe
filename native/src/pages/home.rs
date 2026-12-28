@@ -16,9 +16,11 @@
 //! their own, so a slow one never holds up the rest, and nothing waits on
 //! the interface thread. Everything live (the dictation state, its words,
 //! the speech engine's state, counts after a dictation) follows the
-//! engine's events ([`HomeController::on_event`]); nothing polls. A queued
-//! job holds the engine, so an action asked for just before the page
-//! closes still reaches it; only showing its answer needs the page.
+//! engine's events ([`HomeController::on_event`]). No event says that a new
+//! day began, so the page's own thread compares the date once a minute
+//! (`DAY_CHECK`) and reads the numbers again when it changed. A queued job
+//! holds the engine, so an action asked for just before the page closes
+//! still reaches it; only showing its answer needs the page.
 //!
 //! The window builds one when Home opens and drops it when the page or the
 //! window closes. Dictated text is shown, never logged.
@@ -33,6 +35,7 @@ mod tests;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
+use chrono::NaiveDate;
 use scribe_core::{
     app_state::AppStatus, events::CoreEvent, output::OutputAction, settings::AppSettings,
 };
@@ -47,6 +50,11 @@ use crate::pages::history::model::Zone;
 /// reads it once.
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
 
+/// How often an open page compares the date with the one its numbers for
+/// today were read on. A short wait rather than one until midnight, so a PC
+/// that slept, or whose clock or time zone was changed, is noticed too.
+const DAY_CHECK: Duration = Duration::from_secs(60);
+
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -56,8 +64,10 @@ struct Inner {
     changed: Mutex<Option<Hook>>,
     jobs: Mutex<crate::jobs::Sender<Job>>,
     debounce: Duration,
-    /// The one thread that waits out the debounce.
+    /// The one thread that waits out the debounce, and for the next day.
     debouncer: Arc<Debouncer>,
+    /// The date the numbers for today were last read on.
+    day: Mutex<Option<NaiveDate>>,
     /// Threads of the page's own still running (`wait_idle`).
     running: Arc<(Mutex<usize>, Condvar)>,
     /// What the hotkey list was last read for: the bindings and the Local
@@ -75,7 +85,7 @@ impl Drop for Inner {
 
 /// When the dashboard is read again: each event moves the time on, as
 /// today's `scheduleRefresh` clears its timer and sets a new one. One
-/// thread per page waits for it.
+/// thread per page waits for it, and looks at the date in between.
 #[derive(Default)]
 struct Debouncer {
     state: Mutex<Due>,
@@ -93,34 +103,40 @@ struct Due {
 
 impl Debouncer {
     /// The thread: waits for the time, then reads the dashboard through
-    /// the page, while the page is open.
-    fn run(&self, page: Weak<Inner>) {
+    /// the page, while the page is open; every `day_check` it has the page
+    /// look at the date.
+    fn run(&self, page: Weak<Inner>, day_check: Duration) {
         let mut due = lock(&self.state);
+        let mut next_day_check = Instant::now() + day_check;
         loop {
             if due.closed {
                 return;
             }
-            let Some(at) = due.at else {
-                due = self
-                    .signal
-                    .wait(due)
-                    .unwrap_or_else(PoisonError::into_inner);
-                continue;
-            };
             let now = Instant::now();
-            if now < at {
+            let refresh = due.at.is_some_and(|at| at <= now);
+            if !refresh && now < next_day_check {
+                let next = due.at.map_or(next_day_check, |at| at.min(next_day_check));
                 due = self
                     .signal
-                    .wait_timeout(due, at - now)
+                    .wait_timeout(due, next.saturating_duration_since(now))
                     .unwrap_or_else(PoisonError::into_inner)
                     .0;
                 continue;
             }
-            due.at = None;
+            if refresh {
+                due.at = None;
+            } else {
+                next_day_check = now + day_check;
+            }
             due.firing = true;
             drop(due);
             if let Some(inner) = page.upgrade() {
-                HomeController { inner }.refresh();
+                let page = HomeController { inner };
+                if refresh {
+                    page.refresh();
+                } else {
+                    page.follow_day(page.today());
+                }
             }
             due = lock(&self.state);
             due.firing = false;
@@ -208,6 +224,17 @@ impl HomeController {
     /// With a time zone and a debounce of its own (the tests and pictures:
     /// a fixed zone and none).
     pub fn with(engine: Arc<dyn HomeEngine>, zone: Zone, debounce: Duration) -> Self {
+        Self::with_day_check(engine, zone, debounce, DAY_CHECK)
+    }
+
+    /// [`Self::with`], comparing the date every `day_check` (the tests').
+    /// With no debounce there is no thread to do it.
+    fn with_day_check(
+        engine: Arc<dyn HomeEngine>,
+        zone: Zone,
+        debounce: Duration,
+        day_check: Duration,
+    ) -> Self {
         let (send, receive) = crate::jobs::channel::<Job>();
         // The page's one engine thread; it ends when the controller goes.
         // Each job is contained (`contained`), so a panic in one never ends
@@ -226,7 +253,7 @@ impl HomeController {
                 let (thread, page) = (debouncer.clone(), page.clone());
                 let spawned = std::thread::Builder::new()
                     .name("home-debounce".into())
-                    .spawn(move || thread.run(page));
+                    .spawn(move || thread.run(page, day_check));
                 match spawned {
                     Ok(_) => debounce,
                     Err(error) => {
@@ -242,6 +269,7 @@ impl HomeController {
                 jobs: Mutex::new(send),
                 debounce,
                 debouncer,
+                day: Mutex::new(None),
                 running: Arc::default(),
                 hotkeys_for: Mutex::new(None),
             }
@@ -386,6 +414,11 @@ impl HomeController {
     /// after the read as today's `finally` does.
     fn refresh_then(&self, then: impl FnOnce(&mut HomeModel) + Send + 'static) {
         self.queue(move |engine, page| {
+            // Before the read: one that midnight falls into is made again.
+            if let Some(page) = page.upgrade() {
+                let today = page.today();
+                *lock(&page.inner.day) = Some(today);
+            }
             match engine.dashboard() {
                 Ok(dashboard) => page.change(|m| m.follow(dashboard)),
                 Err(error) => {
@@ -405,6 +438,27 @@ impl HomeController {
             // The code only: the message can name a device.
             Err(error) => log::warn!("Home could not list the microphones: {}", error.code),
         });
+    }
+
+    /// The date where the page is shown.
+    fn today(&self) -> NaiveDate {
+        let zone = lock(&self.inner.model).zone;
+        zone.today()
+    }
+
+    /// It is `today`: the page reads everything again when its numbers are
+    /// from another day.
+    fn follow_day(&self, today: NaiveDate) {
+        {
+            let mut day = lock(&self.inner.day);
+            // Not read yet, or read today.
+            if day.is_none_or(|read| read == today) {
+                return;
+            }
+            // Asked for: not again while the read waits.
+            *day = Some(today);
+        }
+        self.refresh();
     }
 
     /// Reads the dashboard again once the events stop for a moment.
