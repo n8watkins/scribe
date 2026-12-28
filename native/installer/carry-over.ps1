@@ -222,7 +222,8 @@ function Carry-Over-Scenario {
 
   $native = Co-Snapshot "2-native"
   Co-Results @("expect", "--plan", $coPlan, "--snap", $native, "--label", "after the native app ran")
-  Co-Results @("compare", "--before", $tauri, "--after", $native, "--label", "the native app left the data")
+  # The native app may add to the database (a migration): a note, not a fault.
+  Co-Results @("compare", "--before", $tauri, "--after", $native, "--newer", "--label", "the native app left the data")
   Check "the Run value is unchanged" ((Run-Value) -eq $runBefore) "(was '$(Run-Value)', before '$runBefore')"
   Check "the StartupApproved value is unchanged" ((Co-Approved) -eq $approvedBefore) "(was '$(Co-Approved)', before '$approvedBefore')"
   Check "the GitHub sign-in $coCredPlain is unchanged" ([CoCred]::Read($coCredPlain) -eq $coCredSecret)
@@ -234,7 +235,9 @@ function Carry-Over-Scenario {
   Check "$OldTag setup exit code is 0 (going back)" ($code -eq 0) "(was $code)"
   $log = Co-Run-Tauri $exe "again, on the data the native app left"
   Check "going back: the release read its settings without resetting any" (-not $log.Contains("Stored settings could not be read"))
-  Check "going back: the release found no newer database schema" (-not $log.Contains("is newer than this build"))
+  # It opens a database a newer Scribe upgraded as it is; the checks below say
+  # whether it still reads everything and changes nothing.
+  if ($log.Contains("is newer than this build")) { Note "going back: the native app had upgraded the database schema" }
   $back = Co-Snapshot "3-back"
   Co-Results @("expect", "--plan", $coPlan, "--snap", $back, "--label", "going back to $OldTag")
   Co-Results @("compare", "--before", $native, "--after", $back, "--label", "going back, $OldTag left the data")

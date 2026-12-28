@@ -4,7 +4,8 @@
 //! these, and writes the result through the native save-file dialog. Keeping
 //! them pure makes the formatting trivially unit-testable.
 
-use crate::transcript::Transcript;
+use crate::transcript::{Transcript, TranscriptOrigin};
+use chrono::{DateTime, FixedOffset, Offset, Utc};
 use std::borrow::Cow;
 
 /// Renders the transcripts as a single Markdown document: an H1 title, then one
@@ -55,8 +56,20 @@ pub fn to_markdown(transcripts: &[Transcript]) -> String {
 pub fn to_csv(transcripts: &[Transcript]) -> String {
     let mut out = String::new();
     // RFC 4180 uses CRLF line endings throughout, including after the header.
-    out.push_str("id,created_at,is_note,word_count,character_count,language,text,analysis\r\n");
+    out.push_str(
+        "id,created_at,is_note,word_count,character_count,language,text,analysis,\
+         started_at,stopped_at,origin\r\n",
+    );
     for transcript in transcripts {
+        // In the time zone it was recorded in, with its offset from UTC.
+        let offset = transcript
+            .utc_offset_minutes
+            .and_then(|minutes| FixedOffset::east_opt(minutes.checked_mul(60)?))
+            .unwrap_or(Utc.fix());
+        let local = |at: Option<DateTime<Utc>>| {
+            at.map(|at| at.with_timezone(&offset).to_rfc3339())
+                .unwrap_or_default()
+        };
         let row = [
             transcript.id.as_str(),
             transcript.created_at.to_rfc3339().as_str(),
@@ -66,6 +79,9 @@ pub fn to_csv(transcripts: &[Transcript]) -> String {
             transcript.language.as_deref().unwrap_or(""),
             transcript.text.as_str(),
             transcript.analysis.as_deref().unwrap_or(""),
+            local(transcript.started_at).as_str(),
+            local(transcript.stopped_at).as_str(),
+            transcript.origin.map_or("", TranscriptOrigin::name),
         ]
         .iter()
         .map(|field| csv_field(field))
@@ -175,7 +191,7 @@ mod tests {
         let mut lines = csv.split("\r\n");
         assert_eq!(
             lines.next().unwrap(),
-            "id,created_at,is_note,word_count,character_count,language,text,analysis"
+            "id,created_at,is_note,word_count,character_count,language,text,analysis,started_at,stopped_at,origin"
         );
 
         // The note row: is_note true, plain (un-quoted) simple fields.
@@ -190,6 +206,23 @@ mod tests {
         let gnarly_line = lines.next().unwrap();
         assert!(gnarly_line.contains(",false,"));
         assert!(gnarly_line.contains("\"he said \"\"hi, there\"\"\nthen left\""));
+    }
+
+    #[test]
+    fn csv_gives_the_recording_times_where_they_were_made() {
+        let mut spoken = Transcript::new_last_buffer("hello", None, None, None).unwrap();
+        spoken.started_at = Some("2026-07-01T06:30:00Z".parse().unwrap());
+        spoken.stopped_at = Some("2026-07-01T06:30:02Z".parse().unwrap());
+        spoken.utc_offset_minutes = Some(-420);
+        spoken.origin = Some(TranscriptOrigin::Spoken);
+        let older = Transcript::new_last_buffer("before", None, None, None).unwrap();
+        let csv = to_csv(&[spoken, older]);
+        let ends: Vec<_> = csv.lines().skip(1).collect();
+        assert!(
+            ends[0].ends_with(",hello,,2026-06-30T23:30:00-07:00,2026-06-30T23:30:02-07:00,spoken"),
+            "{csv}"
+        );
+        assert!(ends[1].ends_with(",before,,,,"), "{csv}");
     }
 
     #[test]
@@ -238,7 +271,7 @@ mod tests {
         // CSV is just the header row.
         assert_eq!(
             to_csv(&[]),
-            "id,created_at,is_note,word_count,character_count,language,text,analysis\r\n"
+            "id,created_at,is_note,word_count,character_count,language,text,analysis,started_at,stopped_at,origin\r\n"
         );
         assert_eq!(to_json(&[]), "[]");
     }

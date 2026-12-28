@@ -99,23 +99,23 @@ fn the_date_filter_is_a_half_open_range_of_local_days() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
     assert_eq!(
         local_day_bound(day, 0, utc()).as_deref(),
-        Some("2026-12-07T00:00:00.000Z")
+        Some("2026-12-07T00:00:00")
     );
     assert_eq!(
         local_day_bound(day, 1, utc()).as_deref(),
-        Some("2026-12-08T00:00:00.000Z")
+        Some("2026-12-08T00:00:00")
     );
     // Local midnight in UTC-8 is 08:00 UTC.
     let west = Zone::Fixed(FixedOffset::west_opt(8 * 3600).unwrap());
     assert_eq!(
         local_day_bound(day, 0, west).as_deref(),
-        Some("2026-12-07T08:00:00.000Z")
+        Some("2026-12-07T08:00:00")
     );
     // The last day of a month rolls over.
     let end = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
     assert_eq!(
         local_day_bound(end, 1, utc()).as_deref(),
-        Some("2027-01-01T00:00:00.000Z")
+        Some("2027-01-01T00:00:00")
     );
 
     let model = HistoryModel {
@@ -130,10 +130,36 @@ fn the_date_filter_is_a_half_open_range_of_local_days() {
     };
     let query = model.query_at(25);
     assert_eq!(query.query.as_deref(), Some("rye"));
-    assert_eq!(query.from.as_deref(), Some("2026-12-07T00:00:00.000Z"));
-    assert_eq!(query.to.as_deref(), Some("2026-12-08T00:00:00.000Z"));
+    assert_eq!(query.from.as_deref(), Some("2026-12-07T00:00:00"));
+    assert_eq!(query.to.as_deref(), Some("2026-12-08T00:00:00"));
     assert_eq!((query.limit, query.offset), (25, 25));
     assert!(!query.notes_only);
+}
+
+/// Filtered to today, History asks for exactly what Home counts as today
+/// (`Database::get_basic_stats`), on either side of UTC.
+#[test]
+fn todays_dates_are_the_day_home_counts() {
+    use scribe_core::local_day::{created_at_bound, today_bounds};
+    // 16:01 at UTC-8, 09:01 the next day at UTC+9.
+    let now = Utc.with_ymd_and_hms(2026, 12, 29, 0, 1, 0).unwrap();
+    for minutes in [-8 * 60, 0, 5 * 60 + 30, 9 * 60] {
+        let offset = FixedOffset::east_opt(minutes * 60).unwrap();
+        let today = now.with_timezone(&offset).date_naive();
+        let query = HistoryModel {
+            zone: Zone::Fixed(offset),
+            filters: Filters {
+                from: Some(today),
+                to: Some(today),
+                ..Filters::default()
+            },
+            ..HistoryModel::default()
+        }
+        .query_at(0);
+        let (from, to) = today_bounds(now, &offset);
+        assert_eq!(query.from, Some(created_at_bound(from)), "{offset}");
+        assert_eq!(query.to, Some(created_at_bound(to)), "{offset}");
+    }
 }
 
 #[test]
@@ -238,7 +264,7 @@ fn search_and_the_dates_filter_and_clear_the_selection() {
         engine
             .calls()
             .iter()
-            .any(|c| c.contains("from=2026-12-07T00:00:00.000Z to=2026-12-08T00:00:00.000Z"))
+            .any(|c| c.contains("from=2026-12-07T00:00:00 to=2026-12-08T00:00:00 "))
     );
 }
 

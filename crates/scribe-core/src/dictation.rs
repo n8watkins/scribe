@@ -27,7 +27,7 @@ use crate::{
     recording_file,
     selection_transform::CapturedSelection,
     settings::{AppSettings, Language},
-    transcript::Transcript,
+    transcript::{Transcript, TranscriptOrigin},
     voice::{Verdict, VoiceDetector},
     whisper::{WhisperRequest, WhisperTranscription},
 };
@@ -557,6 +557,12 @@ fn transcribe_recording_inner(
     transcript.paste_method = Some(settings.paste_method.clone());
     transcript.transcription_latency_ms = Some(whisper_result.latency_ms);
     transcript.is_note = recording.is_note;
+    transcript.origin = Some(TranscriptOrigin::Spoken);
+    if let Some(times) = recording.times {
+        transcript.started_at = Some(times.started_at);
+        transcript.stopped_at = Some(times.stopped_at);
+        transcript.utc_offset_minutes = Some(times.utc_offset_minutes);
+    }
 
     // The transcript points at its clip, `clips/<id>.wav`, from the start,
     // but the recording moves there only after the save
@@ -1242,6 +1248,7 @@ fn keep_nothing_heard(
             recorded_at: recording.started_at,
             duration_ms: recording.duration_ms,
             is_note: recording.is_note,
+            times: recording.times,
         },
     );
     if kept {
@@ -1356,6 +1363,7 @@ fn transcribe_nothing_heard_as(
         reason: None,
         started_at: kept.recorded_at,
         stopped_at: Utc::now(),
+        times: kept.times,
         is_note: kept.is_note,
         is_transform: false,
         disconnected: false,
@@ -1896,6 +1904,7 @@ mod engine_tests {
             reason: None,
             started_at: Utc::now(),
             stopped_at: Utc::now(),
+            times: None,
             is_note,
             is_transform: false,
             disconnected: false,
@@ -2460,6 +2469,7 @@ mod kept_recording_tests {
             recorded_at: Utc::now() - chrono::Duration::days(days_old),
             duration_ms: 900,
             is_note: false,
+            times: None,
         }
     }
 
@@ -2497,6 +2507,7 @@ mod kept_recording_tests {
             reason: None,
             started_at: Utc::now(),
             stopped_at: Utc::now(),
+            times: None,
             is_note: false,
             is_transform: false,
             disconnected: false,
@@ -2993,6 +3004,7 @@ mod voice_wait_tests {
             reason: None,
             started_at: Utc::now(),
             stopped_at: Utc::now(),
+            times: None,
             is_note: note,
             is_transform: false,
             disconnected: false,

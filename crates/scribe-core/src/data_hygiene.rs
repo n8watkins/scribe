@@ -694,13 +694,14 @@ pub fn save_combined_transcript(
     state: &BackendState,
     text: impl Into<String>,
 ) -> Result<crate::transcript::Transcript, CommandError> {
-    let transcript = crate::transcript::Transcript::new_last_buffer(text, None, None, None)
+    let mut transcript = crate::transcript::Transcript::new_last_buffer(text, None, None, None)
         .ok_or_else(|| {
             CommandError::new(
                 "empty_transcript",
                 "Cannot save an empty combined transcript.",
             )
         })?;
+    transcript.origin = Some(crate::transcript::TranscriptOrigin::Combined);
     let settings = {
         let db = state.db()?;
         let settings = db.get_settings()?;
@@ -1544,6 +1545,7 @@ mod tests {
                 recorded_at: chrono::Utc::now() - chrono::Duration::from_std(age).unwrap(),
                 duration_ms: 900,
                 is_note: false,
+                times: None,
             },
         ));
     }
@@ -1606,6 +1608,7 @@ mod tests {
                                     recorded_at: chrono::Utc::now(),
                                     duration_ms: 900,
                                     is_note: round % 2 == 0,
+                                    times: None,
                                 },
                             )
                         })
@@ -1655,6 +1658,7 @@ mod tests {
             recorded_at: chrono::Utc::now(),
             duration_ms: 900,
             is_note: true,
+            times: None,
         };
         assert!(keep(&dirs, Keeping::Saved, &wav, &note));
         clear_notes(&state).unwrap();
@@ -1677,6 +1681,11 @@ mod tests {
 
         keep_nothing_heard(&dirs, Keeping::Saved, DAY * 8);
         let saved = save_combined_transcript(&state, "one\n\ntwo").unwrap();
+        assert_eq!(
+            saved.origin,
+            Some(crate::transcript::TranscriptOrigin::Combined)
+        );
+        assert_eq!(saved.started_at, None);
         assert_eq!(
             state
                 .db()

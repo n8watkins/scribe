@@ -7,6 +7,8 @@
 // Whole files: free of the engine's runtime.
 #[path = "../../../../crates/scribe-core/src/app_state.rs"]
 pub mod app_state;
+#[path = "../../../../crates/scribe-core/src/local_day.rs"]
+pub mod local_day;
 #[path = "../../../../crates/scribe-core/src/models.rs"]
 pub mod models;
 #[path = "../../../../crates/scribe-core/src/prompt_budget.rs"]
@@ -42,6 +44,7 @@ pub mod audio {
     use serde::{Deserialize, Serialize};
 
     use crate::mic_check::MicOff;
+    use crate::transcript::RecordingTimes;
     include!(concat!(env!("OUT_DIR"), "/audio.rs"));
 }
 

@@ -187,6 +187,10 @@ mod tests {
             analysis: None,
             analysis_model: None,
             analysis_created_at: None,
+            started_at: None,
+            stopped_at: None,
+            utc_offset_minutes: None,
+            origin: None,
         }
     }
 
@@ -203,6 +207,7 @@ mod tests {
             reason: None,
             started_at: at(),
             stopped_at: at(),
+            times: None,
             is_note: false,
             is_transform: false,
             disconnected: false,
@@ -263,7 +268,11 @@ mod tests {
             "isNote": false,
             "analysis": null,
             "analysisModel": null,
-            "analysisCreatedAt": null
+            "analysisCreatedAt": null,
+            "startedAt": null,
+            "stoppedAt": null,
+            "utcOffsetMinutes": null,
+            "origin": null
         });
         let recording_json = json!({
             "sessionId": "s1",

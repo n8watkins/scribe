@@ -122,6 +122,10 @@ pub fn transcript(index: usize) -> Transcript {
         }),
         analysis_model: analysed.then(|| not_in_demo!("fixture-llm", "").to_string()),
         analysis_created_at: analysed.then(|| created_at + chrono::Duration::minutes(1)),
+        started_at: None,
+        stopped_at: None,
+        utc_offset_minutes: None,
+        origin: None,
         created_at,
         text,
     }

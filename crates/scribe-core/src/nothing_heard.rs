@@ -33,7 +33,7 @@ use std::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{data_hygiene::DataDirs, settings::AppSettings};
+use crate::{data_hygiene::DataDirs, settings::AppSettings, transcript::RecordingTimes};
 
 const FOLDER: &str = "nothing-heard";
 const AUDIO: &str = "last.wav";
@@ -60,10 +60,15 @@ fn lock() -> MutexGuard<'static, ()> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeptRecording {
+    /// What the retention window counts from: moved when it lies ahead of
+    /// the clock.
     pub recorded_at: DateTime<Utc>,
     pub duration_ms: u64,
     #[serde(default)]
     pub is_note: bool,
+    /// None for one kept before Scribe kept its times.
+    #[serde(default)]
+    pub times: Option<RecordingTimes>,
 }
 
 /// Where a "Nothing heard" recording is kept.
@@ -376,11 +381,45 @@ fn forget_in(folder: &Path) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_recording_kept_by_an_older_scribe_has_no_times() {
+        let older = r#"{"recordedAt":"2026-07-01T06:30:00Z","durationMs":900}"#;
+        let older: KeptRecording = serde_json::from_str(older).unwrap();
+        assert_eq!(older.times, None);
+    }
+
+    #[test]
+    fn dating_a_recording_again_leaves_its_times() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = DataDirs {
+            data_dir: root.path().join("data"),
+            cache_dir: root.path().join("cache"),
+        };
+        let ahead = Utc::now() + chrono::Duration::days(2);
+        let times = RecordingTimes {
+            started_at: ahead,
+            stopped_at: ahead + chrono::Duration::seconds(3),
+            utc_offset_minutes: -480,
+        };
+        let wav = root.path().join("a.wav");
+        fs::write(&wav, b"audio").unwrap();
+        let about = KeptRecording {
+            recorded_at: ahead,
+            times: Some(times),
+            ..about(900)
+        };
+        assert!(keep(&dirs, Keeping::Saved, &wav, &about));
+        let kept = last(&dirs).unwrap().1;
+        assert!(kept.recorded_at < ahead);
+        assert_eq!(kept.times, Some(times));
+    }
+
     fn about(ms: u64) -> KeptRecording {
         KeptRecording {
             recorded_at: Utc::now(),
             duration_ms: ms,
             is_note: false,
+            times: None,
         }
     }
 

@@ -32,11 +32,13 @@ pub mod github_backup;
 pub mod github_oauth;
 pub mod gpu;
 pub mod host;
+pub mod hotkey_uses;
 pub mod hotkeys;
 pub mod import;
 pub mod incremental;
 #[cfg(any(windows, test))]
 mod key_watch;
+pub mod local_day;
 pub mod mic_check;
 pub mod model_manager;
 pub mod models;

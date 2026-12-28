@@ -20,6 +20,7 @@ use crate::{
     error::CommandError,
     events::{CoreEvent, HotkeyRegistrationFailedPayload},
     host::Host,
+    hotkey_uses::{self, HotkeyUse},
     settings::{HotkeySettings, TriggerEdge},
     settings_store,
 };
@@ -735,7 +736,7 @@ fn on_toggle_key_up(core: &Core) {
     let fired = disarm_note_chord(core);
     log::info!("Toggle key released (note chord fired: {})", fired);
     if !fired {
-        dictation_worker::submit(core, Intent::Toggle);
+        ActionTarget::submit(core, Intent::Toggle);
     }
 }
 
@@ -1578,8 +1579,11 @@ pub(crate) trait ActionTarget {
     fn host(&self) -> &dyn Host;
     /// The registered hotkeys' live state.
     fn runtime(&self) -> &HotkeyRuntime;
-    /// Queues dictation work on the dictation worker and returns.
+    /// Queues dictation work on the dictation worker and returns. The
+    /// use is counted when it does something ([`crate::hotkey_uses`]).
     fn submit(&self, intent: Intent);
+    /// Counts a use of a hotkey that is not dictation work.
+    fn count(&self, action: HotkeyUse);
     /// Whether the Open Dashboard hotkey hides a dashboard already in front
     /// (the setting; true when it can't be read).
     fn dashboard_hotkey_toggles(&self) -> bool;
@@ -1595,7 +1599,11 @@ impl ActionTarget for Core {
     }
 
     fn submit(&self, intent: Intent) {
-        dictation_worker::submit(self, intent);
+        dictation_worker::submit_hotkey(self, intent);
+    }
+
+    fn count(&self, action: HotkeyUse) {
+        hotkey_uses::count(self, action);
     }
 
     fn dashboard_hotkey_toggles(&self) -> bool {
@@ -1659,6 +1667,7 @@ pub(crate) fn run_action(target: &(impl ActionTarget + ?Sized), action: HotkeyAc
             Ok(())
         }
         HotkeyAction::OpenDashboard => {
+            target.count(HotkeyUse::OpenDashboard);
             if target.dashboard_hotkey_toggles() {
                 target.host().toggle_dashboard()
             } else {
@@ -2258,6 +2267,7 @@ pub(crate) mod test_target {
     use crate::{
         dictation_worker::Intent,
         host::{Flavor, Host, RecordingHost},
+        hotkey_uses::HotkeyUse,
         paths::Paths,
     };
 
@@ -2266,6 +2276,7 @@ pub(crate) mod test_target {
         pub(crate) runtime: HotkeyRuntime,
         pub(crate) dashboard_toggles: bool,
         submitted: Mutex<Vec<(Intent, usize)>>,
+        pub(crate) counted: Mutex<Vec<HotkeyUse>>,
     }
 
     impl Recorder {
@@ -2278,6 +2289,7 @@ pub(crate) mod test_target {
                 runtime: HotkeyRuntime::default(),
                 dashboard_toggles: true,
                 submitted: Mutex::new(Vec::new()),
+                counted: Mutex::default(),
             }
         }
 
@@ -2315,6 +2327,10 @@ pub(crate) mod test_target {
             self.submitted.lock().unwrap().push((intent, sent));
         }
 
+        fn count(&self, action: HotkeyUse) {
+            self.counted.lock().unwrap().push(action);
+        }
+
         fn dashboard_hotkey_toggles(&self) -> bool {
             self.dashboard_toggles
         }
@@ -2327,6 +2343,13 @@ mod tests {
     use crate::host::{Failing, HostCall, Recorded};
     use crate::settings::AppSettings;
     use test_target::Recorder;
+
+    #[test]
+    fn opening_the_dashboard_counts_once() {
+        let target = Recorder::new();
+        run_action(&target, HotkeyAction::OpenDashboard);
+        assert_eq!(*target.counted.lock().unwrap(), [HotkeyUse::OpenDashboard]);
+    }
 
     #[test]
     fn transform_selection_is_only_registered_with_local_ai_on() {

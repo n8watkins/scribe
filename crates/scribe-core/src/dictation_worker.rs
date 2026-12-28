@@ -44,6 +44,7 @@ use crate::{
     core::{Core, CoreCell, CoreLookup},
     dictation,
     error::CommandError,
+    hotkey_uses::HotkeyUse,
     next_dictation::{self, TakenOver},
     output::{self, OutputResult},
     send_voice,
@@ -240,6 +241,9 @@ pub(crate) trait Executor: Send + 'static {
     }
     /// Reports the error of a command nobody is waiting on.
     fn report(&self, error: CommandError);
+    /// Counts a hotkey that did what it is for. Never waits: the next job may
+    /// be the stop.
+    fn count(&self, _hotkey: HotkeyUse) {}
 }
 
 type JobResult = Result<Outcome, CommandError>;
@@ -269,6 +273,8 @@ struct Job {
     /// When the command was asked for (queued); `None` when Scribe acted on
     /// its own (silence auto-stop).
     requested: Option<Instant>,
+    /// The hotkey that asked, to be counted if the command does it.
+    hotkey: Option<HotkeyUse>,
 }
 
 /// The state an [`AsyncReply`] and its [`ReplyFuture`] share.
@@ -465,10 +471,12 @@ impl DictationWorker {
     }
 
     /// Resolves `intent` against `status` (and any start still queued) and
-    /// queues the resulting command without waiting for it.
+    /// queues the resulting command without waiting for it. `hotkey` is
+    /// counted when the command does what it asks.
     pub(crate) fn submit_intent(
         &self,
         intent: Intent,
+        hotkey: Option<HotkeyUse>,
         status: impl FnOnce() -> Result<AppStatus, CommandError>,
     ) -> Result<(), CommandError> {
         // Read the pending count before the status: a start that finishes in
@@ -478,7 +486,7 @@ impl DictationWorker {
         match resolve(&status, start_pending, intent) {
             // A refusal (Scribe is closing for an update) goes back to the
             // caller, which shows it.
-            Some(command) => self.enqueue(command, None),
+            Some(command) => self.enqueue_requested(command, None, Some(Instant::now()), hotkey),
             None => {
                 log::debug!("Ignored {:?} while {:?}", intent, status);
                 Ok(())
@@ -506,7 +514,7 @@ impl DictationWorker {
     /// [`Self::send`] for a command nobody asked for (silence auto-stop): it
     /// is not timed as a request.
     pub(crate) fn send_on_its_own(&self, command: DictationCommand) {
-        let _ = self.enqueue_requested(command, None, None);
+        let _ = self.enqueue_requested(command, None, None, None);
     }
 
     /// Queues a command and blocks until it has run. Never call this on the
@@ -533,16 +541,17 @@ impl DictationWorker {
     /// closing for an update (a waiting caller hears it through `reply`
     /// too).
     fn enqueue(&self, command: DictationCommand, reply: Option<Reply>) -> Result<(), CommandError> {
-        self.enqueue_requested(command, reply, Some(Instant::now()))
+        self.enqueue_requested(command, reply, Some(Instant::now()), None)
     }
 
     /// [`Self::enqueue`] for a command asked for at `requested` (`None`:
-    /// nobody asked; Scribe acts on its own).
+    /// nobody asked; Scribe acts on its own), by `hotkey` when one did.
     fn enqueue_requested(
         &self,
         command: DictationCommand,
         reply: Option<Reply>,
         requested: Option<Instant>,
+        hotkey: Option<HotkeyUse>,
     ) -> Result<(), CommandError> {
         let start = is_start(&command);
         // Counted as work first, then checked against the latch (see
@@ -566,6 +575,7 @@ impl DictationWorker {
             command,
             reply,
             requested,
+            hotkey,
         }) {
             self.jobs.fetch_sub(1, Ordering::SeqCst);
             if start {
@@ -724,8 +734,13 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
         command,
         reply,
         requested,
+        hotkey,
     } = job;
-    let result = match executor.status() {
+    let before = executor.status();
+    let was_recording = matches!(before, Ok(AppStatus::Recording));
+    let starts = is_start(&command);
+    let cancels = matches!(command, DictationCommand::Cancel);
+    let result = match before {
         Ok(status) if admits(&status, &command) => {
             // A panic in one dictation must not take the worker (and with it
             // every hotkey) down for the rest of the session. The panic hook
@@ -748,6 +763,21 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
     };
     finished();
 
+    if let Some(hotkey) = hotkey {
+        // A start that opened no microphone, or found one recording, and a
+        // discard with nothing to drop did nothing.
+        let records = || matches!(executor.status(), Ok(AppStatus::Recording));
+        let did = match &result {
+            Ok(Outcome::Output(_)) => true,
+            Ok(_) if starts => !was_recording && records(),
+            Ok(_) => cancels && was_recording,
+            Err(_) => false,
+        };
+        if did {
+            executor.count(hotkey);
+        }
+    }
+
     match reply {
         Some(reply) => reply.send(result),
         None => {
@@ -762,16 +792,29 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 /// command. Safe to call from any thread, including the main thread and the
 /// audio callback thread: it never waits for the command to run.
 pub fn submit(core: &Core, intent: Intent) {
+    submit_from(core, intent, None);
+}
+
+/// [`submit`] for a hotkey, which is counted when it does something
+/// ([`crate::hotkey_uses`]).
+pub(crate) fn submit_hotkey(core: &Core, intent: Intent) {
+    submit_from(core, intent, HotkeyUse::of(intent));
+}
+
+fn submit_from(core: &Core, intent: Intent, hotkey: Option<HotkeyUse>) {
     let worker = core.dictation_worker();
     send_voice::asked(core, intent);
     let now = core.backend().next_dictation().now();
-    match next_dictation::takes(core, intent, worker.finishing(), now) {
+    match next_dictation::takes(core, intent, hotkey, worker.finishing(), now) {
         Ok(true) => return,
         Ok(false) => {}
         Err(error) => return next_dictation::refuse(core, error),
     }
     let status = || Ok(core.backend().app_state()?.status().clone());
-    if let Err(error) = core.dictation_worker().submit_intent(intent, status) {
+    if let Err(error) = core
+        .dictation_worker()
+        .submit_intent(intent, hotkey, status)
+    {
         audio::emit_recording_error(core.host().as_ref(), error);
     }
 }
@@ -841,6 +884,10 @@ impl Executor for AppExecutor {
             return;
         }
         audio::emit_recording_error(self.core.host().as_ref(), error);
+    }
+
+    fn count(&self, hotkey: HotkeyUse) {
+        crate::hotkey_uses::count(&self.core, hotkey);
     }
 }
 
@@ -1197,6 +1244,9 @@ mod tests {
         /// Time each stop "transcribes" for.
         stop_delay: Duration,
         panic_on_cancel: bool,
+        /// Starts end like one that finds no microphone.
+        no_mic: bool,
+        counted: Arc<Mutex<Vec<HotkeyUse>>>,
     }
 
     impl Fake {
@@ -1229,6 +1279,9 @@ mod tests {
                 | DictationCommand::StartNote
                 | DictationCommand::StartTransform => {
                     thread::sleep(self.start_delay);
+                    if self.no_mic {
+                        return Err(CommandError::new("no_mic", "No microphone."));
+                    }
                     self.set(AppStatus::Recording);
                 }
                 DictationCommand::Stop => {
@@ -1253,6 +1306,10 @@ mod tests {
 
         fn report(&self, error: CommandError) {
             self.reported.lock().unwrap().push(error.code);
+        }
+
+        fn count(&self, hotkey: HotkeyUse) {
+            self.counted.lock().unwrap().push(hotkey);
         }
     }
 
@@ -1290,12 +1347,13 @@ mod tests {
 
         // The second press lands while the first start is still opening the
         // mic, so the status the user's key sees is still Idle.
-        worker
-            .submit_intent(Intent::Toggle, || Ok(fake.current()))
-            .unwrap();
-        worker
-            .submit_intent(Intent::Toggle, || Ok(fake.current()))
-            .unwrap();
+        let toggle = || {
+            worker
+                .submit_intent(Intent::Toggle, None, || Ok(fake.current()))
+                .unwrap()
+        };
+        toggle();
+        toggle();
         // Queued last, so it returns once both toggles have run.
         worker
             .call(DictationCommand::FinishTimedOut {
@@ -1306,6 +1364,54 @@ mod tests {
         assert_eq!(fake.ran(), vec!["start", "stop", "timed-out"]);
         assert_eq!(fake.current(), AppStatus::Idle);
         assert_eq!(worker.pending_starts.load(Ordering::SeqCst), 0);
+    }
+
+    /// Presses each intent as its hotkey, one after another without waiting,
+    /// and gives the uses counted.
+    fn counted(fake: &Fake, intents: &[Intent]) -> Vec<HotkeyUse> {
+        let worker = DictationWorker::spawn_with_executor(fake.clone()).unwrap();
+        for intent in intents {
+            let status = || Ok(fake.current());
+            let hotkey = HotkeyUse::of(*intent);
+            worker.submit_intent(*intent, hotkey, status).unwrap();
+        }
+        // Queued last: everything before it has run and been counted.
+        let _ = worker.call(DictationCommand::StartNext);
+        let uses = fake.counted.lock().unwrap().clone();
+        uses
+    }
+
+    #[test]
+    fn a_hotkey_counts_when_it_did_something() {
+        use Intent::*;
+        let slow = || Fake {
+            start_delay: Duration::from_millis(50),
+            ..Fake::default()
+        };
+        // The second press comes while the microphone still opens.
+        assert_eq!(
+            counted(&slow(), &[Toggle, Toggle]),
+            [HotkeyUse::ToggleDictation]
+        );
+        assert_eq!(
+            counted(&slow(), &[StartHold, Stop, StartHold]),
+            [HotkeyUse::HoldToTalk, HotkeyUse::HoldToTalk]
+        );
+        assert_eq!(
+            counted(&slow(), &[ToggleNote, Cancel, Cancel]),
+            [HotkeyUse::NoteDictation, HotkeyUse::DiscardDictation]
+        );
+        assert_eq!(
+            counted(&slow(), &[ToggleTransform, StartHold]),
+            [HotkeyUse::TransformSelection]
+        );
+        // Nothing to drop, nothing to paste, no microphone.
+        assert!(counted(&slow(), &[Cancel, PasteLast]).is_empty());
+        let no_mic = Fake {
+            no_mic: true,
+            ..Fake::default()
+        };
+        assert!(counted(&no_mic, &[Toggle]).is_empty());
     }
 
     /// The updater waits on this: a job queued or running counts as work,
@@ -1348,7 +1454,7 @@ mod tests {
             worker.call(DictationCommand::PasteLast).unwrap_err().code,
             "closing_for_update"
         );
-        let toggled = worker.submit_intent(Intent::Toggle, || Ok(fake.current()));
+        let toggled = worker.submit_intent(Intent::Toggle, None, || Ok(fake.current()));
         assert_eq!(toggled.unwrap_err().code, "closing_for_update");
         assert!(fake.ran().is_empty(), "nothing ran: {:?}", fake.ran());
         assert!(!worker.has_work());
@@ -1850,7 +1956,7 @@ mod tests {
         let times = StopTimes::default();
         let worker = DictationWorker::spawn_with_executor(times.clone()).unwrap();
         let recording = || Ok(AppStatus::Recording);
-        worker.submit_intent(Intent::Stop, recording).unwrap();
+        worker.submit_intent(Intent::Stop, None, recording).unwrap();
         worker.send_on_its_own(DictationCommand::StopSession {
             session_id: "s".into(),
         });
