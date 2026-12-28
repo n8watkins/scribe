@@ -43,7 +43,7 @@ use scribe_core::events::CoreEvent;
 use crate::shutdown::QuitWait;
 
 use engine::{BackupSettings, GitHubBackupEngine, SignIn};
-use model::{CANCELED, GitHubBackupModel, Save, ShownSignIn, error_text, synced_text};
+use model::{CANCELED, GitHubBackupModel, STOPPED, Save, ShownSignIn, error_text, synced_text};
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
@@ -827,6 +827,8 @@ impl GitHubBackupController {
             }
             net.to_page(|m| {
                 match result {
+                    // Turned off while it ran.
+                    Ok(report) if report.stopped => m.notice = Some(STOPPED.into()),
                     Ok(report) => {
                         m.notice = Some(synced_text(report.synced_notes, report.files_written))
                     }

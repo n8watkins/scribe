@@ -13,7 +13,7 @@
 // the page scrolls with today's bar in the frame's 10 px gutter.
 import {
     Theme, IconName, Card, SectionHeading, Badge, BadgeKind, SpokenLabel, TextField, Button,
-    ButtonKind, InlineNotice, NoticeKind, Editor, ScrollArea,
+    ButtonKind, InlineNotice, NoticeKind, Editor, ScrollArea, Icon, Label,
 } from "../kit/kit.slint";
 
 export global TranscribeData {
@@ -23,8 +23,15 @@ export global TranscribeData {
     in property <bool> busy;
     // Transcribe can be pressed: a path is typed and nothing runs.
     in property <bool> can-start;
-    // The error line (today's `error`), empty when there is none.
+    // The error line (today's `error`, or why a dropped file was not
+    // taken), empty when there is none.
     in property <string> error;
+    // Files are dragged over the window: the sign over the page, and
+    // whether letting go chooses the file (the accent) or not (the red).
+    in property <bool> dragging;
+    in property <bool> drop-welcome;
+    in property <string> drop-title;
+    in property <string> drop-detail;
     // A result is shown, its text, and how long it took ("3.2 s").
     in property <bool> has-result;
     in property <string> result;
@@ -35,9 +42,56 @@ export global TranscribeData {
     // Where the last save wrote, empty before one.
     in property <string> saved-path;
     callback edited(string);
+    callback browse();
     callback start();
     callback copy();
     callback save();
+}
+
+// The sign over the page while files are dragged over the window. Its face
+// is opaque, so nothing of the page shows through its words. Its text comes
+// before `dragging` is set, so a screen reader hears all of it.
+component DropSign {
+    property <color> tone: TranscribeData.drop-welcome ? Theme.p.accent : Theme.p.danger;
+    accessible-role: AccessibleRole.text;
+    accessible-label: TranscribeData.drop-title + ". " + TranscribeData.drop-detail;
+    accessible-live-region: AccessibleLiveness.polite;
+    Rectangle {
+        border-radius: Theme.radius-card;
+        border-width: 2 * Theme.hairline;
+        border-color: root.tone;
+        background: Theme.over(root.tone.with-alpha(0.07), Theme.p.bg-elevated);
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            padding-bottom: 10px;
+            Icon {
+                name: TranscribeData.drop-welcome ? IconName.file-up : IconName.circle-alert;
+                size: 30px;
+                colorize: root.tone;
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            padding-bottom: 4px;
+            Label {
+                text: TranscribeData.drop-title;
+                font-size: 15px;
+                font-weight: Theme.weight-strong;
+                color: Theme.p.text;
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            Label {
+                text: TranscribeData.drop-detail;
+                font-size: Theme.text-small;
+                color: Theme.p.text-secondary;
+            }
+        }
+    }
 }
 
 export component TranscribePage {
@@ -63,6 +117,9 @@ export component TranscribePage {
         width: root.width + 2 * root.left;
         height: root.height + root.above + root.below;
         content-height: root.above + root.margin + card.preferred-height + root.below;
+        // Under the sign: the card's shadow would show around it. Not
+        // `visible`, which would take the focus from its controls.
+        opacity: TranscribeData.dragging ? 0 : 1;
         card := Card {
             x: root.left;
             y: root.above + root.margin;
@@ -103,7 +160,7 @@ export component TranscribePage {
                 text: "Turn an audio or video file into text, on this computer. WAV, MP3, FLAC and OGG work as they are; other formats such as MP4, MKV and M4A need ffmpeg installed.";
                 color: Theme.p.text-muted;
             }
-            // `.toolbar-row`: the field takes the room the button leaves.
+            // `.toolbar-row`: the field takes the room the buttons leave.
             HorizontalLayout {
                 spacing: 8px;
                 field := TextField {
@@ -120,6 +177,16 @@ export component TranscribePage {
                     }
                 }
                 Button {
+                    kind: ButtonKind.secondary;
+                    icon: IconName.folder-open;
+                    icon-size: 15px;
+                    text: "Browse";
+                    enabled: !TranscribeData.busy;
+                    clicked => {
+                        TranscribeData.browse();
+                    }
+                }
+                Button {
                     kind: ButtonKind.primary;
                     icon: IconName.play;
                     icon-size: 15px;
@@ -130,8 +197,8 @@ export component TranscribePage {
                     }
                 }
             }
-            if TranscribeData.busy: SpokenLabel {
-                text: "Transcribing. Large files can take a while.";
+            SpokenLabel {
+                text: TranscribeData.busy ? "Transcribing. Large files can take a while." : "You can also drop a file anywhere on this page.";
                 color: Theme.p.text-muted;
             }
             // `.inline-error`, with its own 8 px under it beside the gap.
@@ -177,5 +244,12 @@ export component TranscribePage {
                 color: Theme.p.text-muted;
             }
         }
+    }
+    // Over the card and the empty page under it.
+    if TranscribeData.dragging: DropSign {
+        x: 0;
+        y: root.margin;
+        width: root.width;
+        height: root.height - root.margin;
     }
 }

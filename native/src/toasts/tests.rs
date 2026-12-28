@@ -165,6 +165,10 @@ fn the_setting_turns_off_only_what_it_turns_off_today() {
     for event in [
         f::recording_started("Laptop Mic", true),
         f::output("paste_skipped", "Paste skipped."),
+        // A press that recorded nothing for want of a model.
+        f::recording_error("speech_model_needed", "Scribe needs a speech model."),
+        f::recording_error("speech_model_downloading", "Still downloading."),
+        f::recording_error("whisper_model_missing", "It is missing."),
         f::save_failed("Not saved."),
         f::nothing_heard("Nothing heard.", true),
         f::microphone_off(MicOff::Missing, "No microphone."),
@@ -263,6 +267,25 @@ fn a_lost_microphone_quiets_the_routine_notices_until_the_next_recording() {
     let mut gates = Gates::new();
     let outcome = gates.take(Heard::of(&f::microphone_off(MicOff::Muted, "Muted.")).unwrap());
     assert!(!outcome.quiet);
+}
+
+#[test]
+fn a_microphone_that_went_silent_is_told_and_its_recording_goes_on_as_usual() {
+    let mut gates = Gates::new();
+    gates.set_settings(true, true);
+    let told = f::microphone_off(MicOff::WentSilent, MicOff::WentSilent.message());
+    let outcome = gates.take(Heard::of(&told).unwrap());
+    assert!(!outcome.quiet);
+    assert_eq!(
+        outcome.notice,
+        Some(Notice::new(
+            Tone::Error,
+            "Your microphone went silent. Check its mute switch. Scribe is still recording."
+        ))
+    );
+    for routine in [f::transcribed("hi"), f::output("completed", "Pasted.")] {
+        assert!(gates.take(Heard::of(&routine).unwrap()).notice.is_some());
+    }
 }
 
 #[test]

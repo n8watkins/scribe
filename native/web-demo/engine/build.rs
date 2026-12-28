@@ -101,6 +101,11 @@ const PICKS: &[(&str, &str, &[&str])] = &[
             "ReplacementsInfo",
         ],
     ),
+    (
+        "send_voice",
+        "send_voice.rs",
+        &["VoiceSendEvent", "NoVoice", "impl NoVoice"],
+    ),
     ("gpu", "gpu.rs", &["GpuProbe", "VulkanDevice"]),
     ("db", "db.rs", &["transcript_audio_missing"]),
     ("settings_store", "settings_store.rs", &["merge_patch"]),

@@ -248,14 +248,20 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     ask(combine());
     press(&ui, Key::Escape);
     assert_eq!(*answers.borrow(), [true, false, false], "Escape cancels");
-    // A danger dialog: its red confirm button takes the focus too.
-    ask(Dialog {
+    // A danger dialog opens on Cancel: the Enter that opened it, pressed
+    // again, deletes nothing. Tab reaches its red confirm button.
+    let delete = || Dialog {
         title: "Delete all history?".into(),
         message: "It cannot be undone.".into(),
         confirm: "Delete".into(),
         cancel: "Cancel".into(),
         danger: true,
-    });
+    };
+    ask(delete());
+    press(&ui, Key::Return);
+    assert_eq!(answers.borrow_mut().pop(), Some(false), "Enter cancels");
+    ask(delete());
+    press(&ui, Key::Tab);
     press(&ui, Key::Return);
     assert_eq!(*answers.borrow(), [true, false, false, true]);
     // An information dialog: Close only, and Escape closes it.

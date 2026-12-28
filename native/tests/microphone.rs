@@ -161,9 +161,10 @@ fn the_microphone_page_works_on_the_fixture_engine() {
     pump(&main);
     assert!(heard(&engine, "set selectedMicId=usb"));
     assert!(says(&ui, "Headset Microphone (HyperX Cloud II)"));
-    press(&ui, Key::UpArrow);
+    // One at a time: the page takes no change while a save is running.
     press(&ui, Key::UpArrow);
     pump(&main);
+    press(&ui, Key::UpArrow);
     pump(&main);
     assert_eq!(engine.stored().selected_mic_id, None, "back to the default");
 

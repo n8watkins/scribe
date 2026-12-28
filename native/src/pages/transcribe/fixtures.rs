@@ -14,7 +14,7 @@
 //! leave the page and come back to it.
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -39,6 +39,8 @@ pub struct FixtureTranscribe {
     /// Transcriptions and saves wait while this is set.
     held: Mutex<bool>,
     let_go: Condvar,
+    /// What Browse answers: a file, or `None` for Cancel.
+    pick: Mutex<Option<PathBuf>>,
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
 }
@@ -49,6 +51,7 @@ impl FixtureTranscribe {
             fail_next: Mutex::new(None),
             held: Mutex::new(false),
             let_go: Condvar::new(),
+            pick: Mutex::new(Some(PathBuf::from(PATH))),
             calls: Mutex::new(Vec::new()),
             journal,
         }
@@ -59,7 +62,14 @@ impl FixtureTranscribe {
         *lock(&self.fail_next) = Some((code.to_string(), message.to_string()));
     }
 
-    /// Transcriptions and saves wait from now on, until [`Self::release`].
+    /// Browse answers `file` from now on (`None`: closed with no file). At
+    /// first it answers [`PATH`].
+    pub fn pick(&self, file: Option<&Path>) {
+        *lock(&self.pick) = file.map(Path::to_path_buf);
+    }
+
+    /// Transcriptions, saves and Browse wait from now on, until
+    /// [`Self::release`].
     pub fn hold(&self) {
         *lock(&self.held) = true;
     }
@@ -150,5 +160,22 @@ impl TranscribeEngine for FixtureTranscribe {
     fn copy_text(&self, text: &str) -> Result<(), CommandError> {
         self.record("copy", format!("copy {} characters", text.chars().count()))?;
         self.failure()
+    }
+
+    /// No dialog opens. The journal says whether Browse was given a folder
+    /// to start in, never which.
+    fn pick_file(
+        &self,
+        _parent: Option<isize>,
+        folder: Option<&Path>,
+    ) -> Result<Option<PathBuf>, CommandError> {
+        let from = match folder {
+            Some(_) => "the last folder",
+            None => "no folder",
+        };
+        self.record("browse", format!("browse from {from}"))?;
+        self.wait_while_held();
+        self.failure()?;
+        Ok(lock(&self.pick).clone())
     }
 }

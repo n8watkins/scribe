@@ -8,7 +8,10 @@
 //! after a slow save, a held Space or Enter, and what the engine heard, in
 //! order (the real engine's own test, `transcribe_engine.rs`, shows nothing
 //! reaches the history). Every line is asserted through what a screen
-//! reader is told. One test, so the testing backend is set up once.
+//! reader is told. Then Browse by mouse and by keyboard, and files dragged
+//! over the window as Windows says it: the sign, the drop that fills the
+//! field, the drops refused, and the ones no open page may take. One test,
+//! so the testing backend is set up once.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +19,10 @@ use std::time::Duration;
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
 use scribe_native::{
     nav::Page,
-    pages::transcribe::fixtures::{FixtureTranscribe, PATH, TEXT},
+    pages::transcribe::{
+        FileDrag,
+        fixtures::{FixtureTranscribe, PATH, TEXT},
+    },
     state::ShellState,
     ui::TranscribeData,
     window::MainWindow,
@@ -27,6 +33,8 @@ type Ui = scribe_native::ui::ScribeWindow;
 
 const WAIT: Duration = Duration::from_secs(10);
 const BUSY: &str = "Transcribing. Large files can take a while.";
+const DROP_HINT: &str = "You can also drop a file anywhere on this page.";
+const DROP_HERE: &str = "Drop the file here. Then press Transcribe to turn it into text.";
 
 /// Lets the page's calls answer (unless the engine holds them), then runs
 /// what they queued for the interface thread, as the event loop would.
@@ -174,7 +182,19 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     let running = button(&ui, "Transcribing...");
     assert_eq!(running.accessible_enabled(), Some(false));
     assert_eq!(field(&ui).accessible_enabled(), Some(false));
+    assert_eq!(button(&ui, "Browse").accessible_enabled(), Some(false));
     assert!(says(&ui, BUSY));
+    assert!(!says(&ui, DROP_HINT));
+    // A file dropped now is refused, and the running one's path stays.
+    main.file_drag(FileDrag::Over("other.mp3".into()));
+    pump(&main);
+    assert!(says(
+        &ui,
+        "Scribe is still transcribing a file. Drop the next one when it is done."
+    ));
+    main.file_drag(FileDrag::Dropped("other.mp3".into()));
+    pump(&main);
+    assert_eq!(field(&ui).accessible_value().as_deref(), Some(PATH));
     // A second start (what Enter in the field sends) while one runs.
     ui.global::<TranscribeData>().invoke_start();
     pump(&main);
@@ -208,11 +228,12 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
     assert!(!says(&ui, BUSY));
     assert_eq!(button(&ui, "Transcribe").accessible_enabled(), Some(true));
 
-    // ---- the Tab order (field, Transcribe, result, Copy, Save), and Copy
-    // and Save by keyboard: a stop out of order would start a
-    // transcription or type into the field instead ----
+    // ---- the Tab order (field, Browse, Transcribe, result, Copy, Save),
+    // and Copy and Save by keyboard: a stop out of order would open the
+    // dialog, start a transcription or type into the field instead ----
     let copies = |e: &FixtureTranscribe| e.calls().iter().filter(|c| c.starts_with("copy")).count();
     field(&ui).mock_single_click(PointerEventButton::Left);
+    press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Tab);
@@ -358,4 +379,134 @@ fn the_transcribe_page_works_on_the_fixture_engine() {
             "transcribe fixture path".to_string(),
         ]
     );
+
+    // ---- Browse by mouse: the file goes in the field, nothing starts ----
+    let calls = engine.calls().len();
+    let shown = |text: &str| {
+        assert_eq!(field(&ui).accessible_value().as_deref(), Some(text));
+    };
+    button(&ui, "Browse").mock_single_click(PointerEventButton::Left);
+    pump(&main);
+    shown(PATH);
+    assert_eq!(engine.calls().len(), calls + 1, "{:?}", engine.calls());
+    // By keyboard: one Tab from the field; Browse keeps the focus after,
+    // and Transcribe is the next stop.
+    let folder = tempfile::tempdir().unwrap();
+    let picked = folder.path().join("picked.m4a");
+    engine.pick(Some(&picked));
+    field(&ui).mock_single_click(PointerEventButton::Left);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    shown(&picked.to_string_lossy());
+    // Closed with no file, the field keeps what it has.
+    engine.pick(None);
+    press(&ui, " ");
+    pump(&main);
+    shown(&picked.to_string_lossy());
+    assert_eq!(
+        engine.calls().last().map(String::as_str),
+        Some("browse from the last folder")
+    );
+    assert_eq!(engine.calls().len(), calls + 3, "{:?}", engine.calls());
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    finish(&main);
+    assert_eq!(
+        engine.calls().last().map(String::as_str),
+        Some("transcribe other path")
+    );
+    let calls = engine.calls().len();
+
+    // ---- a file dragged in: the sign is read out, and goes when it leaves ----
+    let clip = folder.path().join("dropped.MP3");
+    std::fs::write(&clip, b"not read").unwrap();
+    assert!(says(&ui, DROP_HINT));
+    main.file_drag(FileDrag::Over(clip.clone()));
+    pump(&main);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, DROP_HERE)
+            .any(|e| e.accessible_live_region() == Some(AccessibleLiveness::Polite)),
+        "the sign is a polite live region"
+    );
+    main.file_drag(FileDrag::Left);
+    pump(&main);
+    assert!(!says(&ui, DROP_HERE));
+    // Let go: it is in the field, and the last result stays.
+    main.file_drag(FileDrag::Over(clip.clone()));
+    main.file_drag(FileDrag::Dropped(clip.clone()));
+    pump(&main);
+    assert!(!says(&ui, DROP_HERE));
+    shown(&clip.to_string_lossy());
+    assert!(result(&ui).is_some());
+
+    // ---- several files at once: one line says why, read out at once ----
+    let one = "Scribe transcribes one file at a time. Drop just one.";
+    for file in ["a.mp3", "b.mp3"] {
+        main.file_drag(FileDrag::Over(file.into()));
+    }
+    pump(&main);
+    assert!(says(
+        &ui,
+        "One file at a time. Drop just one audio or video file."
+    ));
+    for file in ["a.mp3", "b.mp3"] {
+        main.file_drag(FileDrag::Dropped(file.into()));
+    }
+    pump(&main);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, one)
+            .any(|e| e.accessible_live_region() == Some(AccessibleLiveness::Assertive)),
+        "the refusal is an assertive live region"
+    );
+    shown(&clip.to_string_lossy());
+
+    // ---- a drag on another page, or under a dialog, is not the page's ----
+    let ignored = |why: &str| {
+        main.file_drag(FileDrag::Over(PATH.into()));
+        pump(&main);
+        assert!(!says(&ui, DROP_HERE), "{why}");
+        main.file_drag(FileDrag::Dropped(PATH.into()));
+        pump(&main);
+    };
+    ui.set_dialog_open(true);
+    ignored("a dialog is open");
+    ui.set_dialog_open(false);
+    main.navigate(Page::Home);
+    pump(&main);
+    ignored("Home is open");
+    main.navigate(Page::TranscribeFile);
+    pump(&main);
+    shown(&clip.to_string_lossy());
+
+    // ---- nor is one that came in over the page and is let go elsewhere ----
+    let other = folder.path().join("other.mp3");
+    std::fs::write(&other, b"not read").unwrap();
+    let let_go = |why: &str| {
+        main.file_drag(FileDrag::Dropped(other.clone()));
+        pump(&main);
+        main.navigate(Page::TranscribeFile);
+        ui.set_dialog_open(false);
+        pump(&main);
+        assert!(!says(&ui, DROP_HERE), "{why}");
+        assert_eq!(
+            field(&ui).accessible_value().as_deref(),
+            Some(&*clip.to_string_lossy()),
+            "{why}"
+        );
+    };
+    main.file_drag(FileDrag::Over(other.clone()));
+    main.navigate(Page::Home);
+    let_go("Home opened during the drag");
+    main.file_drag(FileDrag::Over(other.clone()));
+    ui.set_dialog_open(true);
+    let_go("a dialog opened during the drag");
+    // One that ended without a word, then one that came in under a dialog.
+    main.file_drag(FileDrag::Over(other.clone()));
+    main.file_drag(FileDrag::MouseMoved);
+    ui.set_dialog_open(true);
+    main.file_drag(FileDrag::Over(other.clone()));
+    ui.set_dialog_open(false);
+    let_go("the drag came in under a dialog");
+    assert_eq!(engine.calls().len(), calls, "{:?}", engine.calls());
 }

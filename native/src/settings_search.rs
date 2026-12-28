@@ -88,7 +88,7 @@ pub const INDEX: &[Entry] = &[
     e(
         "Show floating pill",
         Dictation,
-        "overlay indicator status bubble widget",
+        "overlay indicator status bubble widget hide",
     ),
     e(
         "Pill style",
@@ -288,7 +288,7 @@ pub const INDEX: &[Entry] = &[
     e(
         "Export to a file",
         YourData,
-        "export download markdown csv json backup",
+        "export download markdown csv json backup history transcripts",
     ),
     e(
         "Restore from a backup",
@@ -304,7 +304,7 @@ pub const INDEX: &[Entry] = &[
     e(
         "Color theme",
         Appearance,
-        "theme dark light colors midnight pewter custom look",
+        "theme dark light mode colors midnight pewter custom look",
     ),
     e(
         "Pill colors",
@@ -319,7 +319,7 @@ pub const INDEX: &[Entry] = &[
     e(
         "Launch at startup",
         General,
-        "boot windows start login autostart sign in startup apps restart reboot tray",
+        "boot windows start run open login autostart automatically sign in startup apps restart reboot tray",
     ),
     e("Minimize to tray", General, "tray system close background"),
     e(
@@ -328,7 +328,11 @@ pub const INDEX: &[Entry] = &[
         "dashboard toggle minimize window hotkey shortcut",
     ),
     e("Notifications", General, "toasts alerts messages popups"),
-    e("Sounds", General, "tones beep audio cue chime"),
+    e(
+        "Sounds",
+        General,
+        "tones beep audio cue chime mute silent quiet volume",
+    ),
     e("Developer settings", General, "debug diagnostics advanced"),
     e(
         "Updates",
@@ -396,11 +400,39 @@ pub fn score(entry: &Entry, query: &str) -> u32 {
     score
 }
 
+/// Words of an everyday request ("change my microphone", "turn off
+/// sounds") that name no setting.
+const FILLER: &[&str] = &[
+    "a", "an", "and", "app", "at", "by", "can", "change", "disable", "do", "enable", "for", "from",
+    "how", "i", "in", "is", "it", "make", "me", "my", "of", "off", "on", "please", "scribe", "set",
+    "setting", "settings", "switch", "the", "to", "turn", "want", "when", "with",
+];
+
 /// The settings that match `query`, best first, at most [`LIMIT`]; ties
-/// keep the index's order (`searchSettings`). Settings on a page the
-/// sidebar does not show are left out, so a result always lands somewhere
-/// (today's index has none on the Developer page).
+/// keep the index's order (`searchSettings`). When nothing matches every
+/// word, the filler words are left out and the rest searched again, so a
+/// search that finds something as typed is never changed by them. Settings
+/// on a page the sidebar does not show are left out, so a result always
+/// lands somewhere (today's index has none on the Developer page).
 pub fn search(query: &str, developer: bool) -> Vec<&'static Entry> {
+    let hits = search_exactly(query, developer);
+    if !hits.is_empty() {
+        return hits;
+    }
+    let all = words(query);
+    let named: Vec<&str> = all
+        .iter()
+        .map(String::as_str)
+        .filter(|word| !FILLER.contains(word))
+        .collect();
+    if named.len() == all.len() {
+        return hits;
+    }
+    search_exactly(&named.join(" "), developer)
+}
+
+/// The settings that match every word of `query`.
+fn search_exactly(query: &str, developer: bool) -> Vec<&'static Entry> {
     let mut hits: Vec<(u32, usize, &'static Entry)> = INDEX
         .iter()
         .enumerate()
@@ -573,6 +605,37 @@ mod tests {
         assert_eq!(labels("e").len(), LIMIT);
         assert_eq!(search("minimize", false)[0].page, Page::General);
         assert_eq!(search("diagnostics", false)[0].target(), "Diagnostics");
+    }
+
+    /// What people type when they do not know a setting's name.
+    #[test]
+    fn everyday_phrases_find_their_setting() {
+        for (query, wanted) in [
+            ("dark mode", "Color theme"),
+            ("light mode", "Color theme"),
+            ("change theme", "Color theme"),
+            ("start with windows", "Launch at startup"),
+            ("run at login", "Launch at startup"),
+            ("run at startup", "Launch at startup"),
+            ("open Scribe at login", "Launch at startup"),
+            ("start scribe with windows", "Launch at startup"),
+            ("change microphone", "Microphone"),
+            ("how do I change my microphone?", "Microphone"),
+            ("change hotkey", "Hotkeys"),
+            ("change the hotkeys", "Hotkeys"),
+            ("mute", "Sounds"),
+            ("turn off sounds", "Sounds"),
+            ("turn off notifications", "Notifications"),
+            ("hide the pill", "Show floating pill"),
+            ("export history", "Export to a file"),
+            ("change language", "Language"),
+            ("check for updates", "Updates"),
+        ] {
+            assert_eq!(labels(query).first(), Some(&wanted), "{query:?}");
+        }
+        // Filler alone, or with a word nothing has, still finds nothing.
+        assert!(labels("turn off zebra").is_empty());
+        assert!(labels("please").is_empty());
     }
 
     #[test]

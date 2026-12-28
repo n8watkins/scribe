@@ -1,5 +1,7 @@
 # Experimental Linux build: findings
 
+> **History:** recording, pasting, hotkeys, the keyring and the wording were built after this test (#63 to #66, #70 to #76); what is still open is in [BACKLOG.md](../BACKLOG.md#if-macos-and-linux-come-back).
+
 Tested 2026-10-28 with the AppImage from the "Linux (experimental)" workflow run on PR #51 (`Scribe_0.9.0_amd64.AppImage`, 90 MB, plus a 12 MB `.deb`).
 The test machine was WSL2 (Ubuntu 24.04) with WSLg for the display and PulseAudio, using a throwaway `HOME` so no real profile was touched.
 The AppImage was run with `APPIMAGE_EXTRACT_AND_RUN=1` because WSL has no FUSE.

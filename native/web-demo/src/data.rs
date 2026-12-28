@@ -187,14 +187,17 @@ impl HistoryEngine for DemoHistory {
     fn delete(&self, id: &str) -> Result<(), CommandError> {
         self.0.delete(id)
     }
-    fn clear_history(&self) -> Result<(), CommandError> {
-        self.0.clear_history()
+    fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        self.0.clear_history(confirmed)
     }
-    fn clear_notes(&self) -> Result<(), CommandError> {
-        self.0.clear_notes()
+    fn clear_notes(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        self.0.clear_notes(confirmed)
     }
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError> {
         self.0.clip(id)
+    }
+    fn copy_audio(&self, id: &str) -> Result<(), CommandError> {
+        self.0.copy_audio(id)
     }
     fn combine(&self, ids: &[String]) -> Result<String, CommandError> {
         self.0.combine(ids)

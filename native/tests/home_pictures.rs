@@ -7,19 +7,26 @@
 //! than 0.1% of its pixels do.
 //!
 //! Scenes: `default` (today's capture fixture, 1120 x 760), `no-model` (the
-//! "Get a model" banner), `fallback` (the saved microphone gone: "Make this
-//! my microphone"), `dictating` (the live card with a dictation's words),
+//! "Get a model" banner), `first-run` (the same with nothing dictated yet),
+//! `downloading` (its first model on the way), `other-model` (the chosen
+//! model gone, others here), `no-microphone`, `fallback` (the saved
+//! microphone gone: "Make this my microphone"), `dictating` (the live card
+//! with a dictation's words),
 //! `warnings` (the GPU and live transcription off with their fixes, custom
 //! words too long, a skipped replacement, a hotkey that did not register),
 //! `error` (the same with a refused save's error line), `empty` (no
 //! transcript, no stats), `hotkeys-off` (a copy started without `--hotkeys`:
 //! no row warned, the note in the muted color), `compact` (960 x 660, the
 //! Compact window's tighter cards) and `narrow` (860 x 660: two cards a row,
-//! one column below, scrolled by the page).
+//! one column below, scrolled by the page). `compact-first-run`,
+//! `compact-downloading`, `compact-no-microphone` and `compact-warnings` are
+//! those scenes at 960 x 660, where a card has the least room for its words
+//! (and, with the warning's two lines, the Hotkeys card for its rows).
 //!
 //! `default-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `default` scene at 125 percent (1120 x 760 logical px) and 150 percent
-//! (960 x 660, the most a small laptop leaves).
+//! (960 x 660, the most a small laptop leaves); `first-run`, `downloading`
+//! and `no-microphone` are drawn at 150 percent too.
 //!
 //! Refresh with `SCRIBE_HOME_GOLDENS=1 cargo test --test home_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -54,9 +61,13 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes, the fixture scene each starts from, and the window size.
-const SCENES: [(&str, &str, (u32, u32)); 10] = [
+const SCENES: [(&str, &str, (u32, u32)); 18] = [
     ("default", "default", (1120, 760)),
     ("no-model", "no-model", (1120, 760)),
+    ("first-run", "first-run", (1120, 760)),
+    ("downloading", "downloading", (1120, 760)),
+    ("other-model", "other-model", (1120, 760)),
+    ("no-microphone", "no-microphone", (1120, 760)),
     ("fallback", "fallback", (1120, 760)),
     ("dictating", "dictating", (1120, 760)),
     ("warnings", "warnings", (1120, 760)),
@@ -64,6 +75,10 @@ const SCENES: [(&str, &str, (u32, u32)); 10] = [
     ("empty", "empty", (1120, 760)),
     ("hotkeys-off", "hotkeys-off", (1120, 760)),
     ("compact", "default", (960, 660)),
+    ("compact-first-run", "first-run", (960, 660)),
+    ("compact-downloading", "downloading", (960, 660)),
+    ("compact-no-microphone", "no-microphone", (960, 660)),
+    ("compact-warnings", "warnings", (960, 660)),
     ("narrow", "default", (860, 660)),
 ];
 
@@ -249,12 +264,12 @@ fn draw_all() -> Vec<(String, Picture)> {
         }
     }
     // The layout on a scaled screen.
-    for (scale, (w, h)) in SCALED {
+    for (scene, scale, (w, h)) in SCALED {
         let (main, window) = open_scene(
             &windows,
             &advance,
-            "default",
-            "default",
+            scene,
+            scene,
             ThemeName::Midnight,
             scale,
             (w, h),
@@ -266,7 +281,7 @@ fn draw_all() -> Vec<(String, Picture)> {
         render(&window, size);
         advance(Duration::from_secs(1));
         pictures.push((
-            format!("default-midnight-{}", (scale * 100.0).round() as u32),
+            format!("{scene}-midnight-{}", (scale * 100.0).round() as u32),
             render(&window, size),
         ));
         main.close();
@@ -275,8 +290,15 @@ fn draw_all() -> Vec<(String, Picture)> {
     pictures
 }
 
-/// The scaled screens drawn: the scale and the window's size (logical px).
-const SCALED: [(f32, (u32, u32)); 2] = [(1.25, (1120, 760)), (1.5, (960, 660))];
+/// The scaled screens drawn: the scene, the scale and the window's size
+/// (logical px).
+const SCALED: [(&str, f32, (u32, u32)); 5] = [
+    ("default", 1.25, (1120, 760)),
+    ("default", 1.5, (960, 660)),
+    ("first-run", 1.5, (960, 660)),
+    ("downloading", 1.5, (960, 660)),
+    ("no-microphone", 1.5, (960, 660)),
+];
 
 fn goldens() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/home-goldens")
@@ -296,7 +318,11 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
     }
     let golden = match Picture::read(&path) {
         Ok(golden) => golden,
-        Err(e) => return Some(format!("{name}: {e}")),
+        Err(e) => {
+            // A new scene: its picture is among the others of the failure.
+            actual.write(&diffs().join(format!("{name}-actual.png")));
+            return Some(format!("{name}: {e}"));
+        }
     };
     if (golden.width, golden.height) != (actual.width, actual.height) {
         actual.write(&diffs().join(format!("{name}-actual.png")));

@@ -38,21 +38,14 @@ pub fn show(ui: &ScribeWindow, model: &LocalAiModel) {
     data.set_more_address(model.more.contains(&More::Address));
 
     data.set_checking(model.test == Test::Checking);
-    let (head, no_models, down_error) = match &model.test {
-        Test::Done(probe) if probe.reachable => {
-            (LocalAiHead::Connected, probe.models.is_empty(), "")
-        }
-        Test::Done(probe) => (
-            LocalAiHead::Down,
-            false,
-            probe.error.as_deref().unwrap_or_default(),
-        ),
-        _ => (LocalAiHead::Idle, false, ""),
+    let (head, no_models) = match &model.test {
+        Test::Done(probe) if probe.reachable => (LocalAiHead::Connected, probe.models.is_empty()),
+        Test::Done(_) => (LocalAiHead::Down, false),
+        _ => (LocalAiHead::Idle, false),
     };
     data.set_head(head);
     data.set_no_models(no_models);
-    data.set_down_error(down_error.into());
-    data.set_down_endpoint(model.down_endpoint().into());
+    data.set_down_line(model.down_line().into());
     data.set_models_hint(model.models_hint().into());
     let pills: Vec<LocalAiPill> = model
         .model_pills()

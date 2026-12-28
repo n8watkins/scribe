@@ -214,6 +214,9 @@ pub struct HistoryModel {
     pub loading: bool,
     pub error: Option<String>,
     pub busy: Option<String>,
+    /// The notes being analyzed, or waiting for their turn: a slow analysis
+    /// goes on beside the other rows' actions, and on the other tab.
+    pub analyzing: Vec<String>,
     pub clearing: bool,
     pub playing: Option<String>,
     pub selected: Vec<String>,
@@ -237,6 +240,7 @@ impl Default for HistoryModel {
             loading: true,
             error: None,
             busy: None,
+            analyzing: Vec::new(),
             clearing: false,
             playing: None,
             selected: Vec::new(),
@@ -292,12 +296,19 @@ impl HistoryModel {
     pub fn reset_for(&mut self, tab: Tab) {
         let settings = self.settings;
         let zone = self.zone;
+        let analyzing = std::mem::take(&mut self.analyzing);
         *self = Self {
             tab,
             settings,
             zone,
+            analyzing,
             ..Self::default()
         };
+    }
+
+    /// The action on this row ended; another row's may still run.
+    pub fn free(&mut self, id: &str) {
+        self.busy.take_if(|busy| busy == id);
     }
 
     pub fn transcript(&self, id: &str) -> Option<&Transcript> {
@@ -444,7 +455,7 @@ impl HistoryModel {
     }
 
     fn row(&self, index: usize, t: &Transcript) -> RowView {
-        let busy = self.busy.as_deref() == Some(t.id.as_str());
+        let busy = self.busy.as_deref() == Some(t.id.as_str()) || self.analyzing.contains(&t.id);
         let playing = self.playing.as_deref() == Some(t.id.as_str());
         let expandable = can_expand(&t.text);
         let offer_analyze = self.notes_only() && self.settings.notes_analysis_enabled;

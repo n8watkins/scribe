@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use chrono::Utc;
 use scribe_core::{error::CommandError, events::CoreEvent};
 
 use engine::{
@@ -37,6 +38,8 @@ use engine::{
     YourDataEngine,
 };
 use model::{Save, Shorter, YourDataModel, error_text, report_text};
+
+use crate::pages::history::outstanding::Outstanding;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
@@ -48,6 +51,8 @@ struct Inner {
     jobs: Mutex<mpsc::Sender<Job>>,
     /// The file dialogs' threads, each until it is waited for.
     dialogs: Mutex<Vec<JoinHandle<()>>>,
+    /// The deletes asked for and not done yet, which a quit waits for.
+    deletes: Outstanding,
 }
 
 /// The page's state and the engine behind it. Clones share one state.
@@ -101,7 +106,12 @@ impl Task {
 
     /// Stores the change and shows the answer.
     fn save(&self, save: Save) {
-        self.answer(save, self.engine.set(save.change));
+        self.saved(save, self.engine.set(save.change));
+    }
+
+    /// Shows what became of `save`, and what it changed besides.
+    fn saved(&self, save: Save, answer: Result<DataSettings, CommandError>) {
+        self.answer(save, answer);
         // History off, or a shorter window, can remove the backup.
         self.read_backup();
     }
@@ -140,6 +150,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl YourDataController {
     pub fn new(engine: Arc<dyn YourDataEngine>) -> Self {
+        Self::keeping(engine, Outstanding::default())
+    }
+
+    /// The page with the window's `deletes`, which every opening shares.
+    pub fn keeping(engine: Arc<dyn YourDataEngine>, deletes: Outstanding) -> Self {
         let (send, receive) = mpsc::channel::<Job>();
         // The page's job thread. It runs what is queued, also after the
         // page closed, and ends when nothing more can be asked.
@@ -160,6 +175,7 @@ impl YourDataController {
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
                 dialogs: Mutex::new(Vec::new()),
+                deletes,
             }),
         }
     }
@@ -203,6 +219,41 @@ impl YourDataController {
         }
     }
 
+    /// [`Self::run`] for a delete the user asked for: a quit waits for it.
+    /// `job` answers what to say when it failed; with the page closed
+    /// meanwhile, the one open by then is told ([`Outstanding::settled`]).
+    fn run_delete(&self, job: impl FnOnce(&Task) -> Option<String> + Send + 'static) {
+        let deletes = self.inner.deletes.clone();
+        let running = deletes.begin("a delete on Your data");
+        self.run(move |task| {
+            let _running = running;
+            let error = job(task);
+            if task.page.upgrade().is_none() {
+                deletes.settled(error);
+            }
+        });
+    }
+
+    /// A delete that an earlier opening asked for ended: what the page
+    /// shows is read again, and a failure shown. False when this page
+    /// cannot say it.
+    fn settled(&self, error: Option<String>) -> bool {
+        let task = self.task();
+        let deletes = self.inner.deletes.clone();
+        let show: Job = Box::new(move || {
+            if task.page.upgrade().is_none() {
+                // Closed before its turn: the next opening is told.
+                return deletes.settled(error);
+            }
+            task.refresh();
+            task.read_backup();
+            if error.is_some() {
+                task.change(|m| m.data_error = error);
+            }
+        });
+        lock(&self.inner.jobs).send(show).is_ok()
+    }
+
     /// Runs `job`, which shows a file dialog, on a thread of its own.
     fn run_dialog(&self, job: impl FnOnce(&Task) + Send + 'static) {
         let task = self.task();
@@ -244,8 +295,15 @@ impl YourDataController {
     /// (`loadDataDir`; a logs or failed-recordings folder that cannot be
     /// read only leaves its row without a path).
     pub fn start(&self) {
+        let (weak, deletes) = (self.downgrade(), self.inner.deletes.clone());
+        self.run(move |_| {
+            // A delete that ends from here on is heard, after these reads;
+            // one that ended before is in them, or left its failure.
+            deletes.opened(move |error| weak.upgrade().is_some_and(|page| page.settled(error)));
+        });
         self.refresh();
-        self.run(|task| {
+        let deletes = self.inner.deletes.clone();
+        self.run(move |task| {
             let engine = &task.engine;
             let data = engine.data_dir();
             let logs = engine.logs_dir().ok();
@@ -265,6 +323,9 @@ impl YourDataController {
                 m.failed_dir = failed;
             });
             task.read_backup();
+            if let Some(error) = deletes.take_left() {
+                task.change(|m| m.data_error = Some(error));
+            }
         });
     }
 
@@ -285,7 +346,7 @@ impl YourDataController {
             done();
             return;
         }
-        self.run(move |task| {
+        self.run_delete(move |task| {
             let result = task.engine.remove_switch_backup();
             if let Err(error) = &result {
                 log::warn!(
@@ -293,14 +354,17 @@ impl YourDataController {
                     error.message
                 );
             }
+            // The engine's own message already says what was not removed.
+            let error = result.err().map(|error| error_text(&error));
             task.change(|m| {
                 m.removing_backup = false;
-                if let Err(error) = result {
-                    m.data_error = Some(error_text(&error));
+                if error.is_some() {
+                    m.data_error = error.clone();
                 }
             });
             task.read_backup();
             done();
+            error
         });
     }
 
@@ -355,9 +419,18 @@ impl YourDataController {
             done();
             return;
         };
-        self.run(move |task| {
-            task.save(save);
+        self.run_delete(move |task| {
+            let answer = task.engine.set(save.change);
+            let error = answer.as_ref().err().map(|error| {
+                let why = error_text(error);
+                format!("The shorter time to keep entries could not be saved. {why}")
+            });
+            task.saved(save, answer);
+            if error.is_some() {
+                task.change(|m| m.error = error.clone());
+            }
             done();
+            error
         });
     }
 
@@ -408,39 +481,50 @@ impl YourDataController {
         if !started {
             return;
         }
-        self.run(|task| {
+        self.run_delete(|task| {
             let result = task.engine.clear_last_transcript();
             if let Err(error) = &result {
                 log::warn!("Could not clear the last transcript. {}", error.message);
             }
+            let error = result.err().map(|error| {
+                let why = error_text(&error);
+                format!("The last transcript could not be cleared. {why}")
+            });
             task.change(|m| {
                 m.clearing_last = false;
-                if let Err(error) = result {
-                    m.error = Some(error_text(&error));
+                if error.is_some() {
+                    m.error = error.clone();
                 }
             });
             task.read_backup();
+            error
         });
     }
 
     /// "Clear history" in the dialog: `done` runs on the job thread with
     /// whether it worked, also when the page closed meanwhile; a failure
-    /// stays on the card's error line.
+    /// stays on the card's error line. It can wait behind the page's other
+    /// work; what is dictated meanwhile stays.
     pub fn clear_history(&self, done: impl FnOnce(bool) + Send + 'static) {
+        let confirmed = Utc::now();
         self.change(|m| {
             m.clearing_history = true;
             m.data_error = None;
         });
-        self.run(move |task| {
-            let result = task.engine.clear_history();
+        self.run_delete(move |task| {
+            let result = task.engine.clear_history(confirmed);
             if let Err(error) = &result {
                 log::warn!("Could not clear the history. {}", error.message);
             }
             let ok = result.is_ok();
+            let error = result.err().map(|error| {
+                let why = error_text(&error);
+                format!("The transcript history could not be cleared. {why}")
+            });
             task.change(|m| {
                 m.clearing_history = false;
-                if let Err(error) = result {
-                    m.data_error = Some(error_text(&error));
+                if error.is_some() {
+                    m.data_error = error.clone();
                 }
             });
             if ok {
@@ -452,6 +536,7 @@ impl YourDataController {
             // native switch, which holds it too.
             task.read_backup();
             done(ok);
+            error
         });
     }
 

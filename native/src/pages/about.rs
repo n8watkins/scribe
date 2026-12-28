@@ -45,7 +45,7 @@ struct Inner {
     model: Mutex<AboutModel>,
     changed: Mutex<Option<Hook>>,
     jobs: Mutex<mpsc::Sender<Job>>,
-    /// How long "Copied" shows (`model::COPIED_FOR`; a test's shorter).
+    /// How long "Copied" shows (`model::COPIED_FOR`; a test gives its own).
     copied_for: Duration,
     /// The clipboard writes under way, each on a thread of its own.
     clipboard: Arc<Busy>,

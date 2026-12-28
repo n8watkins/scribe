@@ -16,7 +16,7 @@ use scribe_core::sync_history::{GitHubSyncActivity, SyncSource};
 use super::engine::{BackupSettings, Connection, GitHubBackupEngine, Patch, SignIn};
 use super::fixtures::{self, Account, FixtureGitHubBackup};
 use super::model::{
-    GitHubBackupModel, Readiness, activity_error, activity_text, coverage, repo_valid,
+    GitHubBackupModel, Readiness, activity_error, activity_text, coverage, repo_valid, synced_text,
 };
 use super::{GitHubBackupController, Network};
 
@@ -110,6 +110,18 @@ fn the_last_attempt_reads_as_todays_for_this_repository_only() {
         activity_text(Some(&one), fixtures::REPO, &Utc),
         "Manual: 1 item, 1 file on Dec 8, 2026, 2:38 PM"
     );
+    // Nothing had changed since the backup before it.
+    let none = GitHubSyncActivity {
+        synced_items: 0,
+        files_written: 0,
+        ..fixtures::last_backup()
+    };
+    assert_eq!(
+        activity_text(Some(&none), fixtures::REPO, &Utc),
+        "Automatic: nothing new on Dec 8, 2026, 2:38 PM"
+    );
+    assert_eq!(synced_text(0, 0), "Nothing new to back up.");
+    assert_eq!(synced_text(5, 1), "Backed up 5 items into 1 file.");
     let failed = fixtures::failed_backup();
     assert_eq!(
         activity_text(Some(&failed), fixtures::REPO, &Utc),
@@ -488,6 +500,29 @@ fn a_held_backup_does_not_hold_up_the_pages_jobs() {
     assert!(!page.model().busy);
 }
 
+/// Backup turned off elsewhere while "Sync now" runs: the page says it
+/// stopped, not that it failed or found nothing new.
+#[test]
+fn a_backup_turned_off_while_it_runs_says_it_stopped() {
+    let engine = Arc::new(FixtureGitHubBackup::new(None));
+    let page = opened(&engine);
+    engine.hold_sync(true);
+    page.sync_now();
+    wait_for("the backup to start", || {
+        engine.calls().iter().any(|c| c == "sync-now")
+    });
+    let off = [
+        ("githubSyncEnabled", false.into()),
+        ("githubSyncAllTranscripts", false.into()),
+    ];
+    engine.set(&Patch(off.to_vec())).unwrap();
+    engine.hold_sync(false);
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!(m.notice.as_deref(), Some("Backup stopped."));
+    assert_eq!(m.error, None);
+}
+
 #[test]
 fn saves_asked_for_before_the_page_closed_still_reach_the_engine() {
     let engine = Arc::new(FixtureGitHubBackup::new(None));
@@ -727,6 +762,9 @@ fn a_token_stored_as_cancel_was_pressed_shows_as_connected() {
     // GitHub's answer was already on its way: the token is stored.
     engine.give_the_token();
     wait_for("the token", || fixture.account() == Account::Connected);
+    // The canceled sign-in's thread tells the page after that, and
+    // `wait_idle` does not wait for a canceled sign-in.
+    wait_for("the page to show it", || page.model().connected());
     page.wait_idle();
     let m = page.model();
     assert!(m.connected(), "the page shows the account that is stored");

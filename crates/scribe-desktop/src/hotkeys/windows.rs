@@ -203,7 +203,8 @@ mod tests {
     use std::sync::{Arc, PoisonError};
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+        RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_OEM_3,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, PostMessageW, WM_HOTKEY};
 
@@ -377,6 +378,63 @@ mod tests {
         assert!(
             !held_by_someone(VK_F24),
             "a stopped service still holds the key"
+        );
+    }
+
+    /// The default toggle key, a lone backquote, whose id is 0: a real press
+    /// of it reaches the handler, once. The engine's resting key watcher is
+    /// woken by it (`scribe_core::hotkeys::handle_shortcut`). It presses a
+    /// key, so it runs on a GitHub-hosted machine only.
+    #[test]
+    fn a_real_press_of_the_backquote_is_reported_once() {
+        if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+            return;
+        }
+        let _real = REAL_SERVICE.lock().unwrap_or_else(PoisonError::into_inner);
+        let presses = Arc::new(Mutex::new(Vec::<(HotKey, GlobalHotKeyEvent)>::new()));
+        let sink = Arc::clone(&presses);
+        let service = HotkeyService::start(
+            move |hotkey, event| lock(&sink).push((hotkey, event)),
+            |_| unreachable!("Windows does not use the main thread"),
+        )
+        .expect("the service starts");
+        let backquote = HotKey::new(None, Code::Backquote);
+        assert_eq!(backquote.id(), 0);
+        service.register(backquote).expect("the key registers");
+
+        let send = |flags| {
+            let input = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_OEM_3,
+                        wScan: 0,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            // SAFETY: one initialized input, its size given.
+            let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+            assert_eq!(sent, 1, "Windows took the key");
+        };
+        send(0);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        send(KEYEVENTF_KEYUP);
+
+        wait_for("a press and a release", || lock(&presses).len() >= 2);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let seen: Vec<_> = lock(&presses)
+            .iter()
+            .map(|(key, event)| (*key, event.state))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (backquote, HotKeyState::Pressed),
+                (backquote, HotKeyState::Released)
+            ]
         );
     }
 

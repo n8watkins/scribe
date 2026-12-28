@@ -251,7 +251,8 @@ fn a_held_clipboard_does_not_hold_up_the_page() {
         FixtureAbout::invented(),
         std::sync::Mutex::new(Some(gate)),
     ));
-    let page = AboutController::with(engine.clone(), Duration::from_millis(100));
+    // "Copied" outlasts the test, however busy the machine is.
+    let page = AboutController::with(engine.clone(), Duration::from_secs(60));
     page.copy_diagnostics();
     page.open_releases();
     // The link opens while the copy still waits for the clipboard.
@@ -309,7 +310,8 @@ fn a_panicking_engine_call_fails_that_copy_and_the_page_goes_on() {
         diagnostics: true.into(),
         copy: false.into(),
     });
-    let page = AboutController::with(engine.clone(), Duration::from_millis(50));
+    // "Copied" outlasts the test, however busy the machine is.
+    let page = AboutController::with(engine.clone(), Duration::from_secs(60));
     // The report's read panics on the page's job thread: the copy fails
     // with a reason, and the thread still runs the next job.
     page.copy_diagnostics();
@@ -353,7 +355,7 @@ fn a_panicking_engine_call_fails_that_copy_and_the_page_goes_on() {
 #[test]
 fn the_controller_reads_copies_and_opens_through_the_engine() {
     let engine = Arc::new(FixtureAbout::invented());
-    let page = AboutController::with(engine.clone(), Duration::from_millis(100));
+    let page = AboutController::with(engine.clone(), Duration::from_millis(20));
     page.start();
     page.wait_idle();
     assert_eq!(page.model().version.as_deref(), Some(fixtures::VERSION));
@@ -372,9 +374,17 @@ fn the_controller_reads_copies_and_opens_through_the_engine() {
     let reads = engine.calls().iter().filter(|c| *c == "changelog").count();
     assert_eq!(reads, 1);
 
+    // What the button shows, change by change. The page tells of "Copied"
+    // before its time starts to run, so a busy machine cannot miss it.
+    let shown = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (states, at) = (shown.clone(), page.downgrade());
+    page.on_change(move || {
+        if let Some(page) = at.upgrade() {
+            states.lock().unwrap().push(page.model().copy);
+        }
+    });
     page.copy_diagnostics();
     page.wait_idle();
-    assert_eq!(page.model().copy, CopyState::Copied);
     assert_eq!(
         engine.clipboard().as_deref(),
         Some(diagnostics_text(fixtures::REPORT).as_str())
@@ -386,14 +396,17 @@ fn the_controller_reads_copies_and_opens_through_the_engine() {
         "{:?}",
         engine.calls()
     );
-    // "Copied" goes after its time.
-    for _ in 0..100 {
-        if page.model().copy == CopyState::Idle {
+    // "Copied" goes after its time; a busy machine gets ten seconds.
+    for _ in 0..500 {
+        if shown.lock().unwrap().len() >= 3 {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(page.model().copy, CopyState::Idle);
+    assert_eq!(
+        *shown.lock().unwrap(),
+        [CopyState::Copying, CopyState::Copied, CopyState::Idle]
+    );
 
     engine.fail_next("The log could not be read.");
     page.copy_diagnostics();

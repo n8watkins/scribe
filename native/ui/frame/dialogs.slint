@@ -1,7 +1,8 @@
 // The window's pop-up dialogs (`ConfirmDialog` and `InfoDialog` in
 // app/src/components/modal.tsx): a scrim over the whole window with the
-// dialog in its middle. The confirm button takes the focus when it opens;
-// Tab and Shift+Tab stay inside the dialog; Escape and a click on the scrim
+// dialog in its middle. The confirm button takes the focus when it opens,
+// or Cancel when what it confirms cannot be undone (`danger`); Tab and
+// Shift+Tab stay inside the dialog; Escape and a click on the scrim
 // cancel, as today. Pages ask for one through the shell
 // (`native/src/window.rs`, `Dialog`), which hears the answer.
 import { Theme, ModalScrim, Dialog, Button, ButtonKind, OutsetStopButton, FocusReturn } from "../kit/kit.slint";
@@ -79,9 +80,12 @@ component ConfirmActions {
 component DangerActions {
     in property <DialogSpec> spec;
     callback answered(bool);
+    // Cancel takes the focus: what this dialog confirms cannot be undone, so
+    // Enter twice (the button that opened it, then the dialog) deletes
+    // nothing. Confirming by keyboard takes a Tab first.
     init => {
         FocusReturn.remember(FocusReturn.dialog);
-        confirm.focus();
+        cancel.focus();
     }
     trap := FocusScope {
         focus-on-click: false;

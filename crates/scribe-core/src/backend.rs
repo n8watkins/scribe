@@ -41,7 +41,7 @@ pub struct Backend {
     /// Serializes GitHub note/transcript syncs so the debounce worker and a
     /// manual "Sync now" can never PUT the same daily file concurrently. The
     /// `()` payload is irrelevant — it's a plain mutual-exclusion latch.
-    github_sync_lock: Mutex<()>,
+    github_sync_lock: Mutex<crate::github_backup::DaysSeen>,
     /// Serializes every settings write from read to save, so concurrent
     /// writers never lose each other's fields (see `settings_store`).
     settings_writes: Mutex<()>,
@@ -65,6 +65,8 @@ pub struct Backend {
     /// The dictation started while the one before it is still being
     /// finished.
     next_dictation: crate::next_dictation::NextDictation,
+    /// Which dictations go out as voice instead of text.
+    send_voice: crate::send_voice::SendVoice,
     /// The latest dictation when saving it to the database failed. It was
     /// still pasted; this keeps it reachable for Paste last until the next
     /// successful save.
@@ -133,11 +135,12 @@ impl BackendState {
             model_downloads: DownloadRegistry::default(),
             incremental: crate::incremental::Registry::default(),
             github_device_flows: crate::github_oauth::DeviceFlowRegistry::default(),
-            github_sync_lock: Mutex::new(()),
+            github_sync_lock: Mutex::default(),
             settings_writes: Mutex::new(()),
             pending_transform: Mutex::new(None),
             paste_target: Mutex::new(None),
             next_dictation: Default::default(),
+            send_voice: Default::default(),
             unsaved_last_transcript: Mutex::new(None),
         }))
     }
@@ -146,6 +149,10 @@ impl BackendState {
 impl Backend {
     pub(crate) fn next_dictation(&self) -> &crate::next_dictation::NextDictation {
         &self.next_dictation
+    }
+
+    pub(crate) fn send_voice(&self) -> &crate::send_voice::SendVoice {
+        &self.send_voice
     }
 
     /// Records where the dictation that is stopping should paste. `None`
@@ -192,6 +199,14 @@ impl Backend {
     pub fn set_unsaved_last_transcript(&self, transcript: Option<Transcript>) {
         if let Ok(mut slot) = self.unsaved_last_transcript.lock() {
             *slot = transcript;
+        }
+    }
+
+    /// Forgets a dictation that could not be saved, unless it was made after
+    /// the user agreed to a clear at `confirmed`.
+    pub(crate) fn forget_unsaved_confirmed(&self, confirmed: chrono::DateTime<chrono::Utc>) {
+        if let Ok(mut slot) = self.unsaved_last_transcript.lock() {
+            slot.take_if(|unsaved| !crate::db::made_since(unsaved.created_at, confirmed));
         }
     }
 
@@ -301,10 +316,11 @@ impl Backend {
     }
 
     /// Acquires the GitHub-sync mutex, held for the duration of one sync entry
-    /// point so syncs run one at a time. The guarded value is `()`, so a poisoned
-    /// lock (a prior sync thread panicked while holding it) carries no corrupt
-    /// state — recover with `into_inner` and carry on.
-    pub fn github_sync_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+    /// point so syncs run one at a time. It guards which days the backup is
+    /// known to have. Each is noted whole, after its file was compared, so a
+    /// poisoned lock (a prior sync thread panicked while holding it) carries no
+    /// corrupt state: recover with `into_inner` and carry on.
+    pub fn github_sync_lock(&self) -> std::sync::MutexGuard<'_, crate::github_backup::DaysSeen> {
         self.github_sync_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

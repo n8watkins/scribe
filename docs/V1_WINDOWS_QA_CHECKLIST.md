@@ -2,6 +2,7 @@
 
 What gets checked before a Windows release, split by who checks it: GitHub Actions on its own, GitHub Actions once the end-to-end job exists, or a person on a real PC.
 All automated testing runs on GitHub-hosted runners; nothing depends on a maintainer's machine.
+The older hands-on test scripts, kept outside this repository in a `windows-harness` folder, were retired on 2026-11-04; `app/e2e/windows/` took their place (#93, #98).
 
 ## Automated today (GitHub Actions)
 
@@ -9,7 +10,7 @@ CI (`.github/workflows/ci.yml`) on every pull request:
 
 - Backend formatting, clippy and tests on Windows (with and without the test-only `e2e-audio` feature); frontend lint, tests and build; CLI and MCP server tests; npm and Rust dependency audits.
 
-Windows end-to-end (`.github/workflows/e2e-windows.yml`) on pull requests and pushes to main that change the app, nightly, and on demand:
+Windows end-to-end (`.github/workflows/e2e-windows.yml`) on pull requests that change the app, nightly on main, and on demand:
 
 Hosted runners have an interactive desktop but no audio devices.
 The job builds Scribe Dev with the `e2e-audio` feature, which records a WAV file in place of the microphone (`crates/scribe-core/src/test_audio.rs`), so hotkeys, recording, Whisper and output all run for real.
@@ -86,6 +87,8 @@ Release (`.github/workflows/release.yml`) before anything is published:
 ## Manual before a release (a person on a real PC)
 
 These need real hardware, a client edition of Windows, or human judgement, which hosted runners can't provide.
+When a script drives any of them on a PC someone is using, say when it starts and ends, and save and restore the clipboard.
+Take the focus by clicking inside the test window, never by tapping Alt, and make a second test window a separate process.
 
 - Install and launch on Windows 10 and Windows 11 (runners are Windows Server).
 - Download the installer in a browser and confirm the expected SmartScreen warning (the installers are intentionally unsigned).

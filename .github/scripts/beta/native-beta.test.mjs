@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { betaVersions, isNativeSbom, refusal } from "./native-beta.mjs";
+import { TAG_DEFAULT_SHELL } from "./release-inputs.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const tauri = (version, { betas = ["0.22.0-rc.1"], released = ["0.21.2"] } = {}) =>
@@ -9,7 +12,7 @@ const tauri = (version, { betas = ["0.22.0-rc.1"], released = ["0.21.2"] } = {})
 
 test("a Tauri build of the native beta's version is refused", () => {
   assert.match(tauri("0.22.0"), /native beta 0\.22\.0-rc\.1 is out/);
-  // A later beta of it too: beta.yml's default app is tauri.
+  // A later beta of it too, when tauri is chosen by hand.
   assert.match(tauri("0.22.0-rc.2"), /0\.22\.0-rc\.1/);
 });
 
@@ -34,8 +37,38 @@ test("versions older than the beta pass, and so does everything with no native b
   assert.equal(tauri("0.22.0", { betas: [] }), null);
 });
 
-test("the native app is never refused", () => {
-  assert.equal(refusal({ version: "0.22.0", shell: "native", nativeBetas: ["0.22.0-rc.1"], released: [] }), null);
+const native = (version) => refusal({ version, shell: "native", nativeBetas: ["0.22.0-rc.1"], released: ["0.21.2"] });
+
+test("the native app passes from 0.22.0 on, betas included", () => {
+  for (const version of ["0.22.0", "0.22.0-rc.2", "0.22.1", "0.23.0", "1.0.0"]) assert.equal(native(version), null, version);
+});
+
+test("the native app is refused under a version before 0.22.0", () => {
+  assert.match(native("0.21.3"), /0\.22\.0 is its first version/);
+  assert.ok(native("0.21.3-rc.1"));
+});
+
+test("the command line: npm version's hook checks the app a tag builds, and a wrong or missing app is refused", () => {
+  const script = fileURLToPath(new URL("./native-beta.mjs", import.meta.url));
+  // PATH is empty, so gh cannot run and nothing here reaches the network;
+  // detached, so the hook finds no terminal to write its reason to.
+  const cli = (args, env = {}) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { env: { PATH: "", ...env }, encoding: "utf8", detached: true });
+    return { code: status, out: stdout + stderr };
+  };
+  assert.equal(cli(["--new-version"], { npm_new_version: "0.22.0" }).code, 0);
+  const patch = cli(["--new-version"], { npm_new_version: "0.21.3" });
+  assert.equal(patch.code, 1);
+  assert.match(patch.out, /with minor, not patch/);
+  for (const args of [["0.22.0", ""], ["0.22.0"], ["0.22.0", "slint"]]) {
+    const refused = cli(args);
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /The Windows app must be native or tauri/);
+  }
+  // A Tauri build cannot be judged without reading what was published.
+  const unread = cli(["0.22.0", "tauri"]);
+  assert.equal(unread.code, 1);
+  assert.match(unread.out, /Could not tell/);
 });
 
 test("betas are read from the setups on the beta release", () => {
@@ -57,7 +90,7 @@ test("the release gate, the beta workflow and npm version run the check", () => 
   const release = read("../../workflows/release.yml");
   const gate = release.slice(release.indexOf("\n  gate:"), release.indexOf("\n  build-windows:"));
   assert.ok(gate.includes('native-beta.mjs "${TAG#v}" "$WINDOWS_SHELL"'));
-  assert.ok(gate.includes("WINDOWS_SHELL: ${{ inputs.windows_shell || 'tauri' }}"));
+  assert.ok(gate.includes(`WINDOWS_SHELL: \${{ inputs.windows_shell || '${TAG_DEFAULT_SHELL}' }}`));
   const beta = read("../../workflows/beta.yml");
   const check = beta.slice(beta.indexOf("\n  check:"), beta.indexOf("\n  build:"));
   assert.ok(check.includes('native-beta.mjs "$VERSION" "$WINDOWS_SHELL"'));

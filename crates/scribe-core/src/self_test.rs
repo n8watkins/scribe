@@ -154,7 +154,7 @@ fn ensure_selected_model(
         return Ok(());
     }
     log::info!("Self-test: downloading model {}", model_id);
-    model_manager::download_model(host, state, &model_id)
+    model_manager::download_model(host, state, &model_id, |_| ())
         .map(|_| ())
         .map_err(|error| error.message)
 }

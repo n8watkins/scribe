@@ -52,10 +52,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
+      # The cache e2e-windows.yml saves on main; only read here.
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          shared-key: tauri-release
           workspaces: ". -> target"
-          cache-on-failure: true
+          save-if: false
 
       - name: Install application dependencies
         working-directory: app

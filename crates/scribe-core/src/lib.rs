@@ -35,6 +35,8 @@ pub mod host;
 pub mod hotkeys;
 pub mod import;
 pub mod incremental;
+#[cfg(any(windows, test))]
+mod key_watch;
 pub mod mic_check;
 pub mod model_manager;
 pub mod models;
@@ -55,6 +57,7 @@ pub mod remote_command;
 pub mod replacements_file;
 pub mod selection_transform;
 pub mod self_test;
+pub mod send_voice;
 pub mod session_model;
 pub mod settings;
 pub mod settings_store;
@@ -72,6 +75,8 @@ mod test_heap;
 mod test_http;
 #[cfg(test)]
 mod test_log;
+#[cfg(test)]
+mod test_room;
 #[cfg(all(test, unix))]
 mod test_script;
 /// The test binary counts its allocations, for the recording memory proof.
@@ -82,5 +87,6 @@ pub mod text_replace;
 pub mod transcript;
 pub mod updates;
 pub mod voice;
+pub mod voice_files;
 pub mod whisper;
 pub mod whisper_server;

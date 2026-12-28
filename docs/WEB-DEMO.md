@@ -78,7 +78,7 @@ The reference page puts the pill at its real size centered below the window, nev
 The page talks to the demo through its functions (`start`, which loading the module already runs and which does nothing a second time, then `set_scene`, `reset`, `dictate`, `set_theme`), the canvas's `data-` attributes (`ready`, `failed`, `scene`, `page`, `theme`, `dictation`, `dictations`, `history`, `history-records`, `history-first`, `live-words`, `live-words-plan`, `live-words-seen`, `live-words-at-stop`, `pill`, `pill-fits`, `pill-fits-at-stop`) and two events (`scribe-demo-ready`, `scribe-demo-error`).
 No Slint API reaches the page.
 
-The CI workflow `.github/workflows/web-demo.yml` builds and tests it on every change to `native/` or the engine, and attaches the pack and the pictures to the run.
+The CI workflow `.github/workflows/web-demo.yml` builds and tests it on every pull request that changes `native/` or the engine, nightly on main and on a release tag, and attaches the pack and the pictures to the run.
 
 ## The pack
 

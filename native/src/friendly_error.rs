@@ -47,7 +47,7 @@ pub const FRIENDLY: [(&str, &str); 21] = [
     ),
     (
         "whisper_model_missing",
-        "The selected speech model is missing. Re-download the model or choose another downloaded model.",
+        "The speech model you chose is missing. Download it again, or choose another model, on the Models & language page.",
     ),
     (
         "missing_whisper_executable",
@@ -164,7 +164,7 @@ mod tests {
         ),
         (
             "whisper_model_missing",
-            "The selected speech model is missing. Re-download the model or choose another downloaded model.",
+            "The speech model you chose is missing. Download it again, or choose another model, on the Models & language page.",
         ),
         (
             "missing_whisper_executable",

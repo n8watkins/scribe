@@ -242,8 +242,7 @@ export component Button {
         : root.kind == ButtonKind.stop ? Theme.stop-bg
         : root.kind == ButtonKind.update ? (root.lifted ? Theme.p.accent-bright : Theme.p.accent-strong)
         : root.kind == ButtonKind.danger-fill ? rgba(220, 38, 38, root.lifted && root.enabled ? 0.28 : 0.16)
-        : root.kind == ButtonKind.secondary || root.kind == ButtonKind.danger ? Theme.p.surface-solid
-        : root.kind == ButtonKind.compact ? rgba(15, 23, 42, 0.78)
+        : root.kind == ButtonKind.secondary || root.kind == ButtonKind.danger || root.kind == ButtonKind.compact ? Theme.p.surface-solid
         : transparent;
     property <color> edge: root.kind == ButtonKind.update ? (root.lifted ? Theme.p.accent-bright : Theme.p.accent-strong)
         : root.kind == ButtonKind.danger-fill ? rgba(248, 113, 113, root.lifted && root.enabled ? 0.85 : 0.5)

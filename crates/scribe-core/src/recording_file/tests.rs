@@ -1456,8 +1456,13 @@ fn a_long_pause_released_by_speech_does_not_stall_the_queue() {
         backlog_steps: Some(steps.clone()),
         ..Hooks::default()
     };
+    // The proof is the count of turns and the file's bytes, not the time, so
+    // every limit a busy PC's disk could meet is out of reach.
     let timing = Timing {
         stall: Duration::from_secs(60),
+        finish: Duration::from_secs(60),
+        finish_cap: Duration::from_secs(60),
+        lag: BACKLOG_LIMIT,
         ..quick()
     };
     let mut writer = bench.writer("backlog", rate, true, timing, counting);

@@ -133,7 +133,13 @@ where
 pub fn show(ui: &ScribeWindow, model: &HomeModel) {
     let data = ui.global::<HomeData>();
     data.set_ready(model.loaded);
-    data.set_banner(model.loaded && !model.model_ready());
+    let banner = model.banner();
+    data.set_banner(banner.is_some());
+    if let Some(banner) = banner {
+        data.set_banner_title(banner.title.into());
+        data.set_banner_detail(banner.detail.into());
+        data.set_banner_button(banner.button.into());
+    }
     sync(
         data.get_cards(),
         model

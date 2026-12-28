@@ -262,14 +262,14 @@ function Run-Proofs {
     $kept = (Wait-Shown $h { param($w) [bool](-not (Find-El $h "Delete Base English?" "Group")) } "the dialog closed" 5) -and (Heard-Exactly "delete *" $deletes)
     Click-El (In-Row $h "Base English" $DELETE "Button"); Mouse-Away
     [void](Wait-Shown $h { param($w) [bool](Find-El $h "Delete Base English?" "Group") } "the delete dialog again" 10)
-    Press "Enter"
+    Press "Tab"; Press "Enter"
     $heard = Heard-Exactly "delete base.en" 1
     $gone = Wait-Shown $h { param($w) [bool](In-Row $h "Base English" "Download" "Button") } "Base English downloadable again" 10
     Check-All "delete" "Delete asks first: Escape keeps the model, Enter deletes it" ([ordered]@{
       "the dialog opened" = [bool]$dialog
-      "with the focus on Delete model" = @([bool]($f.name -eq $DELETE), (Short $f))
+      "with the focus on Cancel" = @([bool]($f.name -eq "Cancel"), (Short $f))
       "Escape closed it and deleted nothing" = [bool]$kept
-      "Enter deleted Base English, once" = $heard
+      "Tab and Enter deleted Base English, once" = $heard
       "the row offers Download again" = [bool]$gone
     })
   }

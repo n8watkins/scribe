@@ -340,15 +340,15 @@ impl HistoryEngine for FixtureHistory {
         Ok(())
     }
 
-    fn clear_history(&self) -> Result<(), CommandError> {
+    fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.record("clear-history".into())?;
-        lock(&self.transcripts).retain(|t| t.is_note);
+        lock(&self.transcripts).retain(|t| t.is_note || t.created_at > confirmed);
         Ok(())
     }
 
-    fn clear_notes(&self) -> Result<(), CommandError> {
+    fn clear_notes(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.record("clear-notes".into())?;
-        lock(&self.transcripts).retain(|t| !t.is_note);
+        lock(&self.transcripts).retain(|t| !t.is_note || t.created_at > confirmed);
         Ok(())
     }
 
@@ -362,6 +362,14 @@ impl HistoryEngine for FixtureHistory {
             Some(_) => Ok(tone_wav(1.5)),
             None => Err(transcript_audio_missing()),
         }
+    }
+
+    fn copy_audio(&self, id: &str) -> Result<(), CommandError> {
+        self.record(format!("copy-audio {id}"))?;
+        let has = lock(&self.transcripts)
+            .iter()
+            .any(|t| t.id == id && t.audio_path.is_some());
+        has.then_some(()).ok_or_else(transcript_audio_missing)
     }
 
     fn combine(&self, ids: &[String]) -> Result<String, CommandError> {

@@ -7,7 +7,7 @@
 //!
 //! - Focus and identity: `foreground_window`, `foreground_target`,
 //!   `paste_target_at_stop` (a [`StopTarget`]), `follow_foreground`,
-//!   `is_own_window`, `is_console_window`,
+//!   `is_own_window`, `is_console_window`, `is_terminal_window`,
 //!   `belongs_to`, `runs_elevated_above_us`, `ensure_foreign_focus`,
 //!   `paste_unavailable`, `prepare_paste`.
 //! - Keystrokes: `paste_key_let_go`, `send_paste_shortcut`,
@@ -16,7 +16,9 @@
 //!   `restore_clipboard_if_unchanged`, `clipboard_sequence_number`,
 //!   `set_private_clipboard_text`, `open_clipboard`, and `lend_clipboard_text`
 //!   with its `ClipboardLoan` (the paste's borrow of the clipboard, which
-//!   tells when the target has read it).
+//!   tells when the target has read it). Windows alone has
+//!   `set_clipboard_file` (a file, as Explorer copies one); elsewhere
+//!   [`can_copy_files`] says so.
 //! - Audio: `audio_endpoint_ids_by_name`, `microphone_id` and
 //!   `microphone_label` (which devices to offer and how to name them;
 //!   recording itself is cross-platform through cpal).
@@ -28,6 +30,9 @@
 //! [`unsupported`], never a panic.
 
 use crate::error::CommandError;
+
+#[cfg(any(windows, test))]
+mod file_drop;
 
 #[cfg(windows)]
 mod windows;
@@ -73,6 +78,9 @@ pub enum LoanOutcome {
     Replaced,
     /// This system can't observe the read; a short fixed wait stood in.
     Unobserved,
+    /// A file was read, but not by the app the paste is for as far as Windows
+    /// tells (`ClipboardLoan::wait_for_file_read`).
+    ReadByAnother,
 }
 
 /// The dictation lent to the clipboard for one paste, where the read can't
@@ -87,6 +95,23 @@ pub fn lend_clipboard_text(text: &str) -> Result<ClipboardLoan, CommandError> {
     Ok(ClipboardLoan)
 }
 
+/// Offers the file at `path` for one paste. Windows only
+/// ([`can_copy_files`]).
+#[cfg(not(windows))]
+pub fn lend_clipboard_file(_path: &std::path::Path) -> Result<ClipboardLoan, CommandError> {
+    Err(can_copy_files().unwrap_err())
+}
+
+/// The keys that are down. Only Windows can say; `None` elsewhere.
+#[cfg(not(windows))]
+pub fn keys_down() -> Option<crate::send_voice::Keys> {
+    None
+}
+
+/// Waits, not for long, until no modifier key is held. Only Windows can tell.
+#[cfg(not(windows))]
+pub fn wait_for_modifier_release() {}
+
 /// Whether a paste meant for `target` may go to `current`, another window: a
 /// dialog of its on Windows. The other systems only tell apps apart, so there
 /// any window of the same app counts. A process id of 0 means unknown and
@@ -94,6 +119,12 @@ pub fn lend_clipboard_text(text: &str) -> Result<ClipboardLoan, CommandError> {
 #[cfg(not(windows))]
 pub fn belongs_to(current: PasteTarget, target: PasteTarget) -> bool {
     target.process_id != 0 && current.process_id == target.process_id
+}
+
+/// Whether the window is a terminal, where a line break can run a command.
+#[cfg(not(windows))]
+pub fn is_terminal_window(window: WindowId) -> bool {
+    is_console_window(window)
 }
 
 /// Whether the paste shortcut can be sent now. Only Windows has to wait for a
@@ -147,6 +178,11 @@ impl ClipboardLoan {
     pub fn wait_for_read(self, _timeout: std::time::Duration) -> LoanOutcome {
         std::thread::sleep(std::time::Duration::from_millis(180));
         LoanOutcome::Unobserved
+    }
+
+    /// No file is ever lent here ([`lend_clipboard_file`]).
+    pub fn wait_for_file_read(self, _timeout: std::time::Duration) -> LoanOutcome {
+        LoanOutcome::NotRead
     }
 }
 
@@ -207,6 +243,25 @@ pub fn insert_method() -> InsertMethod {
     }
 }
 
+/// Whether a file can be put on the clipboard for other apps to paste
+/// (`set_clipboard_file`), asked before the file is made.
+pub fn can_copy_files() -> Result<(), CommandError> {
+    #[cfg(windows)]
+    {
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(unsupported("file_clipboard_unsupported", "Copying a file"))
+    }
+}
+
+/// See [`can_copy_files`].
+#[cfg(not(windows))]
+pub fn set_clipboard_file(_path: &std::path::Path) -> Result<(), CommandError> {
+    can_copy_files()
+}
+
 /// The error for an operation this system doesn't support yet. `what` names
 /// the feature in a few words, starting with a capital letter.
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
@@ -217,6 +272,19 @@ pub(crate) fn unsupported(code: &str, what: &str) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn only_windows_copies_files() {
+        let error = can_copy_files().unwrap_err();
+        assert_eq!(error.code, "file_clipboard_unsupported");
+        assert_eq!(
+            error.message,
+            "Copying a file is not supported on this system yet."
+        );
+        let path = std::path::Path::new("a.wav");
+        assert!(set_clipboard_file(path).is_err());
+    }
 
     #[test]
     fn unsupported_errors_say_what_is_missing() {

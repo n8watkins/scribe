@@ -432,7 +432,7 @@ The `notify` command honors the notifications setting the way `notifyOutsideApp`
 
 **`release.yml`:** the signing step adds `--app-version <version>` (`release.yml:284`), so every release from now on can be held to the version it was signed for; the plugin ignores the field, and the existing signature check in the release job keeps passing (`:332`).
 
-**The update test job (`updater.yml`, Windows, on pull requests that touch the updater and on main):**
+**The update test job (`updater.yml`, Windows, on pull requests that touch the updater and nightly on main):**
 It builds Scribe 0.98.0, Scribe 0.99.0 and Scribe Dev 0.98.0 with the `test-updates` feature, signs the 0.99.0 setup with a key made in the job (never the real one), serves a feed from the runner, and checks:
 
 - **old to new through the plugin:** main's build (the plugin, with a test config pointing it at the runner's feed and the job's key) installs 0.99.0 as today; the same folder, one Installed apps entry, data untouched, the Run value intact, relaunched with `--minimized` when started at sign-in;

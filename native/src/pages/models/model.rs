@@ -193,7 +193,9 @@ pub fn engine_state_label(status: &EngineStatus) -> String {
     }
 }
 
-/// `keepLoadedCaveat`.
+/// What "Keep the speech model loaded" does as it is set now, and what
+/// turning it off would do. (The Tauri app's `keepLoadedCaveat` says what
+/// Off does whichever it is.)
 pub fn keep_loaded_caveat(status: &EngineStatus) -> String {
     if status.state == LoadState::PerDictation {
         return "On this system Whisper loads the model for each dictation, so it holds no memory between dictations.".into();
@@ -207,22 +209,25 @@ pub fn keep_loaded_caveat(status: &EngineStatus) -> String {
     if let Some(gpu) = memory.and_then(|m| m.gpu_bytes).filter(|b| *b > 0) {
         freed.push(format!("{} of graphics memory", format_bytes(gpu)));
     }
-    let saves = if freed.is_empty() {
-        "Saves the model's memory while you're not dictating.".to_string()
-    } else {
-        format!(
-            "Saves about {} while you're not dictating.",
-            freed.join(" and ")
-        )
-    };
+    let freed = (!freed.is_empty()).then(|| format!("about {}", freed.join(" and ")));
     let slower = match load_ms {
         Some(ms) => format!(
-            "The first dictation after a pause can take up to {} longer.",
+            "first dictation after a pause can take up to {} longer.",
             load_seconds(ms)
         ),
-        None => "The first dictation after a pause takes longer while the model loads.".to_string(),
+        None => "first dictation after a pause takes longer while the model loads.".to_string(),
     };
-    format!("{saves} {slower}")
+    if status.keep_loaded {
+        let freed = freed.as_deref().unwrap_or("the model's memory");
+        format!(
+            "Dictation starts at once. Turning this off frees {freed} while you're not dictating, but the {slower}"
+        )
+    } else {
+        let freed = freed.as_deref().unwrap_or("its memory");
+        format!(
+            "The model is unloaded while you're not dictating, which frees {freed}. The {slower}"
+        )
+    }
 }
 
 /// `keepLoadedMore`: empty when there is none.
@@ -496,6 +501,16 @@ pub struct ModelsModel {
     /// The settings events heard, against stale reads and save answers
     /// (`pages::settings_sync`).
     sync: SettingsSync<ModelsSettings>,
+    /// The number of the read `models` came from ([`ListRead::number`]).
+    list_shown: u64,
+}
+
+/// A read of the list, numbered just before it started, so it saw every
+/// change made before it was numbered. Each change is followed by a read,
+/// and that read or a higher number always wins.
+pub struct ListRead {
+    pub number: u64,
+    pub answer: Result<Vec<ModelInfo>, CommandError>,
 }
 
 impl Default for ModelsModel {
@@ -520,6 +535,7 @@ impl Default for ModelsModel {
             },
             dictating: false,
             sync: SettingsSync::default(),
+            list_shown: 0,
         }
     }
 }
@@ -560,11 +576,19 @@ impl ModelsModel {
         self.error = None;
     }
 
-    /// `loadModels` answered.
-    pub fn listed(&mut self, answer: Result<Vec<ModelInfo>, CommandError>) {
+    /// `loadModels` answered. A read older than the list shown changes
+    /// nothing, its failure included: that list is newer than what it says.
+    /// A read that failed does not count as shown, so an older list that
+    /// arrives after it is still taken, beside its error.
+    pub fn listed(&mut self, read: ListRead) {
+        // Whatever the answer: "loading" never waits for a dropped read.
         self.loading = false;
-        match answer {
+        if read.number < self.list_shown {
+            return;
+        }
+        match read.answer {
             Ok(models) => {
+                self.list_shown = read.number;
                 self.models = models;
                 // The catalog opens by itself once, when nothing is
                 // downloaded yet; the user's own toggles win after.
@@ -618,11 +642,14 @@ impl ModelsModel {
         if status == ModelStatus::Downloading && self.busy.as_deref() == Some(id.as_str()) {
             self.busy = None;
         }
-        self.progress.insert(id, progress);
-        matches!(
-            status,
-            ModelStatus::Downloaded | ModelStatus::Selected | ModelStatus::Failed
-        )
+        // A download that failed or was cancelled has no progress left to
+        // show, and what it said must not shadow the list.
+        if matches!(status, ModelStatus::Failed | ModelStatus::NotDownloaded) {
+            self.progress.remove(&id);
+        } else {
+            self.progress.insert(id, progress);
+        }
+        status != ModelStatus::Downloading
     }
 
     pub fn toggle_catalog(&mut self) {

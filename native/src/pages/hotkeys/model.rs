@@ -4,13 +4,17 @@
 //! why it failed), its Press and Release choice and its shortcut, which is
 //! the button that records a new one; how a combination is recorded from
 //! the keys pressed; and how each change is saved.
+//!
+//! One row more than today's: "Paste your voice", whose key is always Shift
+//! ([`voice_line`]). It is no action of the engine's, so it is not among
+//! [`HotkeysModel::rows`], whose places the page's callbacks name.
 
 use std::collections::HashMap;
 
 use scribe_core::{
     error::CommandError,
     hotkeys::{HotkeyAction, HotkeyBindingStatus, HotkeyStatus},
-    settings::{HotkeySettings, TriggerEdge},
+    settings::{AppSettings, HotkeySettings, OutputMode, TriggerEdge},
 };
 
 /// The actions in today's order (`HOTKEY_LABELS`).
@@ -66,6 +70,45 @@ pub fn toggle_hint(trigger: Option<TriggerEdge>, active: bool, supported: bool) 
         "Acts on release. Hold it and tap Q to dictate a note"
     } else {
         "Acts on release"
+    }
+}
+
+/// The row for Shift during a dictation (`scribe_core::send_voice`), which
+/// Home's list has too.
+pub const VOICE_LABEL: &str = "Paste your voice";
+/// Its key. No setting changes it.
+pub const VOICE_KEY: &str = "Shift";
+/// The words under the key while the row is hovered.
+pub const VOICE_HINT: &str = "can't be changed";
+/// What a screen reader says for the key.
+pub const VOICE_KEY_NAME: &str = "Paste your voice: Shift. This key can't be changed.";
+
+/// Whether a dictation is pasted at all (`send_voice::began`): with the text
+/// only copied or saved, Shift chooses nothing.
+fn pastes(settings: &AppSettings) -> bool {
+    matches!(
+        settings.output_mode,
+        OutputMode::AutoPaste | OutputMode::CopyAndPaste
+    )
+}
+
+/// Whether Shift during a dictation pastes the recording with `settings`: a
+/// dictation is pasted, and its recording is kept (`NoVoice::NotKept`).
+pub fn voice_pastes(settings: &AppSettings) -> bool {
+    pastes(settings) && settings.save_audio_clips
+}
+
+/// The line under "Paste your voice": what Shift does, or what to turn on
+/// first, named as its page names it.
+pub fn voice_line(settings: &AppSettings) -> &'static str {
+    if !pastes(settings) {
+        "Off unless After dictation is Insert at cursor. Choose that in Dictation to paste your voice as a .wav file."
+    } else if !settings.save_audio_clips {
+        "Off while Save audio clips is off. Turn it on in Your data to paste your voice as a .wav file."
+    } else if !settings.show_floating_pill {
+        "Tap it while you talk and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
+    } else {
+        "Tap it while you talk. The pill turns green and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
     }
 }
 
@@ -300,6 +343,9 @@ pub struct HotkeysModel {
     pub status: Option<HotkeyStatus>,
     /// The stored hotkeys, for rows before (or without) a status.
     pub stored: Option<HotkeySettings>,
+    /// The line of "Paste your voice" ([`voice_line`]); no row until the
+    /// settings are read.
+    pub voice_line: Option<&'static str>,
     /// The status is being read (`statusLoading`); true until the first
     /// read ends.
     pub loading: bool,
@@ -351,6 +397,12 @@ impl HotkeysModel {
         self.status
             .as_ref()
             .is_some_and(|s| s.hold_release_verification_required)
+    }
+
+    /// The settings as they are stored now (the page opened, a change).
+    pub fn set_settings(&mut self, settings: &AppSettings) {
+        self.stored = Some(settings.hotkeys.clone());
+        self.voice_line = Some(voice_line(settings));
     }
 
     /// A status read starts (the page opened, Refresh).

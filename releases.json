@@ -4,6 +4,196 @@
   "repository": "n8watkins/scribe",
   "releases": [
     {
+      "version": "0.22.0",
+      "tag": "v0.22.0",
+      "date": "2026-12-28",
+      "time": "2026-12-28T18:54:57Z",
+      "url": "https://github.com/n8watkins/scribe/releases/tag/v0.22.0",
+      "previous": "v0.21.2",
+      "summary": "**This is a new Scribe.** It is the same app, rebuilt to run natively on Windows without a web view. Your settings, history, notes, words, models and GitHub sign-in stay where they are. Want the old one back? [Go back to 0.21.2](https://github.com/n8watkins/scribe/blob/main/docs/BETA.md#going-back-to-the-release).",
+      "breaking": false,
+      "notes": [
+        {
+          "section": "new",
+          "type": "feat",
+          "scope": null,
+          "text": "Send your voice instead of text by tapping Shift while you talk, copy a dictation's recording from History, and browse for or drop a file to transcribe. Pastes finish sooner, and the pill, hotkeys, backups, model downloads and terminal text got fixes.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "df821c2b7e1bb51ec8842da51fc18af149085fc4",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/df821c2b7e1bb51ec8842da51fc18af149085fc4"
+        },
+        {
+          "section": "new",
+          "type": "feat",
+          "scope": "native",
+          "text": "The Hotkeys page and Home now show how to paste your voice: tap Shift while you talk and your recording is pasted as a .wav file, for AI chats that can listen.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "6c5864893ba64d74956b70241da107e467145cb4",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/6c5864893ba64d74956b70241da107e467145cb4"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "core",
+          "text": "Keep a soft last phrase after a pause in the live transcript",
+          "breaking": false,
+          "pr": 328,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/328",
+          "commit": "1fc2252625d6c1f22a5ada2b9b27ba85eae0e234",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/1fc2252625d6c1f22a5ada2b9b27ba85eae0e234"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "core",
+          "text": "Keep softly spoken words and the first word after a pause",
+          "breaking": false,
+          "pr": 343,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/343",
+          "commit": "ff17d67ce93e86408107c1f42a2fc6d8efcd053c",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/ff17d67ce93e86408107c1f42a2fc6d8efcd053c"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "core",
+          "text": "Type nothing for a click or breath, and never leave out very quiet speech",
+          "breaking": false,
+          "pr": 344,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/344",
+          "commit": "4893b5bc477980198fa38d2a5a3683862b11630f",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/4893b5bc477980198fa38d2a5a3683862b11630f"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "backup",
+          "text": "Keep dictations and replacements GitHub already has when they leave this PC",
+          "breaking": false,
+          "pr": 339,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/339",
+          "commit": "7e3e4371251b5589c23f06bcbe922c437a4b6b49",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/7e3e4371251b5589c23f06bcbe922c437a4b6b49"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "native",
+          "text": "Keep the replacements list, and say why when Scribe cannot start",
+          "breaking": false,
+          "pr": 340,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/340",
+          "commit": "28ef7b10694dad1a6aff879ffa3bcbb0447cfa6e",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/28ef7b10694dad1a6aff879ffa3bcbb0447cfa6e"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "core",
+          "text": "Never delete history or recordings without asking or by mistake",
+          "breaking": false,
+          "pr": 341,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/341",
+          "commit": "11635af0c35b76fb2188bc3cd64d350ba075ad39",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/11635af0c35b76fb2188bc3cd64d350ba075ad39"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "core",
+          "text": "Start the next dictation right after a stop, without losing words",
+          "breaking": false,
+          "pr": 345,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/345",
+          "commit": "43e455bd739150882182fc37f84d1e1a943e70d9",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/43e455bd739150882182fc37f84d1e1a943e70d9"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": null,
+          "text": "Say when a dictation did not land, and keep the text where you can paste it",
+          "breaking": false,
+          "pr": 342,
+          "prUrl": "https://github.com/n8watkins/scribe/pull/342",
+          "commit": "abc8fea8059c6c3a31c3c4e52d10eb24bf87e549",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/abc8fea8059c6c3a31c3c4e52d10eb24bf87e549"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": null,
+          "text": "Dictations, notes and selected text for a server on your own PC no longer go through a proxy, and no longer appear in logs or notifications when the Local AI server refuses them. The Local AI page now says when its server is not on this PC.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/6c5a7c5858bc9b49f08ec615faec41ce7e3c8bd6"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "backup",
+          "text": "GitHub backup now sends only the days that changed, newest first, and tries again by itself when GitHub refuses or you are offline.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "ba374537d59a036207a598a1014c30d6b7b4f7f6",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/ba374537d59a036207a598a1014c30d6b7b4f7f6"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": null,
+          "text": "Scribe now says when it needs a speech model and uses the first one you download. Light themes are readable, a download that gets no data for 60 seconds stops with a message, and dialogs that delete something open on Cancel.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "2c2958ced4591ae59cdd5d8e930e7eee4a00f80a",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/2c2958ced4591ae59cdd5d8e930e7eee4a00f80a"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "native",
+          "text": "A delete you confirm in History now always happens, even if you close the window while a note is being analyzed. \"Clear all\" keeps anything you dictate after you confirm.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "dc5e26cb1a11e2805428b947983cec898b1ba1e6",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/dc5e26cb1a11e2805428b947983cec898b1ba1e6"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": null,
+          "text": "Scribe keeps your last word when you stop a dictation and start the next one right away, also with a microphone that is slow to deliver its sound.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "44919577b97d8c8f95e5f295f3e29d5472cde943",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/44919577b97d8c8f95e5f295f3e29d5472cde943"
+        },
+        {
+          "section": "fixed",
+          "type": "fix",
+          "scope": "core",
+          "text": "A pause no longer ends your dictation after 1.5 seconds on microphones that go fully silent between words: it goes on until you stop it or your silence limit is reached. If the microphone stays silent for 10 seconds, Scribe tells you to check its mute switch and keeps recording.",
+          "breaking": false,
+          "pr": null,
+          "prUrl": null,
+          "commit": "f7abb85d76383130df94d5b99925244e51a13d6f",
+          "commitUrl": "https://github.com/n8watkins/scribe/commit/f7abb85d76383130df94d5b99925244e51a13d6f"
+        }
+      ],
+      "source": "release",
+      "unattributed": 0
+    },
+    {
       "version": "0.21.2",
       "tag": "v0.21.2",
       "date": "2026-12-16",

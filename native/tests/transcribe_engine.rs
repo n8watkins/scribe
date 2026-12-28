@@ -67,14 +67,15 @@ fn the_page_runs_on_the_real_engine() {
         "file_not_found"
     );
 
-    // A short generated tone: with no model downloaded, today's model error.
+    // A short generated tone: no model was ever downloaded, so none is
+    // called missing.
     let clip = root.join("tone.wav");
     std::fs::write(&clip, tone_wav(0.25)).unwrap();
     let error = page.transcribe(&clip.display().to_string()).unwrap_err();
-    assert_eq!(error.code, "whisper_model_missing", "{}", error.message);
+    assert_eq!(error.code, "speech_model_needed", "{}", error.message);
     assert_eq!(
         friendly_message(&error),
-        "The selected speech model is missing. Re-download the model or choose another downloaded model."
+        "Scribe needs a speech model first. Download one on the Models & language page."
     );
 
     // Save writes beside the file, the source untouched.
@@ -97,7 +98,7 @@ fn the_page_runs_on_the_real_engine() {
     // file found") and saves beside it, not beside a quoted name.
     let quoted = format!(" \"{}\" ", clip.display());
     let error = page.transcribe(&quoted).unwrap_err();
-    assert_eq!(error.code, "whisper_model_missing", "{}", error.message);
+    assert_eq!(error.code, "speech_model_needed", "{}", error.message);
     let from_quoted = page.save_text(&quoted, "Quoted words.").unwrap();
     assert_eq!(
         std::path::Path::new(&from_quoted),

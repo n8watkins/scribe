@@ -117,6 +117,7 @@ export global HistoryData {
     callback toggle-select(string);
     callback toggle-expand(string);
     callback play(string);
+    callback copy-audio(string);
     callback copy(string);
     callback open-externally(string);
     callback insert(string);
@@ -296,9 +297,11 @@ component HistoryItem {
     // A control in this row took the keyboard focus: the list shows it.
     callback reveal();
     // The buttons, in today's order: Analyze (Notes), Play, Copy, Open in
-    // external editor, Insert, Delete; two to a column, top to bottom.
-    property <int> count: (root.entry.offer-analyze ? 1 : 0) + (root.entry.has-audio ? 1 : 0) + 4;
-    property <int> columns: (root.count + 1) / 2;
+    // external editor, Insert, Delete; two to a column, top to bottom. Copy
+    // audio (not in today's app) comes after Play. Analyze has a column of
+    // its own and the two for the recording have one, so the four every row
+    // has stand in the same place in all of them.
+    property <int> columns: root.first-action / 2 + 2;
     property <length> button: 28px;
     property <length> gap: 6px;
     // Where the n-th button of this row goes.
@@ -308,7 +311,8 @@ component HistoryItem {
     pure function by(n: int) -> length {
         return Math.mod(n, 2) * (root.button + root.gap);
     }
-    property <int> first-action: (root.entry.offer-analyze ? 1 : 0) + (root.entry.has-audio ? 1 : 0);
+    property <int> play-at: root.entry.offer-analyze ? 2 : 0;
+    property <int> first-action: root.play-at + (root.entry.has-audio ? 2 : 0);
     // Today's `.history-row p` is 12 px in 1.45 lines; open, it shows six
     // lines and scrolls the rest.
     property <length> line: 12px * Theme.line-height;
@@ -472,14 +476,30 @@ component HistoryItem {
                 }
             }
             if root.entry.has-audio: IconButton {
-                x: root.bx(root.first-action - 1);
-                y: root.by(root.first-action - 1);
+                x: root.bx(root.play-at);
+                y: root.by(root.play-at);
                 icon: root.entry.playing ? IconName.square : IconName.play;
                 label: root.entry.play-label;
                 enabled: !root.entry.busy;
                 tip-below: root.entry.first;
                 clicked => {
                     HistoryData.play(root.entry.id);
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal();
+                    }
+                }
+            }
+            if root.entry.has-audio: IconButton {
+                x: root.bx(root.play-at + 1);
+                y: root.by(root.play-at + 1);
+                icon: IconName.file-audio;
+                label: "Copy audio";
+                enabled: !root.entry.busy;
+                tip-below: root.entry.first;
+                clicked => {
+                    HistoryData.copy-audio(root.entry.id);
                 }
                 changed has-focus => {
                     if self.has-focus {

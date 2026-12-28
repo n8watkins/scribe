@@ -5,7 +5,7 @@
 //! goes as the person chose. The file dialogs are left to the Windows proof.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Once};
 
 use scribe_core::{core::Core, export, host::Flavor, transcript::Transcript};
 use scribe_native::{
@@ -92,6 +92,43 @@ fn a_shorter_window_deletes_only_once_agreed() {
     page.wait_jobs();
     assert!(page.take_shorter().is_none());
     assert_eq!(stored(), Some(30));
+    core.shutdown();
+}
+
+/// "Clear history" takes the time of the confirm along: what is dictated
+/// between the confirm and the clear's own turn stays.
+#[test]
+fn a_clear_leaves_what_was_dictated_after_the_confirm() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = start(dir.path());
+    let save = |text: &str| {
+        let new = aged(text, 0);
+        let db = core.backend().db().unwrap();
+        db.save_last_transcript(&new).unwrap();
+        new.id
+    };
+    save("before the confirm");
+    let page = YourDataController::new(Arc::new(CoreYourData(core.clone())));
+    // The first change the confirm makes, before the clear starts.
+    let (new, once) = (Arc::new(Mutex::new(None)), Once::new());
+    page.on_change({
+        let (core, new) = (core.clone(), new.clone());
+        move || {
+            once.call_once(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let made = aged("after the confirm", 0);
+                let db = core.backend().db().unwrap();
+                db.save_last_transcript(&made).unwrap();
+                *new.lock().unwrap() = Some(made.id);
+            });
+        }
+    });
+    page.clear_history(|ok| assert!(ok));
+    page.wait_jobs();
+    let new = new.lock().unwrap().take().unwrap();
+    assert_eq!(dictations(&core), 1);
+    let last = core.backend().last_transcript().unwrap().unwrap();
+    assert_eq!(last.id, new, "the last transcript too");
     core.shutdown();
 }
 

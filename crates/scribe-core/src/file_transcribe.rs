@@ -17,7 +17,40 @@ use crate::{
 
 /// Formats recent whisper-cli builds decode on their own; everything else
 /// (video containers, m4a, ...) is converted with ffmpeg first.
-const WHISPER_NATIVE_EXTENSIONS: [&str; 4] = ["wav", "mp3", "flac", "ogg"];
+pub const WHISPER_NATIVE_EXTENSIONS: &[&str] = &["wav", "mp3", "flac", "ogg"];
+
+/// The video formats offered when choosing a file: ffmpeg takes the sound out
+/// of each with the command below. ffmpeg reads more than this list and
+/// [`CONVERTED_AUDIO_EXTENSIONS`], so a typed path of any type is still tried.
+pub const CONVERTED_VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "asf", "mpg", "mpeg", "ts", "mts", "m2ts",
+    "3gp", "3g2", "flv", "f4v", "ogv", "vob",
+];
+
+/// The audio formats offered beside whisper-cli's own, converted by ffmpeg.
+pub const CONVERTED_AUDIO_EXTENSIONS: &[&str] = &[
+    "m4a", "m4b", "m4r", "aac", "wma", "opus", "oga", "aiff", "aif", "aifc", "amr", "mka", "weba",
+    "ac3", "caf", "mp2", "mpga", "wv",
+];
+
+/// Every extension offered when choosing a file to transcribe, lower case and
+/// without the dot.
+pub fn media_extensions() -> impl Iterator<Item = &'static str> {
+    WHISPER_NATIVE_EXTENSIONS
+        .iter()
+        .chain(CONVERTED_AUDIO_EXTENSIONS)
+        .chain(CONVERTED_VIDEO_EXTENSIONS)
+        .copied()
+}
+
+/// Whether `path` is named as one of [`media_extensions`]. The name only: the
+/// file is not opened.
+pub fn is_known_media(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        let extension = extension.to_string_lossy().to_ascii_lowercase();
+        media_extensions().any(|known| known == extension)
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +135,7 @@ pub fn save_text_file(path: &str, text: &str) -> Result<String, CommandError> {
 /// The path as the user typed or pasted it: spaces around it trimmed, and one
 /// pair of double quotes around it dropped (Windows Explorer's "Copy as path"
 /// adds them), then spaces inside those quotes trimmed too.
-fn typed_path(path: &str) -> PathBuf {
+pub fn typed_path(path: &str) -> PathBuf {
     let path = path.trim();
     let path = path
         .strip_prefix('"')
@@ -247,6 +280,29 @@ mod tests {
     fn other_formats_need_ffmpeg() {
         for name in ["a.mp4", "b.mkv", "c.m4a", "d.webm", "noextension"] {
             assert!(needs_ffmpeg(Path::new(name)), "{name} should need ffmpeg");
+        }
+    }
+
+    #[test]
+    fn known_media_is_what_whisper_reads_and_what_ffmpeg_converts() {
+        for name in [
+            "a.wav", "b.MP3", "c.flac", "d.Ogg", "e.mp4", "f.M4A", "g.mkv", "h.ts", "i.3G2",
+            "j.asf", "k.mpga", "l.m4r",
+        ] {
+            assert!(is_known_media(Path::new(name)), "{name}");
+        }
+        for name in ["a.docx", "b.txt", "c.mp4.lnk", "noextension", ".mp3", ""] {
+            assert!(!is_known_media(Path::new(name)), "{name}");
+        }
+        // Each is written as it is compared, once, and in the right list.
+        let all: Vec<&str> = media_extensions().collect();
+        for (at, extension) in all.iter().enumerate() {
+            assert_eq!(*extension, extension.to_ascii_lowercase());
+            assert!(!all[..at].contains(extension), "{extension} is there twice");
+            assert_eq!(
+                needs_ffmpeg(Path::new(&format!("a.{extension}"))),
+                !WHISPER_NATIVE_EXTENSIONS.contains(extension)
+            );
         }
     }
 

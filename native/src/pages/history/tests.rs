@@ -330,6 +330,31 @@ fn row_buttons_reach_the_engine() {
     assert_eq!(m.total, 11);
     assert!(m.transcript("fx00001").is_none());
 
+    // A refused delete or clear says what did not happen, and why.
+    let failed = |act: &dyn Fn()| {
+        engine.fail_next("The database is busy.");
+        act();
+        page.wait_idle();
+        page.model().error.unwrap()
+    };
+    assert_eq!(
+        failed(&|| page.delete("fx00002", || ())),
+        "The entry could not be deleted. The database is busy."
+    );
+    assert_eq!(
+        failed(&|| page.clear(|| ())),
+        "The transcript history could not be cleared. The database is busy."
+    );
+    page.set_tab(Tab::Notes);
+    page.wait_idle();
+    assert_eq!(
+        failed(&|| page.clear(|| ())),
+        "The notes could not be cleared. The database is busy."
+    );
+    page.set_tab(Tab::Dictations);
+    page.wait_idle();
+    assert_eq!(page.model().total, 11);
+
     // An error shows on the line, and Refresh loads again.
     engine.fail_next("The database is busy.");
     page.copy("fx00002");
@@ -339,6 +364,45 @@ fn row_buttons_reach_the_engine() {
         Some("The database is busy.")
     );
     page.retry();
+    page.wait_idle();
+    assert!(page.model().error.is_none());
+}
+
+#[test]
+fn copy_audio_reaches_the_engine_and_says_when_the_recording_is_gone() {
+    let (page, engine, _) = page(12);
+    page.toggle_select("fx00001");
+    page.copy_audio("fx00001");
+    page.wait_idle();
+    let m = page.model();
+    assert!(engine.calls().contains(&"copy-audio fx00001".to_string()));
+    assert!(m.error.is_none() && m.busy.is_none());
+    assert!(
+        m.selected.contains(&"fx00001".to_string()),
+        "the text was not used, so the row stays in the selection"
+    );
+
+    // fx00002 has none: the message Play gives, and the row is free again.
+    page.play("fx00002");
+    page.wait_idle();
+    let played = page.model().error;
+    assert!(played.is_some());
+    page.retry();
+    page.copy_audio("fx00002");
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!(m.error, played);
+    assert!(m.busy.is_none());
+
+    // Another app holds the clipboard; the next copy clears the line.
+    engine.fail_next("Could not open the clipboard; another app may be holding it.");
+    page.copy_audio("fx00001");
+    page.wait_idle();
+    assert_eq!(
+        page.model().view().error.as_deref(),
+        Some("Could not open the clipboard; another app may be holding it.")
+    );
+    page.copy_audio("fx00001");
     page.wait_idle();
     assert!(page.model().error.is_none());
 }
@@ -393,6 +457,37 @@ fn playback_starts_stops_and_ends() {
     assert!(page.model().playing.is_some());
     std::thread::sleep(Duration::from_millis(1_800));
     assert!(page.model().playing.is_none(), "the clip ended");
+}
+
+/// The clear takes the time of the confirm along: what is dictated between
+/// the confirm and the clear's own start stays.
+#[test]
+fn a_clear_leaves_what_was_dictated_after_the_confirm() {
+    for tab in [Tab::Dictations, Tab::Notes] {
+        let (page, engine, _) = page(12);
+        page.set_tab(tab);
+        page.wait_idle();
+        // The first change the confirm makes, before the clear starts.
+        let (dictates, once) = (engine.clone(), std::sync::Once::new());
+        page.on_change(move || {
+            once.call_once(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                let mut new = transcript(99);
+                new.created_at = Utc::now();
+                new.is_note = tab == Tab::Notes;
+                dictates.add(new);
+            });
+        });
+        page.clear(|| ());
+        page.wait_idle();
+        let left: Vec<_> = engine
+            .transcripts()
+            .into_iter()
+            .filter(|t| t.is_note == (tab == Tab::Notes))
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(left, [transcript(99).id], "{tab:?}");
+    }
 }
 
 #[test]
