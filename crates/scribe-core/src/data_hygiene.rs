@@ -694,13 +694,14 @@ pub fn save_combined_transcript(
     state: &BackendState,
     text: impl Into<String>,
 ) -> Result<crate::transcript::Transcript, CommandError> {
-    let transcript = crate::transcript::Transcript::new_last_buffer(text, None, None, None)
+    let mut transcript = crate::transcript::Transcript::new_last_buffer(text, None, None, None)
         .ok_or_else(|| {
             CommandError::new(
                 "empty_transcript",
                 "Cannot save an empty combined transcript.",
             )
         })?;
+    transcript.origin = Some(crate::transcript::TranscriptOrigin::Combined);
     let settings = {
         let db = state.db()?;
         let settings = db.get_settings()?;
@@ -1677,6 +1678,11 @@ mod tests {
 
         keep_nothing_heard(&dirs, Keeping::Saved, DAY * 8);
         let saved = save_combined_transcript(&state, "one\n\ntwo").unwrap();
+        assert_eq!(
+            saved.origin,
+            Some(crate::transcript::TranscriptOrigin::Combined)
+        );
+        assert_eq!(saved.started_at, None);
         assert_eq!(
             state
                 .db()

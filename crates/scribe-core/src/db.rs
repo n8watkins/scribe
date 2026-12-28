@@ -6,11 +6,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::{
     day_file::Removed,
     error::CommandError,
+    hotkey_uses::{HotkeyUse, HotkeyUseCount, HotkeyUses},
     import::ImportReport,
     models::{ModelRecord, ModelStatus},
     settings::AppSettings,
     stats::BasicStats,
-    sync_history::GitHubSyncActivity,
+    sync_history::{GitHubSyncActivity, SyncOutcome},
     text_replace::TextReplacement,
     transcript::{metadata_for_text, Transcript, TranscriptSearchResult, TranscriptSort},
 };
@@ -19,6 +20,7 @@ const INITIAL_MIGRATION: &str = include_str!("../migrations/001_initial.sql");
 const AUDIO_CLIPS_MIGRATION: &str = include_str!("../migrations/002_audio_clips.sql");
 const NOTES_MIGRATION: &str = include_str!("../migrations/003_notes.sql");
 const NOTE_ANALYSIS_MIGRATION: &str = include_str!("../migrations/004_note_analysis.sql");
+const RECORDING_TIMES_MIGRATION: &str = include_str!("../migrations/005_recording_times.sql");
 const SETTINGS_KEY: &str = "app_settings";
 /// Where a corrupt `app_settings` value is preserved before self-healing to
 /// defaults. Fixed (not timestamped) so it can never accumulate without bound.
@@ -26,6 +28,10 @@ const CORRUPT_SETTINGS_KEY: &str = "app_settings_corrupt";
 const LAST_TRANSCRIPT_ID_KEY: &str = "last_transcript_id";
 const LAST_TRANSCRIPT_BUFFER_KEY: &str = "last_transcript_buffer";
 const GITHUB_SYNC_ACTIVITY_KEY: &str = "github_sync_activity";
+/// The last backup that worked, in the same form.
+const GITHUB_LAST_SUCCESS_KEY: &str = "github_last_successful_sync";
+/// When hotkey uses began to be counted (RFC 3339), written by migration 5.
+const HOTKEY_USES_SINCE_KEY: &str = "hotkey_uses_since";
 /// The entries deleted or edited here that the next sync takes out of the
 /// GitHub backup (`day_file::Removed`), as JSON. No text, only hashes.
 const GITHUB_REMOVED_KEY: &str = "github_removed_entries";
@@ -277,15 +283,19 @@ impl Database {
             .map_err(CommandError::database)?;
         transaction
             .execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [GITHUB_SYNC_ACTIVITY_KEY],
+                "DELETE FROM settings WHERE key IN (?1, ?2)",
+                [GITHUB_SYNC_ACTIVITY_KEY, GITHUB_LAST_SUCCESS_KEY],
             )
             .map_err(CommandError::database)?;
         transaction.commit().map_err(CommandError::database)
     }
 
     pub fn get_github_sync_activity(&self) -> Result<Option<GitHubSyncActivity>, CommandError> {
-        let Some(value) = self.get_setting_value(GITHUB_SYNC_ACTIVITY_KEY)? else {
+        self.sync_activity_under(GITHUB_SYNC_ACTIVITY_KEY)
+    }
+
+    fn sync_activity_under(&self, key: &str) -> Result<Option<GitHubSyncActivity>, CommandError> {
+        let Some(value) = self.get_setting_value(key)? else {
             return Ok(None);
         };
         match serde_json::from_str(&value) {
@@ -304,14 +314,69 @@ impl Database {
         &self,
         activity: &GitHubSyncActivity,
     ) -> Result<(), CommandError> {
-        self.upsert_setting(GITHUB_SYNC_ACTIVITY_KEY, &serde_json::to_string(activity)?)
+        let value = serde_json::to_string(activity)?;
+        if activity.outcome == SyncOutcome::Success {
+            self.upsert_setting(GITHUB_LAST_SUCCESS_KEY, &value)?;
+        }
+        self.upsert_setting(GITHUB_SYNC_ACTIVITY_KEY, &value)
+    }
+
+    /// The last GitHub backup that worked, which stays known when later ones
+    /// fail. None until one works with this version.
+    pub fn get_last_successful_github_sync(
+        &self,
+    ) -> Result<Option<GitHubSyncActivity>, CommandError> {
+        self.sync_activity_under(GITHUB_LAST_SUCCESS_KEY)
+    }
+
+    /// Adds one use of `action` on `day`, the PC's local date.
+    pub fn count_hotkey_use(&self, day: NaiveDate, action: HotkeyUse) -> Result<(), CommandError> {
+        self.conn
+            .execute(
+                "INSERT INTO hotkey_uses (date, action, uses) VALUES (?1, ?2, 1)
+                 ON CONFLICT(date, action) DO UPDATE SET uses = uses + 1",
+                params![day.to_string(), enum_to_json_string(&action)],
+            )
+            .map_err(CommandError::database)?;
+        Ok(())
+    }
+
+    /// How often each hotkey was used per day, from `from` on, oldest first.
+    pub fn hotkey_uses(&self, from: NaiveDate) -> Result<HotkeyUses, CommandError> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT date, action, uses FROM hotkey_uses
+                 WHERE date >= ?1 ORDER BY date, action",
+            )
+            .map_err(CommandError::database)?;
+        let days = statement
+            .query_map([from.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(CommandError::database)?
+            .collect::<Result<Vec<(String, String, u32)>, _>>()
+            .map_err(CommandError::database)?
+            .into_iter()
+            .filter_map(|(date, action, uses)| {
+                Some(HotkeyUseCount {
+                    date: date.parse().ok()?,
+                    action: optional_enum_from_json(Some(action))?,
+                    uses,
+                })
+            })
+            .collect();
+        Ok(HotkeyUses {
+            counted_since: optional_date(self.get_setting_value(HOTKEY_USES_SINCE_KEY)?),
+            days,
+        })
     }
 
     pub fn clear_github_sync_activity(&self) -> Result<(), CommandError> {
         self.conn
             .execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [GITHUB_SYNC_ACTIVITY_KEY],
+                "DELETE FROM settings WHERE key IN (?1, ?2)",
+                [GITHUB_SYNC_ACTIVITY_KEY, GITHUB_LAST_SUCCESS_KEY],
             )
             .map_err(CommandError::database)?;
         Ok(())
@@ -385,7 +450,8 @@ impl Database {
             .prepare(
                 "SELECT id, text, created_at, duration_ms, word_count, character_count,
                         model_id, language, output_mode, paste_method, transcription_latency_ms,
-                        audio_path, is_note, analysis, analysis_model, analysis_created_at
+                        audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                        started_at, stopped_at, utc_offset_minutes, origin
                  FROM transcripts
                  ORDER BY created_at DESC
                  LIMIT ?1",
@@ -468,7 +534,8 @@ impl Database {
         let page_sql = format!(
             "SELECT id, text, created_at, duration_ms, word_count, character_count,
                     model_id, language, output_mode, paste_method, transcription_latency_ms,
-                    audio_path, is_note, analysis, analysis_model, analysis_created_at
+                    audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                    started_at, stopped_at, utc_offset_minutes, origin
              FROM transcripts
              {}
              ORDER BY {}
@@ -525,7 +592,8 @@ impl Database {
             .prepare(
                 "SELECT id, text, created_at, duration_ms, word_count, character_count,
                         model_id, language, output_mode, paste_method, transcription_latency_ms,
-                        audio_path, is_note, analysis, analysis_model, analysis_created_at
+                        audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                        started_at, stopped_at, utc_offset_minutes, origin
                  FROM transcripts
                  WHERE COALESCE(is_note, 0) = 0
                  ORDER BY created_at DESC
@@ -807,7 +875,8 @@ impl Database {
                     .query_row(
                         "SELECT id, text, created_at, duration_ms, word_count, character_count,
                                 model_id, language, output_mode, paste_method, transcription_latency_ms,
-                                audio_path, is_note, analysis, analysis_model, analysis_created_at
+                                audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                                started_at, stopped_at, utc_offset_minutes, origin
                          FROM transcripts
                          WHERE id = ?1",
                         [&transcript.id],
@@ -1016,8 +1085,10 @@ impl Database {
                 "INSERT OR REPLACE INTO transcripts (
                     id, text, created_at, duration_ms, word_count, character_count,
                     model_id, language, output_mode, paste_method, transcription_latency_ms,
-                    audio_path, is_note, analysis, analysis_model, analysis_created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                    started_at, stopped_at, utc_offset_minutes, origin
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                           ?17, ?18, ?19, ?20)",
                 params![
                     transcript.id,
                     transcript.text,
@@ -1038,6 +1109,10 @@ impl Database {
                         .analysis_created_at
                         .as_ref()
                         .map(|date| date.to_rfc3339()),
+                    transcript.started_at.map(|date| date.to_rfc3339()),
+                    transcript.stopped_at.map(|date| date.to_rfc3339()),
+                    transcript.utc_offset_minutes,
+                    transcript.origin.as_ref().map(enum_to_json_string),
                 ],
             )
             .map_err(CommandError::database)?;
@@ -1050,7 +1125,8 @@ impl Database {
             .query_row(
                 "SELECT id, text, created_at, duration_ms, word_count, character_count,
                         model_id, language, output_mode, paste_method, transcription_latency_ms,
-                        audio_path, is_note, analysis, analysis_model, analysis_created_at
+                        audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                        started_at, stopped_at, utc_offset_minutes, origin
                  FROM transcripts
                  WHERE id = ?1",
                 [id],
@@ -1474,12 +1550,12 @@ impl Database {
 /// The schema version this build writes, stored in `PRAGMA user_version`.
 /// Versions 1 to 4 are the four files in `migrations/`; a later migration gets
 /// the next number and an entry in [`LATER_MIGRATIONS`].
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 /// Migrations after the version-4 baseline, as `(version, sql)`. Each runs in
 /// its own transaction together with the `user_version` bump, so an
 /// interrupted migration rolls back and runs again on the next launch.
-const LATER_MIGRATIONS: &[(i32, &str)] = &[];
+const LATER_MIGRATIONS: &[(i32, &str)] = &[(5, RECORDING_TIMES_MIGRATION)];
 
 /// Brings the database up to [`SCHEMA_VERSION`].
 ///
@@ -1753,12 +1829,17 @@ fn transcript_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Transcript> 
         is_note: row.get::<_, Option<bool>>(12)?.unwrap_or(false),
         analysis: row.get(13)?,
         analysis_model: row.get(14)?,
-        analysis_created_at: row.get::<_, Option<String>>(15)?.and_then(|date| {
-            DateTime::parse_from_rfc3339(&date)
-                .ok()
-                .map(|date| date.with_timezone(&Utc))
-        }),
+        analysis_created_at: optional_date(row.get(15)?),
+        started_at: optional_date(row.get(16)?),
+        stopped_at: optional_date(row.get(17)?),
+        utc_offset_minutes: row.get(18)?,
+        origin: optional_enum_from_json(row.get(19)?),
     })
+}
+
+fn optional_date(value: Option<String>) -> Option<DateTime<Utc>> {
+    let date = DateTime::parse_from_rfc3339(&value?).ok()?;
+    Some(date.with_timezone(&Utc))
 }
 
 fn write_restored_transcript(
@@ -1766,6 +1847,8 @@ fn write_restored_transcript(
     transcript: &Transcript,
     replace: bool,
 ) -> rusqlite::Result<usize> {
+    // A backup from before Scribe kept recording times has none: the entry
+    // here keeps its own.
     let sql = if replace {
         "UPDATE transcripts SET
             text = ?2, created_at = ?3, duration_ms = ?4,
@@ -1773,17 +1856,22 @@ fn write_restored_transcript(
             language = ?8, output_mode = ?9, paste_method = ?10,
             transcription_latency_ms = ?11, is_note = ?12,
             analysis = ?13, analysis_model = ?14,
-            analysis_created_at = ?15
+            analysis_created_at = ?15,
+            started_at = COALESCE(?16, started_at),
+            stopped_at = COALESCE(?17, stopped_at),
+            utc_offset_minutes = COALESCE(?18, utc_offset_minutes),
+            origin = COALESCE(?19, origin)
          WHERE id = ?1"
     } else {
         "INSERT INTO transcripts (
             id, text, created_at, duration_ms, word_count,
             character_count, model_id, language, output_mode,
             paste_method, transcription_latency_ms, audio_path,
-            is_note, analysis, analysis_model, analysis_created_at
+            is_note, analysis, analysis_model, analysis_created_at,
+            started_at, stopped_at, utc_offset_minutes, origin
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-            NULL, ?12, ?13, ?14, ?15
+            NULL, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
          )"
     };
     connection.execute(
@@ -1807,6 +1895,10 @@ fn write_restored_transcript(
                 .analysis_created_at
                 .as_ref()
                 .map(|date| date.to_rfc3339()),
+            transcript.started_at.map(|date| date.to_rfc3339()),
+            transcript.stopped_at.map(|date| date.to_rfc3339()),
+            transcript.utc_offset_minutes,
+            transcript.origin.as_ref().map(enum_to_json_string),
         ],
     )
 }
@@ -1889,8 +1981,9 @@ pub fn transcript_audio_missing() -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync_history::{GitHubSyncActivity, SyncOutcome, SyncSource};
+    use crate::sync_history::SyncSource;
     use crate::transcript::Transcript;
+    use crate::transcript::TranscriptOrigin;
     use chrono::Duration;
 
     fn transcript_with_text(text: &str) -> Transcript {
@@ -2524,6 +2617,10 @@ mod tests {
                 "analysis",
                 "analysis_model",
                 "analysis_created_at",
+                "started_at",
+                "stopped_at",
+                "utc_offset_minutes",
+                "origin",
             ] {
                 assert!(
                     transcript_columns(&db.conn)
@@ -2534,11 +2631,158 @@ mod tests {
             }
             let kept = db.get_transcript_by_id("old").unwrap().unwrap();
             assert_eq!(kept.text, "kept text");
+            // When it was recorded is not known, and never made up.
+            assert_eq!(kept.started_at, None);
+            assert_eq!(kept.origin, None);
             drop(db);
             // Reopening a current database is a no-op.
             let db = Database::open(&path).unwrap();
             assert_eq!(user_version(&db.conn), SCHEMA_VERSION);
         }
+    }
+
+    fn with_times(text: &str) -> Transcript {
+        let mut entry = Transcript::new_last_buffer(text, Some(2_000), None, None).unwrap();
+        entry.started_at = Some("2026-07-01T06:30:00.250Z".parse().unwrap());
+        entry.stopped_at = Some("2026-07-01T06:30:02.250Z".parse().unwrap());
+        entry.utc_offset_minutes = Some(-420);
+        entry.origin = Some(TranscriptOrigin::Spoken);
+        entry
+    }
+
+    #[test]
+    fn recording_times_survive_every_read_an_export_and_a_restore() {
+        let db = Database::in_memory().unwrap();
+        let entry = with_times("hello");
+        db.save_last_transcript(&entry).unwrap();
+        let entries = [
+            db.get_transcript_by_id(&entry.id).unwrap().unwrap(),
+            db.list_recent_transcripts(1).unwrap().remove(0),
+            db.search_transcripts(None, false, None, None, TranscriptSort::NewestFirst, 1, 0)
+                .unwrap()
+                .transcripts
+                .remove(0),
+            db.search_dictation_transcripts(1, 0)
+                .unwrap()
+                .transcripts
+                .remove(0),
+            db.get_last_transcript().unwrap().unwrap(),
+        ];
+        for read in &entries {
+            assert_eq!(*read, entry);
+        }
+
+        let exported = crate::export::to_json(&entries[..1]);
+        let restored = crate::import::prepare_json(exported.as_bytes()).unwrap();
+        let mut other = Database::in_memory().unwrap();
+        other
+            .restore_transcripts(&restored.transcripts, false)
+            .unwrap();
+        assert_eq!(
+            other.get_transcript_by_id(&entry.id).unwrap(),
+            Some(entry.clone())
+        );
+
+        // An export from before Scribe kept the times does not clear them.
+        let mut older = entry.clone();
+        older.started_at = None;
+        older.stopped_at = None;
+        older.utc_offset_minutes = None;
+        older.origin = None;
+        other.restore_transcripts(&[older], true).unwrap();
+        assert_eq!(other.get_transcript_by_id(&entry.id).unwrap(), Some(entry));
+    }
+
+    #[test]
+    fn a_version_4_history_opens_with_every_entry_and_begins_counting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        historic_db(&path, 4, false);
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 4)
+            .unwrap();
+
+        let db = Database::open(&path).unwrap();
+
+        assert_eq!(user_version(&db.conn), 5);
+        assert!(db.get_transcript_by_id("old").unwrap().is_some());
+        let uses = db.hotkey_uses(NaiveDate::MIN).unwrap();
+        assert!(uses.days.is_empty());
+        let since = uses.counted_since.unwrap();
+        assert!((Utc::now() - since).num_minutes() < 5, "{since}");
+        // An older Scribe on this file (a downgrade) names its own columns.
+        db.conn
+            .execute(
+                "INSERT INTO transcripts (id, text, created_at, word_count, character_count)
+                 VALUES ('older', 'text', '2026-07-01T00:00:00+00:00', 1, 4)",
+                [],
+            )
+            .unwrap();
+        assert!(db.get_transcript_by_id("older").unwrap().is_some());
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(
+            db.hotkey_uses(NaiveDate::MIN).unwrap().counted_since,
+            Some(since)
+        );
+    }
+
+    #[test]
+    fn hotkey_uses_add_up_per_day_and_hotkey() {
+        let db = Database::in_memory().unwrap();
+        let day = |day| NaiveDate::from_ymd_opt(2026, 7, day).unwrap();
+        for (date, action) in [
+            (2, HotkeyUse::HoldToTalk),
+            (1, HotkeyUse::HoldToTalk),
+            (2, HotkeyUse::PasteLastTranscript),
+            (2, HotkeyUse::HoldToTalk),
+        ] {
+            db.count_hotkey_use(day(date), action).unwrap();
+        }
+        let counted = |from| -> Vec<_> {
+            let uses = db.hotkey_uses(day(from)).unwrap();
+            let days = uses.days.into_iter();
+            days.map(|day| (day.date, day.action, day.uses)).collect()
+        };
+        let second = [
+            (day(2), HotkeyUse::HoldToTalk, 2),
+            (day(2), HotkeyUse::PasteLastTranscript, 1),
+        ];
+        assert_eq!(counted(2), second);
+        assert_eq!(counted(1)[0], (day(1), HotkeyUse::HoldToTalk, 1));
+        assert_eq!(counted(1)[1..], second);
+    }
+
+    #[test]
+    fn the_last_backup_that_worked_outlives_a_failed_one() {
+        let mut db = Database::in_memory().unwrap();
+        let worked = GitHubSyncActivity {
+            completed_at: "2026-07-01T06:30:00Z".parse().unwrap(),
+            outcome: SyncOutcome::Success,
+            source: SyncSource::Automatic,
+            repo: "alice/notes".into(),
+            synced_items: 2,
+            files_written: 1,
+            error_code: None,
+            error_message: None,
+        };
+        let failed = GitHubSyncActivity {
+            completed_at: "2026-07-02T06:30:00Z".parse().unwrap(),
+            outcome: SyncOutcome::Error,
+            ..worked.clone()
+        };
+        db.save_github_sync_activity(&failed).unwrap();
+        assert_eq!(db.get_last_successful_github_sync().unwrap(), None);
+        db.save_github_sync_activity(&worked).unwrap();
+        db.save_github_sync_activity(&failed).unwrap();
+        assert_eq!(db.get_github_sync_activity().unwrap(), Some(failed));
+        assert_eq!(db.get_last_successful_github_sync().unwrap(), Some(worked));
+
+        // Another repository, or none, has had no backup.
+        db.save_settings_and_clear_github_activity(&AppSettings::default())
+            .unwrap();
+        assert_eq!(db.get_last_successful_github_sync().unwrap(), None);
     }
 
     #[test]

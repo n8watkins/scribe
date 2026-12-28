@@ -36,6 +36,53 @@ pub struct Transcript {
     pub analysis_model: Option<String>,
     #[serde(default)]
     pub analysis_created_at: Option<DateTime<Utc>>,
+    /// When the recording began. `created_at` is when its text was ready.
+    /// None for entries saved before Scribe kept these times, and for text
+    /// that was never one recording (a combined entry); never estimated.
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    /// When the recording ended.
+    #[serde(default)]
+    pub stopped_at: Option<DateTime<Utc>>,
+    /// The PC's offset from UTC when the recording began, in minutes, so its
+    /// local time stays known after a move or a clock change.
+    #[serde(default)]
+    pub utc_offset_minutes: Option<i32>,
+    /// None for entries saved before Scribe kept it.
+    #[serde(default, deserialize_with = "known_origin")]
+    pub origin: Option<TranscriptOrigin>,
+}
+
+/// Where an entry's text came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptOrigin {
+    /// One recording.
+    Spoken,
+    /// Several entries joined.
+    Combined,
+}
+
+impl TranscriptOrigin {
+    /// The name in the database and in exports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Spoken => "spoken",
+            Self::Combined => "combined",
+        }
+    }
+}
+
+/// An origin a newer Scribe added reads as none, so its export still opens.
+fn known_origin<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<TranscriptOrigin>, D::Error> {
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| match value.as_str() {
+        "spoken" => Some(TranscriptOrigin::Spoken),
+        "combined" => Some(TranscriptOrigin::Combined),
+        _ => None,
+    }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +157,10 @@ impl Transcript {
             analysis: None,
             analysis_model: None,
             analysis_created_at: None,
+            started_at: None,
+            stopped_at: None,
+            utc_offset_minutes: None,
+            origin: None,
         })
     }
 }
@@ -124,6 +175,23 @@ pub fn metadata_for_text(text: &str) -> TranscriptMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entries_from_before_and_after_this_version_still_read() {
+        let entry = Transcript::new_last_buffer("hello", None, None, None).unwrap();
+        let mut json = serde_json::to_value(&entry).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        for field in ["startedAt", "stoppedAt", "utcOffsetMinutes", "origin"] {
+            assert!(fields.remove(field).is_some(), "{field}");
+        }
+        assert_eq!(
+            serde_json::from_value::<Transcript>(json.clone()).unwrap(),
+            entry
+        );
+
+        json["origin"] = "from_the_future".into();
+        assert_eq!(serde_json::from_value::<Transcript>(json).unwrap(), entry);
+    }
 
     #[test]
     fn metadata_counts_words_and_characters() {

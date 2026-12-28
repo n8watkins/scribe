@@ -232,6 +232,12 @@ export type Transcript = {
   analysis: string | null;
   analysisModel: string | null;
   analysisCreatedAt: string | null;
+  /** When the recording began and ended; null when Scribe doesn't know. */
+  startedAt?: string | null;
+  stoppedAt?: string | null;
+  /** The PC's offset from UTC when the recording began. */
+  utcOffsetMinutes?: number | null;
+  origin?: "spoken" | "combined" | null;
 };
 
 export type TranscriptSearchResult = {

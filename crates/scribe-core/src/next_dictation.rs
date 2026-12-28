@@ -252,13 +252,14 @@ impl NextDictation {
 /// Takes `intent` when it is about the next dictation: a start while the
 /// last one is being finished, or a stop or discard of the one that waits.
 /// `finishing`: the dictation worker is at such a job. Never waits.
-/// `Ok(false)` leaves the intent to the worker's own rules.
+/// `Ok(None)` leaves the intent to the worker's own rules; else whether it
+/// started or discarded a dictation.
 pub(crate) fn takes(
     core: &Core,
     intent: Intent,
     finishing: bool,
     requested: Instant,
-) -> Result<bool, CommandError> {
+) -> Result<Option<bool>, CommandError> {
     let next = core.backend().next_dictation();
     let mut state = next.lock();
     let toggles = matches!(
@@ -271,7 +272,7 @@ pub(crate) fn takes(
         Phase::None => {
             let status = core.backend().app_state()?.status().clone();
             if !(toggles || starts) || !is_busy(&status, finishing) {
-                return Ok(false);
+                return Ok(None);
             }
             if intent == Intent::ToggleTransform {
                 return Err(still_finishing());
@@ -293,24 +294,24 @@ pub(crate) fn takes(
                 next.set(Phase::None);
                 return Err(error);
             }
-            Ok(true)
+            Ok(Some(true))
         }
         _ if stoppable && (toggles || intent == Intent::Stop) => {
             state.stop = Some(requested);
             next.changed.notify_all();
-            Ok(true)
+            Ok(Some(false))
         }
         _ if stoppable && intent == Intent::Cancel => {
             state.cancel = true;
             next.changed.notify_all();
-            Ok(true)
+            Ok(Some(true))
         }
         // Already recording.
-        _ if stoppable && starts => Ok(true),
+        _ if stoppable && starts => Ok(Some(false)),
         // A third dictation.
         _ if toggles || starts => Err(still_finishing()),
         // The release of the key that pressed it, or a late discard.
-        _ => Ok(matches!(intent, Intent::Stop | Intent::Cancel)),
+        _ => Ok(matches!(intent, Intent::Stop | Intent::Cancel).then_some(false)),
     }
 }
 
@@ -509,7 +510,10 @@ mod tests {
     }
 
     fn discard(core: &Core) {
-        assert!(takes(core, Intent::Cancel, true, Instant::now()).unwrap());
+        assert_eq!(
+            takes(core, Intent::Cancel, true, Instant::now()).unwrap(),
+            Some(true)
+        );
     }
 
     #[test]

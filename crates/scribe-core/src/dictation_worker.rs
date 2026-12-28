@@ -465,12 +465,14 @@ impl DictationWorker {
     }
 
     /// Resolves `intent` against `status` (and any start still queued) and
-    /// queues the resulting command without waiting for it.
+    /// queues the resulting command without waiting for it. Returns whether
+    /// it starts, discards or pastes something: a stop, or a press that does
+    /// nothing, does not.
     pub(crate) fn submit_intent(
         &self,
         intent: Intent,
         status: impl FnOnce() -> Result<AppStatus, CommandError>,
-    ) -> Result<(), CommandError> {
+    ) -> Result<bool, CommandError> {
         // Read the pending count before the status: a start that finishes in
         // between has already moved the status to Recording.
         let start_pending = self.pending_starts.load(Ordering::SeqCst) > 0;
@@ -478,10 +480,19 @@ impl DictationWorker {
         match resolve(&status, start_pending, intent) {
             // A refusal (Scribe is closing for an update) goes back to the
             // caller, which shows it.
-            Some(command) => self.enqueue(command, None),
+            Some(command) => {
+                let recording = status == AppStatus::Recording || start_pending;
+                let acts = match &command {
+                    DictationCommand::Cancel => recording,
+                    DictationCommand::PasteLast => true,
+                    start => is_start(start) && !recording,
+                };
+                self.enqueue(command, None)?;
+                Ok(acts)
+            }
             None => {
                 log::debug!("Ignored {:?} while {:?}", intent, status);
-                Ok(())
+                Ok(false)
             }
         }
     }
@@ -762,17 +773,30 @@ fn run_job<E: Executor>(executor: &E, job: Job, finished: impl FnOnce()) {
 /// command. Safe to call from any thread, including the main thread and the
 /// audio callback thread: it never waits for the command to run.
 pub fn submit(core: &Core, intent: Intent) {
+    submit_and_tell(core, intent);
+}
+
+/// [`submit`], returning whether the intent starts, discards or pastes
+/// something ([`DictationWorker::submit_intent`]).
+pub(crate) fn submit_and_tell(core: &Core, intent: Intent) -> bool {
     let worker = core.dictation_worker();
     send_voice::asked(core, intent);
     let now = core.backend().next_dictation().now();
     match next_dictation::takes(core, intent, worker.finishing(), now) {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(error) => return next_dictation::refuse(core, error),
+        Ok(Some(acts)) => return acts,
+        Ok(None) => {}
+        Err(error) => {
+            next_dictation::refuse(core, error);
+            return false;
+        }
     }
     let status = || Ok(core.backend().app_state()?.status().clone());
-    if let Err(error) = core.dictation_worker().submit_intent(intent, status) {
-        audio::emit_recording_error(core.host().as_ref(), error);
+    match core.dictation_worker().submit_intent(intent, status) {
+        Ok(acts) => acts,
+        Err(error) => {
+            audio::emit_recording_error(core.host().as_ref(), error);
+            false
+        }
     }
 }
 
@@ -1290,12 +1314,13 @@ mod tests {
 
         // The second press lands while the first start is still opening the
         // mic, so the status the user's key sees is still Idle.
-        worker
-            .submit_intent(Intent::Toggle, || Ok(fake.current()))
-            .unwrap();
-        worker
-            .submit_intent(Intent::Toggle, || Ok(fake.current()))
-            .unwrap();
+        let toggle = || {
+            worker
+                .submit_intent(Intent::Toggle, || Ok(fake.current()))
+                .unwrap()
+        };
+        assert!(toggle(), "it starts a dictation");
+        assert!(!toggle(), "it stops the one just started");
         // Queued last, so it returns once both toggles have run.
         worker
             .call(DictationCommand::FinishTimedOut {
@@ -1306,6 +1331,27 @@ mod tests {
         assert_eq!(fake.ran(), vec!["start", "stop", "timed-out"]);
         assert_eq!(fake.current(), AppStatus::Idle);
         assert_eq!(worker.pending_starts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn only_a_press_that_does_something_says_so() {
+        let cases = [
+            (AppStatus::Idle, Intent::StartHold, true),
+            (AppStatus::Ready, Intent::ToggleNote, true),
+            (AppStatus::Idle, Intent::ToggleTransform, true),
+            (AppStatus::Recording, Intent::StartHold, false),
+            (AppStatus::Recording, Intent::Toggle, false),
+            (AppStatus::Transcribing, Intent::Toggle, false),
+            (AppStatus::Recording, Intent::Stop, false),
+            (AppStatus::Recording, Intent::Cancel, true),
+            (AppStatus::Idle, Intent::Cancel, false),
+            (AppStatus::Idle, Intent::PasteLast, true),
+        ];
+        for (status, intent, acts) in cases {
+            let worker = DictationWorker::spawn_with_executor(Fake::default()).unwrap();
+            let said = worker.submit_intent(intent, || Ok(status.clone())).unwrap();
+            assert_eq!(said, acts, "{intent:?} while {status:?}");
+        }
     }
 
     /// The updater waits on this: a job queued or running counts as work,

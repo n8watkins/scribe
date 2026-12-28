@@ -32,6 +32,7 @@ pub mod github_backup;
 pub mod github_oauth;
 pub mod gpu;
 pub mod host;
+pub mod hotkey_uses;
 pub mod hotkeys;
 pub mod import;
 pub mod incremental;

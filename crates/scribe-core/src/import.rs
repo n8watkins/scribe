@@ -93,6 +93,17 @@ pub fn prepare_json(contents: &[u8]) -> Result<PreparedImport, CommandError> {
             transcript.analysis_model = None;
             transcript.analysis_created_at = None;
         }
+        // Times that can't be right are dropped, not a reason to refuse the
+        // whole backup.
+        if matches!((transcript.started_at, transcript.stopped_at), (Some(start), Some(stop)) if stop < start)
+        {
+            transcript.started_at = None;
+            transcript.stopped_at = None;
+        }
+        // No place is more than 14 hours from UTC.
+        transcript.utc_offset_minutes = transcript
+            .utc_offset_minutes
+            .filter(|minutes| (-14 * 60..=14 * 60).contains(minutes));
         if transcript.is_note {
             notes += 1;
         }
@@ -313,10 +324,16 @@ mod tests {
         transcript.analysis = None;
         transcript.analysis_model = Some("stale-model".into());
         transcript.analysis_created_at = Some(chrono::Utc::now());
+        transcript.started_at = Some("2026-07-01T06:30:05Z".parse().unwrap());
+        transcript.stopped_at = Some("2026-07-01T06:30:00Z".parse().unwrap());
+        transcript.utc_offset_minutes = Some(100_000);
 
         let prepared = prepare_json(&serde_json::to_vec(&vec![transcript]).unwrap()).unwrap();
         assert_eq!(prepared.transcripts[0].analysis_model, None);
         assert_eq!(prepared.transcripts[0].analysis_created_at, None);
+        assert_eq!(prepared.transcripts[0].started_at, None);
+        assert_eq!(prepared.transcripts[0].stopped_at, None);
+        assert_eq!(prepared.transcripts[0].utc_offset_minutes, None);
     }
 
     #[test]
