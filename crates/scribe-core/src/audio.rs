@@ -169,7 +169,7 @@ pub struct RecordingResult {
     pub started_at: DateTime<Utc>,
     pub stopped_at: DateTime<Utc>,
     /// The same, for the entry its text becomes. None when they can't be
-    /// known: the clock was set back meanwhile, or the recording was kept by
+    /// known: the PC's clock was set meanwhile, or the recording was kept by
     /// an older Scribe. Engine-side only.
     #[serde(skip)]
     pub times: Option<RecordingTimes>,
@@ -351,6 +351,8 @@ struct LiveSetup {
     /// When the recording was asked for (the key press), to log how long the
     /// first sound took to arrive.
     requested: Option<Instant>,
+    /// When the recording began.
+    began: Moment,
     /// How long the stream may deliver nothing.
     no_audio: mic_check::NoAudioLimits,
     /// Shared with the session: what the recording has heard.
@@ -519,12 +521,14 @@ impl AudioService {
         let mic_memory = core.backend().mic_memory().clone();
         let watched = input.live_check && mic_memory.watches(&input.info.id);
         let start_cue_played = Arc::new(AtomicBool::new(!watched));
+        let began = Moment::now();
         let live = LiveSetup {
             watched,
             memory: input.live_check.then_some(mic_memory),
             device_id: input.info.id.clone(),
             start_cue_played: start_cue_played.clone(),
             requested: how.requested,
+            began,
             #[cfg(test)]
             no_audio: self.no_audio,
             #[cfg(not(test))]
@@ -544,7 +548,7 @@ impl AudioService {
         } else {
             Uuid::new_v4().to_string()
         };
-        let started_at = Utc::now();
+        let started_at = began.clock;
         let limits = StopLimits::for_recording(
             settings,
             request.max_duration_ms,
@@ -1519,7 +1523,7 @@ fn recording_worker(
     let ceiling_at = Instant::now().checked_add(Duration::from_millis(limits.ceiling_ms));
     // Before the wait for the reason: a next dictation is asked for its
     // recording only once the one before it is done.
-    let mut stopped_at = None;
+    let mut closed = None;
     let stop_reason = loop {
         if ceiling_at.is_some_and(|at| Instant::now() >= at) && stop_policy.fire() {
             act_on_stop_signal(&core, &info.session_id, StopSignal::Ceiling, limits);
@@ -1586,7 +1590,7 @@ fn recording_worker(
                         }
                     }
                     Err(_) => {
-                        stopped_at = Some(Utc::now());
+                        closed = Some(Moment::now());
                         break stop_reason_after_stream_end(&control_rx);
                     }
                 }
@@ -1625,6 +1629,7 @@ fn recording_worker(
         // Queued under the stop's limit, which the stop already started.
         audio.push(chunk);
     }
+    let ended = closed.unwrap_or_else(Moment::now);
     if let Some(memory) = &live.memory {
         memory.learn(&live.device_id, watch.observation());
     }
@@ -1646,14 +1651,22 @@ fn recording_worker(
         }
     }
 
-    finalize_recording(
+    let mut result = finalize_recording(
         info,
         stop_reason,
         audio,
         source_sample_rate,
         min_recording_ms,
-        stopped_at.unwrap_or_else(Utc::now),
-    )
+        ended.clock,
+    )?;
+    result.times = recording_times(live.began, ended);
+    if result.times.is_none() {
+        log::info!(
+            "Session {}: the PC's clock does not agree with how long it ran, so it has no times",
+            result.session_id
+        );
+    }
+    Ok(result)
 }
 
 /// Logs how long the microphone took to deliver after the recording was
@@ -2071,6 +2084,45 @@ pub(crate) fn wav_has_speech(path: &std::path::Path) -> bool {
     !window.is_empty() && chunk_rms(&window) >= AUTO_STOP_SPEECH_RMS
 }
 
+/// One moment, by the PC's clock, which can be set, and by one that only runs
+/// on.
+#[derive(Debug, Clone, Copy)]
+struct Moment {
+    clock: DateTime<Utc>,
+    steady: Instant,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            clock: Utc::now(),
+            steady: Instant::now(),
+        }
+    }
+}
+
+/// How far the two clocks may drift apart over a recording. Further, and the
+/// PC's clock was set meanwhile.
+const CLOCK_SLACK: Duration = Duration::from_secs(1);
+
+/// When a recording was made. None when the PC's clock was set while it ran,
+/// forward or back: which of the two times is wrong can't be known.
+///
+/// On Windows the steady clock (`QueryPerformanceCounter`) runs on while the
+/// PC sleeps, as the PC's clock does, so a recording across a sleep keeps its
+/// times. On Linux and macOS it stands still then, and such a recording has
+/// none.
+fn recording_times(began: Moment, ended: Moment) -> Option<RecordingTimes> {
+    let ran = ended.steady.saturating_duration_since(began.steady);
+    let by_clock = (ended.clock - began.clock).to_std().ok()?;
+    let there = began.clock.with_timezone(&Local);
+    (by_clock.abs_diff(ran) <= CLOCK_SLACK).then(|| RecordingTimes {
+        started_at: began.clock,
+        stopped_at: ended.clock,
+        utc_offset_minutes: there.offset().local_minus_utc() / 60,
+    })
+}
+
 /// Ends the recording's file: deleted at once for a cancel or a recording
 /// too short to keep, finished as `<session>.wav` otherwise. The silence
 /// trim and the conversion to 16 kHz were done as the audio came
@@ -2155,12 +2207,6 @@ fn recording_result(
     stopped_at: DateTime<Utc>,
     disconnected: bool,
 ) -> RecordingResult {
-    let there = info.started_at.with_timezone(&Local);
-    let times = (stopped_at >= info.started_at).then_some(RecordingTimes {
-        started_at: info.started_at,
-        stopped_at,
-        utc_offset_minutes: there.offset().local_minus_utc() / 60,
-    });
     RecordingResult {
         session_id: info.session_id,
         status,
@@ -2173,7 +2219,7 @@ fn recording_result(
         reason,
         started_at: info.started_at,
         stopped_at,
-        times,
+        times: None,
         is_note: info.is_note,
         is_transform: info.is_transform,
         disconnected,
@@ -3112,24 +3158,37 @@ mod tests {
         audio
     }
 
+    /// What the PC's clock says went by, beside what did, in milliseconds.
     #[test]
-    fn a_recording_has_times_unless_the_clock_was_set_back() {
-        for (seconds, known) in [(2, true), (-30, false)] {
-            let dir = tempfile::tempdir().unwrap();
-            let info = session_info();
-            let started_at = info.started_at;
-            let stopped_at = started_at + chrono::Duration::seconds(seconds);
-            let audio = captured(dir.path(), &info, &vec![0.2; 16_000], 16_000, 480, true);
-            let result =
-                finalize_recording(info, StopReason::Completed, audio, 16_000, 300, stopped_at)
-                    .unwrap();
-            let offset = started_at.with_timezone(&Local).offset().local_minus_utc();
-            let times = RecordingTimes {
-                started_at,
-                stopped_at,
-                utc_offset_minutes: offset / 60,
+    fn a_recording_has_times_unless_the_clock_was_set_while_it_ran() {
+        const HOUR: i64 = 3_600_000;
+        let cases = [
+            ("as usual", 60_000, 60_000, true),
+            ("the clocks drift a little", 60_400, 60_000, true),
+            ("asleep, on Windows", 8 * HOUR, 8 * HOUR, true),
+            ("asleep, on Linux and macOS", 8 * HOUR, 60_000, false),
+            ("set back before the start", -30_000, 60_000, false),
+            ("set back by less than it ran", 30_000, 60_000, false),
+            ("set forward", HOUR + 60_000, 60_000, false),
+            ("a short one, set back a little", -500, 400, false),
+        ];
+        let began = Moment::now();
+        for (case, by_clock, ran, known) in cases {
+            let ended = Moment {
+                clock: began.clock + chrono::Duration::milliseconds(by_clock),
+                steady: began.steady + chrono::Duration::milliseconds(ran).to_std().unwrap(),
             };
-            assert_eq!(result.times, known.then_some(times));
+            let there = began.clock.with_timezone(&Local);
+            let times = RecordingTimes {
+                started_at: began.clock,
+                stopped_at: ended.clock,
+                utc_offset_minutes: there.offset().local_minus_utc() / 60,
+            };
+            assert_eq!(
+                recording_times(began, ended),
+                known.then_some(times),
+                "{case}"
+            );
         }
     }
 
@@ -3892,6 +3951,7 @@ mod stop_timing {
             device_id: "probe".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
+            began: Moment::now(),
             no_audio: mic_check::NoAudioLimits::default(),
             heard: Heard::default(),
         };
@@ -4119,6 +4179,7 @@ mod recording_memory {
             device_id: "probe".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
+            began: Moment::now(),
             no_audio: mic_check::NoAudioLimits::default(),
             heard: Heard::default(),
         };
@@ -4365,6 +4426,10 @@ mod ceiling_by_clock {
 
     /// A recording worker with a `ceiling_ms` ceiling, fed by the test.
     fn start(ceiling_ms: u64) -> Run {
+        start_at(ceiling_ms, Moment::now())
+    }
+
+    fn start_at(ceiling_ms: u64, began: Moment) -> Run {
         let test = TestCore::new();
         let temp_dir = test.dir.path().join("cache").join("recordings");
         fs::create_dir_all(&temp_dir).unwrap();
@@ -4393,6 +4458,7 @@ mod ceiling_by_clock {
             device_id: "ceiling".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
+            began,
             no_audio: mic_check::NoAudioLimits::default(),
             heard: Heard::default(),
         };
@@ -4461,6 +4527,32 @@ mod ceiling_by_clock {
             ran.iter()
                 .filter(|command| command.starts_with("FinishTimedOut"))
                 .count()
+        }
+    }
+
+    /// The clock was set back 20 seconds in a recording of about 30: its end
+    /// still comes after its start, and it has no times.
+    #[test]
+    fn a_clock_set_back_leaves_the_recording_without_times() {
+        for (set_back, known) in [(0, true), (20, false)] {
+            let mut began = Moment::now();
+            let ago = Duration::from_secs(30);
+            began.steady = began.steady.checked_sub(ago).unwrap();
+            began.clock -= chrono::Duration::seconds(30 - set_back);
+            let run = start_at(60_000, began);
+            run.send_ms(400);
+            let Run {
+                test: _test,
+                chunk_tx,
+                control_tx,
+                worker,
+            } = run;
+            drop(chunk_tx);
+            let stop = WorkerControl::Stop(StopReason::Completed);
+            control_tx.send(stop).unwrap();
+            let result = worker.join().unwrap().unwrap();
+            assert_eq!(result.status, RecordingResultStatus::Completed);
+            assert_eq!(result.times.is_some(), known, "{:?}", result.times);
         }
     }
 

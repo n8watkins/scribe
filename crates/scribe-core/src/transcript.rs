@@ -38,8 +38,8 @@ pub struct Transcript {
     pub analysis_created_at: Option<DateTime<Utc>>,
     /// When the recording began. `created_at` is when its text was ready.
     /// None for entries saved before Scribe kept these times, for text that
-    /// was never one recording (a combined entry), and when the clock was set
-    /// back meanwhile; never estimated.
+    /// was never one recording (a combined entry), and when the PC's clock was
+    /// set while it recorded; never estimated.
     #[serde(default)]
     pub started_at: Option<DateTime<Utc>>,
     /// When the recording ended.
