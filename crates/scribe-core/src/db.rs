@@ -1577,7 +1577,8 @@ const LATER_MIGRATIONS: &[(i32, &str)] = &[(5, RECORDING_TIMES_MIGRATION)];
 /// the columns from migrations 2 to 4 (an interrupted multi-statement
 /// migration could leave some added and some missing), so the baseline checks
 /// each column instead of trusting an error message, adds only what is
-/// missing, and stamps version 4, all in one transaction.
+/// missing, and stamps version 4, all in one transaction. Several Scribes may
+/// open the file at once ([`upgrade_to`]).
 fn apply_migrations(conn: &Connection) -> Result<(), CommandError> {
     // WAL keeps readers and the writer from blocking each other and survives a
     // crash mid-write; secure_delete overwrites deleted rows so cleared text
@@ -1591,9 +1592,7 @@ fn apply_migrations(conn: &Connection) -> Result<(), CommandError> {
     conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(CommandError::database)?;
 
-    let version: i32 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(CommandError::database)?;
+    let version = schema_version(conn).map_err(CommandError::database)?;
     if version > SCHEMA_VERSION {
         // A newer Scribe wrote this database and the user went back to an older
         // build. Leave the schema alone rather than guess.
@@ -1605,39 +1604,56 @@ fn apply_migrations(conn: &Connection) -> Result<(), CommandError> {
         return Ok(());
     }
 
-    if version < 4 {
-        run_in_transaction(conn, |tx| {
-            tx.execute_batch(INITIAL_MIGRATION)?;
-            for migration in [
-                AUDIO_CLIPS_MIGRATION,
-                NOTES_MIGRATION,
-                NOTE_ANALYSIS_MIGRATION,
-            ] {
-                for (table, column, statement) in add_column_statements(migration) {
-                    if !has_column(tx, table, column)? {
-                        tx.execute_batch(statement)?;
-                    }
+    upgrade_to(conn, 4, |tx| {
+        tx.execute_batch(INITIAL_MIGRATION)?;
+        for migration in [
+            AUDIO_CLIPS_MIGRATION,
+            NOTES_MIGRATION,
+            NOTE_ANALYSIS_MIGRATION,
+        ] {
+            for (table, column, statement) in add_column_statements(migration) {
+                if !has_column(tx, table, column)? {
+                    tx.execute_batch(statement)?;
                 }
             }
-            tx.pragma_update(None, "user_version", 4)
-        })?;
-        if version > 0 {
-            log::info!("Upgraded database schema from version {} to 4", version);
         }
-    }
-
+        Ok(())
+    })?;
     for (target, sql) in LATER_MIGRATIONS {
-        let current: i32 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(CommandError::database)?;
-        if *target <= current {
-            continue;
+        upgrade_to(conn, *target, |tx| tx.execute_batch(sql))?;
+    }
+    Ok(())
+}
+
+fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+/// Does `work` and stamps version `target`, unless the database is there
+/// already. A database that is up to date is not written to.
+fn upgrade_to(
+    conn: &Connection,
+    target: i32,
+    work: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+) -> Result<(), CommandError> {
+    if schema_version(conn).map_err(CommandError::database)? >= target {
+        return Ok(());
+    }
+    let mut upgraded_from = None;
+    run_in_transaction(conn, |tx| {
+        // Read again now that no one else can write: another Scribe that
+        // opened the file at the same time may have done this step.
+        let version = schema_version(tx)?;
+        if version >= target {
+            return Ok(());
         }
-        run_in_transaction(conn, |tx| {
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", *target)
-        })?;
-        log::info!("Applied database migration {}", target);
+        work(tx)?;
+        tx.pragma_update(None, "user_version", target)?;
+        upgraded_from = Some(version);
+        Ok(())
+    })?;
+    if let Some(version) = upgraded_from.filter(|version| *version > 0) {
+        log::info!("Upgraded database schema from version {version} to {target}");
     }
     Ok(())
 }
@@ -2801,6 +2817,37 @@ mod tests {
         assert_eq!(counted(2), second);
         assert_eq!(counted(1)[0], (day(1), HotkeyUse::HoldToTalk, 1));
         assert_eq!(counted(1)[1..], second);
+    }
+
+    /// Two Scribes can start on the same history right after an update.
+    #[test]
+    fn a_history_opened_several_times_at_once_is_upgraded_once() {
+        for from in [0, 4].repeat(3) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("scribe.sqlite3");
+            historic_db(&path, 4, false);
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "user_version", from).unwrap();
+
+            let together = std::sync::Barrier::new(6);
+            let opened: Vec<_> = std::thread::scope(|scope| {
+                let open = || {
+                    together.wait();
+                    Database::open(&path).map_err(|error| error.message)
+                };
+                let threads: Vec<_> = (0..6).map(|_| scope.spawn(open)).collect();
+                threads
+                    .into_iter()
+                    .map(|thread| thread.join().unwrap())
+                    .collect()
+            });
+            for db in opened {
+                let db = db.unwrap_or_else(|error| panic!("from version {from}: {error}"));
+                assert_eq!(user_version(&db.conn), SCHEMA_VERSION);
+                assert!(db.get_transcript_by_id("old").unwrap().is_some());
+            }
+        }
     }
 
     #[test]
