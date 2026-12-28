@@ -98,7 +98,8 @@ pub enum CoreEvent {
     /// `scribe:replacements-changed`: replacements.txt changed outside Scribe.
     ReplacementsChanged(ReplacementsInfo),
     /// `scribe:microphone-off`: a dictation didn't record (or was dropped)
-    /// because the microphone is muted, blocked, missing or silent.
+    /// because the microphone is muted, blocked, missing or silent, or one
+    /// that is still recording hears only zeros (`MicOff::WentSilent`).
     MicrophoneOff(MicrophoneOffPayload),
     /// `scribe:voice-send`: whether the dictation goes out as text or as its
     /// recording, and what came of the recording.

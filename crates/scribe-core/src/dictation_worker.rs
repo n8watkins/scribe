@@ -99,13 +99,9 @@ pub enum DictationCommand {
     /// The microphone of `session_id` stopped sending audio: stop and
     /// transcribe whatever it captured.
     FinishDisconnected { session_id: String },
-    /// The watched microphone of `session_id` sent only zeros: from the
-    /// start (`heard_sound` false: end it, nothing to keep), or for a long
-    /// stretch after sound (stop and transcribe what came before).
-    FinishSilent {
-        session_id: String,
-        heard_sound: bool,
-    },
+    /// The watched microphone of `session_id` sent only zeros from the
+    /// start: end it, there is nothing to keep.
+    FinishSilent { session_id: String },
     /// Transcribe the kept "Nothing heard" recording anyway and save it to
     /// History (`dictation::transcribe_nothing_heard`).
     TranscribeNothingHeard,
@@ -865,7 +861,7 @@ fn execute(
         DictationCommand::StopSession { session_id }
         | DictationCommand::FinishTimedOut { session_id }
         | DictationCommand::FinishDisconnected { session_id }
-        | DictationCommand::FinishSilent { session_id, .. } => Some(session_id.clone()),
+        | DictationCommand::FinishSilent { session_id } => Some(session_id.clone()),
         _ => None,
     };
     if let Some(session_id) = ends {
@@ -931,12 +927,9 @@ fn execute(
             }
             Outcome::Done
         }
-        DictationCommand::FinishSilent {
-            session_id,
-            heard_sound,
-        } => {
+        DictationCommand::FinishSilent { session_id } => {
             // Already announced; a failure to finish is only logged.
-            if let Err(error) = audio::finish_silent_recording(core, &session_id, heard_sound) {
+            if let Err(error) = audio::finish_silent_recording(core, &session_id) {
                 log::warn!(
                     "Could not end a recording from a silent microphone: {}",
                     error.message
