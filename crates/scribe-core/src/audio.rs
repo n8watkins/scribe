@@ -280,6 +280,8 @@ pub(crate) struct HeardSoFar {
     pub(crate) silent: bool,
     /// Nothing more comes: the stream failed, or it was closed.
     pub(crate) over: bool,
+    /// The stream failed.
+    failed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -309,6 +311,12 @@ impl Heard {
 
     pub(crate) fn end(&self) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).over = true;
+    }
+
+    fn fail(&self) {
+        let mut heard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        heard.over = true;
+        heard.failed = true;
     }
 }
 
@@ -1513,7 +1521,7 @@ fn recording_worker(
     let mut stop_policy = StopPolicy::new(limits, source_sample_rate);
     let mut watch = mic_check::LiveWatch::new(live.watched, source_sample_rate);
     let mut stall_reported = false;
-    let mut last_audio = Instant::now();
+    let mut last_audio = Moment::now();
     let mut got_audio = false;
     let mut first_sound = FirstSound::new(live.requested);
     // The ceiling by the clock, for a stream that stops delivering (or
@@ -1540,7 +1548,7 @@ fn recording_worker(
         let stalled_in = if stall_reported {
             Duration::from_secs(3_600)
         } else {
-            (last_audio + limit).saturating_duration_since(now)
+            (last_audio.steady + limit).saturating_duration_since(now)
         };
         let ceiling_in = match ceiling_at {
             Some(at) if !stop_policy.fired => at.saturating_duration_since(now),
@@ -1559,7 +1567,7 @@ fn recording_worker(
                     Ok(chunk) => {
                         first_sound.observe(&chunk, &info);
                         live.heard.add(&chunk, source_sample_rate);
-                        last_audio = Instant::now();
+                        last_audio = Moment::now();
                         got_audio = true;
                         maybe_emit_level(core.host().as_ref(), &info.session_id, &chunk.samples, &mut last_level_emit);
                         let live_signal = watch.observe(&chunk.samples);
@@ -1599,7 +1607,7 @@ fn recording_worker(
             // microphone is gone (a driver that hung, a Bluetooth link that
             // dropped without telling WASAPI). Ends like a disconnect.
             default(wait) => {
-                if !stall_reported && last_audio.elapsed() >= limit {
+                if !stall_reported && last_audio.steady.elapsed() >= limit {
                     stall_reported = true;
                     log::error!(
                         "Audio stream sent nothing for {:?} ({}): session {} lost its microphone",
@@ -1616,6 +1624,7 @@ fn recording_worker(
     };
 
     while let Ok(chunk) = chunk_rx.try_recv() {
+        last_audio = Moment::now();
         maybe_emit_level(
             core.host().as_ref(),
             &info.session_id,
@@ -1629,7 +1638,13 @@ fn recording_worker(
         // Queued under the stop's limit, which the stop already started.
         audio.push(chunk);
     }
-    let ended = closed.unwrap_or_else(Moment::now);
+    // A lost microphone is noticed late, and a next dictation's stream stays
+    // open until its turn: such a recording ended at its last audio.
+    let ended = if stall_reported || live.heard.get().failed {
+        last_audio
+    } else {
+        closed.unwrap_or_else(Moment::now)
+    };
     if let Some(memory) = &live.memory {
         memory.learn(&live.device_id, watch.observation());
     }
@@ -2250,7 +2265,7 @@ struct StreamEnd {
 impl StreamEnd {
     /// Never blocks: it runs in the stream's error callback.
     fn failed(&self) {
-        self.heard.end();
+        self.heard.fail();
         self.worker.send(DictationCommand::FinishDisconnected {
             session_id: self.session_id.clone(),
         });
@@ -5128,6 +5143,16 @@ mod live_check_end_to_end {
             .collect()
     }
 
+    /// The times of the recording that ended last.
+    fn last_times(bench: &Bench) -> crate::transcript::RecordingTimes {
+        let events = bench.test.host.events();
+        let last = events.iter().rev().find_map(|event| match event {
+            CoreEvent::RecordingStopped(result) => result.times,
+            _ => None,
+        });
+        last.unwrap()
+    }
+
     /// Waits for `count` recordings to have ended.
     fn wait_ended(bench: &Bench, count: usize) {
         let what = format!("{count} recordings to end");
@@ -5218,12 +5243,7 @@ mod live_check_end_to_end {
         let turn = chrono::Utc::now();
         release.send(()).unwrap();
         wait_ended(&bench, 2);
-        let events = bench.test.host.events();
-        let times = events.iter().rev().find_map(|event| match event {
-            CoreEvent::RecordingStopped(result) => result.times,
-            _ => None,
-        });
-        let waited = turn - times.unwrap().stopped_at;
+        let waited = turn - last_times(&bench).stopped_at;
         assert!(waited.num_milliseconds() > 700, "it ended {waited} before");
         bench.wait_settled(5_000);
 
@@ -5234,6 +5254,58 @@ mod live_check_end_to_end {
             bench.test.core.backend().take_paste_target(),
             Some(target(2))
         );
+        bench.test.core.shutdown();
+    }
+
+    /// A waiting dictation whose microphone is lost ends at its last audio,
+    /// not when its turn comes or when the person stops it.
+    #[test]
+    fn a_waiting_dictation_that_loses_its_microphone_ends_at_its_last_audio() {
+        for (how, stopped) in [("error", false), ("error", true), ("stall", false)] {
+            let mut bench = Bench::new();
+            let release = hold_the_first(&bench);
+            bench.microphone(&room_noise(600), None);
+            bench.press(Intent::Toggle);
+            bench.wait_recording();
+            std::thread::sleep(Duration::from_millis(500));
+            bench.press(Intent::Toggle);
+            wait_status(&bench, AppStatus::Transcribing);
+
+            bench.unplug_after_the_clip(how);
+            bench.mark();
+            bench.press(Intent::Toggle);
+            bench.wait_until("the start cue", 5_000, || bench.cue_names() == [Cue::Start]);
+            // The 600 ms of audio, and then long enough to tell the two apart.
+            std::thread::sleep(Duration::from_millis(2_600));
+            let after = chrono::Utc::now();
+            if stopped {
+                bench.press(Intent::Toggle);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            release.send(()).unwrap();
+            wait_ended(&bench, 2);
+            let since = after - last_times(&bench).stopped_at;
+            assert!(
+                since.num_milliseconds() > 700,
+                "{how}, stopped {stopped}: it ended {since} before"
+            );
+            bench.wait_settled(10_000);
+            bench.test.core.shutdown();
+        }
+    }
+
+    /// A microphone that goes quiet without an error is noticed after 3
+    /// seconds, which are not part of the recording.
+    #[test]
+    fn a_dictation_whose_microphone_stalls_ends_at_its_last_audio() {
+        let bench = Bench::new();
+        bench.microphone(&room_noise(600), None);
+        bench.unplug_after_the_clip("stall");
+        bench.press(Intent::Toggle);
+        wait_ended(&bench, 1);
+        let since = chrono::Utc::now() - last_times(&bench).stopped_at;
+        assert!(since.num_milliseconds() > 2_000, "it ended {since} before");
+        bench.wait_settled(10_000);
         bench.test.core.shutdown();
     }
 
