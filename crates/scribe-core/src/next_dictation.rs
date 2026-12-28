@@ -399,7 +399,7 @@ fn run(
     }
     next.set(Phase::Recording);
     if let Some(hotkey) = hotkey {
-        hotkey_uses::save(core, hotkey);
+        hotkey_uses::count(core, hotkey);
     }
 
     // Until the worker takes it over, or the person ends it.
@@ -417,7 +417,7 @@ fn run(
         audio::cancel_next_recording(core, &session);
         next.set(Phase::None);
         if let Some(hotkey) = cancelled_by {
-            hotkey_uses::save(core, hotkey);
+            hotkey_uses::count(core, hotkey);
         }
         return;
     }

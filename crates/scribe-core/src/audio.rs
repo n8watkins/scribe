@@ -5145,6 +5145,77 @@ mod live_check_end_to_end {
         bench.test.core.shutdown();
     }
 
+    /// Another program that writes to the database, until it is dropped.
+    fn hold_the_database(bench: &Bench) -> rusqlite::Connection {
+        let file = bench.test.dir.path().join("data/scribe.sqlite3");
+        let other = rusqlite::Connection::open(file).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        other
+    }
+
+    /// Well under the 5 seconds a write waits for a held database.
+    const NOT_HELD_UP: Duration = Duration::from_millis(2_500);
+
+    /// The start's hotkey is counted while the key may be pressed again: a
+    /// count that can't be saved must not keep the microphone open.
+    #[test]
+    fn a_held_database_does_not_hold_up_a_stop() {
+        let bench = Bench::new();
+        let core = &bench.test.core;
+        bench.microphone(&room_noise(600), None);
+        // The very first start here writes to the database itself.
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(150));
+        bench.press(Intent::Cancel);
+        bench.wait_idle(3_000);
+
+        let other = hold_the_database(&bench);
+        dictation_worker::submit_hotkey(core, Intent::Toggle);
+        bench.wait_recording();
+        let pressed = Instant::now();
+        dictation_worker::submit_hotkey(core, Intent::Toggle);
+        bench.wait_until("the stop", 15_000, || {
+            bench.status() != AppStatus::Recording
+        });
+        let took = pressed.elapsed();
+        drop(other);
+        assert!(took < NOT_HELD_UP, "{took:?}");
+        bench.wait_settled(5_000);
+        core.shutdown();
+    }
+
+    /// The same for a dictation that waits. Its stop cue plays once the app
+    /// its text goes to was read.
+    #[test]
+    fn a_held_database_does_not_hold_up_the_stop_of_a_waiting_dictation() {
+        let mut bench = Bench::new();
+        let release = hold_the_first(&bench);
+        bench.microphone(&room_noise(600), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Toggle);
+        wait_status(&bench, AppStatus::Transcribing);
+        bench.mark();
+
+        let other = hold_the_database(&bench);
+        dictation_worker::submit_hotkey(&bench.test.core, Intent::Toggle);
+        bench.wait_until("the start cue", 2_000, || bench.cue_names() == [Cue::Start]);
+        std::thread::sleep(Duration::from_millis(400));
+        let pressed = Instant::now();
+        dictation_worker::submit_hotkey(&bench.test.core, Intent::Toggle);
+        bench.wait_until("the stop cue", 15_000, || {
+            bench.cue_names() == [Cue::Start, Cue::Stop]
+        });
+        let took = pressed.elapsed();
+        drop(other);
+        assert!(took < NOT_HELD_UP, "{took:?}");
+        release.send(()).unwrap();
+        bench.wait_settled(5_000);
+        bench.test.core.shutdown();
+    }
+
     /// The discard key while the second dictation waits discards that one
     /// only; the next press starts a fresh one.
     #[test]

@@ -241,7 +241,8 @@ pub(crate) trait Executor: Send + 'static {
     }
     /// Reports the error of a command nobody is waiting on.
     fn report(&self, error: CommandError);
-    /// Counts a hotkey that did what it is for.
+    /// Counts a hotkey that did what it is for. Never waits: the next job may
+    /// be the stop.
     fn count(&self, _hotkey: HotkeyUse) {}
 }
 
@@ -886,7 +887,7 @@ impl Executor for AppExecutor {
     }
 
     fn count(&self, hotkey: HotkeyUse) {
-        crate::hotkey_uses::save(&self.core, hotkey);
+        crate::hotkey_uses::count(&self.core, hotkey);
     }
 }
 

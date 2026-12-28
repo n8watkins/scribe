@@ -32,6 +32,11 @@ const GITHUB_SYNC_ACTIVITY_KEY: &str = "github_sync_activity";
 const GITHUB_LAST_SUCCESS_KEY: &str = "github_last_successful_sync";
 /// When hotkey uses began to be counted (RFC 3339), written by migration 5.
 const HOTKEY_USES_SINCE_KEY: &str = "hotkey_uses_since";
+/// How long a read or a write waits for another program that holds the
+/// database.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The same for the count of a hotkey.
+const COUNT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 /// The entries deleted or edited here that the next sync takes out of the
 /// GitHub backup (`day_file::Removed`), as JSON. No text, only hashes.
 const GITHUB_REMOVED_KEY: &str = "github_removed_entries";
@@ -329,15 +334,24 @@ impl Database {
         self.sync_activity_under(GITHUB_LAST_SUCCESS_KEY)
     }
 
-    /// Adds one use of `action` on `day`, the PC's local date.
+    /// Adds one use of `action` on `day`, the PC's local date. Gives up soon
+    /// when another program holds the database: whoever needs it next here
+    /// waits for this too, and a count is not worth that.
     pub fn count_hotkey_use(&self, day: NaiveDate, action: HotkeyUse) -> Result<(), CommandError> {
+        // The caller has the database to itself, so no one else runs with
+        // the short limit.
         self.conn
-            .execute(
-                "INSERT INTO hotkey_uses (date, action, uses) VALUES (?1, ?2, 1)
-                 ON CONFLICT(date, action) DO UPDATE SET uses = uses + 1",
-                params![day.to_string(), enum_to_json_string(&action)],
-            )
+            .busy_timeout(COUNT_BUSY_TIMEOUT)
             .map_err(CommandError::database)?;
+        let counted = self.conn.execute(
+            "INSERT INTO hotkey_uses (date, action, uses) VALUES (?1, ?2, 1)
+             ON CONFLICT(date, action) DO UPDATE SET uses = uses + 1",
+            params![day.to_string(), enum_to_json_string(&action)],
+        );
+        self.conn
+            .busy_timeout(BUSY_TIMEOUT)
+            .map_err(CommandError::database)?;
+        counted.map_err(CommandError::database)?;
         Ok(())
     }
 
@@ -1574,7 +1588,7 @@ fn apply_migrations(conn: &Connection) -> Result<(), CommandError> {
         .map_err(CommandError::database)?;
     conn.pragma_update(None, "secure_delete", "ON")
         .map_err(CommandError::database)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))
+    conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(CommandError::database)?;
 
     let version: i32 = conn
@@ -2752,6 +2766,30 @@ mod tests {
         assert_eq!(counted(2), second);
         assert_eq!(counted(1)[0], (day(1), HotkeyUse::HoldToTalk, 1));
         assert_eq!(counted(1)[1..], second);
+    }
+
+    #[test]
+    fn a_hotkey_count_gives_up_soon_and_only_the_count_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        let db = Database::open(&path).unwrap();
+        let limit = || -> i64 {
+            db.conn
+                .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+                .unwrap()
+        };
+        let day = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let began = std::time::Instant::now();
+        assert!(db.count_hotkey_use(day, HotkeyUse::HoldToTalk).is_err());
+        assert!(began.elapsed() < BUSY_TIMEOUT / 2, "{:?}", began.elapsed());
+        assert_eq!(limit(), 5_000);
+
+        drop(other);
+        db.count_hotkey_use(day, HotkeyUse::HoldToTalk).unwrap();
+        assert_eq!(limit(), 5_000);
+        assert_eq!(db.hotkey_uses(day).unwrap().days[0].uses, 1);
     }
 
     #[test]
