@@ -612,11 +612,14 @@ component LiveCard inherits Rectangle {
     }
 }
 
-// The Hotkeys card: its rows spread over the card's height.
+// The Hotkeys card: its rows spread over the card's height, closer together
+// where the window leaves it less than `natural`.
 component HotkeysCard inherits Rectangle {
     in property <bool> compact;
     property <int> count: HomeData.hotkeys.length;
     property <length> row-min: root.compact ? 28px : 38px;
+    // The closest the rows stand: the Compact window's.
+    property <length> row-least: 28px;
     // The note wraps in a narrow card (two lines in the Compact window).
     property <length> note: HomeData.hotkey-note != "" ? 8px + note-text.preferred-height : 0px;
     property <length> inner-width: root.width - 2 * (12px + Theme.hairline);
@@ -624,8 +627,11 @@ component HotkeysCard inherits Rectangle {
     property <length> under-heading: root.compact ? 6px : 8px;
     property <length> list-top: 12px + Theme.hairline + 28px + root.under-heading;
     property <length> list: root.height - root.list-top - 12px - Theme.hairline - root.note;
-    property <length> pitch: max(root.row-min, root.list / max(1, root.count));
-    out property <length> natural: 2 * (12px + Theme.hairline) + 28px + root.under-heading + root.count * root.row-min + root.note;
+    property <length> pitch: max(root.row-least, root.list / max(1, root.count));
+    property <length> around: 2 * (12px + Theme.hairline) + 28px + root.under-heading + root.note;
+    out property <length> natural: root.around + root.count * root.row-min;
+    // The least height that holds every row and the note.
+    out property <length> least: root.around + root.count * root.row-least;
     accessible-role: groupbox;
     accessible-label: "Hotkeys";
 
@@ -733,7 +739,9 @@ export component HomePage {
     property <length> stats-h: (root.narrow ? 2 * root.stat-height + 1px : root.stat-height) + 2 * Theme.hairline + root.gap;
     property <length> fixed: root.notice-h + root.banner-h + root.tiles-h + root.strip-h + root.stats-h;
     property <length> main-min: root.compact ? 170px : 220px;
-    property <length> main-h: max(root.main-min, root.height - root.fixed);
+    // Beside the transcript, never too low for the Hotkeys card's rows: the
+    // page scrolls instead.
+    property <length> main-h: max(root.narrow ? root.main-min : max(root.main-min, keys.least), root.height - root.fixed);
     // `minmax(0, 1.25fr) minmax(250px, 0.75fr)`.
     property <length> right-width: max(250px, 0.75 * (root.width - root.gap) / 2);
     property <length> left-width: root.width - root.gap - root.right-width;

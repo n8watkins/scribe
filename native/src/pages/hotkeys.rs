@@ -201,7 +201,7 @@ impl HotkeysController {
         wait.recv_timeout(Duration::from_secs(20)).is_ok()
     }
 
-    /// The page opened: the stored hotkeys and the status.
+    /// The page opened: the stored settings and the status.
     pub fn start(&self) {
         self.run(|engine| {
             let stored = engine.stored();
@@ -210,7 +210,7 @@ impl HotkeysController {
             }
             Box::new(move |this| {
                 if let Ok(stored) = stored {
-                    this.change(|m| m.stored = Some(stored));
+                    this.change(|m| m.set_settings(&stored));
                 }
             })
         });
@@ -358,8 +358,7 @@ impl HotkeysController {
     /// changed (this page's saves, another window).
     pub fn on_event(&self, event: &CoreEvent) {
         if let CoreEvent::SettingsChanged(settings) = event {
-            let hotkeys = settings.hotkeys.clone();
-            self.change(|m| m.stored = Some(hotkeys));
+            self.change(|m| m.set_settings(settings));
         }
     }
 }

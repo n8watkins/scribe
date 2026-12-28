@@ -26,6 +26,7 @@ use crate::nav::Page;
 use crate::pages::history::model::{
     Zone, format_count, format_date_time, format_duration, format_number,
 };
+use crate::pages::hotkeys::model::{VOICE_LABEL, voice_pastes};
 
 /// `HINT_CHAR_LIMIT` (`app/src/lib/promptBudget.ts`): the custom words
 /// Whisper sees in full.
@@ -55,6 +56,11 @@ pub const HOTKEY_ORDER: [HotkeyAction; 6] = [
     HotkeyAction::DiscardDictation,
     HotkeyAction::TransformSelection,
 ];
+
+/// What "Paste your voice" shows as its keys: Home has no room for a line
+/// under a name, so they say when to press Shift. Short enough to stand
+/// beside the name in the card at its narrowest, 250 px.
+pub const VOICE_KEYS: &str = "Shift as you talk";
 
 pub fn hotkey_label(action: HotkeyAction) -> &'static str {
     match action {
@@ -859,8 +865,32 @@ impl HomeModel {
         ]
     }
 
-    /// The hotkey rows Home lists.
+    /// The hotkey rows Home lists, and the Hotkeys page's "Paste your voice"
+    /// under the key that starts the dictation. That row is there only while
+    /// Shift does paste the recording: how to turn it on is the Hotkeys
+    /// page's to say.
     pub fn hotkey_rows(&self) -> Vec<HotkeyRow> {
+        let mut rows = self.action_rows();
+        let toggle = hotkey_label(HotkeyAction::ToggleDictation);
+        if voice_pastes(&self.settings)
+            && !self.hotkeys.managed_by_desktop
+            && let Some(at) = rows.iter().position(|r| r.label == toggle)
+        {
+            rows.insert(
+                at + 1,
+                HotkeyRow {
+                    label: VOICE_LABEL,
+                    keys: VOICE_KEYS.into(),
+                    failed: false,
+                    tip: "",
+                },
+            );
+        }
+        rows
+    }
+
+    /// The rows of the engine's own hotkeys.
+    fn action_rows(&self) -> Vec<HotkeyRow> {
         let s = &self.settings;
         let desktop = self.hotkeys.managed_by_desktop;
         HOTKEY_ORDER
