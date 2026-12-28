@@ -108,7 +108,9 @@ The released app has no interface to set these from a script (no remote command 
 
 Going back (the Rollback below) was run the way the runner can: the native copy uninstalled with the data kept and v0.20.0 installed again (a real rollback is an update to a later Tauri patch; the data path is the same).
 v0.20.0 read everything the native app left: every value kept, no settings reset, no newer schema, the sign-in still there.
-The schema version is 4 on both sides and no migration was added since v0.20.0.
+The schema version was 4 on both sides then.
+Migration 5 (recording times and hotkey counts) came after: it only adds nullable columns, a table and a settings row, so an older release opens the database as it is, logs that it is newer, and reads and adds entries as before.
+`carry-over.ps1` notes the upgrade and still checks that every value the release had is there after going back.
 
 The job builds the native exe with the GitHub App's client id (the public repository variable `release.yml` builds with), so its GitHub backup page is a release's and can show the sign-in.
 The runner's screen is set to 1920 x 1080 for the window checks: at the runner's 1024 x 768 the saved Large size is shrunk to the work area, as today's app does.

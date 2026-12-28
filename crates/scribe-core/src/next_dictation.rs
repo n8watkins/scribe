@@ -37,6 +37,7 @@ use crate::{
     dictation_state::Parts,
     dictation_worker::{DictationCommand, Intent},
     error::CommandError,
+    hotkey_uses::{self, HotkeyUse},
     sounds::{self, Cue},
 };
 
@@ -94,6 +95,8 @@ struct State {
     stop: Option<Instant>,
     /// The person discarded it.
     cancel: bool,
+    /// The hotkey that discarded it, to be counted.
+    cancelled_by: Option<HotkeyUse>,
     /// What its recording has heard so far.
     heard: Heard,
 }
@@ -252,14 +255,14 @@ impl NextDictation {
 /// Takes `intent` when it is about the next dictation: a start while the
 /// last one is being finished, or a stop or discard of the one that waits.
 /// `finishing`: the dictation worker is at such a job. Never waits.
-/// `Ok(None)` leaves the intent to the worker's own rules; else whether it
-/// started or discarded a dictation.
+/// `Ok(false)` leaves the intent to the worker's own rules.
 pub(crate) fn takes(
     core: &Core,
     intent: Intent,
+    hotkey: Option<HotkeyUse>,
     finishing: bool,
     requested: Instant,
-) -> Result<Option<bool>, CommandError> {
+) -> Result<bool, CommandError> {
     let next = core.backend().next_dictation();
     let mut state = next.lock();
     let toggles = matches!(
@@ -272,7 +275,7 @@ pub(crate) fn takes(
         Phase::None => {
             let status = core.backend().app_state()?.status().clone();
             if !(toggles || starts) || !is_busy(&status, finishing) {
-                return Ok(None);
+                return Ok(false);
             }
             if intent == Intent::ToggleTransform {
                 return Err(still_finishing());
@@ -290,28 +293,29 @@ pub(crate) fn takes(
                 ..State::default()
             };
             drop(state);
-            if let Err(error) = begin(core, intent, requested, number, heard) {
+            if let Err(error) = begin(core, intent, hotkey, requested, number, heard) {
                 next.set(Phase::None);
                 return Err(error);
             }
-            Ok(Some(true))
+            Ok(true)
         }
         _ if stoppable && (toggles || intent == Intent::Stop) => {
             state.stop = Some(requested);
             next.changed.notify_all();
-            Ok(Some(false))
+            Ok(true)
         }
         _ if stoppable && intent == Intent::Cancel => {
             state.cancel = true;
+            state.cancelled_by = hotkey;
             next.changed.notify_all();
-            Ok(Some(true))
+            Ok(true)
         }
         // Already recording.
-        _ if stoppable && starts => Ok(Some(false)),
+        _ if stoppable && starts => Ok(true),
         // A third dictation.
         _ if toggles || starts => Err(still_finishing()),
         // The release of the key that pressed it, or a late discard.
-        _ => Ok(matches!(intent, Intent::Stop | Intent::Cancel).then_some(false)),
+        _ => Ok(matches!(intent, Intent::Stop | Intent::Cancel)),
     }
 }
 
@@ -337,6 +341,7 @@ fn still_finishing() -> CommandError {
 fn begin(
     core: &Core,
     intent: Intent,
+    hotkey: Option<HotkeyUse>,
     requested: Instant,
     number: u64,
     heard: Heard,
@@ -344,7 +349,7 @@ fn begin(
     let core = core.clone();
     std::thread::Builder::new()
         .name("scribe-next-dictation".to_string())
-        .spawn(move || run(&core, intent, requested, number, heard))
+        .spawn(move || run(&core, intent, hotkey, requested, number, heard))
         .map(drop)
         .map_err(|error| {
             CommandError::new(
@@ -354,7 +359,14 @@ fn begin(
         })
 }
 
-fn run(core: &Core, intent: Intent, requested: Instant, number: u64, heard: Heard) {
+fn run(
+    core: &Core,
+    intent: Intent,
+    hotkey: Option<HotkeyUse>,
+    requested: Instant,
+    number: u64,
+    heard: Heard,
+) {
     let next = core.backend().next_dictation();
     #[cfg(test)]
     let _watched = next.clock().map(|clock| clock.watch("next"));
@@ -386,6 +398,9 @@ fn run(core: &Core, intent: Intent, requested: Instant, number: u64, heard: Hear
         crate::send_voice::began_unseen(core, &session);
     }
     next.set(Phase::Recording);
+    if let Some(hotkey) = hotkey {
+        hotkey_uses::save(core, hotkey);
+    }
 
     // Until the worker takes it over, or the person ends it.
     let mut state = next.lock();
@@ -397,9 +412,13 @@ fn run(core: &Core, intent: Intent, requested: Instant, number: u64, heard: Hear
         return;
     }
     if state.cancel {
+        let cancelled_by = state.cancelled_by;
         drop(state);
         audio::cancel_next_recording(core, &session);
         next.set(Phase::None);
+        if let Some(hotkey) = cancelled_by {
+            hotkey_uses::save(core, hotkey);
+        }
         return;
     }
     let stop = state.stop.unwrap_or_else(|| next.now());
@@ -510,10 +529,7 @@ mod tests {
     }
 
     fn discard(core: &Core) {
-        assert_eq!(
-            takes(core, Intent::Cancel, true, Instant::now()).unwrap(),
-            Some(true)
-        );
+        assert!(takes(core, Intent::Cancel, None, true, Instant::now()).unwrap());
     }
 
     #[test]

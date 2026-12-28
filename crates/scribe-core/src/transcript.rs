@@ -37,8 +37,9 @@ pub struct Transcript {
     #[serde(default)]
     pub analysis_created_at: Option<DateTime<Utc>>,
     /// When the recording began. `created_at` is when its text was ready.
-    /// None for entries saved before Scribe kept these times, and for text
-    /// that was never one recording (a combined entry); never estimated.
+    /// None for entries saved before Scribe kept these times, for text that
+    /// was never one recording (a combined entry), and when the clock was set
+    /// back meanwhile; never estimated.
     #[serde(default)]
     pub started_at: Option<DateTime<Utc>>,
     /// When the recording ended.
@@ -51,6 +52,15 @@ pub struct Transcript {
     /// None for entries saved before Scribe kept it.
     #[serde(default, deserialize_with = "known_origin")]
     pub origin: Option<TranscriptOrigin>,
+}
+
+/// When and where a recording was made, as its clock said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingTimes {
+    pub started_at: DateTime<Utc>,
+    pub stopped_at: DateTime<Utc>,
+    pub utc_offset_minutes: i32,
 }
 
 /// Where an entry's text came from.

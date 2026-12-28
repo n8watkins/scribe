@@ -1579,8 +1579,8 @@ pub(crate) trait ActionTarget {
     fn host(&self) -> &dyn Host;
     /// The registered hotkeys' live state.
     fn runtime(&self) -> &HotkeyRuntime;
-    /// Queues dictation work on the dictation worker and returns. Counts the
-    /// use when it does something ([`crate::hotkey_uses`]).
+    /// Queues dictation work on the dictation worker and returns. The
+    /// use is counted when it does something ([`crate::hotkey_uses`]).
     fn submit(&self, intent: Intent);
     /// Counts a use of a hotkey that is not dictation work.
     fn count(&self, action: HotkeyUse);
@@ -1599,11 +1599,7 @@ impl ActionTarget for Core {
     }
 
     fn submit(&self, intent: Intent) {
-        if dictation_worker::submit_and_tell(self, intent) {
-            if let Some(action) = HotkeyUse::of(intent) {
-                self.count(action);
-            }
-        }
+        dictation_worker::submit_hotkey(self, intent);
     }
 
     fn count(&self, action: HotkeyUse) {

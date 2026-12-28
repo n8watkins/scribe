@@ -2,8 +2,9 @@
 //! holds an action, a date and a number: never what was said, nor where it
 //! was pasted.
 //!
-//! A dictation counts once, under the hotkey that asked for its start: the
-//! press or release that ends it does not, nor does a press that did nothing.
+//! A dictation counts once, under the hotkey that started it: the press or
+//! release that ends it does not, nor does a press that did nothing (no
+//! microphone, no text to paste, nothing to discard).
 //! A desktop shortcut that runs `Scribe toggle` ([`crate::remote_command`])
 //! counts as the hotkey it stands for. The tray and the window's buttons do
 //! not count.
@@ -31,7 +32,7 @@ pub enum HotkeyUse {
 }
 
 impl HotkeyUse {
-    /// What a hotkey's `intent` counts as when it did something.
+    /// What a hotkey's `intent` counts as when it does something.
     pub(crate) fn of(intent: Intent) -> Option<Self> {
         match intent {
             Intent::StartHold => Some(Self::HoldToTalk),
@@ -64,48 +65,39 @@ pub struct HotkeyUses {
     pub days: Vec<HotkeyUseCount>,
 }
 
-/// Counts a use on a thread of its own: a hotkey never waits for the
-/// database.
-pub(crate) fn count(core: &Core, action: HotkeyUse) {
+/// Counts a use, for a caller that may wait for the database.
+pub(crate) fn save(core: &Core, action: HotkeyUse) {
     let day = Local::now().date_naive();
+    let saved = core
+        .backend()
+        .db()
+        .and_then(|db| db.count_hotkey_use(day, action));
+    if let Err(error) = saved {
+        log::warn!("Could not count a hotkey use: {}", error.message);
+    }
+}
+
+/// [`save`] on a thread of its own, for the main thread.
+pub(crate) fn count(core: &Core, action: HotkeyUse) {
     let core = core.clone();
-    std::thread::spawn(move || {
-        let saved = core
-            .backend()
-            .db()
-            .and_then(|db| db.count_hotkey_use(day, action));
-        if let Err(error) = saved {
-            log::warn!("Could not count a hotkey use: {}", error.message);
-        }
-    });
+    std::thread::spawn(move || save(&core, action));
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
-    use crate::{core::test_core::TestCore, hotkeys::ActionTarget};
+    use crate::core::test_core::TestCore;
 
     #[test]
-    fn a_hotkey_is_counted_in_the_database_and_the_tray_is_not() {
+    fn a_use_is_saved_under_the_local_day() {
         let test = TestCore::new();
-        // Nothing records, so a discard does nothing.
-        test.core.submit(Intent::Cancel);
-        crate::dictation_worker::submit(&test.core, Intent::PasteLast);
-        test.core.submit(Intent::PasteLast);
-
-        let saved = || {
-            let db = test.core.backend().db().unwrap();
-            db.hotkey_uses(NaiveDate::MIN).unwrap().days
-        };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while saved().is_empty() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let days = saved();
+        save(&test.core, HotkeyUse::PasteLastTranscript);
+        let db = test.core.backend().db().unwrap();
+        let days = db.hotkey_uses(NaiveDate::MIN).unwrap().days;
         assert_eq!(days.len(), 1, "{days:?}");
         assert_eq!(days[0].action, HotkeyUse::PasteLastTranscript);
         assert_eq!(days[0].uses, 1);
+        let today = Local::now().date_naive();
+        assert!((today - days[0].date).num_days() <= 1, "{days:?}");
     }
 }

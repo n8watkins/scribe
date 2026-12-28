@@ -1545,6 +1545,7 @@ mod tests {
                 recorded_at: chrono::Utc::now() - chrono::Duration::from_std(age).unwrap(),
                 duration_ms: 900,
                 is_note: false,
+                times: None,
             },
         ));
     }
@@ -1607,6 +1608,7 @@ mod tests {
                                     recorded_at: chrono::Utc::now(),
                                     duration_ms: 900,
                                     is_note: round % 2 == 0,
+                                    times: None,
                                 },
                             )
                         })
@@ -1656,6 +1658,7 @@ mod tests {
             recorded_at: chrono::Utc::now(),
             duration_ms: 900,
             is_note: true,
+            times: None,
         };
         assert!(keep(&dirs, Keeping::Saved, &wav, &note));
         clear_notes(&state).unwrap();

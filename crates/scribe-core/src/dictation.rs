@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Duration as TimeDelta, Local, Offset, Utc};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::{
@@ -557,7 +557,12 @@ fn transcribe_recording_inner(
     transcript.paste_method = Some(settings.paste_method.clone());
     transcript.transcription_latency_ms = Some(whisper_result.latency_ms);
     transcript.is_note = recording.is_note;
-    set_recording_times(&mut transcript, recording);
+    transcript.origin = Some(TranscriptOrigin::Spoken);
+    if let Some(times) = recording.times {
+        transcript.started_at = Some(times.started_at);
+        transcript.stopped_at = Some(times.stopped_at);
+        transcript.utc_offset_minutes = Some(times.utc_offset_minutes);
+    }
 
     // The transcript points at its clip, `clips/<id>.wav`, from the start,
     // but the recording moves there only after the save
@@ -1243,6 +1248,7 @@ fn keep_nothing_heard(
             recorded_at: recording.started_at,
             duration_ms: recording.duration_ms,
             is_note: recording.is_note,
+            times: recording.times,
         },
     );
     if kept {
@@ -1357,6 +1363,7 @@ fn transcribe_nothing_heard_as(
         reason: None,
         started_at: kept.recorded_at,
         stopped_at: Utc::now(),
+        times: kept.times,
         is_note: kept.is_note,
         is_transform: false,
         disconnected: false,
@@ -1749,21 +1756,6 @@ impl LateCheck {
     }
 }
 
-/// Keeps when `recording` was made with its text.
-fn set_recording_times(transcript: &mut Transcript, recording: &RecordingResult) {
-    let started = recording.started_at;
-    transcript.started_at = Some(started);
-    // "Transcribe anyway" is asked for long after the recording ended.
-    transcript.stopped_at = Some(if recording.forced {
-        started + TimeDelta::milliseconds(recording.duration_ms as i64)
-    } else {
-        recording.stopped_at
-    });
-    let offset = started.with_timezone(&Local).offset().fix();
-    transcript.utc_offset_minutes = Some(offset.local_minus_utc() / 60);
-    transcript.origin = Some(TranscriptOrigin::Spoken);
-}
-
 #[cfg(test)]
 mod tests {
     use super::prune_failed_recordings;
@@ -1912,6 +1904,7 @@ mod engine_tests {
             reason: None,
             started_at: Utc::now(),
             stopped_at: Utc::now(),
+            times: None,
             is_note,
             is_transform: false,
             disconnected: false,
@@ -1931,34 +1924,6 @@ mod engine_tests {
         .unwrap();
         transcript.is_note = is_note;
         transcript
-    }
-
-    #[test]
-    fn an_entry_keeps_when_it_was_recorded() {
-        let mut recorded = recording(false);
-        recorded.started_at = "2026-07-01T06:30:00Z".parse().unwrap();
-        recorded.stopped_at = "2026-07-01T06:30:02Z".parse().unwrap();
-        let mut entry = transcript("hello", false);
-        let ready = entry.created_at;
-        set_recording_times(&mut entry, &recorded);
-        assert_eq!(entry.started_at, Some(recorded.started_at));
-        assert_eq!(entry.stopped_at, Some(recorded.stopped_at));
-        assert_eq!(entry.created_at, ready);
-        assert_eq!(entry.origin, Some(TranscriptOrigin::Spoken));
-        let there = recorded.started_at.with_timezone(&Local);
-        assert_eq!(
-            entry.utc_offset_minutes,
-            Some(there.offset().local_minus_utc() / 60)
-        );
-
-        // Kept, and transcribed an hour later.
-        recorded.forced = true;
-        recorded.stopped_at = "2026-07-01T07:30:00Z".parse().unwrap();
-        set_recording_times(&mut entry, &recorded);
-        assert_eq!(
-            entry.stopped_at,
-            Some("2026-07-01T06:30:01.200Z".parse().unwrap())
-        );
     }
 
     #[test]
@@ -2504,6 +2469,7 @@ mod kept_recording_tests {
             recorded_at: Utc::now() - chrono::Duration::days(days_old),
             duration_ms: 900,
             is_note: false,
+            times: None,
         }
     }
 
@@ -2541,6 +2507,7 @@ mod kept_recording_tests {
             reason: None,
             started_at: Utc::now(),
             stopped_at: Utc::now(),
+            times: None,
             is_note: false,
             is_transform: false,
             disconnected: false,
@@ -3037,6 +3004,7 @@ mod voice_wait_tests {
             reason: None,
             started_at: Utc::now(),
             stopped_at: Utc::now(),
+            times: None,
             is_note: note,
             is_transform: false,
             disconnected: false,

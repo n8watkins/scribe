@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf, thread, time::Duration};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     Device, SampleFormat, Stream, StreamConfig,
@@ -32,6 +32,7 @@ use crate::{
     output::StopTarget,
     recording_file::{RecordingWriter, StopClock},
     settings::AppSettings,
+    transcript::RecordingTimes,
 };
 
 pub(crate) const TARGET_SAMPLE_RATE: u32 = 16_000;
@@ -167,6 +168,11 @@ pub struct RecordingResult {
     pub reason: Option<String>,
     pub started_at: DateTime<Utc>,
     pub stopped_at: DateTime<Utc>,
+    /// The same, for the entry its text becomes. None when they can't be
+    /// known: the clock was set back meanwhile, or the recording was kept by
+    /// an older Scribe. Engine-side only.
+    #[serde(skip)]
+    pub times: Option<RecordingTimes>,
     #[serde(default)]
     pub is_note: bool,
     #[serde(default)]
@@ -1511,6 +1517,9 @@ fn recording_worker(
     // [`StopPolicy`] stops at it by counting captured audio. Kept by this
     // thread's own timed wait: no thread of its own per recording.
     let ceiling_at = Instant::now().checked_add(Duration::from_millis(limits.ceiling_ms));
+    // Before the wait for the reason: a next dictation is asked for its
+    // recording only once the one before it is done.
+    let mut stopped_at = None;
     let stop_reason = loop {
         if ceiling_at.is_some_and(|at| Instant::now() >= at) && stop_policy.fire() {
             act_on_stop_signal(&core, &info.session_id, StopSignal::Ceiling, limits);
@@ -1576,7 +1585,10 @@ fn recording_worker(
                             stop_failed(&core, &info.session_id, &live.heard);
                         }
                     }
-                    Err(_) => break stop_reason_after_stream_end(&control_rx),
+                    Err(_) => {
+                        stopped_at = Some(Utc::now());
+                        break stop_reason_after_stream_end(&control_rx);
+                    }
                 }
             }
             // No audio and no error from the stream for this long: the
@@ -1640,6 +1652,7 @@ fn recording_worker(
         audio,
         source_sample_rate,
         min_recording_ms,
+        stopped_at.unwrap_or_else(Utc::now),
     )
 }
 
@@ -2068,8 +2081,8 @@ fn finalize_recording(
     audio: CapturedAudio,
     source_sample_rate: u32,
     min_recording_ms: u64,
+    stopped_at: DateTime<Utc>,
 ) -> Result<RecordingResult, CommandError> {
-    let stopped_at = Utc::now();
     let duration_ms = duration_ms(audio.samples, source_sample_rate);
     let disconnected = stop_reason == StopReason::Disconnected;
 
@@ -2142,6 +2155,12 @@ fn recording_result(
     stopped_at: DateTime<Utc>,
     disconnected: bool,
 ) -> RecordingResult {
+    let there = info.started_at.with_timezone(&Local);
+    let times = (stopped_at >= info.started_at).then(|| RecordingTimes {
+        started_at: info.started_at,
+        stopped_at,
+        utc_offset_minutes: there.offset().local_minus_utc() / 60,
+    });
     RecordingResult {
         session_id: info.session_id,
         status,
@@ -2154,6 +2173,7 @@ fn recording_result(
         reason,
         started_at: info.started_at,
         stopped_at,
+        times,
         is_note: info.is_note,
         is_transform: info.is_transform,
         disconnected,
@@ -3092,11 +3112,34 @@ mod tests {
         audio
     }
 
+    #[test]
+    fn a_recording_has_times_unless_the_clock_was_set_back() {
+        for (seconds, known) in [(2, true), (-30, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let info = session_info();
+            let started_at = info.started_at;
+            let stopped_at = started_at + chrono::Duration::seconds(seconds);
+            let audio = captured(dir.path(), &info, &vec![0.2; 16_000], 16_000, 480, true);
+            let result =
+                finalize_recording(info, StopReason::Completed, audio, 16_000, 300, stopped_at)
+                    .unwrap();
+            let offset = started_at.with_timezone(&Local).offset().local_minus_utc();
+            let times = RecordingTimes {
+                started_at,
+                stopped_at,
+                utc_offset_minutes: offset / 60,
+            };
+            assert_eq!(result.times, known.then_some(times));
+        }
+    }
+
     fn finalized(samples: Vec<f32>) -> RecordingResult {
         let dir = tempfile::tempdir().unwrap();
         let info = session_info();
         let audio = captured(dir.path(), &info, &samples, 16_000, 480, true);
-        let result = finalize_recording(info, StopReason::Completed, audio, 16_000, 300).unwrap();
+        let result =
+            finalize_recording(info, StopReason::Completed, audio, 16_000, 300, Utc::now())
+                .unwrap();
         assert_eq!(result.status, RecordingResultStatus::Completed);
         result
     }
@@ -3153,7 +3196,7 @@ mod tests {
             let mut samples = silence(48 * lead);
             samples.extend(speech(48 * ms));
             let audio = captured(dir.path(), &info, &samples, 48_000, 480, true);
-            let result = finalize_recording(info, reason, audio, 48_000, 300).unwrap();
+            let result = finalize_recording(info, reason, audio, 48_000, 300, Utc::now()).unwrap();
             assert_eq!(result.status, status, "{reason:?} after {ms} ms");
             assert_eq!(result.disconnected, reason == StopReason::Disconnected);
             assert_eq!(result.duration_ms, (lead + ms) as u64);
@@ -5080,8 +5123,16 @@ mod live_check_end_to_end {
         std::thread::sleep(Duration::from_millis(1_500));
         assert_eq!(ended_ms(&bench).len(), 1);
         assert_eq!(bench.status(), AppStatus::Transcribing);
+        let turn = chrono::Utc::now();
         release.send(()).unwrap();
         wait_ended(&bench, 2);
+        let events = bench.test.host.events();
+        let times = events.iter().rev().find_map(|event| match event {
+            CoreEvent::RecordingStopped(result) => result.times,
+            _ => None,
+        });
+        let waited = turn - times.unwrap().stopped_at;
+        assert!(waited.num_milliseconds() > 700, "it ended {waited} before");
         bench.wait_settled(5_000);
 
         let second = ended_ms(&bench)[1];
@@ -5106,9 +5157,21 @@ mod live_check_end_to_end {
         std::thread::sleep(Duration::from_millis(500));
         bench.press(Intent::Toggle);
         wait_status(&bench, AppStatus::Transcribing);
-        bench.press(Intent::Toggle);
+        let core = &bench.test.core;
+        dictation_worker::submit_hotkey(core, Intent::Toggle);
         std::thread::sleep(Duration::from_millis(300));
-        bench.press(Intent::Cancel);
+        dictation_worker::submit_hotkey(core, Intent::Cancel);
+        dictation_worker::submit_hotkey(core, Intent::Cancel);
+        bench.wait_until("both uses to be counted", 5_000, || {
+            let uses = core.backend().db().unwrap();
+            let uses = uses.hotkey_uses(chrono::NaiveDate::MIN).unwrap().days;
+            let uses: Vec<_> = uses.iter().map(|day| (day.action, day.uses)).collect();
+            use crate::hotkey_uses::HotkeyUse;
+            uses == [
+                (HotkeyUse::DiscardDictation, 1),
+                (HotkeyUse::ToggleDictation, 1),
+            ]
+        });
         bench.wait_until("the microphone to close", 2_000, || {
             bench
                 .test
@@ -5286,6 +5349,7 @@ mod live_check_end_to_end {
                 recorded_at: chrono::Utc::now(),
                 duration_ms: 1,
                 is_note: false,
+                times: None,
             },
         ));
     }

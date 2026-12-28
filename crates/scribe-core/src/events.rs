@@ -207,6 +207,7 @@ mod tests {
             reason: None,
             started_at: at(),
             stopped_at: at(),
+            times: None,
             is_note: false,
             is_transform: false,
             disconnected: false,

@@ -11,6 +11,7 @@
 
 use crate::{
     core::Core,
+    hotkey_uses::HotkeyUse,
     hotkeys::{self, ActionTarget, HotkeyAction},
 };
 
@@ -57,6 +58,7 @@ impl RemoteCommand {
             Self::PasteLast => hotkeys::run_action(target, HotkeyAction::PasteLastTranscript),
             Self::Cancel => hotkeys::run_action(target, HotkeyAction::DiscardDictation),
             Self::Dashboard => {
+                target.count(HotkeyUse::OpenDashboard);
                 if let Err(error) = target.host().open_dashboard(None) {
                     log::warn!("Could not open the dashboard: {}", error.message);
                 }
