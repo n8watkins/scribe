@@ -148,17 +148,24 @@ public static class Px {
   }
   // Whether every pixel on the picture's four edges is the frame's own:
   // each against the pixel two in from it, which is the same part of the
-  // frame (a title bar, a sidebar, a page). The corners Windows 11 rounds
-  // off (`corner` pixels each way) are left out. Gives
+  // frame (a title bar, a sidebar, a page). A page's scroll bar reaches the
+  // window's right edge with a round end, where the page still shows beside
+  // it: a pixel that is the same as the next one along its edge, which is
+  // the frame's own, is the frame's own too. Nothing longer than that end
+  // passes so: inside a cut-off row the next pixel is no better. The corners
+  // Windows 11 rounds off (`corner` pixels each way) are left out. Gives
   // "mismatches,checked,first mismatches".
   public static string Edges(Bitmap b, int tol, int corner) {
     int n = 0, total = 0; var first = new System.Text.StringBuilder();
     Func<int, int, int, int, bool> same = (x1, y1, x2, y2) => {
       var p = b.GetPixel(x1, y1); var q = b.GetPixel(x2, y2);
       return Math.Abs(p.R - q.R) <= tol && Math.Abs(p.G - q.G) <= tol && Math.Abs(p.B - q.B) <= tol; };
+    Func<int, int, int, int, int, bool> goesOn = (x1, y1, x2, y2, step) => {
+      int dx = y1 == y2 ? 0 : step, dy = y1 == y2 ? step : 0;
+      return same(x1, y1, x1 + dx, y1 + dy) && same(x1 + dx, y1 + dy, x2 + dx, y2 + dy); };
     Action<int, int, int, int, string> one = (x1, y1, x2, y2, edge) => {
       total++;
-      if (!same(x1, y1, x2, y2)) { n++; if (n <= 6) { var p = b.GetPixel(x1, y1); var q = b.GetPixel(x2, y2); first.Append(edge + " " + x1 + "," + y1 + " #" + p.R.ToString("x2") + p.G.ToString("x2") + p.B.ToString("x2") + " beside #" + q.R.ToString("x2") + q.G.ToString("x2") + q.B.ToString("x2") + "; "); } } };
+      if (!same(x1, y1, x2, y2) && !goesOn(x1, y1, x2, y2, -1) && !goesOn(x1, y1, x2, y2, 1)) { n++; if (n <= 6) { var p = b.GetPixel(x1, y1); var q = b.GetPixel(x2, y2); first.Append(edge + " " + x1 + "," + y1 + " #" + p.R.ToString("x2") + p.G.ToString("x2") + p.B.ToString("x2") + " beside #" + q.R.ToString("x2") + q.G.ToString("x2") + q.B.ToString("x2") + "; "); } } };
     for (int x = corner; x < b.Width - corner; x++) { one(x, 0, x, 2, "top"); one(x, b.Height - 1, x, b.Height - 3, "bottom"); }
     for (int y = corner; y < b.Height - corner; y++) { one(0, y, 2, y, "left"); one(b.Width - 1, y, b.Width - 3, y, "right"); }
     return n + "," + total + "," + first.ToString();
