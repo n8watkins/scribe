@@ -1305,11 +1305,12 @@ fn register_bindings(
                         shortcut_text,
                         error
                     );
-                    record_failure(
-                        action,
-                        shortcut_text,
-                        CommandError::hotkey_registration_failed(shortcut_text).message,
-                    )
+                    let failed = if action == HotkeyAction::NoteDictation {
+                        CommandError::note_key_registration_failed(shortcut_text)
+                    } else {
+                        CommandError::hotkey_registration_failed(shortcut_text)
+                    };
+                    record_failure(action, shortcut_text, failed.message)
                 }
             },
             Ok(ParsedShortcut::ModifierChord(chord)) => {
@@ -3251,6 +3252,11 @@ mod tests {
         let failure = &registration.failures[0];
         assert_eq!(failure.action, HotkeyAction::NoteDictation);
         assert_eq!(failure.shortcut, NOTE_KEY);
+        // The key can't be changed, so it asks for no other one.
+        assert_eq!(
+            failure.message,
+            "Could not register Alt+Backquote. Another app may already be using this shortcut. Tap Alt while you dictate to save that as a note."
+        );
         let status = status_in(&host, &runtime, &hotkeys);
         let note = status.note_key.unwrap();
         assert!(!note.registered);

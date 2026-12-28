@@ -420,7 +420,7 @@ fn take_a_note_says_who_has_its_keys() {
     assert!(taken.failed && taken.line_is_error);
     assert_eq!(
         taken.line,
-        CommandError::hotkey_registration_failed(NOTE_KEY).message
+        CommandError::note_key_registration_failed(NOTE_KEY).message
     );
     model.status.as_mut().unwrap().note_key = Some(NoteKeyStatus {
         shortcut: NOTE_KEY.into(),

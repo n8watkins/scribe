@@ -204,7 +204,7 @@ impl FixtureHotkeys {
             registered: used_by.is_none() && !taken && !state.suspended,
             used_by,
             error: (taken && used_by.is_none())
-                .then(|| CommandError::hotkey_registration_failed(NOTE_KEY).message),
+                .then(|| CommandError::note_key_registration_failed(NOTE_KEY).message),
         }
     }
 
