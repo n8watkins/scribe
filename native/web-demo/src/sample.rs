@@ -589,6 +589,10 @@ impl Demo {
             analysis: None,
             analysis_model: None,
             analysis_created_at: None,
+            started_at: None,
+            stopped_at: None,
+            utc_offset_minutes: None,
+            origin: None,
         };
         with_engines(&self.frame, |e| {
             e.history.add(transcript.clone());

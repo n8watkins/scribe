@@ -94,6 +94,7 @@ fn transcribe_anyway_runs_on_the_real_engine() {
             recorded_at: chrono::Utc::now(),
             duration_ms: 1_000,
             is_note: false,
+            times: None,
         },
     ));
     let no_model = within(toasts, Duration::from_secs(20)).unwrap_err();

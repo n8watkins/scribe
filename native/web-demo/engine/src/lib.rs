@@ -42,6 +42,7 @@ pub mod audio {
     use serde::{Deserialize, Serialize};
 
     use crate::mic_check::MicOff;
+    use crate::transcript::RecordingTimes;
     include!(concat!(env!("OUT_DIR"), "/audio.rs"));
 }
 

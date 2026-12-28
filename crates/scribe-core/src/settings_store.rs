@@ -980,6 +980,7 @@ mod tests {
                 recorded_at: chrono::Utc::now(),
                 duration_ms: 1,
                 is_note: false,
+                times: None,
             },
         ));
 
@@ -1047,6 +1048,7 @@ mod tests {
                 recorded_at: chrono::Utc::now() - chrono::Duration::days(days_old),
                 duration_ms: 1,
                 is_note: false,
+                times: None,
             },
         ));
     }
