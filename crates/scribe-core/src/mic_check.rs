@@ -19,8 +19,8 @@
 //!   exact zeros for [`SILENT_STRETCH`] may have been muted mid-sentence. The
 //!   user is told once ([`MicOff::WentSilent`]) and the recording goes on:
 //!   some microphones send exact zeros in every pause, so zeros in the middle
-//!   of a recording are silence like any other, which only the user's own
-//!   silence limit or their key ends. A stream that errors (unplugged,
+//!   of a recording are silence like any other, and the user's own silence
+//!   limit or key ends it, not this check. A stream that errors (unplugged,
 //!   disabled) or stops delivering audio for [`STALLED_AFTER`] does end it, as
 //!   [`MicOff::Lost`] (`audio.rs`).
 //! - **When a recording ends**: a dictation that was digital silence from
@@ -386,7 +386,8 @@ pub(crate) struct Observation {
 }
 
 impl Observation {
-    /// It sent exact zeros after its first sound, for however long.
+    /// It sent exact zeros after its first sound, for [`PROMPT_START`] or
+    /// longer.
     fn sent_zeros_after_sound(&self) -> bool {
         self.short_gaps + self.long_gaps > 0
     }
