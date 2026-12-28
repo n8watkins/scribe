@@ -69,7 +69,7 @@ An **assistant** is one row: a name, a key, a level for dictations and a level f
 
 **Today only leaks nothing older**
 
-- The bounds come from one function in `scribe-core`, planned in the roadmap's "Count today by the local day" and named here `local_day::bounds(now, zone)`. History's `Zone` moves there with it. They are part of the SQL `WHERE`, not a filter afterwards, so counts and pages cannot see older rows.
+- The bounds come from `local_day::today_bounds(now, zone)` in `scribe-core` (pull request 384), written into the query with `local_day::created_at_bound`: the functions Home and History use. They are part of the SQL `WHERE`, not a filter afterwards, so counts and pages cannot see older rows.
 - An unknown id, a deleted one and one that is too old run the same query and give the same text. Asking for older dates gives the normal empty answer.
 - `can_read` in every answer comes from the level alone, never from what exists. Stats give today's numbers and leave the totals out. Problems list only today's lines. The backup says only whether it succeeded today.
 - How many old dictations a suggestion would change is shown in Scribe and never returned, at any level.
@@ -239,7 +239,7 @@ Yes is the approval: it writes the rule and records a `Suggestion` from `You`, a
 
 **Undo twice turns a rule off.** Clicking a word that an approved rule writes offers "Put back". It restores that entry's words and adds one to `undos`; at 2, Scribe removes the line and sets `Off`. No log of which rule touched which dictation is needed.
 
-**Pull request 322: replace it, don't merge it.** Close it with a link here once its replacement lands; the branch keeps the code. The roadmap still waits for 322 to merge, so that line changes with it.
+**Pull request 322: replace it, don't merge it.** Close it with a link here once its replacement lands; the branch keeps the code.
 
 | Part of 322 | Decision | Why |
 | --- | --- | --- |
@@ -348,7 +348,7 @@ CREATE TABLE suggestions (
 
 ## 9. Pull requests
 
-After 378 and the local-day function. Shared names are in 1, so the others can start against them.
+After 378 and 384 (the local-day functions). Shared names are in 1, so the others can start against them.
 
 | # | Pull request | Files | Needs | May not touch |
 | --- | --- | --- | --- | --- |
@@ -398,13 +398,16 @@ pub struct AssistantServer;                            // Option in CoreParts; s
 - Real setup in Claude Code, Claude Desktop and Codex, from PowerShell and from WSL: whether `--` and the key arrive as documented, whether Codex's sandbox lets the program open the pipe, and how each shows `isError` texts.
 - Nothing in this design has run on Windows yet. The rename, the MSI with a running program and Scribe started as administrator are reasoning, not results.
 
-## 10. Questions for the owner
+## 10. Defaults the owner can change
 
-1. **Should one Notes level cover both reading and saving?** Recommended: yes. A third switch per assistant is more to understand, and every save has Undo.
-2. **Should a new assistant start at Today only for both?** Recommended: yes. Starting at Off is stricter, but the first chat would then fail.
-3. **Is 10 minutes the right wait before a saved note goes to GitHub?** Recommended: yes. It is long enough to see the notice.
-4. **May pull request 322 be closed, with its ideas rebuilt smaller?** Recommended: yes, once pull request 5 lands.
-5. **Should Windows show a notice when an assistant starts reading?** Recommended: yes, once per 10 quiet minutes. If it gets tiresome, keep only the activity list.
+The build goes ahead with these.
+Each is small to change until the page is shown (pull request 11).
+
+1. **One Notes level covers both reading and saving.** A third switch per assistant is more to understand, and every save has Undo.
+2. **A new assistant starts at Today only for both.** Starting at Off is stricter, but the first chat would then fail.
+3. **A saved note waits 10 minutes before it goes to GitHub.** That is long enough to see the notice.
+4. **Pull request 322 is closed once pull request 5 lands,** with its ideas rebuilt smaller. Its branch stays.
+5. **Windows shows a notice when an assistant starts reading,** once per 10 quiet minutes. If it gets tiresome, only the activity list stays.
 
 ## Sources, read on December 28, 2026
 
