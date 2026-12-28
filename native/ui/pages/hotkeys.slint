@@ -267,6 +267,9 @@ component HotkeyRowView {
     // The key cannot be changed. Not part of `item`: a row that records
     // keeps its button, and the focus, while its item changes.
     in property <bool> fixed;
+    // The Compact window's tighter row, so the seven rows fit it.
+    in property <bool> compact;
+    property <length> pad: root.compact ? 5px : 7px;
     // Bound both ways to the row's model data, so a click shows at once
     // and a value Rust puts back (a refused change) shows again.
     in-out property <int> trigger;
@@ -292,8 +295,8 @@ component HotkeyRowView {
             }
         }
         body := HorizontalLayout {
-            padding-top: 7px + Theme.hairline;
-            padding-bottom: 7px + Theme.hairline;
+            padding-top: root.pad + Theme.hairline;
+            padding-bottom: root.pad + Theme.hairline;
             padding-left: 11px + Theme.hairline;
             padding-right: 11px + Theme.hairline;
             spacing: 14px;
@@ -400,6 +403,8 @@ export component HotkeysPage {
     property <length> left: 16px;
     property <length> above: root.compact ? 8px : 10px;
     property <length> below: root.compact ? 10px : 14px;
+    // Between two rows.
+    property <length> gap: root.compact ? 6px : 7px;
     scroll := ScrollArea {
         x: -root.left;
         y: -root.above;
@@ -490,15 +495,17 @@ export component HotkeysPage {
                     text: HotkeysData.pending-text;
                 }
                 if !HotkeysData.pending: VerticalLayout {
-                    spacing: 7px;
+                    spacing: root.gap;
                     for row[i] in HotkeysData.rows: VerticalLayout {
-                        spacing: 7px;
+                        spacing: root.gap;
                         HotkeyRowView {
+                            compact: root.compact;
                             item: row;
                             index: i;
                             trigger <=> row.trigger;
                         }
                         if i == HotkeysData.voice-after: HotkeyRowView {
+                            compact: root.compact;
                             fixed: true;
                             item: HotkeysData.voice;
                         }
