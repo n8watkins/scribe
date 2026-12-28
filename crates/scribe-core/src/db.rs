@@ -1862,7 +1862,8 @@ fn write_restored_transcript(
     replace: bool,
 ) -> rusqlite::Result<usize> {
     // A backup from before Scribe kept recording times has none: the entry
-    // here keeps its own.
+    // here keeps its own. All three or none, never some of each.
+    let times = transcript.recording_times();
     let sql = if replace {
         "UPDATE transcripts SET
             text = ?2, created_at = ?3, duration_ms = ?4,
@@ -1909,9 +1910,9 @@ fn write_restored_transcript(
                 .analysis_created_at
                 .as_ref()
                 .map(|date| date.to_rfc3339()),
-            transcript.started_at.map(|date| date.to_rfc3339()),
-            transcript.stopped_at.map(|date| date.to_rfc3339()),
-            transcript.utc_offset_minutes,
+            times.map(|times| times.started_at.to_rfc3339()),
+            times.map(|times| times.stopped_at.to_rfc3339()),
+            times.map(|times| times.utc_offset_minutes),
             transcript.origin.as_ref().map(enum_to_json_string),
         ],
     )
@@ -2705,6 +2706,40 @@ mod tests {
         older.origin = None;
         other.restore_transcripts(&[older], true).unwrap();
         assert_eq!(other.get_transcript_by_id(&entry.id).unwrap(), Some(entry));
+    }
+
+    #[test]
+    fn a_restore_takes_the_recording_times_together_or_not_at_all() {
+        let entry = with_times("hello");
+        let mut elsewhere = entry.clone();
+        elsewhere.started_at = Some("2026-07-02T09:00:00Z".parse().unwrap());
+        elsewhere.stopped_at = Some("2026-07-02T09:00:05Z".parse().unwrap());
+        elsewhere.utc_offset_minutes = Some(120);
+        let times =
+            |entry: &Transcript| (entry.started_at, entry.stopped_at, entry.utc_offset_minutes);
+
+        let restore = |backup: &Transcript, replace: bool| {
+            let mut db = Database::in_memory().unwrap();
+            if replace {
+                db.save_last_transcript(&entry).unwrap();
+            }
+            db.restore_transcripts(std::slice::from_ref(backup), replace)
+                .unwrap();
+            times(&db.get_transcript_by_id(&entry.id).unwrap().unwrap())
+        };
+        for replace in [true, false] {
+            assert_eq!(restore(&elsewhere, replace), times(&elsewhere));
+        }
+        for missing in ["start", "stop", "offset"] {
+            let mut partial = elsewhere.clone();
+            match missing {
+                "start" => partial.started_at = None,
+                "stop" => partial.stopped_at = None,
+                _ => partial.utc_offset_minutes = None,
+            }
+            assert_eq!(restore(&partial, true), times(&entry), "no {missing}");
+            assert_eq!(restore(&partial, false), (None, None, None), "no {missing}");
+        }
     }
 
     #[test]
