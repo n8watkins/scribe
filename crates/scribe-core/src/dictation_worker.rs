@@ -2045,6 +2045,33 @@ mod tests {
         test.core.shutdown();
     }
 
+    /// What a tap on Alt chose is what the stopped recording is.
+    #[test]
+    fn a_dictation_made_a_note_is_stopped_as_one() {
+        for (taps, note) in [(0, false), (1, true), (2, false)] {
+            let test = recorder();
+            test.host.turn_note_key_on();
+            let core = &test.core;
+            hold_shift(core, false);
+            let session = started(core, start());
+            assert!(!session.is_note);
+            for _ in 0..taps {
+                for alt in [true, false] {
+                    let mut keys = send_voice::Keys::default();
+                    if alt {
+                        keys.press(0xA4);
+                    }
+                    *core.backend().send_voice().test_keys.lock().unwrap() = Some(keys);
+                    assert!(send_voice::look(core, &session.session_id));
+                }
+            }
+            send_voice::asked(core, Intent::Toggle);
+            let stopped = audio::stop_recording(core).unwrap();
+            assert_eq!(stopped.is_note, note, "{taps} taps");
+            test.core.shutdown();
+        }
+    }
+
     /// Only a recording that `send_voice` was told of can go out as voice.
     #[test]
     fn shift_chooses_for_a_dictation_but_not_for_a_note_or_a_transform() {

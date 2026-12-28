@@ -703,7 +703,10 @@ fn stop_audio(
     let Some(session) = state.audio()?.take_for_stop(session_id) else {
         return Ok(None);
     };
-    finish_session(session, reason, state.next_dictation()).map(Some)
+    let mut result = finish_session(session, reason, state.next_dictation())?;
+    // A dictation made a note while it recorded.
+    result.is_note |= state.send_voice().is_note(&result.session_id);
+    Ok(Some(result))
 }
 
 /// Ends a recording taken out of the audio service: the grace for the

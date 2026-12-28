@@ -134,6 +134,32 @@ impl KeyActivity {
     fn lock(&self) -> MutexGuard<'_, Moved> {
         self.moved.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Calls `look` until it answers false: every `near` for [`AWAKE`] after a
+    /// key moved, else as soon as one moves, and every `limit` anyway, so
+    /// that nothing depends on the key events. For a watcher that runs only
+    /// for as long as a recording does.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn look_while(
+        &self,
+        near: Duration,
+        limit: Duration,
+        mut look: impl FnMut() -> bool,
+    ) {
+        loop {
+            // Counted before the look, so a key that moves after it ends the
+            // rest.
+            let seen = self.count();
+            if !look() {
+                return;
+            }
+            if self.just_moved() {
+                thread::sleep(near);
+            } else {
+                self.rest(seen, limit);
+            }
+        }
+    }
 }
 
 /// Calls `look` until `stop` is set: every `interval` while it answers true
