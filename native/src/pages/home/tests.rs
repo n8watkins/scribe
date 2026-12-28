@@ -545,6 +545,87 @@ fn a_burst_of_events_reads_the_dashboard_once_without_a_thread_each() {
     assert_eq!(reads(), before + 1, "{:?}", fixture.calls());
 }
 
+/// Home left open past midnight: the numbers for today are read again, once,
+/// and begin at zero.
+#[test]
+fn a_new_day_begins_at_zero_on_an_open_page() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    let reads = || fixture.calls().iter().filter(|c| *c == "dashboard").count();
+    let words_today = || page.model().stats()[0].number.clone();
+    let before = reads();
+    assert_eq!(words_today(), "412");
+
+    // What the engine answers from midnight on.
+    fixture.edit(|s| {
+        s.stats.words_today = 0;
+        s.stats.dictations_today = 0;
+    });
+    // The date the page read them on, so the test can run at midnight.
+    let day = super::lock(&page.inner.day).expect("the page read its numbers");
+    page.follow_day(day);
+    page.wait_idle();
+    assert_eq!(reads(), before, "the same day reads nothing");
+    assert_eq!(words_today(), "412");
+
+    page.follow_day(day.succ_opt().expect("a next day"));
+    page.wait_idle();
+    assert_eq!(reads(), before + 1);
+    assert_eq!(words_today(), "0");
+    assert_eq!(page.model().stats()[1].number, "0");
+}
+
+/// Each look at the date while a read waits (a slow database) asks for no
+/// second one.
+#[test]
+fn a_new_day_is_read_once_while_the_read_waits() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    let page = page(&fixture);
+    let reads = || fixture.calls().iter().filter(|c| *c == "dashboard").count();
+    let before = reads();
+    let day = super::lock(&page.inner.day).expect("the page read its numbers");
+    let next = day.succ_opt().expect("a next day");
+    // The page's thread is held in a job asked for before.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    page.queue(move |_, _| {
+        let _ = held.recv();
+    });
+    for _ in 0..3 {
+        page.follow_day(next);
+    }
+    drop(release);
+    page.wait_idle();
+    assert_eq!(reads(), before + 1, "{:?}", fixture.calls());
+}
+
+/// The page's thread looks at the date by itself while the page is open, and
+/// ends with the page: a closed page or window wakes nothing up.
+#[test]
+fn the_date_is_watched_only_while_the_page_is_open() {
+    let fixture = Arc::new(FixtureHome::new(None));
+    let engine: Arc<dyn HomeEngine> = fixture.clone();
+    let page = HomeController::with_day_check(
+        engine,
+        utc(),
+        Duration::from_millis(1),
+        Duration::from_millis(5),
+    );
+    page.start();
+    page.wait_idle();
+    let reads = || fixture.calls().iter().filter(|c| *c == "dashboard").count();
+    let before = reads();
+    // As if the numbers were read long ago; no event comes.
+    let long_ago = chrono::NaiveDate::from_ymd_opt(2026, 1, 1);
+    *super::lock(&page.inner.day) = long_ago;
+    wait_for("the read of a new day", || reads() > before);
+    page.wait_idle();
+    assert_ne!(*super::lock(&page.inner.day), long_ago);
+
+    let thread = Arc::downgrade(&page.inner.debouncer);
+    drop(page);
+    wait_for("the page's thread to end", || thread.strong_count() == 0);
+}
+
 #[test]
 fn an_action_stays_busy_until_the_read_after_it() {
     let fixture = Arc::new(FixtureHome::new(None));
