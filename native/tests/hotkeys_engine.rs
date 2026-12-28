@@ -18,7 +18,7 @@ use scribe_core::{
     error::CommandError,
     host::Flavor,
     hotkeys::{HotkeyAction, HotkeyRegistrationFailure, HotkeyStatus},
-    settings::{HotkeySettings, TriggerEdge},
+    settings::{AppSettings, HotkeySettings, TriggerEdge},
 };
 use scribe_native::{
     data_folder::Folders,
@@ -40,7 +40,7 @@ struct Counting {
 }
 
 impl HotkeysEngine for Counting {
-    fn stored(&self) -> Result<HotkeySettings, CommandError> {
+    fn stored(&self) -> Result<AppSettings, CommandError> {
         self.real.stored()
     }
     fn status(&self) -> Result<HotkeyStatus, CommandError> {
@@ -140,6 +140,13 @@ fn the_page_runs_on_the_real_engine() {
     settled(&page, "start");
     let model = page.model();
     assert_eq!(model.stored.as_ref(), Some(&defaults), "the Dev defaults");
+    assert!(
+        model
+            .voice_line
+            .is_some_and(|l| l.starts_with("Tap it while you talk. The pill turns green")),
+        "a new installation pastes the voice: {:?}",
+        model.voice_line
+    );
     assert!(model.status.is_some(), "the status was read");
     assert!(model.rows().iter().all(|r| !r.failed));
     assert_eq!(model.rows()[3].bind_text, "Ctrl + Alt + Shift + F");

@@ -17,6 +17,9 @@
 // leaving it (another control, a dialog, the window going to the back) or a
 // press of the pointer anywhere else, and hands each key to Rust, which
 // names it by the key's place, as today's page does.
+//
+// One row is no action's: "Paste your voice", whose key is always Shift.
+// It is drawn like the others and has nothing to press or choose.
 import {
     Theme, IconName, Icon, Card, Label, WrapLabel, SpokenLabel, InlineNotice, NoticeKind, Button,
     ButtonKind, ScrollArea, Segmented,
@@ -44,6 +47,11 @@ export struct HotkeyRow {
 
 export global HotkeysData {
     in property <[HotkeyRow]> rows;
+    // "Paste your voice", and the index of the row it is drawn under (-1:
+    // not drawn). Not one of `rows`, so an index the callbacks below give
+    // is always an action's.
+    in property <HotkeyRow> voice;
+    in property <int> voice-after: -1;
     // "Loading hotkey registration status..." instead of the rows.
     in property <bool> pending;
     in property <string> pending-text;
@@ -215,11 +223,50 @@ component BindKey {
     }
 }
 
+// The key of a row that cannot be changed: a key cap of `BindKey`'s size
+// that only says which key it is. It takes no pointer and no focus, and has
+// no fill, so it does not look like one more button.
+component FixedKey {
+    in property <string> text;
+    in property <string> name;
+    height: max(32px, 14px * Theme.line-height + 10px + 2 * Theme.hairline);
+    min-width: max(148px, label.preferred-width + 28px + 2 * Theme.hairline);
+    preferred-width: self.min-width;
+    accessible-role: text;
+    accessible-label: root.name;
+    Rectangle {
+        border-radius: 8px;
+        border-width: Theme.hairline;
+        border-color: Theme.line(0.24);
+    }
+    Rectangle {
+        x: 8px;
+        y: parent.height - Theme.hairline;
+        width: parent.width - 16px;
+        height: Theme.hairline;
+        background: Theme.line(0.4);
+    }
+    label := Label {
+        x: (parent.width - self.preferred-width) / 2;
+        y: 5px + Theme.hairline;
+        width: self.preferred-width;
+        text: root.text;
+        font-size: 14px;
+        font-weight: Theme.weight-heavy;
+        letter-spacing: 0.14px;
+        overflow: clip;
+        color: Theme.p.text;
+    }
+}
+
 // `.hotkeys-row`: the name and its line at the left; Press and Release
 // and the shortcut at the right.
 component HotkeyRowView {
     in property <HotkeyRow> item;
     in property <int> index;
+    // The key cannot be changed. Not part of `item`: a row that records
+    // keeps its button, and the focus, while its item changes.
+    in property <bool> fixed;
     // Bound both ways to the row's model data, so a click shows at once
     // and a value Rust puts back (a refused change) shows again.
     in-out property <int> trigger;
@@ -315,7 +362,11 @@ component HotkeyRowView {
                 VerticalLayout {
                     alignment: center;
                     spacing: 3px;
-                    BindKey {
+                    if root.fixed: FixedKey {
+                        text: root.item.bind-text;
+                        name: root.item.bind-name;
+                    }
+                    if !root.fixed: BindKey {
                         index: root.index;
                         text: root.item.bind-text;
                         name: root.item.bind-name;
@@ -440,10 +491,17 @@ export component HotkeysPage {
                 }
                 if !HotkeysData.pending: VerticalLayout {
                     spacing: 7px;
-                    for row[i] in HotkeysData.rows: HotkeyRowView {
-                        item: row;
-                        index: i;
-                        trigger <=> row.trigger;
+                    for row[i] in HotkeysData.rows: VerticalLayout {
+                        spacing: 7px;
+                        HotkeyRowView {
+                            item: row;
+                            index: i;
+                            trigger <=> row.trigger;
+                        }
+                        if i == HotkeysData.voice-after: HotkeyRowView {
+                            fixed: true;
+                            item: HotkeysData.voice;
+                        }
                     }
                 }
                 // `.hotkeys-notes`: 12 px above, there even when empty.

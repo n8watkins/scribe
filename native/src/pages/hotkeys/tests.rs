@@ -8,10 +8,10 @@ use super::HotkeysController;
 use super::fixtures::FixtureHotkeys;
 use super::model::{
     HotkeysModel, KeyName, Keystroke, Modifier, NOT_REGISTERED, PRESS_KEYS, Recorded, error_text,
-    format_hotkey, name_of_text, toggle_hint,
+    format_hotkey, name_of_text, toggle_hint, voice_line, voice_pastes,
 };
 use super::show::key_name;
-use scribe_core::settings::TriggerEdge;
+use scribe_core::settings::{OutputMode, TriggerEdge};
 
 fn stroke(key: KeyName, pressed: bool) -> Keystroke {
     Keystroke {
@@ -339,6 +339,95 @@ fn rows_say_what_today_says() {
     );
     assert_eq!(model.rows().len(), 6);
     assert!(model.rows().iter().all(|r| !r.failed));
+}
+
+/// "Paste your voice" says what Shift does with the settings as they are:
+/// what the engine does (`send_voice::began`, `NoVoice::NotKept`), or the
+/// setting to change first, by the name its page gives it.
+#[test]
+fn paste_your_voice_says_what_shift_does_now() {
+    let settings = AppSettings::default();
+    assert!(voice_pastes(&settings), "it works with the defaults");
+    assert_eq!(
+        voice_line(&settings),
+        "Tap it while you talk. The pill turns green and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
+    );
+    // No pill, no word of it.
+    let hidden = AppSettings {
+        show_floating_pill: false,
+        ..settings.clone()
+    };
+    assert!(voice_pastes(&hidden));
+    assert_eq!(
+        voice_line(&hidden),
+        "Tap it while you talk and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
+    );
+    let not_kept = AppSettings {
+        save_audio_clips: false,
+        ..settings.clone()
+    };
+    assert!(!voice_pastes(&not_kept));
+    assert_eq!(
+        voice_line(&not_kept),
+        "Off while Save audio clips is off. Turn it on in Your data to paste your voice as a .wav file."
+    );
+    // The recording of a dictation goes where its text would: with Copy
+    // only and Save only nothing is pasted. History off changes nothing.
+    for (mode, pastes) in [
+        (OutputMode::AutoPaste, true),
+        (OutputMode::CopyAndPaste, true),
+        (OutputMode::CopyClipboard, false),
+        (OutputMode::SaveOnly, false),
+    ] {
+        for history_enabled in [true, false] {
+            let settings = AppSettings {
+                output_mode: mode.clone(),
+                history_enabled,
+                ..settings.clone()
+            };
+            assert_eq!(voice_pastes(&settings), pastes, "{mode:?}");
+            assert_eq!(
+                voice_line(&settings).starts_with(
+                    "Off unless After dictation is Insert at cursor. Choose that in Dictation"
+                ),
+                !pastes,
+                "{mode:?}"
+            );
+        }
+    }
+}
+
+/// The row is no action's: it is not among the rows the page's callbacks
+/// name by their place, and it follows the settings while the page is open.
+#[test]
+fn paste_your_voice_follows_the_settings_and_is_no_action() {
+    let engine = Arc::new(FixtureHotkeys::new(None));
+    let page = HotkeysController::new(engine.clone());
+    assert_eq!(page.model().voice_line, None, "no row before the settings");
+    page.start();
+    page.wait_idle();
+    let starts = |page: &HotkeysController, words: &str| {
+        page.model()
+            .voice_line
+            .is_some_and(|l| l.starts_with(words))
+    };
+    assert!(starts(&page, "Tap it while you talk"));
+    assert_eq!(page.model().rows().len(), 6);
+    let settings = engine.edit_settings(|s| s.save_audio_clips = false);
+    page.on_event(&CoreEvent::SettingsChanged(settings));
+    assert!(starts(&page, "Off while Save audio clips is off."));
+    let settings = engine.edit_settings(|s| s.save_audio_clips = true);
+    page.on_event(&CoreEvent::SettingsChanged(settings));
+    assert!(starts(&page, "Tap it while you talk"));
+
+    // Settings that cannot be read: no row that might not be true.
+    let engine = Arc::new(FixtureHotkeys::new(None));
+    engine.fail_next("The settings could not be read.");
+    let page = HotkeysController::new(engine);
+    page.start();
+    page.wait_idle();
+    assert_eq!(page.model().rows().len(), 6);
+    assert_eq!(page.model().voice_line, None);
 }
 
 #[test]

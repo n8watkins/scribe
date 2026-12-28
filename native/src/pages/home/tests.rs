@@ -643,7 +643,7 @@ fn failed_hotkeys_are_listed_and_counted() {
     model.settings = super::fixtures::settings();
     model.hotkeys.failed = vec![HotkeyAction::ToggleDictation];
     let rows = model.hotkey_rows();
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
     let toggle = rows.iter().find(|r| r.label == "Toggle dictation").unwrap();
     assert!(toggle.failed);
     assert_eq!(toggle.keys, "~ (tilde)");
@@ -653,7 +653,50 @@ fn failed_hotkeys_are_listed_and_counted() {
     );
     // Transform selection goes when Local AI is off.
     model.settings.notes_analysis_enabled = false;
-    assert_eq!(model.hotkey_rows().len(), 5);
+    assert_eq!(model.hotkey_rows().len(), 6);
+}
+
+/// "Paste your voice" follows the key that starts the dictation, and is
+/// listed only while Shift pastes the recording.
+#[test]
+fn paste_your_voice_is_listed_while_it_works() {
+    use scribe_core::settings::OutputMode;
+    let mut model = HomeModel::new(utc());
+    model.settings = super::fixtures::settings();
+    let listed = |m: &HomeModel| {
+        m.hotkey_rows()
+            .iter()
+            .any(|r| r.label == "Paste your voice")
+    };
+    let rows = model.hotkey_rows();
+    let labels: Vec<_> = rows.iter().map(|r| r.label).collect();
+    assert_eq!(
+        labels,
+        [
+            "Hold to talk",
+            "Toggle dictation",
+            "Paste your voice",
+            "Paste last transcript",
+            "Open Scribe",
+            "Discard recording",
+            "Transform selection"
+        ]
+    );
+    assert_eq!(rows[2].keys, "Shift as you talk");
+    assert!(!rows[2].failed && rows[2].tip.is_empty());
+
+    model.settings.save_audio_clips = false;
+    assert!(!listed(&model), "no recording is kept");
+    model.settings.save_audio_clips = true;
+    for (mode, works) in [
+        (OutputMode::CopyClipboard, false),
+        (OutputMode::SaveOnly, false),
+        (OutputMode::CopyAndPaste, true),
+        (OutputMode::AutoPaste, true),
+    ] {
+        model.settings.output_mode = mode.clone();
+        assert_eq!(listed(&model), works, "{mode:?}");
+    }
 }
 
 #[test]
@@ -664,7 +707,7 @@ fn a_copy_without_global_hotkeys_says_so_and_blames_no_other_app() {
     model.hotkeys.failed = super::model::HOTKEY_ORDER.to_vec();
     model.hotkeys.off = true;
     let rows = model.hotkey_rows();
-    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert_eq!(rows.len(), 7, "{rows:?}");
     assert!(
         rows.iter().all(|r| !r.failed && r.tip.is_empty()),
         "{rows:?}"

@@ -65,12 +65,14 @@ If Windows privacy settings block microphone access for desktop apps, turn it on
 | Hold to talk | `Ctrl+Win` |
 | Toggle dictation | `` ` `` (left of `1`) |
 | Dictate a note | hold `` ` `` and tap `Q` |
+| Paste your voice (new Windows app) | tap `Shift` while you talk |
 | Paste last transcript | `Ctrl+Alt+V` |
 | Transform selection | `Ctrl+Alt+R` |
 | Discard recording | `Ctrl+Alt+X` |
 | Open dashboard | `Ctrl+Alt+F` |
 
-Rebind any of them on the **Hotkeys** page, which reports conflicts.
+Rebind them on the **Hotkeys** page, which reports conflicts.
+The `Q` of a note and the `Shift` of **Paste your voice** can't be changed.
 
 ## Where your data lives
 
