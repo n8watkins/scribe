@@ -599,6 +599,8 @@ Code changes follow Scribe's own rules: pull requests, not direct pushes to main
 
 ### Assistant tools for dictations and notes
 
+The build-ready design is in [`ASSISTANT-ACCESS.md`](ASSISTANT-ACCESS.md).
+
 This part doesn't depend on all-day listening, so it can ship first. It lets Claude, Gemini or any assistant that can start a local MCP server read your dictations and notes, save new notes and suggest replacements.
 
 In order of value:
@@ -659,7 +661,7 @@ Click a wrong word in History, type the right one, and Scribe remembers it. It b
 3. Suggestions from an assistant wait in the same list, marked with who made them.
 4. Undoing a rule's change twice turns the rule off.
 
-**Much of the engine exists.** Pull request [#322](https://github.com/n8watkins/scribe/pull/322) holds rules with a suggested, active and off state, a replay against earlier dictations, the original wording of an edited entry, and matching by sound, so "nate bulds" can find "n8builds". It has no screens and nothing uses it yet. It needs to be brought up to date with main, and its database change renumbered if 378 merges first.
+**Pull request [#322](https://github.com/n8watkins/scribe/pull/322) is the first attempt, and is replaced rather than merged.** Its active rules would be a second list beside `replacements.txt`, with matching of its own, so a preview could differ from what dictation does. Its best ideas stay: suggestions wait, a turned-down one never returns, and a rule goes off after two undos. [`ASSISTANT-ACCESS.md`](ASSISTANT-ACCESS.md#6-suggested-replacements) says what is kept and why.
 
 - [ ] Correcting a word in History changes that entry, and nothing else until the rule is approved
 - [ ] An approved rule works on the next dictation, in capitals and in the middle of a sentence
@@ -706,7 +708,7 @@ Up to three pieces can be built side by side, each in its own session and branch
 | --- | --- | --- |
 | 1 | Timestamps and counts (draft pull request 378) · Windows trial of all-day recording · Shared names that the later pieces code against | The owner gives the go-ahead; 378 is already built |
 | 2 | Note key · Assistant tools for dictations and notes · Local-day totals on Home | Timestamps and shared names are merged |
-| 3 | Two-way note syncing · Assistants page and installer, with the word fix in History and the shared approval list · Timeline and Listening screens, hidden | Step 2 and pull request 322 are merged |
+| 3 | Two-way note syncing · Assistants page and installer, with the word fix in History and the shared approval list · Timeline and Listening screens, hidden | Step 2 is merged |
 | 4 | Android app for notes · Recording engine, off by default · Tray, away and call signals | Note syncing works; the engine also needs good trial results |
 | 5 | Screens connected to real recording · Write it up · Importing a recording | The engine works on the owner's PC |
 | 6 | Hotkeys for listening, then settings per app · Assistant access to conversations · Recording conversations on the phone | The new screens are visible |
@@ -716,7 +718,7 @@ The Assistants page is shown at the end of step 3, and Timeline and Listening at
 
 - **Local-day totals can start before step 2.** They need no database change and don't depend on pull request 378. They sit in step 2 only to keep the number of open pull requests down.
 - **The Windows trial is the slowest step, so it starts first.** It runs on the owner's PC with the installed speech engine and model. It measures how long a dictation waits while room speech is being transcribed, and whether two microphone streams last an hour.
-- **Only one piece at a time changes the history database.** Pull request 322 (learned words) and 378 both add database version 5. Whichever merges second has to renumber.
+- **Only one piece at a time changes the history database.** Pull request 378 adds version 5, and the assistant tools add version 6.
 - **Timestamps can merge now.** They waited for 0.22.0, so that release carried no new database change. It came out on December 28, 2026.
 - **PC calls come last** because Earshot covers Meet and Zoom calls until then.
 
@@ -727,8 +729,8 @@ This order comes from reading the code on December 28, 2026. The later steps may
 - [ ] Merge pull request 378 (0.22.0 is out, so nothing holds it back): mark it ready, let the slower Windows checks run, and try it on a copy of the Scribe data folder
 - [ ] Make "today" on Home follow the local day: [cause, fix and checks](#count-today-by-the-local-day)
 - [ ] Build the note key
-- [ ] Build the assistant tools for dictations and notes
-- [ ] Bring pull request 322 (learned words) up to date with main and merge it, then build the [word fix in History](#fix-a-word-where-you-see-it)
+- [ ] Build the assistant tools for dictations and notes: [the design](ASSISTANT-ACCESS.md) splits them into 11 pull requests
+- [ ] Build the shared approval list and the [word fix in History](#fix-a-word-where-you-see-it), then close pull request 322
 - [ ] Build two-way note syncing
 - [ ] Time both speech models on the real phone, then build the Android app for notes, starting with the record widget
 - [ ] Run the Windows trial of all-day recording on the owner's PC
