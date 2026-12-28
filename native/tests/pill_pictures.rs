@@ -8,7 +8,8 @@
 //! Scenes: a text recording to compare with (`text`), the same as voice in
 //! each display mode (`voice-bar`, `voice-dot`, `voice-text`), what follows
 //! the stop (`sending`), and how it ended (`sent`, `sent-text`, and one
-//! `typed-*` for each reason text went out instead).
+//! `typed-*` for each reason text went out instead). `note-bar` and
+//! `note-dot` are a voice made a note with Alt.
 //!
 //! Refresh with `SCRIBE_PILL_GOLDENS=1 cargo test --test pill_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -24,7 +25,7 @@ use scribe_core::{
     audio::{AudioLevelEvent, RecordingSessionInfo},
     core::CoreCell,
     dictation::{DictationResult, DictationStatus},
-    events::CoreEvent,
+    events::{CoreEvent, RecordingNotePayload},
     incremental::PartialTranscriptEvent,
     send_voice::{NoVoice, VoiceSendEvent},
     settings::{AppSettings, PillDisplayMode},
@@ -148,7 +149,7 @@ fn transcribed(text: &str) {
 
 const SAID: &str = "Can you check the login flow and tell me why it signs me out?";
 
-const SCENES: [&str; 12] = [
+const SCENES: [&str; 14] = [
     "text",
     "voice-bar",
     "voice-dot",
@@ -161,12 +162,14 @@ const SCENES: [&str; 12] = [
     "typed-not-kept",
     "typed-failed",
     "typed-unsure",
+    "note-bar",
+    "note-dot",
 ];
 
 /// Brings the pill to `name`. Microphone levels are fed through `advance`.
 fn scene(name: &str, advance: &dyn Fn(u64)) {
     let mode = match name {
-        "voice-dot" => PillDisplayMode::Dot,
+        "voice-dot" | "note-dot" => PillDisplayMode::Dot,
         "voice-text" | "sent-text" => PillDisplayMode::VisualizerWithText,
         _ => PillDisplayMode::Visualizer,
     };
@@ -194,6 +197,11 @@ fn scene(name: &str, advance: &dyn Fn(u64)) {
             voice: true,
         }));
     }
+    if name.starts_with("note-") {
+        send(CoreEvent::RecordingNote(RecordingNotePayload {
+            note: true,
+        }));
+    }
     for step in 0..30 {
         let rms = [0.01, 0.05, 0.09, 0.03, 0.06][step % 5];
         send(CoreEvent::AudioLevel(AudioLevelEvent {
@@ -214,7 +222,7 @@ fn scene(name: &str, advance: &dyn Fn(u64)) {
     }
     let transcript_id = "t1".to_string();
     let why = match name {
-        "text" | "voice-bar" | "voice-dot" | "voice-text" => return,
+        "text" | "voice-bar" | "voice-dot" | "voice-text" | "note-bar" | "note-dot" => return,
         "sending" => {
             status(AppStatus::Pasting);
             return;
@@ -312,7 +320,10 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
     }
     let golden = match Picture::read(&path) {
         Ok(golden) => golden,
-        Err(e) => return Some(format!("{name}: {e}")),
+        Err(e) => {
+            actual.write(&diffs().join(format!("{name}-actual.png")));
+            return Some(format!("{name}: {e}"));
+        }
     };
     let same_size = (golden.width, golden.height) == (actual.width, actual.height);
     let different = golden

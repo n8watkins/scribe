@@ -397,6 +397,60 @@ fn paste_your_voice_says_what_shift_does_now() {
     }
 }
 
+/// "Take a note" says what its keys and a tap on Alt do, or who has the keys.
+#[test]
+fn take_a_note_says_who_has_its_keys() {
+    use scribe_core::hotkeys::{NOTE_KEY, NoteKeyStatus};
+    let mut model = HotkeysModel::new();
+    assert_eq!(model.note_row(), None, "the status is not read yet");
+    let engine = FixtureHotkeys::new(None);
+    model = loaded(&engine);
+    let row = model.note_row().unwrap();
+    assert_eq!(
+        row.line,
+        "Starts a note, and saves it when pressed again. Or tap Alt while you dictate to save that as a note; tap again to undo."
+    );
+    assert_eq!(row.bind_text, "Alt + ~ (tilde)");
+    assert!(!row.failed && !row.line_is_error);
+
+    // Another program has the keys: as any other hotkey's row.
+    engine.refuse(NOTE_KEY);
+    model = loaded(&engine);
+    let taken = model.note_row().unwrap();
+    assert!(taken.failed && taken.line_is_error);
+    assert_eq!(
+        taken.line,
+        CommandError::hotkey_registration_failed(NOTE_KEY).message
+    );
+    model.status.as_mut().unwrap().note_key = Some(NoteKeyStatus {
+        shortcut: NOTE_KEY.into(),
+        registered: false,
+        used_by: None,
+        error: None,
+    });
+    assert_eq!(model.note_row().unwrap().line, NOT_REGISTERED);
+    // A copy without hotkeys blames no other program.
+    model.hotkeys_off = true;
+    assert!(!model.note_row().unwrap().failed);
+
+    // The person's own hotkey keeps its keys: no failure, and Alt works.
+    engine.allow(NOTE_KEY);
+    let mut own = engine.stored_hotkeys();
+    own.open_dashboard = NOTE_KEY.into();
+    engine.set_hotkeys(own);
+    model = loaded(&engine);
+    let row = model.note_row().unwrap();
+    assert_eq!(
+        row.line,
+        "Alt + ~ (tilde) is your hotkey for Open Scribe. Tap Alt while you dictate to save that as a note; tap again to undo."
+    );
+    assert!(!row.failed && !row.line_is_error);
+
+    // An app without the key has no row.
+    model.status.as_mut().unwrap().note_key = None;
+    assert_eq!(model.note_row(), None);
+}
+
 /// The row is no action's: it is not among the rows the page's callbacks
 /// name by their place, and it follows the settings while the page is open.
 #[test]

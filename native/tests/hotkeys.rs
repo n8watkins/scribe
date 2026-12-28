@@ -171,11 +171,27 @@ fn the_hotkeys_page_works_on_the_fixture_engine() {
         row_line(&ui, "Paste your voice"),
         "Tap it while you talk. The pill turns green and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
     );
-    let key = {
+    let fixed = |name: &str| {
         let keys: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "FixedKey").collect();
-        assert_eq!(keys.len(), 1, "one key that cannot be changed");
-        keys.into_iter().next().unwrap()
+        assert_eq!(keys.len(), 2, "two keys that cannot be changed");
+        keys.into_iter()
+            .find(|k| k.accessible_label().is_some_and(|l| l.starts_with(name)))
+            .unwrap_or_else(|| panic!("the {name} key"))
     };
+    // "Take a note", under it, is the same kind of row.
+    assert!(row_top("Paste your voice") < row_top("Take a note"));
+    assert!(row_top("Take a note") < row_top("Paste last transcript"));
+    assert_eq!(
+        row_line(&ui, "Take a note"),
+        "Starts a note, and saves it when pressed again. Or tap Alt while you dictate to save that as a note; tap again to undo."
+    );
+    let note_key = fixed("Take a note");
+    assert_eq!(note_key.accessible_role(), Some(AccessibleRole::Text));
+    assert_eq!(
+        note_key.accessible_label().as_deref(),
+        Some("Take a note: Alt + ~ (tilde). This key can't be changed.")
+    );
+    let key = fixed("Paste your voice");
     assert_eq!(key.accessible_role(), Some(AccessibleRole::Text));
     assert_eq!(
         key.accessible_label().as_deref(),
