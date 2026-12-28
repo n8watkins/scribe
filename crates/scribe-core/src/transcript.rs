@@ -38,8 +38,8 @@ pub struct Transcript {
     pub analysis_created_at: Option<DateTime<Utc>>,
     /// When the recording began. `created_at` is when its text was ready.
     /// None for entries saved before Scribe kept these times, for text that
-    /// was never one recording (a combined entry), and when the clock was set
-    /// back meanwhile; never estimated.
+    /// was never one recording (a combined entry), and when the PC's clock was
+    /// set while it recorded; never estimated.
     #[serde(default)]
     pub started_at: Option<DateTime<Utc>>,
     /// When the recording ended.
@@ -61,6 +61,23 @@ pub struct RecordingTimes {
     pub started_at: DateTime<Utc>,
     pub stopped_at: DateTime<Utc>,
     pub utc_offset_minutes: i32,
+}
+
+impl Transcript {
+    /// When its recording was made. None when a part is missing or can't be
+    /// right: the others say nothing without it.
+    pub(crate) fn recording_times(&self) -> Option<RecordingTimes> {
+        // No place is more than 14 hours from UTC.
+        const FURTHEST: i32 = 14 * 60;
+        let times = RecordingTimes {
+            started_at: self.started_at?,
+            stopped_at: self.stopped_at?,
+            utc_offset_minutes: self.utc_offset_minutes?,
+        };
+        let right = times.started_at <= times.stopped_at
+            && (-FURTHEST..=FURTHEST).contains(&times.utc_offset_minutes);
+        right.then_some(times)
+    }
 }
 
 /// Where an entry's text came from.

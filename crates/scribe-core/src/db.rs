@@ -32,6 +32,11 @@ const GITHUB_SYNC_ACTIVITY_KEY: &str = "github_sync_activity";
 const GITHUB_LAST_SUCCESS_KEY: &str = "github_last_successful_sync";
 /// When hotkey uses began to be counted (RFC 3339), written by migration 5.
 const HOTKEY_USES_SINCE_KEY: &str = "hotkey_uses_since";
+/// How long a read or a write waits for another program that holds the
+/// database.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The same for the count of a hotkey.
+const COUNT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 /// The entries deleted or edited here that the next sync takes out of the
 /// GitHub backup (`day_file::Removed`), as JSON. No text, only hashes.
 const GITHUB_REMOVED_KEY: &str = "github_removed_entries";
@@ -329,15 +334,24 @@ impl Database {
         self.sync_activity_under(GITHUB_LAST_SUCCESS_KEY)
     }
 
-    /// Adds one use of `action` on `day`, the PC's local date.
+    /// Adds one use of `action` on `day`, the PC's local date. Gives up soon
+    /// when another program holds the database: whoever needs it next here
+    /// waits for this too, and a count is not worth that.
     pub fn count_hotkey_use(&self, day: NaiveDate, action: HotkeyUse) -> Result<(), CommandError> {
+        // The caller has the database to itself, so no one else runs with
+        // the short limit.
         self.conn
-            .execute(
-                "INSERT INTO hotkey_uses (date, action, uses) VALUES (?1, ?2, 1)
-                 ON CONFLICT(date, action) DO UPDATE SET uses = uses + 1",
-                params![day.to_string(), enum_to_json_string(&action)],
-            )
+            .busy_timeout(COUNT_BUSY_TIMEOUT)
             .map_err(CommandError::database)?;
+        let counted = self.conn.execute(
+            "INSERT INTO hotkey_uses (date, action, uses) VALUES (?1, ?2, 1)
+             ON CONFLICT(date, action) DO UPDATE SET uses = uses + 1",
+            params![day.to_string(), enum_to_json_string(&action)],
+        );
+        self.conn
+            .busy_timeout(BUSY_TIMEOUT)
+            .map_err(CommandError::database)?;
+        counted.map_err(CommandError::database)?;
         Ok(())
     }
 
@@ -1563,7 +1577,8 @@ const LATER_MIGRATIONS: &[(i32, &str)] = &[(5, RECORDING_TIMES_MIGRATION)];
 /// the columns from migrations 2 to 4 (an interrupted multi-statement
 /// migration could leave some added and some missing), so the baseline checks
 /// each column instead of trusting an error message, adds only what is
-/// missing, and stamps version 4, all in one transaction.
+/// missing, and stamps version 4, all in one transaction. Several Scribes may
+/// open the file at once ([`upgrade_to`]).
 fn apply_migrations(conn: &Connection) -> Result<(), CommandError> {
     // WAL keeps readers and the writer from blocking each other and survives a
     // crash mid-write; secure_delete overwrites deleted rows so cleared text
@@ -1574,12 +1589,10 @@ fn apply_migrations(conn: &Connection) -> Result<(), CommandError> {
         .map_err(CommandError::database)?;
     conn.pragma_update(None, "secure_delete", "ON")
         .map_err(CommandError::database)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))
+    conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(CommandError::database)?;
 
-    let version: i32 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(CommandError::database)?;
+    let version = schema_version(conn).map_err(CommandError::database)?;
     if version > SCHEMA_VERSION {
         // A newer Scribe wrote this database and the user went back to an older
         // build. Leave the schema alone rather than guess.
@@ -1591,39 +1604,56 @@ fn apply_migrations(conn: &Connection) -> Result<(), CommandError> {
         return Ok(());
     }
 
-    if version < 4 {
-        run_in_transaction(conn, |tx| {
-            tx.execute_batch(INITIAL_MIGRATION)?;
-            for migration in [
-                AUDIO_CLIPS_MIGRATION,
-                NOTES_MIGRATION,
-                NOTE_ANALYSIS_MIGRATION,
-            ] {
-                for (table, column, statement) in add_column_statements(migration) {
-                    if !has_column(tx, table, column)? {
-                        tx.execute_batch(statement)?;
-                    }
+    upgrade_to(conn, 4, |tx| {
+        tx.execute_batch(INITIAL_MIGRATION)?;
+        for migration in [
+            AUDIO_CLIPS_MIGRATION,
+            NOTES_MIGRATION,
+            NOTE_ANALYSIS_MIGRATION,
+        ] {
+            for (table, column, statement) in add_column_statements(migration) {
+                if !has_column(tx, table, column)? {
+                    tx.execute_batch(statement)?;
                 }
             }
-            tx.pragma_update(None, "user_version", 4)
-        })?;
-        if version > 0 {
-            log::info!("Upgraded database schema from version {} to 4", version);
         }
-    }
-
+        Ok(())
+    })?;
     for (target, sql) in LATER_MIGRATIONS {
-        let current: i32 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(CommandError::database)?;
-        if *target <= current {
-            continue;
+        upgrade_to(conn, *target, |tx| tx.execute_batch(sql))?;
+    }
+    Ok(())
+}
+
+fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+/// Does `work` and stamps version `target`, unless the database is there
+/// already. A database that is up to date is not written to.
+fn upgrade_to(
+    conn: &Connection,
+    target: i32,
+    work: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+) -> Result<(), CommandError> {
+    if schema_version(conn).map_err(CommandError::database)? >= target {
+        return Ok(());
+    }
+    let mut upgraded_from = None;
+    run_in_transaction(conn, |tx| {
+        // Read again now that no one else can write: another Scribe that
+        // opened the file at the same time may have done this step.
+        let version = schema_version(tx)?;
+        if version >= target {
+            return Ok(());
         }
-        run_in_transaction(conn, |tx| {
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", *target)
-        })?;
-        log::info!("Applied database migration {}", target);
+        work(tx)?;
+        tx.pragma_update(None, "user_version", target)?;
+        upgraded_from = Some(version);
+        Ok(())
+    })?;
+    if let Some(version) = upgraded_from.filter(|version| *version > 0) {
+        log::info!("Upgraded database schema from version {version} to {target}");
     }
     Ok(())
 }
@@ -1848,7 +1878,8 @@ fn write_restored_transcript(
     replace: bool,
 ) -> rusqlite::Result<usize> {
     // A backup from before Scribe kept recording times has none: the entry
-    // here keeps its own.
+    // here keeps its own. All three or none, never some of each.
+    let times = transcript.recording_times();
     let sql = if replace {
         "UPDATE transcripts SET
             text = ?2, created_at = ?3, duration_ms = ?4,
@@ -1895,9 +1926,9 @@ fn write_restored_transcript(
                 .analysis_created_at
                 .as_ref()
                 .map(|date| date.to_rfc3339()),
-            transcript.started_at.map(|date| date.to_rfc3339()),
-            transcript.stopped_at.map(|date| date.to_rfc3339()),
-            transcript.utc_offset_minutes,
+            times.map(|times| times.started_at.to_rfc3339()),
+            times.map(|times| times.stopped_at.to_rfc3339()),
+            times.map(|times| times.utc_offset_minutes),
             transcript.origin.as_ref().map(enum_to_json_string),
         ],
     )
@@ -2694,6 +2725,40 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_takes_the_recording_times_together_or_not_at_all() {
+        let entry = with_times("hello");
+        let mut elsewhere = entry.clone();
+        elsewhere.started_at = Some("2026-07-02T09:00:00Z".parse().unwrap());
+        elsewhere.stopped_at = Some("2026-07-02T09:00:05Z".parse().unwrap());
+        elsewhere.utc_offset_minutes = Some(120);
+        let times =
+            |entry: &Transcript| (entry.started_at, entry.stopped_at, entry.utc_offset_minutes);
+
+        let restore = |backup: &Transcript, replace: bool| {
+            let mut db = Database::in_memory().unwrap();
+            if replace {
+                db.save_last_transcript(&entry).unwrap();
+            }
+            db.restore_transcripts(std::slice::from_ref(backup), replace)
+                .unwrap();
+            times(&db.get_transcript_by_id(&entry.id).unwrap().unwrap())
+        };
+        for replace in [true, false] {
+            assert_eq!(restore(&elsewhere, replace), times(&elsewhere));
+        }
+        for missing in ["start", "stop", "offset"] {
+            let mut partial = elsewhere.clone();
+            match missing {
+                "start" => partial.started_at = None,
+                "stop" => partial.stopped_at = None,
+                _ => partial.utc_offset_minutes = None,
+            }
+            assert_eq!(restore(&partial, true), times(&entry), "no {missing}");
+            assert_eq!(restore(&partial, false), (None, None, None), "no {missing}");
+        }
+    }
+
+    #[test]
     fn a_version_4_history_opens_with_every_entry_and_begins_counting() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scribe.sqlite3");
@@ -2752,6 +2817,61 @@ mod tests {
         assert_eq!(counted(2), second);
         assert_eq!(counted(1)[0], (day(1), HotkeyUse::HoldToTalk, 1));
         assert_eq!(counted(1)[1..], second);
+    }
+
+    /// Two Scribes can start on the same history right after an update.
+    #[test]
+    fn a_history_opened_several_times_at_once_is_upgraded_once() {
+        for from in [0, 4].repeat(3) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("scribe.sqlite3");
+            historic_db(&path, 4, false);
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "user_version", from).unwrap();
+
+            let together = std::sync::Barrier::new(6);
+            let opened: Vec<_> = std::thread::scope(|scope| {
+                let open = || {
+                    together.wait();
+                    Database::open(&path).map_err(|error| error.message)
+                };
+                let threads: Vec<_> = (0..6).map(|_| scope.spawn(open)).collect();
+                threads
+                    .into_iter()
+                    .map(|thread| thread.join().unwrap())
+                    .collect()
+            });
+            for db in opened {
+                let db = db.unwrap_or_else(|error| panic!("from version {from}: {error}"));
+                assert_eq!(user_version(&db.conn), SCHEMA_VERSION);
+                assert!(db.get_transcript_by_id("old").unwrap().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_hotkey_count_gives_up_soon_and_only_the_count_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        let db = Database::open(&path).unwrap();
+        let limit = || -> i64 {
+            db.conn
+                .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+                .unwrap()
+        };
+        let day = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let began = std::time::Instant::now();
+        assert!(db.count_hotkey_use(day, HotkeyUse::HoldToTalk).is_err());
+        assert!(began.elapsed() < BUSY_TIMEOUT / 2, "{:?}", began.elapsed());
+        assert_eq!(limit(), 5_000);
+
+        drop(other);
+        db.count_hotkey_use(day, HotkeyUse::HoldToTalk).unwrap();
+        assert_eq!(limit(), 5_000);
+        assert_eq!(db.hotkey_uses(day).unwrap().days[0].uses, 1);
     }
 
     #[test]

@@ -169,7 +169,7 @@ pub struct RecordingResult {
     pub started_at: DateTime<Utc>,
     pub stopped_at: DateTime<Utc>,
     /// The same, for the entry its text becomes. None when they can't be
-    /// known: the clock was set back meanwhile, or the recording was kept by
+    /// known: the PC's clock was set meanwhile, or the recording was kept by
     /// an older Scribe. Engine-side only.
     #[serde(skip)]
     pub times: Option<RecordingTimes>,
@@ -280,6 +280,8 @@ pub(crate) struct HeardSoFar {
     pub(crate) silent: bool,
     /// Nothing more comes: the stream failed, or it was closed.
     pub(crate) over: bool,
+    /// The stream failed.
+    failed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -309,6 +311,12 @@ impl Heard {
 
     pub(crate) fn end(&self) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).over = true;
+    }
+
+    fn fail(&self) {
+        let mut heard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        heard.over = true;
+        heard.failed = true;
     }
 }
 
@@ -351,6 +359,8 @@ struct LiveSetup {
     /// When the recording was asked for (the key press), to log how long the
     /// first sound took to arrive.
     requested: Option<Instant>,
+    /// When the recording began.
+    began: Moment,
     /// How long the stream may deliver nothing.
     no_audio: mic_check::NoAudioLimits,
     /// Shared with the session: what the recording has heard.
@@ -519,12 +529,14 @@ impl AudioService {
         let mic_memory = core.backend().mic_memory().clone();
         let watched = input.live_check && mic_memory.watches(&input.info.id);
         let start_cue_played = Arc::new(AtomicBool::new(!watched));
+        let began = Moment::now();
         let live = LiveSetup {
             watched,
             memory: input.live_check.then_some(mic_memory),
             device_id: input.info.id.clone(),
             start_cue_played: start_cue_played.clone(),
             requested: how.requested,
+            began,
             #[cfg(test)]
             no_audio: self.no_audio,
             #[cfg(not(test))]
@@ -544,7 +556,7 @@ impl AudioService {
         } else {
             Uuid::new_v4().to_string()
         };
-        let started_at = Utc::now();
+        let started_at = began.clock;
         let limits = StopLimits::for_recording(
             settings,
             request.max_duration_ms,
@@ -1512,7 +1524,7 @@ fn recording_worker(
     let mut stop_policy = StopPolicy::new(limits, source_sample_rate);
     let mut watch = mic_check::LiveWatch::new(live.watched, source_sample_rate);
     let mut stall_reported = false;
-    let mut last_audio = Instant::now();
+    let mut last_audio = Moment::now();
     let mut got_audio = false;
     let mut first_sound = FirstSound::new(live.requested);
     // The ceiling by the clock, for a stream that stops delivering (or
@@ -1522,7 +1534,7 @@ fn recording_worker(
     let ceiling_at = Instant::now().checked_add(Duration::from_millis(limits.ceiling_ms));
     // Before the wait for the reason: a next dictation is asked for its
     // recording only once the one before it is done.
-    let mut stopped_at = None;
+    let mut closed = None;
     let stop_reason = loop {
         if ceiling_at.is_some_and(|at| Instant::now() >= at) && stop_policy.fire() {
             act_on_stop_signal(&core, &info.session_id, StopSignal::Ceiling, limits);
@@ -1539,7 +1551,7 @@ fn recording_worker(
         let stalled_in = if stall_reported {
             Duration::from_secs(3_600)
         } else {
-            (last_audio + limit).saturating_duration_since(now)
+            (last_audio.steady + limit).saturating_duration_since(now)
         };
         let ceiling_in = match ceiling_at {
             Some(at) if !stop_policy.fired => at.saturating_duration_since(now),
@@ -1558,7 +1570,7 @@ fn recording_worker(
                     Ok(chunk) => {
                         first_sound.observe(&chunk, &info);
                         live.heard.add(&chunk, source_sample_rate);
-                        last_audio = Instant::now();
+                        last_audio = Moment::now();
                         got_audio = true;
                         maybe_emit_level(core.host().as_ref(), &info.session_id, &chunk.samples, &mut last_level_emit);
                         let live_signal = watch.observe(&chunk.samples);
@@ -1589,7 +1601,7 @@ fn recording_worker(
                         }
                     }
                     Err(_) => {
-                        stopped_at = Some(Utc::now());
+                        closed = Some(Moment::now());
                         break stop_reason_after_stream_end(&control_rx);
                     }
                 }
@@ -1598,7 +1610,7 @@ fn recording_worker(
             // microphone is gone (a driver that hung, a Bluetooth link that
             // dropped without telling WASAPI). Ends like a disconnect.
             default(wait) => {
-                if !stall_reported && last_audio.elapsed() >= limit {
+                if !stall_reported && last_audio.steady.elapsed() >= limit {
                     stall_reported = true;
                     log::error!(
                         "Audio stream sent nothing for {:?} ({}): session {} lost its microphone",
@@ -1615,6 +1627,7 @@ fn recording_worker(
     };
 
     while let Ok(chunk) = chunk_rx.try_recv() {
+        last_audio = Moment::now();
         maybe_emit_level(
             core.host().as_ref(),
             &info.session_id,
@@ -1628,6 +1641,13 @@ fn recording_worker(
         // Queued under the stop's limit, which the stop already started.
         audio.push(chunk);
     }
+    // A lost microphone is noticed late, and a next dictation's stream stays
+    // open until its turn: such a recording ended at its last audio.
+    let ended = if stall_reported || live.heard.get().failed {
+        last_audio
+    } else {
+        closed.unwrap_or_else(Moment::now)
+    };
     if let Some(memory) = &live.memory {
         memory.learn(&live.device_id, watch.observation());
     }
@@ -1649,14 +1669,22 @@ fn recording_worker(
         }
     }
 
-    finalize_recording(
+    let mut result = finalize_recording(
         info,
         stop_reason,
         audio,
         source_sample_rate,
         min_recording_ms,
-        stopped_at.unwrap_or_else(Utc::now),
-    )
+        ended.clock,
+    )?;
+    result.times = recording_times(live.began, ended);
+    if result.times.is_none() {
+        log::info!(
+            "Session {}: the PC's clock does not agree with how long it ran, so it has no times",
+            result.session_id
+        );
+    }
+    Ok(result)
 }
 
 /// Logs how long the microphone took to deliver after the recording was
@@ -2074,6 +2102,45 @@ pub(crate) fn wav_has_speech(path: &std::path::Path) -> bool {
     !window.is_empty() && chunk_rms(&window) >= AUTO_STOP_SPEECH_RMS
 }
 
+/// One moment, by the PC's clock, which can be set, and by one that only runs
+/// on.
+#[derive(Debug, Clone, Copy)]
+struct Moment {
+    clock: DateTime<Utc>,
+    steady: Instant,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            clock: Utc::now(),
+            steady: Instant::now(),
+        }
+    }
+}
+
+/// How far the two clocks may drift apart over a recording. Further, and the
+/// PC's clock was set meanwhile.
+const CLOCK_SLACK: Duration = Duration::from_secs(1);
+
+/// When a recording was made. None when the PC's clock was set while it ran,
+/// forward or back: which of the two times is wrong can't be known.
+///
+/// On Windows the steady clock (`QueryPerformanceCounter`) runs on while the
+/// PC sleeps, as the PC's clock does, so a recording across a sleep keeps its
+/// times. On Linux and macOS it stands still then, and such a recording has
+/// none.
+fn recording_times(began: Moment, ended: Moment) -> Option<RecordingTimes> {
+    let ran = ended.steady.saturating_duration_since(began.steady);
+    let by_clock = (ended.clock - began.clock).to_std().ok()?;
+    let there = began.clock.with_timezone(&Local);
+    (by_clock.abs_diff(ran) <= CLOCK_SLACK).then_some(RecordingTimes {
+        started_at: began.clock,
+        stopped_at: ended.clock,
+        utc_offset_minutes: there.offset().local_minus_utc() / 60,
+    })
+}
+
 /// Ends the recording's file: deleted at once for a cancel or a recording
 /// too short to keep, finished as `<session>.wav` otherwise. The silence
 /// trim and the conversion to 16 kHz were done as the audio came
@@ -2158,12 +2225,6 @@ fn recording_result(
     stopped_at: DateTime<Utc>,
     disconnected: bool,
 ) -> RecordingResult {
-    let there = info.started_at.with_timezone(&Local);
-    let times = (stopped_at >= info.started_at).then_some(RecordingTimes {
-        started_at: info.started_at,
-        stopped_at,
-        utc_offset_minutes: there.offset().local_minus_utc() / 60,
-    });
     RecordingResult {
         session_id: info.session_id,
         status,
@@ -2176,7 +2237,7 @@ fn recording_result(
         reason,
         started_at: info.started_at,
         stopped_at,
-        times,
+        times: None,
         is_note: info.is_note,
         is_transform: info.is_transform,
         disconnected,
@@ -2207,7 +2268,7 @@ struct StreamEnd {
 impl StreamEnd {
     /// Never blocks: it runs in the stream's error callback.
     fn failed(&self) {
-        self.heard.end();
+        self.heard.fail();
         self.worker.send(DictationCommand::FinishDisconnected {
             session_id: self.session_id.clone(),
         });
@@ -3115,24 +3176,37 @@ mod tests {
         audio
     }
 
+    /// What the PC's clock says went by, beside what did, in milliseconds.
     #[test]
-    fn a_recording_has_times_unless_the_clock_was_set_back() {
-        for (seconds, known) in [(2, true), (-30, false)] {
-            let dir = tempfile::tempdir().unwrap();
-            let info = session_info();
-            let started_at = info.started_at;
-            let stopped_at = started_at + chrono::Duration::seconds(seconds);
-            let audio = captured(dir.path(), &info, &vec![0.2; 16_000], 16_000, 480, true);
-            let result =
-                finalize_recording(info, StopReason::Completed, audio, 16_000, 300, stopped_at)
-                    .unwrap();
-            let offset = started_at.with_timezone(&Local).offset().local_minus_utc();
-            let times = RecordingTimes {
-                started_at,
-                stopped_at,
-                utc_offset_minutes: offset / 60,
+    fn a_recording_has_times_unless_the_clock_was_set_while_it_ran() {
+        const HOUR: i64 = 3_600_000;
+        let cases = [
+            ("as usual", 60_000, 60_000, true),
+            ("the clocks drift a little", 60_400, 60_000, true),
+            ("asleep, on Windows", 8 * HOUR, 8 * HOUR, true),
+            ("asleep, on Linux and macOS", 8 * HOUR, 60_000, false),
+            ("set back before the start", -30_000, 60_000, false),
+            ("set back by less than it ran", 30_000, 60_000, false),
+            ("set forward", HOUR + 60_000, 60_000, false),
+            ("a short one, set back a little", -500, 400, false),
+        ];
+        let began = Moment::now();
+        for (case, by_clock, ran, known) in cases {
+            let ended = Moment {
+                clock: began.clock + chrono::Duration::milliseconds(by_clock),
+                steady: began.steady + chrono::Duration::milliseconds(ran).to_std().unwrap(),
             };
-            assert_eq!(result.times, known.then_some(times));
+            let there = began.clock.with_timezone(&Local);
+            let times = RecordingTimes {
+                started_at: began.clock,
+                stopped_at: ended.clock,
+                utc_offset_minutes: there.offset().local_minus_utc() / 60,
+            };
+            assert_eq!(
+                recording_times(began, ended),
+                known.then_some(times),
+                "{case}"
+            );
         }
     }
 
@@ -3895,6 +3969,7 @@ mod stop_timing {
             device_id: "probe".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
+            began: Moment::now(),
             no_audio: mic_check::NoAudioLimits::default(),
             heard: Heard::default(),
         };
@@ -4122,6 +4197,7 @@ mod recording_memory {
             device_id: "probe".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
+            began: Moment::now(),
             no_audio: mic_check::NoAudioLimits::default(),
             heard: Heard::default(),
         };
@@ -4368,6 +4444,10 @@ mod ceiling_by_clock {
 
     /// A recording worker with a `ceiling_ms` ceiling, fed by the test.
     fn start(ceiling_ms: u64) -> Run {
+        start_at(ceiling_ms, Moment::now())
+    }
+
+    fn start_at(ceiling_ms: u64, began: Moment) -> Run {
         let test = TestCore::new();
         let temp_dir = test.dir.path().join("cache").join("recordings");
         fs::create_dir_all(&temp_dir).unwrap();
@@ -4396,6 +4476,7 @@ mod ceiling_by_clock {
             device_id: "ceiling".into(),
             start_cue_played: Arc::new(AtomicBool::new(true)),
             requested: None,
+            began,
             no_audio: mic_check::NoAudioLimits::default(),
             heard: Heard::default(),
         };
@@ -4464,6 +4545,32 @@ mod ceiling_by_clock {
             ran.iter()
                 .filter(|command| command.starts_with("FinishTimedOut"))
                 .count()
+        }
+    }
+
+    /// The clock was set back 20 seconds in a recording of about 30: its end
+    /// still comes after its start, and it has no times.
+    #[test]
+    fn a_clock_set_back_leaves_the_recording_without_times() {
+        for (set_back, known) in [(0, true), (20, false)] {
+            let mut began = Moment::now();
+            let ago = Duration::from_secs(30);
+            began.steady = began.steady.checked_sub(ago).unwrap();
+            began.clock -= chrono::Duration::seconds(30 - set_back);
+            let run = start_at(60_000, began);
+            run.send_ms(400);
+            let Run {
+                test: _test,
+                chunk_tx,
+                control_tx,
+                worker,
+            } = run;
+            drop(chunk_tx);
+            let stop = WorkerControl::Stop(StopReason::Completed);
+            control_tx.send(stop).unwrap();
+            let result = worker.join().unwrap().unwrap();
+            assert_eq!(result.status, RecordingResultStatus::Completed);
+            assert_eq!(result.times.is_some(), known, "{:?}", result.times);
         }
     }
 
@@ -5039,6 +5146,16 @@ mod live_check_end_to_end {
             .collect()
     }
 
+    /// The times of the recording that ended last.
+    fn last_times(bench: &Bench) -> crate::transcript::RecordingTimes {
+        let events = bench.test.host.events();
+        let last = events.iter().rev().find_map(|event| match event {
+            CoreEvent::RecordingStopped(result) => result.times,
+            _ => None,
+        });
+        last.unwrap()
+    }
+
     /// Waits for `count` recordings to have ended.
     fn wait_ended(bench: &Bench, count: usize) {
         let what = format!("{count} recordings to end");
@@ -5129,12 +5246,7 @@ mod live_check_end_to_end {
         let turn = chrono::Utc::now();
         release.send(()).unwrap();
         wait_ended(&bench, 2);
-        let events = bench.test.host.events();
-        let times = events.iter().rev().find_map(|event| match event {
-            CoreEvent::RecordingStopped(result) => result.times,
-            _ => None,
-        });
-        let waited = turn - times.unwrap().stopped_at;
+        let waited = turn - last_times(&bench).stopped_at;
         assert!(waited.num_milliseconds() > 700, "it ended {waited} before");
         bench.wait_settled(5_000);
 
@@ -5145,6 +5257,129 @@ mod live_check_end_to_end {
             bench.test.core.backend().take_paste_target(),
             Some(target(2))
         );
+        bench.test.core.shutdown();
+    }
+
+    /// A waiting dictation whose microphone is lost ends at its last audio,
+    /// not when its turn comes or when the person stops it.
+    #[test]
+    fn a_waiting_dictation_that_loses_its_microphone_ends_at_its_last_audio() {
+        for (how, stopped) in [("error", false), ("error", true), ("stall", false)] {
+            let mut bench = Bench::new();
+            let release = hold_the_first(&bench);
+            bench.microphone(&room_noise(600), None);
+            bench.press(Intent::Toggle);
+            bench.wait_recording();
+            std::thread::sleep(Duration::from_millis(500));
+            bench.press(Intent::Toggle);
+            wait_status(&bench, AppStatus::Transcribing);
+
+            bench.unplug_after_the_clip(how);
+            bench.mark();
+            bench.press(Intent::Toggle);
+            bench.wait_until("the start cue", 5_000, || bench.cue_names() == [Cue::Start]);
+            // The 600 ms of audio, and then long enough to tell the two apart.
+            std::thread::sleep(Duration::from_millis(2_600));
+            let after = chrono::Utc::now();
+            if stopped {
+                bench.press(Intent::Toggle);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            release.send(()).unwrap();
+            wait_ended(&bench, 2);
+            let since = after - last_times(&bench).stopped_at;
+            assert!(
+                since.num_milliseconds() > 700,
+                "{how}, stopped {stopped}: it ended {since} before"
+            );
+            bench.wait_settled(10_000);
+            bench.test.core.shutdown();
+        }
+    }
+
+    /// A microphone that goes quiet without an error is noticed after 3
+    /// seconds, which are not part of the recording.
+    #[test]
+    fn a_dictation_whose_microphone_stalls_ends_at_its_last_audio() {
+        let bench = Bench::new();
+        bench.microphone(&room_noise(600), None);
+        bench.unplug_after_the_clip("stall");
+        bench.press(Intent::Toggle);
+        wait_ended(&bench, 1);
+        let since = chrono::Utc::now() - last_times(&bench).stopped_at;
+        assert!(since.num_milliseconds() > 2_000, "it ended {since} before");
+        bench.wait_settled(10_000);
+        bench.test.core.shutdown();
+    }
+
+    /// Another program that writes to the database, until it is dropped.
+    fn hold_the_database(bench: &Bench) -> rusqlite::Connection {
+        let file = bench.test.dir.path().join("data/scribe.sqlite3");
+        let other = rusqlite::Connection::open(file).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        other
+    }
+
+    /// Well under the 5 seconds a write waits for a held database.
+    const NOT_HELD_UP: Duration = Duration::from_millis(2_500);
+
+    /// The start's hotkey is counted while the key may be pressed again: a
+    /// count that can't be saved must not keep the microphone open.
+    #[test]
+    fn a_held_database_does_not_hold_up_a_stop() {
+        let bench = Bench::new();
+        let core = &bench.test.core;
+        bench.microphone(&room_noise(600), None);
+        // The very first start here writes to the database itself.
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(150));
+        bench.press(Intent::Cancel);
+        bench.wait_idle(3_000);
+
+        let other = hold_the_database(&bench);
+        dictation_worker::submit_hotkey(core, Intent::Toggle);
+        bench.wait_recording();
+        let pressed = Instant::now();
+        dictation_worker::submit_hotkey(core, Intent::Toggle);
+        bench.wait_until("the stop", 15_000, || {
+            bench.status() != AppStatus::Recording
+        });
+        let took = pressed.elapsed();
+        drop(other);
+        assert!(took < NOT_HELD_UP, "{took:?}");
+        bench.wait_settled(5_000);
+        core.shutdown();
+    }
+
+    /// The same for a dictation that waits. Its stop cue plays once the app
+    /// its text goes to was read.
+    #[test]
+    fn a_held_database_does_not_hold_up_the_stop_of_a_waiting_dictation() {
+        let mut bench = Bench::new();
+        let release = hold_the_first(&bench);
+        bench.microphone(&room_noise(600), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Toggle);
+        wait_status(&bench, AppStatus::Transcribing);
+        bench.mark();
+
+        let other = hold_the_database(&bench);
+        dictation_worker::submit_hotkey(&bench.test.core, Intent::Toggle);
+        bench.wait_until("the start cue", 2_000, || bench.cue_names() == [Cue::Start]);
+        std::thread::sleep(Duration::from_millis(400));
+        let pressed = Instant::now();
+        dictation_worker::submit_hotkey(&bench.test.core, Intent::Toggle);
+        bench.wait_until("the stop cue", 15_000, || {
+            bench.cue_names() == [Cue::Start, Cue::Stop]
+        });
+        let took = pressed.elapsed();
+        drop(other);
+        assert!(took < NOT_HELD_UP, "{took:?}");
+        release.send(()).unwrap();
+        bench.wait_settled(5_000);
         bench.test.core.shutdown();
     }
 

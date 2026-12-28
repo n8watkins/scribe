@@ -95,15 +95,11 @@ pub fn prepare_json(contents: &[u8]) -> Result<PreparedImport, CommandError> {
         }
         // Times that can't be right are dropped, not a reason to refuse the
         // whole backup.
-        if matches!((transcript.started_at, transcript.stopped_at), (Some(start), Some(stop)) if stop < start)
-        {
+        if transcript.recording_times().is_none() {
             transcript.started_at = None;
             transcript.stopped_at = None;
+            transcript.utc_offset_minutes = None;
         }
-        // No place is more than 14 hours from UTC.
-        transcript.utc_offset_minutes = transcript
-            .utc_offset_minutes
-            .filter(|minutes| (-14 * 60..=14 * 60).contains(minutes));
         if transcript.is_note {
             notes += 1;
         }
@@ -324,16 +320,47 @@ mod tests {
         transcript.analysis = None;
         transcript.analysis_model = Some("stale-model".into());
         transcript.analysis_created_at = Some(chrono::Utc::now());
-        transcript.started_at = Some("2026-07-01T06:30:05Z".parse().unwrap());
-        transcript.stopped_at = Some("2026-07-01T06:30:00Z".parse().unwrap());
-        transcript.utc_offset_minutes = Some(100_000);
 
         let prepared = prepare_json(&serde_json::to_vec(&vec![transcript]).unwrap()).unwrap();
         assert_eq!(prepared.transcripts[0].analysis_model, None);
         assert_eq!(prepared.transcripts[0].analysis_created_at, None);
-        assert_eq!(prepared.transcripts[0].started_at, None);
-        assert_eq!(prepared.transcripts[0].stopped_at, None);
-        assert_eq!(prepared.transcripts[0].utc_offset_minutes, None);
+    }
+
+    #[test]
+    fn recording_times_are_read_together_or_not_at_all() {
+        let (start, stop) = ("2026-07-01T06:30:00Z", "2026-07-01T06:30:05Z");
+        let cases = [
+            (Some(start), Some(stop), Some(-420), true),
+            (Some(start), Some(start), Some(14 * 60), true),
+            (Some(stop), Some(start), Some(-420), false),
+            (Some(start), Some(stop), Some(14 * 60 + 1), false),
+            (None, Some(stop), Some(-420), false),
+            (Some(start), None, Some(-420), false),
+            (Some(start), Some(stop), None, false),
+        ];
+        for (start, stop, offset, kept) in cases {
+            let mut transcript = exported();
+            transcript.started_at = start.map(|time| time.parse().unwrap());
+            transcript.stopped_at = stop.map(|time| time.parse().unwrap());
+            transcript.utc_offset_minutes = offset;
+            let mut expected = transcript.clone();
+            if !kept {
+                expected.started_at = None;
+                expected.stopped_at = None;
+                expected.utc_offset_minutes = None;
+            }
+            let json = serde_json::to_vec(&vec![transcript]).unwrap();
+            let read = prepare_json(&json).unwrap().transcripts.remove(0);
+            assert_eq!(
+                (read.started_at, read.stopped_at, read.utc_offset_minutes),
+                (
+                    expected.started_at,
+                    expected.stopped_at,
+                    expected.utc_offset_minutes
+                ),
+                "{start:?} to {stop:?} at {offset:?}"
+            );
+        }
     }
 
     #[test]

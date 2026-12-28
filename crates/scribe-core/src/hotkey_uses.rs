@@ -65,9 +65,21 @@ pub struct HotkeyUses {
     pub days: Vec<HotkeyUseCount>,
 }
 
-/// Counts a use, for a caller that may wait for the database.
-pub(crate) fn save(core: &Core, action: HotkeyUse) {
+/// Counts a use now, on a thread of its own: the callers handle the hotkeys
+/// or the recording, and the next press must not wait for the database. A
+/// use that can't be saved soon is not counted.
+pub(crate) fn count(core: &Core, action: HotkeyUse) {
     let day = Local::now().date_naive();
+    let core = core.clone();
+    let counting = std::thread::Builder::new()
+        .name("scribe-hotkey-uses".to_string())
+        .spawn(move || save(&core, day, action));
+    if let Err(error) = counting {
+        log::warn!("Could not count a hotkey use: {error}");
+    }
+}
+
+fn save(core: &Core, day: NaiveDate, action: HotkeyUse) {
     let saved = core
         .backend()
         .db()
@@ -77,23 +89,26 @@ pub(crate) fn save(core: &Core, action: HotkeyUse) {
     }
 }
 
-/// [`save`] on a thread of its own, for the main thread.
-pub(crate) fn count(core: &Core, action: HotkeyUse) {
-    let core = core.clone();
-    std::thread::spawn(move || save(&core, action));
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
     use crate::core::test_core::TestCore;
 
     #[test]
     fn a_use_is_saved_under_the_local_day() {
         let test = TestCore::new();
-        save(&test.core, HotkeyUse::PasteLastTranscript);
-        let db = test.core.backend().db().unwrap();
-        let days = db.hotkey_uses(NaiveDate::MIN).unwrap().days;
+        count(&test.core, HotkeyUse::PasteLastTranscript);
+        let saved = || {
+            let db = test.core.backend().db().unwrap();
+            db.hotkey_uses(NaiveDate::MIN).unwrap().days
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while saved().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let days = saved();
         assert_eq!(days.len(), 1, "{days:?}");
         assert_eq!(days[0].action, HotkeyUse::PasteLastTranscript);
         assert_eq!(days[0].uses, 1);
