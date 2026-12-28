@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.22.0 - 2026-12-28
+
+**This is a new Scribe.** It is the same app, rebuilt to run natively on Windows without a web view. Your settings, history, notes, words, models and GitHub sign-in stay where they are. Want the old one back? [Go back to 0.21.2](https://github.com/n8watkins/scribe/blob/main/docs/BETA.md#going-back-to-the-release).
+
+### New
+
+- Send your voice instead of text by tapping Shift while you talk, copy a dictation's recording from History, and browse for or drop a file to transcribe. Pastes finish sooner, and the pill, hotkeys, backups, model downloads and terminal text got fixes.
+- The Hotkeys page and Home now show how to paste your voice: tap Shift while you talk and your recording is pasted as a .wav file, for AI chats that can listen.
+
+### Fixed
+
+- Keep a soft last phrase after a pause in the live transcript ([#328](https://github.com/n8watkins/scribe/pull/328))
+- Keep softly spoken words and the first word after a pause ([#343](https://github.com/n8watkins/scribe/pull/343))
+- Type nothing for a click or breath, and never leave out very quiet speech ([#344](https://github.com/n8watkins/scribe/pull/344))
+- Keep dictations and replacements GitHub already has when they leave this PC ([#339](https://github.com/n8watkins/scribe/pull/339))
+- Keep the replacements list, and say why when Scribe cannot start ([#340](https://github.com/n8watkins/scribe/pull/340))
+- Never delete history or recordings without asking or by mistake ([#341](https://github.com/n8watkins/scribe/pull/341))
+- Start the next dictation right after a stop, without losing words ([#345](https://github.com/n8watkins/scribe/pull/345))
+- Say when a dictation did not land, and keep the text where you can paste it ([#342](https://github.com/n8watkins/scribe/pull/342))
+- Dictations, notes and selected text for a server on your own PC no longer go through a proxy, and no longer appear in logs or notifications when the Local AI server refuses them. The Local AI page now says when its server is not on this PC.
+- GitHub backup now sends only the days that changed, newest first, and tries again by itself when GitHub refuses or you are offline.
+- Scribe now says when it needs a speech model and uses the first one you download. Light themes are readable, a download that gets no data for 60 seconds stops with a message, and dialogs that delete something open on Cancel.
+- A delete you confirm in History now always happens, even if you close the window while a note is being analyzed. "Clear all" keeps anything you dictate after you confirm.
+- Scribe keeps your last word when you stop a dictation and start the next one right away, also with a microphone that is slow to deliver its sound.
+- A pause no longer ends your dictation after 1.5 seconds on microphones that go fully silent between words: it goes on until you stop it or your silence limit is reached. If the microphone stays silent for 10 seconds, Scribe tells you to check its mute switch and keeps recording.
+
 ## 0.21.2 - 2026-12-16
 
 _Maintenance release: no user-facing changes._
