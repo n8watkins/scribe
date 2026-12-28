@@ -2156,7 +2156,7 @@ fn recording_result(
     disconnected: bool,
 ) -> RecordingResult {
     let there = info.started_at.with_timezone(&Local);
-    let times = (stopped_at >= info.started_at).then(|| RecordingTimes {
+    let times = (stopped_at >= info.started_at).then_some(RecordingTimes {
         started_at: info.started_at,
         stopped_at,
         utc_offset_minutes: there.offset().local_minus_utc() / 60,
