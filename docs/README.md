@@ -21,6 +21,7 @@ Use current source, tests, workflows, and release metadata as the final authorit
 - [`CORE-SPLIT.md`](CORE-SPLIT.md) explains the seams between the engine and the shell (`Paths`, `CoreEvent`, `Host`, `Core`), the per-domain command files, and how each domain is converted.
 - [`PARITY.md`](PARITY.md) is the feature inventory: every feature and surface of Scribe, where it lives, and how the native app and the Tauri app differ on it. The two do not have to match.
 - [`V1_WINDOWS_QA_CHECKLIST.md`](V1_WINDOWS_QA_CHECKLIST.md) is the active Windows acceptance checklist: what CI checks, what an end-to-end job can check next (#93), and what a person checks before a release.
+- [`ROADMAP.md`](ROADMAP.md) is the plan for what comes next, none of it released: a better note key, notes shared between devices, assistant access, an Android app, all-day listening, and Earshot becoming part of Scribe.
 - [`BACKLOG.md`](BACKLOG.md) holds ideas that are not planned, and the open work and test plans for macOS and Linux if they come back.
 - [`integrations/dictation-state-contract.md`](integrations/dictation-state-contract.md) is the frozen v1 external state contract.
 - [`../cli/README.md`](../cli/README.md) and [`../integrations/mcp-server/README.md`](../integrations/mcp-server/README.md) document the current integration clients.
