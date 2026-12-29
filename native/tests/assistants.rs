@@ -4,7 +4,8 @@
 //! and by mouse, the dialog's own Tab order and Escape, the row turning to
 //! Connected when it says hello, the levels with Everything asked first and
 //! put back on cancel, Disconnect asked first, a new key for one that
-//! waits, Open and Undo with both answers and where the focus goes, a note
+//! waits, Open and Undo with both answers and where the focus goes, Review
+//! opening Words at its Suggestions card, a note
 //! deleted elsewhere, the taken pipe name, and the page's state going when
 //! it closes. No accessible name, value or description ever holds a key.
 //! One test, so the testing backend is set up once.
@@ -18,6 +19,7 @@ use scribe_core::events::CoreEvent;
 use scribe_native::{
     nav::Page,
     pages::assistants::fixtures::{FixtureAssistants, Scene},
+    pages::words::fixtures::{FixtureWords, reviews},
     state::ShellState,
     ui::AssistantsData,
     window::MainWindow,
@@ -32,6 +34,9 @@ type Ui = scribe_native::ui::ScribeWindow;
 fn pump(main: &MainWindow) {
     for _ in 0..3 {
         if let Some(page) = main.assistants() {
+            page.wait_idle();
+        }
+        if let Some(page) = main.words() {
             page.wait_idle();
         }
         slint::invoke_from_event_loop(|| {
@@ -122,6 +127,9 @@ fn the_assistants_page_works_on_the_fixture_engine() {
     main.show_unfinished_pages();
     let engine = Arc::new(FixtureAssistants::new(None));
     main.use_assistants(engine.clone());
+    let words = Arc::new(FixtureWords::new(None));
+    words.set_review(reviews::many());
+    main.use_words(words);
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
     // Tall enough that nothing has to be scrolled to.
@@ -278,7 +286,26 @@ fn the_assistants_page_works_on_the_fixture_engine() {
     assert!(!ui.get_dialog_open());
     assert_eq!(level(&ui, "Claude Code: Notes"), "Today only");
     assert_eq!(engine.assistants()[0].notes, Level::Today);
-    // Allowed.
+    // It starts on Cancel: a stray Enter allows nothing.
+    press(&ui, Key::DownArrow);
+    pump(&main);
+    assert!(ui.get_dialog_open(), "asked again");
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert_eq!(level(&ui, "Claude Code: Notes"), "Today only");
+    assert_eq!(engine.assistants()[0].notes, Level::Today);
+    // Allowed, by keyboard: Tab, then Enter.
+    press(&ui, Key::DownArrow);
+    pump(&main);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(engine.assistants()[0].notes, Level::Everything);
+    data.invoke_notes_chosen("claude".into(), 1);
+    pump(&main);
+    assert_eq!(engine.assistants()[0].notes, Level::Today);
+    // And by mouse.
     data.invoke_notes_chosen("claude".into(), 2);
     pump(&main);
     click(&button(&ui, "Allow"));
@@ -357,14 +384,27 @@ fn the_assistants_page_works_on_the_fixture_engine() {
         Some(AccessibleLiveness::Polite)
     );
     assert!(!has_button(&ui, "Open the note Site launch"));
+    // The next stop is Review: Words, with its Suggestions card in view in a
+    // short window.
     press(&ui, Key::Tab);
     press(&ui, " ");
+    ui.window().set_size(slint::LogicalSize::new(1120.0, 420.0));
     pump(&main);
+    assert_eq!(ui.get_page_title(), "Words");
+    assert!(main.assistants().is_none());
+    let card = with_role(&ui, "Suggestions", AccessibleRole::Groupbox).expect("the card");
+    let top = card.absolute_position().y;
+    assert!(top > 0.0 && top < 200.0, "the card's top is at {top}");
+    assert!(with_role(&ui, "Waiting suggestions", AccessibleRole::List).is_some());
     assert_eq!(
         engine.calls().len(),
         calls + 2,
-        "the next stop is Review, which nothing answers yet"
+        "it asked the engine nothing"
     );
+    ui.window()
+        .set_size(slint::LogicalSize::new(1120.0, 1400.0));
+    main.navigate(Page::Assistants);
+    pump(&main);
     engine.set_backed_up(true);
     click(&button(
         &ui,

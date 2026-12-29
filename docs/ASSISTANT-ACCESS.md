@@ -281,7 +281,7 @@ Assistants
 | Activity - today                                                             |
 | 2:20 PM  Claude Code saved a note: "Site launch"              [Open] [Undo]  |
 | 2:19 PM  Claude Code suggested 3 replacements                      [Review]  |
-| 2:14 PM  Claude Code read 12 dictations, back to today                       |
+| 2:14 PM  Claude Code read 12 dictations from today                           |
 +------------------------------------------------------------------------------+
 Words
 +------------------------------------------------------------------------------+

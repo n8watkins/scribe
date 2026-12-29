@@ -95,13 +95,39 @@ fn the_activity_says_what_was_done_by_day() {
         [
             "Today: 2:20 PM Claude Code saved a note: \"Site launch\"",
             "2:19 PM Claude Code suggested 3 replacements",
-            "2:14 PM Claude Code read 12 dictations, back to today",
-            "12:21 PM Claude Code read 1 note, from today",
+            "2:14 PM Claude Code read 12 dictations from today",
+            "12:21 PM Claude Code read 1 note from today",
             "Yesterday: 2:21 PM Claude Desktop read 148 dictations, back to Nov 30",
             "1:41 PM Claude Code saved a note",
             "Wednesday, Dec 23: 2:21 PM Claude Code saved a note: \"Questions for the paint shop\"",
         ]
     );
+}
+
+/// "Back to" a day only when what was read can span more than that day.
+#[test]
+fn a_read_says_which_days_it_reached() {
+    let mut model = model(Scene::Many);
+    let today = model.today();
+    let day = |ago: i64| today - TimeDelta::days(ago);
+    let mut said = |line: usize, entries: u32, oldest: chrono::NaiveDate| {
+        let activity = &mut model.listed.as_mut().unwrap().activity[line].activity;
+        activity.action = Action::ReadDictations;
+        activity.entries = entries;
+        activity.oldest_day = Some(oldest);
+        let text = model.activity()[line].text.clone();
+        text[text.find("read").unwrap()..].to_string()
+    };
+    // Read today.
+    assert_eq!(said(2, 5, day(0)), "read 5 dictations from today");
+    assert_eq!(said(2, 5, day(1)), "read 5 dictations, back to yesterday");
+    assert_eq!(said(2, 5, day(28)), "read 5 dictations, back to Nov 30");
+    assert_eq!(said(2, 1, day(0)), "read 1 dictation from today");
+    assert_eq!(said(2, 1, day(1)), "read 1 dictation from yesterday");
+    assert_eq!(said(2, 1, day(28)), "read 1 dictation from Nov 30");
+    // Read yesterday.
+    assert_eq!(said(4, 5, day(1)), "read 5 dictations from yesterday");
+    assert_eq!(said(4, 5, day(2)), "read 5 dictations, back to Dec 26");
 }
 
 #[test]
@@ -153,6 +179,11 @@ fn the_questions_say_what_is_at_stake() {
         "It can read all dictations Scribe still has, back to Nov 30."
     );
     assert_eq!(confirm.confirm, "Allow");
+    ask.oldest = Some(today);
+    assert_eq!(
+        everything_confirm(&ask, today).message,
+        "It can read all dictations Scribe still has, for now only today's."
+    );
     ask.what = What::Notes;
     ask.oldest = None;
     assert_eq!(

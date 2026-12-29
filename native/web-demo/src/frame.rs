@@ -446,6 +446,7 @@ impl PageShell for Shell {
             confirm: confirm.confirm.into(),
             cancel: "Cancel".into(),
             danger,
+            start_on_cancel: false,
             busy: false,
         };
         with_frame(|frame| {

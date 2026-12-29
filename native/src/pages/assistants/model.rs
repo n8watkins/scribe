@@ -194,15 +194,20 @@ fn status(assistant: &Assistant, now: DateTime<Utc>, zone: Zone) -> String {
     }
 }
 
-/// What a line of the activity says.
-fn sentence(line: &Line, today: NaiveDate) -> String {
+/// What a line of the activity says, on the day `done` it was done.
+fn sentence(line: &Line, done: NaiveDate, today: NaiveDate) -> String {
     let activity = &line.activity;
     let name = shorten(&activity.assistant_name, 32);
     let read = |unit: &str| {
         let count = format_count(activity.entries.into(), unit);
         match activity.oldest_day {
-            Some(day) if activity.entries == 1 => {
-                format!("{name} read {count}, from {}", day_words(day, today))
+            // One entry, or all of one day: "back to today" reads oddly.
+            Some(day)
+                if activity.entries == 1
+                    || day == today
+                    || (day == done && is_yesterday(day, today)) =>
+            {
+                format!("{name} read {count} from {}", day_words(day, today))
             }
             Some(day) => format!("{name} read {count}, back to {}", day_words(day, today)),
             None => format!("{name} read {count}"),
@@ -239,6 +244,7 @@ pub fn everything_confirm(ask: &Ask, today: NaiveDate) -> Confirm {
         What::Notes => "notes",
     };
     let back = match ask.oldest {
+        Some(day) if day == today => ", for now only today's".into(),
         Some(day) => format!(", back to {}", day_words(day, today)),
         None => String::new(),
     };
@@ -344,7 +350,7 @@ impl AssistantsModel {
                         String::new()
                     },
                     time: at.format("%-I:%M %p").to_string(),
-                    text: sentence(line, today),
+                    text: sentence(line, day, today),
                     title: shorten(line.title.as_deref().unwrap_or_default(), 60),
                     // A note deleted in History leaves a plain line.
                     note_id: match line.title {
