@@ -962,6 +962,12 @@ impl From<AudioRetention> for StoredAudioRetention {
     }
 }
 
+impl From<Option<u16>> for AudioRetention {
+    fn from(window: Option<u16>) -> Self {
+        window.map_or(Self::Forever, Self::Days)
+    }
+}
+
 impl AudioRetention {
     /// The window itself, before the text's window is applied.
     fn window(self, history: Option<u16>) -> Option<u16> {
@@ -1009,6 +1015,16 @@ impl AppSettings {
             dictation_audio: shorter(self.history_audio_retention_days.window(history), history),
             note_audio: shorter(self.notes_audio_retention_days.window(history), notes),
         }
+    }
+
+    /// Stores how long audio is kept now as the choice for it. To be called
+    /// before a text window changes, so that change moves no audio window it
+    /// was not asked to: an audio timer that follows the dictations, or one
+    /// longer than its text, would otherwise move along.
+    pub fn keep_audio_windows(&mut self) {
+        let windows = self.retention_windows();
+        self.history_audio_retention_days = windows.dictation_audio.into();
+        self.notes_audio_retention_days = windows.note_audio.into();
     }
 
     /// One-time migration of changed shipped defaults. Settings stored before
@@ -1819,6 +1835,42 @@ mod tests {
         let windows = settings.retention_windows();
         assert_eq!(windows.dictation_audio, Some(90), "the choice was kept");
         assert_eq!(windows.note_audio, None);
+    }
+
+    /// With the audio windows kept first, a text window that becomes longer
+    /// lengthens no audio, and a shorter one for dictations leaves the notes'
+    /// audio alone, whatever was stored before.
+    #[test]
+    fn audio_windows_that_are_kept_do_not_move_with_a_text_window() {
+        use AudioRetention::{Days, Forever, WithHistory};
+        for (stored, dictation_audio, note_audio) in [
+            // From before the timers: both follow the dictations' 30 days.
+            ((WithHistory, WithHistory), Some(30), Some(30)),
+            // Longer than the text: what is in force is kept.
+            ((Days(90), Forever), Some(30), Some(90)),
+            ((Days(7), Days(7)), Some(7), Some(7)),
+        ] {
+            let before = AppSettings {
+                history_retention_days: Some(30),
+                notes_retention_days: Some(90),
+                history_audio_retention_days: stored.0,
+                notes_audio_retention_days: stored.1,
+                ..AppSettings::default()
+            };
+            let mut kept = before.clone();
+            kept.keep_audio_windows();
+            assert_eq!(kept.retention_windows(), before.retention_windows());
+
+            kept.history_retention_days = None;
+            kept.notes_retention_days = None;
+            let windows = kept.retention_windows();
+            assert_eq!(windows.dictation_audio, dictation_audio, "{stored:?}");
+            assert_eq!(windows.note_audio, note_audio, "{stored:?}");
+
+            kept.history_retention_days = Some(7);
+            assert_eq!(kept.retention_windows().dictation_audio, Some(7));
+            assert_eq!(kept.retention_windows().note_audio, note_audio);
+        }
     }
 
     #[test]
