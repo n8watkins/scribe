@@ -145,7 +145,7 @@ pub const SPECIMENS: &[Specimen] = &[
     },
     Specimen {
         control: "button-stop",
-        states: &["rest", "hover", "focused", "disabled"],
+        states: BUTTON,
     },
     Specimen {
         control: "button-dense",

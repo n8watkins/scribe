@@ -8,7 +8,7 @@ import "../fonts/Inter-VariableFont.ttf";
 import "../fonts/DejaVuSansMono-Bold.ttf";
 import {
     Theme, ThemeName, CustomColors, TooltipLayer, IconName,
-    Button, ButtonKind, IconButton, LinkButton, OutsetStopButton,
+    Button, ButtonKind, IconButton, LinkButton,
     Toggle, Checkbox, Radio, Segmented, Slider,
     TextField, Editor, SearchField, SettingsSearch, DropDown, DateFilter, ColorField,
     Badge, BadgeKind, StatusDot, DotKind, Kbd, ProgressBar, Meter, InlineNotice, NoticeKind,
@@ -329,7 +329,8 @@ export component Cell inherits Window {
                     kind: ButtonKind.ghost;
                     text: "Cancel";
                 }
-                OutsetStopButton {
+                Button {
+                    kind: ButtonKind.stop;
                     text: "Clear history";
                 }
             }

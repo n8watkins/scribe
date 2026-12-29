@@ -192,6 +192,8 @@ export component Pressable {
     }
 }
 
+// `stop` is the red button: Stop while recording, and the confirm button of a
+// dialog whose answer cannot be undone.
 // `danger-fill` is History's toolbar "Clear all" (`.toolbar-row .secondary-button.danger`,
 // history.css): a red fill instead of the faint red text and border.
 // `ghost-danger` is `.ghost-button.danger` (Your data's "All history"): the
@@ -470,79 +472,6 @@ export component TextButton {
             width: 100%;
             height: 1px;
             background: Theme.p.accent-bright;
-        }
-        FocusRing {
-            width: 100%;
-            height: 100%;
-            shown: press.focus-visible;
-            radius: 0px;
-        }
-    }
-}
-
-// The confirm button of a danger dialog as today's window draws it: its
-// markup has `.stop-button` without `.primary-button`, so it keeps the
-// browser's own button shape (13 px text at 400, 1 x 6 px padding, square
-// corners and a 2 px outset border) in the stop button's colors. Kept
-// apart from `Button` so the shape is fixed in one place if today's window
-// gains the missing class.
-export component OutsetStopButton {
-    in property <string> text;
-    in property <bool> enabled <=> press.enabled;
-    callback clicked <=> press.clicked;
-    property <length> line: Theme.text-body * Theme.line-height;
-    // Its own height, or taller when its row stretches it (the dialog's
-    // actions are a flex row, so it takes the Cancel button's 28 px), with
-    // the text centered as a browser button centers it.
-    min-height: root.line + 2px + 4px;
-    preferred-height: self.min-height;
-    preferred-width: label.preferred-width + 12px + 4px;
-    min-width: self.preferred-width;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { press.activate(true); }
-    forward-focus: press;
-
-    press := Pressable {
-        width: 100%;
-        height: 100%;
-        Rectangle {
-            drop-shadow-offset-y: 8px;
-            drop-shadow-blur: 20px;
-            drop-shadow-color: Theme.dim-shadow(Theme.red(0.22), root.enabled);
-            background: Theme.dim(Theme.stop-bg, root.enabled);
-        }
-        // The outset border: light on top and left, dark on bottom and right.
-        Rectangle {
-            height: 2px;
-            y: 0;
-            background: Theme.dim(Theme.over(rgba(248, 113, 113, 0.72), Theme.stop-bg), root.enabled);
-        }
-        Rectangle {
-            width: 2px;
-            x: 0;
-            background: Theme.dim(Theme.over(rgba(248, 113, 113, 0.72), Theme.stop-bg), root.enabled);
-        }
-        Rectangle {
-            height: 2px;
-            y: parent.height - 2px;
-            x: 2px;
-            width: parent.width - 2px;
-            background: Theme.dim(#b34040, root.enabled);
-        }
-        Rectangle {
-            width: 2px;
-            x: parent.width - 2px;
-            y: 2px;
-            height: parent.height - 2px;
-            background: Theme.dim(#b34040, root.enabled);
-        }
-        label := Label {
-            x: 8px;
-            y: (parent.height - self.height) / 2;
-            text: root.text;
-            color: Theme.dim-on(Theme.stop-text, Theme.stop-bg, root.enabled);
         }
         FocusRing {
             width: 100%;
