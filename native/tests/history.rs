@@ -86,6 +86,44 @@ fn press(ui: &Ui, text: impl Into<slint::SharedString>) {
     slint::platform::update_timers_and_animations();
 }
 
+/// `pump` for what is made in steps: a clicked word is looked up in a field
+/// that is there only once the window asked for its elements, and the box
+/// opens where that word is.
+fn settle(main: &MainWindow, ui: &Ui) {
+    for _ in 0..5 {
+        pump(main);
+        let _ = all(ui, "Fix a word");
+    }
+}
+
+/// A point on the first word of the entry's text that is said as `label`.
+fn text_corner(ui: &Ui, label: &str) -> slint::LogicalPosition {
+    let text = with_role(ui, label, AccessibleRole::Button).expect(label);
+    let at = text.absolute_position();
+    slint::LogicalPosition::new(at.x + 6.0, at.y + 8.0)
+}
+
+/// The left button down at one point and up at another.
+fn drag(ui: &Ui, from: slint::LogicalPosition, to: slint::LogicalPosition) {
+    let window = ui.window();
+    let button = slint::platform::PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position: from });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: from,
+        button,
+    });
+    window.dispatch_event(WindowEvent::PointerMoved { position: to });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: to,
+        button,
+    });
+    slint::platform::update_timers_and_animations();
+}
+
+fn fix_field(ui: &Ui) -> ElementHandle {
+    with_role(ui, "What should this say?", AccessibleRole::TextInput).expect("the box's field")
+}
+
 fn search(ui: &Ui, main: &MainWindow, text: &str) {
     let field =
         with_role(ui, "Search transcripts", AccessibleRole::TextInput).expect("the search field");
@@ -455,6 +493,158 @@ fn the_history_page_works_on_the_fixture_engine() {
     pump(&main);
     assert_eq!(main.page(), Page::LocalAi);
     assert!(main.history().is_none(), "leaving the page drops its state");
+
+    // ---- fixing a word ----
+    let words = Arc::new(FixtureHistory::new(0, None));
+    words.set_words_scene();
+    main.use_history(words.clone(), player.clone());
+    main.navigate(Page::History);
+    settle(&main, &ui);
+    let data = ui.global::<scribe_native::ui::HistoryData>();
+
+    // A click near the start of the first text is on its first word; the box
+    // opens with that word chosen, so typing replaces it.
+    let start = text_corner(&ui, "Fix a word: Send");
+    drag(&ui, start, start);
+    settle(&main, &ui);
+    assert!(with_role(&ui, "Fix a word", AccessibleRole::Groupbox).is_some());
+    assert_eq!(fix_field(&ui).accessible_value().unwrap(), "Send");
+    assert!(data.get_fix_top() < data.get_fix_bottom());
+    for key in ["B", "r", "i", "n", "g"] {
+        press(&ui, key);
+    }
+    with_role(&ui, "Fix", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    settle(&main, &ui);
+    assert!(words.calls().contains(&"fix fx00001 0+4".to_string()));
+    assert_eq!(
+        data.get_fix_message(),
+        "Fixed. Write Bring every time? It would have changed 1 of your last 12 dictations."
+    );
+    with_role(&ui, "Every time", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    settle(&main, &ui);
+    assert!(words.calls().contains(&"every-time fx00001".to_string()));
+    assert_eq!(data.get_fix_message(), "Send is now written as Bring.");
+    with_role(&ui, "Close", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    settle(&main, &ui);
+    assert!(with_role(&ui, "Fix a word", AccessibleRole::Groupbox).is_none());
+
+    // A drag chooses the words it passes; Escape changes nothing.
+    let start = text_corner(&ui, "Fix a word: Bring");
+    drag(
+        &ui,
+        start,
+        slint::LogicalPosition::new(start.x + 90.0, start.y),
+    );
+    settle(&main, &ui);
+    let chosen = fix_field(&ui).accessible_value().unwrap().to_string();
+    assert!(chosen.starts_with("Bring the"), "{chosen}");
+    press(&ui, Key::Escape);
+    settle(&main, &ui);
+    assert!(with_role(&ui, "Fix a word", AccessibleRole::Groupbox).is_none());
+    assert_eq!(
+        words
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("fix "))
+            .count(),
+        1
+    );
+
+    // The keyboard alone, from the second row's check box: the text is the
+    // next stop, the arrow keys go over its words, Shift takes several.
+    let text = text_corner(&ui, "Fix a word: The");
+    let check = all(&ui, "Select transcript for combine")
+        .into_iter()
+        .find(|b| (b.absolute_position().y - text.y).abs() < 60.0)
+        .expect("the second row's check box");
+    check.mock_single_click(slint::platform::PointerEventButton::Left);
+    press(&ui, Key::Tab);
+    for _ in 0..5 {
+        press(&ui, Key::RightArrow);
+    }
+    settle(&main, &ui);
+    assert!(with_role(&ui, "Fix a word: fern", AccessibleRole::Button).is_some());
+    let shift: slint::SharedString = Key::Shift.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    press(&ui, Key::RightArrow);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    settle(&main, &ui);
+    assert!(with_role(&ui, "Fix these words: fern wick", AccessibleRole::Button).is_some());
+    press(&ui, Key::Return);
+    settle(&main, &ui);
+    assert_eq!(fix_field(&ui).accessible_value().unwrap(), "fern wick");
+
+    // A dictation arrives: the box and the list stay as they are.
+    words.dictate();
+    main.history()
+        .unwrap()
+        .on_event(&scribe_native::pages::history::fixtures::dictated());
+    settle(&main, &ui);
+    assert_eq!(records(&ui), "1-12 of 12 local records");
+    assert_eq!(fix_field(&ui).accessible_value().unwrap(), "fern wick");
+
+    // Tab goes round inside the box: Fix, Cancel, the field, where the text
+    // is typed over and Enter fixes it.
+    for _ in 0..3 {
+        press(&ui, Key::Tab);
+        settle(&main, &ui);
+    }
+    fix_field(&ui).set_accessible_value("Fernhill");
+    press(&ui, Key::Return);
+    settle(&main, &ui);
+    assert!(words.calls().contains(&"fix fx00002 26+9".to_string()));
+    assert!(with_role(&ui, "Just this once", AccessibleRole::Button).is_some());
+    // It has the focus: Enter answers it, and the new entry comes.
+    press(&ui, Key::Return);
+    settle(&main, &ui);
+    assert!(with_role(&ui, "Fix a word", AccessibleRole::Groupbox).is_none());
+    assert_eq!(records(&ui), "1-13 of 13 local records");
+    assert_eq!(
+        words
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("every-time"))
+            .count(),
+        1,
+        "only the first one"
+    );
+
+    // A rule's word, twice put back: the rule is off, and on again.
+    let page = main.history().unwrap();
+    let text = page.model().transcript("fx00002").unwrap().text.clone();
+    page.choose_words("fx00002", &text, 2, 2);
+    settle(&main, &ui);
+    assert!(find(&ui, "Written by your rule: lan turn -> lantern").is_some());
+    with_role(&ui, "Put back lan turn", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    settle(&main, &ui);
+    assert!(find(&ui, "You put this back twice, so the rule is off.").is_some());
+    with_role(&ui, "Turn it back on", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    settle(&main, &ui);
+    assert!(find(&ui, "lan turn is now written as lantern.").is_some());
+    // The entry goes while the box is open; closing it reads the list again.
+    scribe_native::pages::history::engine::HistoryEngine::delete(words.as_ref(), "fx00002")
+        .unwrap();
+    page.on_event(&scribe_native::pages::history::fixtures::dictated());
+    press(&ui, Key::Escape);
+    settle(&main, &ui);
+    assert!(with_role(&ui, "Fix a word", AccessibleRole::Groupbox).is_none());
+    assert_eq!(records(&ui), "1-12 of 12 local records");
+    drop(page);
+    main.navigate(Page::Home);
+    pump(&main);
 
     // ---- a long history ----
     let long = Arc::new(FixtureHistory::new(5_000, None));

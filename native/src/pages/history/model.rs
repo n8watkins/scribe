@@ -14,6 +14,8 @@ use scribe_core::{
 };
 
 use super::engine::{HistorySettings, SearchQuery};
+use super::fix::{FixBox, FixView};
+use super::words;
 
 /// Rows per page (`pageSize`).
 pub const PAGE_SIZE: u32 = 25;
@@ -221,6 +223,11 @@ pub struct HistoryModel {
     pub combining: bool,
     pub saving_combined: bool,
     pub combine_copied: bool,
+    /// The word being fixed.
+    pub fix: Option<FixBox>,
+    /// The page to read again once that is over: the list does not change
+    /// under the open box.
+    pub stale: Option<u32>,
     pub settings: HistorySettings,
     pub zone: Zone,
 }
@@ -245,6 +252,8 @@ impl Default for HistoryModel {
             combining: false,
             saving_combined: false,
             combine_copied: false,
+            fix: None,
+            stale: None,
             settings: HistorySettings::default(),
             zone: Zone::Local,
         }
@@ -446,6 +455,7 @@ impl HistoryModel {
                 saving: self.saving_combined,
                 copied: self.combine_copied,
             }),
+            fix: self.fix.as_ref().and_then(FixBox::view),
             rows,
         }
     }
@@ -455,16 +465,28 @@ impl HistoryModel {
         let playing = self.playing.as_deref() == Some(t.id.as_str());
         let expandable = can_expand(&t.text);
         let offer_analyze = self.notes_only() && self.settings.notes_analysis_enabled;
+        let expanded = expandable && self.expanded.contains(&t.id);
+        let paragraphs = lines(&t.text);
         RowView {
+            words_before: if expanded {
+                words::before_each(&paragraphs)
+            } else {
+                Vec::new()
+            },
+            fixing: self
+                .fix
+                .as_ref()
+                .filter(|fix| fix.id == t.id)
+                .map(|fix| fix.words),
             id: t.id.clone(),
             first: index == 0,
             date: format_date_time(t.created_at, self.zone),
             clamp_text: clamp_text(&t.text),
-            paragraphs: lines(&t.text),
+            paragraphs,
             text: t.text.clone(),
             meta: transcript_meta(t),
             can_expand: expandable,
-            expanded: expandable && self.expanded.contains(&t.id),
+            expanded,
             selected: self.selected.contains(&t.id),
             busy,
             has_audio: t.audio_path.is_some(),
@@ -511,6 +533,11 @@ pub struct RowView {
     /// The text's lines as `white-space: pre-wrap` keeps them (an empty
     /// one is a blank line), for the open row.
     pub paragraphs: Vec<String>,
+    /// How many of the entry's words come before each of them (none for a
+    /// closed row, which shows no paragraphs).
+    pub words_before: Vec<usize>,
+    /// The first and last word being fixed.
+    pub fixing: Option<(usize, usize)>,
     pub text: String,
     pub meta: String,
     pub can_expand: bool,
@@ -560,5 +587,6 @@ pub struct HistoryView {
     pub clear_enabled: bool,
     pub clear_text: String,
     pub combine: Option<CombineView>,
+    pub fix: Option<FixView>,
     pub rows: Vec<RowView>,
 }

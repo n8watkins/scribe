@@ -10,13 +10,13 @@
 //
 // Every control is a Tab stop in today's order: the tabs (one stop, the
 // arrow keys inside), the search, Clear all, Settings, From, To, Sort,
-// Combine, Select all, then each row's check box, See more and buttons, then
-// Previous and Next. A control the keyboard reaches in the list is scrolled
-// into view.
+// Combine, Select all, then each row's check box, text (one stop, the arrow
+// keys choose a word in it), See more and buttons, then Previous and Next. A
+// control the keyboard reaches in the list is scrolled into view.
 import {
     Theme, Label, WrapLabel, Icon, IconName, Button, ButtonKind, IconButton, TextButton,
     Checkbox, SearchField, DateFilter, Day, DropDown, Tabs, TabItem, InlineNotice, NoticeKind,
-    ScrollArea, SectionHeading, Pressable, FocusRing, Editor,
+    ScrollArea, SectionHeading, Pressable, FocusRing, Editor, SpokenLabel, TextField,
 } from "../kit/kit.slint";
 import { FocusReturn } from "../kit/kit.slint";
 
@@ -49,6 +49,23 @@ export struct HistoryRow {
     analysis: string,
     analysis-lines: [string],
     analysis-model: string,
+    // How many of the text's words come before each paragraph (open rows).
+    words-before: [int],
+    // The words being fixed, the first and the last; -1 for none.
+    fix-from: int,
+    fix-to: int,
+}
+
+// Where a word is in its text, in bytes.
+export struct WordSpan {
+    start: int,
+    end: int,
+}
+
+// A rule that can have written the word being fixed.
+export struct FixRule {
+    line: string,
+    put-back: string,
 }
 
 // Lines of text kept as they were typed (`white-space: pre-wrap`), each
@@ -101,6 +118,37 @@ export global HistoryData {
     in property <string> combined-count;
     in property <bool> saving-combined;
     in property <bool> combine-copied;
+
+    // Fixing a word (`src/pages/history/fix.rs`). 0 no box, 1 what should
+    // this say, 2 write it every time, 3 something to read.
+    in property <int> fix-stage;
+    // The words the box is about, as the entry has them.
+    in property <string> fix-text;
+    in property <string> fix-message;
+    in property <string> fix-error;
+    in property <[FixRule]> fix-rules;
+    in property <[string]> fix-warnings;
+    // The rule can be turned on again.
+    in property <bool> fix-turn-on;
+    // Where those words are in the window, once the row has said it: their
+    // left edge, the top of their first line and the bottom of their last.
+    in-out property <length> fix-x;
+    in-out property <length> fix-top;
+    in-out property <length> fix-bottom;
+    // It has said so: the box opens where it stays.
+    in-out property <bool> fix-placed;
+    // The words of a text; the word nearest to the second one that is on
+    // the first one's line; and what the words from one to another say.
+    pure callback words(string) -> [WordSpan];
+    pure callback reach(string, int, int) -> int;
+    pure callback said(string, int, int) -> string;
+    // The entry, its text as it is shown, the first and the last word.
+    callback choose-words(string, string, int, int);
+    callback fix(string);
+    callback fix-every-time();
+    callback put-back(int);
+    callback turn-rule-on();
+    callback close-fix();
 
     callback tab-changed(int);
     callback query-edited(string);
@@ -289,6 +337,652 @@ component Analysis {
     }
 }
 
+// Finds the word at a point of a text, and where words are drawn. Only a
+// `TextInput` says where a character is, so this lays the same text out in
+// one that nobody sees. Moving its cursor starts the window's blink timer,
+// which stops when the field goes: so a field is made when it is needed and
+// goes right after, and an idle page wakes nothing.
+component WordProbe {
+    in property <string> text;
+    in property <length> font-size;
+    // The height of a line, and the lines that can be seen (0: all).
+    in property <length> line;
+    in property <int> max-lines;
+    // Looks again on each change.
+    in property <int> tick;
+    // Where the button went down, and where the pointer is.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <length> at-x;
+    in property <length> at-y;
+    // The words to place, -1 for none.
+    in property <int> from;
+    in property <int> to;
+    // The words nearest to both points, and whether the pointer is on its.
+    callback looked(press: int, at: int, hit: bool);
+    // The words that were placed: the first one's left edge and line, where
+    // that line ends, and the last one's right edge and line.
+    callback placed(from: int, to: int, x1: length, row1: int, edge: length, x2: length, row2: int);
+    // They go past the lines that can be seen, whose last word is this.
+    callback past(word: int);
+
+    property <[WordSpan]> words: HistoryData.words(root.text);
+    property <length> found-x;
+    property <length> found-y;
+    property <int> low;
+    property <int> high;
+    property <length> edge;
+
+    input := TextInput {
+        visible: false;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        single-line: false;
+        read-only: true;
+        wrap: word-wrap;
+        vertical-alignment: top;
+        // `WrapLabel`'s, so the lines are the same.
+        line-height-factor: Theme.line-height / (Theme.ascent + Theme.descent);
+        accessible-role: none;
+        cursor-position-changed(at) => {
+            root.found-x = at.x;
+            root.found-y = at.y;
+        }
+    }
+
+    function go(byte: int) {
+        input.set-selection-offsets(byte, byte);
+    }
+    function found-row() -> int {
+        return round(root.found-y / root.line);
+    }
+    pure function row-at(y: length) -> int {
+        // A drag below the last line that can be seen stays on it.
+        return max(0, root.max-lines > 0 ? min(floor(y / root.line), root.max-lines - 1) : floor(y / root.line));
+    }
+    function halve(x: length, row: int) {
+        if root.low < root.high {
+            let middle = floor((root.low + root.high + 1) / 2);
+            root.go(root.words[middle].start);
+            if root.found-row() < row || (root.found-row() == row && root.found-x <= x) {
+                root.low = middle;
+            } else {
+                root.high = middle - 1;
+            }
+        }
+    }
+    // The last word that begins before a point. Slint has no loop; 16
+    // halvings find one of 65,000 words, seven hours of speech.
+    function seek(x: length, row: int) -> int {
+        root.low = 0;
+        root.high = root.words.length - 1;
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        root.halve(x, row);
+        return root.low;
+    }
+    function look() {
+        if root.words.length == 0 {
+            root.looked(-1, -1, false);
+            return;
+        }
+        let row = root.row-at(root.at-y);
+        let press = root.seek(root.press-x, root.row-at(root.press-y));
+        let at = root.seek(root.at-x, row);
+        root.go(root.words[at].start);
+        let after-start = root.found-row() < row || (root.found-row() == row && root.found-x <= root.at-x);
+        root.go(root.words[at].end);
+        let before-end = root.found-row() > row || (root.found-row() == row && root.at-x <= root.found-x);
+        // This can change which words are to be placed.
+        root.looked(press, at, after-start && before-end);
+        if root.from >= 0 {
+            root.place();
+        }
+    }
+    function place() {
+        let from = root.from;
+        let to = root.to;
+        root.go(root.words[from].start);
+        let x1 = root.found-x;
+        let row1 = root.found-row();
+        root.go(root.words[to].end);
+        let x2 = root.found-x;
+        let row2 = root.found-row();
+        if root.max-lines > 0 && row2 >= root.max-lines {
+            root.past(root.seek(100000px, root.max-lines - 1));
+            // Other words now: they are asked for on their own.
+            if root.from != from || root.to != to {
+                return;
+            }
+        }
+        root.edge = root.width;
+        if row2 > row1 {
+            root.go(root.words[root.seek(100000px, row1)].end);
+            // A word broken over two lines goes to the end of its first.
+            if root.found-row() == row1 {
+                root.edge = root.found-x;
+            }
+        }
+        root.placed(from, to, x1, row1, root.edge, x2, row2);
+    }
+    init => {
+        root.look();
+    }
+    changed tick => {
+        root.look();
+    }
+}
+
+// A paragraph of an entry whose words can be clicked: the word under the
+// pointer lights up, a click chooses it, and a drag chooses several. The
+// text is drawn as any other (`WrapLabel`), over the marks.
+component WordLine {
+    in property <string> text;
+    in property <int> max-lines;
+    // The entry's whole text, and the number of this paragraph's first word
+    // in it: outside this component, words have their number in the entry.
+    in property <string> entry-text;
+    in property <int> first;
+    // The words to mark, for the open box (`boxed`) or for the keyboard.
+    in property <int> from: -1;
+    in property <int> to: -1;
+    in property <bool> boxed;
+    // The left button went down here.
+    callback pressed();
+    callback chosen(from: int, to: int);
+    // The marked words are here now.
+    callback shown(y: length, height: length);
+    // They go past the last line that can be seen, whose last word is this.
+    callback past(word: int);
+
+    property <length> font-size: Theme.text-button;
+    property <length> line: root.font-size * Theme.line-height;
+    // Asked for only while something is marked.
+    property <int> count: HistoryData.words(root.text).length;
+    property <bool> marked: root.from >= 0 && root.to >= root.first && root.from < root.first + root.count;
+    property <int> hover-from: -1;
+    property <int> hover-to: -1;
+    property <bool> hovering: !root.marked && root.hover-from >= 0 && (touch.has-hover || root.holding);
+    property <int> show-from: root.marked ? max(root.from - root.first, 0) : root.hovering ? root.hover-from : -1;
+    property <int> show-to: root.marked ? min(root.to - root.first, root.count - 1) : root.hovering ? root.hover-to : -1;
+
+    // The pointer.
+    property <bool> holding;
+    property <bool> dragged;
+    property <bool> released;
+    property <length> press-x;
+    property <length> press-y;
+    property <length> at-x;
+    property <length> at-y;
+
+    // The questions to the probe, and the last one it answered.
+    property <bool> probing;
+    property <int> tick;
+    property <int> answered;
+
+    // Where the marks are, and for which words and which text.
+    property <int> placed-from: -1;
+    property <int> placed-to: -1;
+    property <string> placed-text;
+    property <length> placed-width;
+    property <length> x1;
+    property <length> x2;
+    property <length> edge;
+    property <int> row1;
+    property <int> row2;
+    property <bool> placed: root.show-from >= 0 && root.placed-from == root.show-from && root.placed-to == root.show-to && root.placed-text == root.text && root.placed-width == root.width;
+    property <int> last-row: root.max-lines > 0 ? min(root.row2, root.max-lines - 1) : root.row2;
+    property <int> first-row: min(root.row1, root.last-row);
+    property <brush> mark: root.marked || root.dragged ? Theme.p.accent-soft : Theme.p.accent-glow;
+
+    min-width: label.min-width;
+    preferred-width: label.preferred-width;
+    min-height: label.min-height;
+    preferred-height: label.preferred-height;
+
+    function ask() {
+        root.tick += 1;
+        root.probing = true;
+    }
+    function place-marks() {
+        if root.show-from >= 0 && !root.placed {
+            root.ask();
+        }
+    }
+    // A line made while the box is open (See more, a fixed entry) has its
+    // words from the start.
+    init => {
+        root.place-marks();
+    }
+    changed show-from => {
+        root.place-marks();
+    }
+    changed show-to => {
+        root.place-marks();
+    }
+    changed text => {
+        root.hover-from = -1;
+        root.place-marks();
+    }
+    changed width => {
+        root.place-marks();
+    }
+
+    // The box opens beside the words, wherever the list has them.
+    property <bool> tells: root.boxed && root.marked && root.placed;
+    property <length> tell-x: root.tells ? root.absolute-position.x + root.x1 : 0px;
+    property <length> tell-top: root.tells ? root.absolute-position.y + root.first-row * root.line : 0px;
+    property <length> tell-bottom: root.tells ? root.absolute-position.y + (root.last-row + 1) * root.line : 0px;
+    function tell() {
+        if root.tells {
+            HistoryData.fix-x = root.tell-x;
+            HistoryData.fix-top = root.tell-top;
+            HistoryData.fix-bottom = root.tell-bottom;
+            HistoryData.fix-placed = true;
+        }
+    }
+    changed tell-x => {
+        root.tell();
+    }
+    changed tell-top => {
+        root.tell();
+    }
+    changed tell-bottom => {
+        root.tell();
+    }
+
+    // One to three pieces, as a selection is drawn: the first line, the
+    // lines between, and the last.
+    if root.placed: Rectangle {
+        property <length> end: root.row2 > root.row1 ? root.edge : root.x2;
+        x: max(0px, root.x1 - 2px);
+        y: root.first-row * root.line;
+        width: min(root.width, self.end + 2px) - self.x;
+        height: root.line;
+        border-radius: 3px;
+        background: root.mark;
+    }
+    if root.placed && root.last-row > root.first-row + 1: Rectangle {
+        x: 0;
+        y: (root.first-row + 1) * root.line;
+        width: root.width;
+        height: (root.last-row - root.first-row - 1) * root.line;
+        border-radius: 3px;
+        background: root.mark;
+    }
+    if root.placed && root.last-row > root.first-row: Rectangle {
+        x: 0;
+        y: root.last-row * root.line;
+        width: root.last-row < root.row2 ? root.width : min(root.width, root.x2 + 2px);
+        height: root.line;
+        border-radius: 3px;
+        background: root.mark;
+    }
+    label := WrapLabel {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        font-size: root.font-size;
+        color: Theme.p.text-secondary;
+        max-lines: root.max-lines;
+        wrap: TextWrap.word-wrap;
+    }
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: root.hovering ? MouseCursor.pointer : MouseCursor.default;
+        pointer-event(event) => {
+            // The list took the press to scroll, or the page went.
+            if event.kind == PointerEventKind.cancel {
+                root.holding = false;
+                root.dragged = false;
+                root.released = false;
+                root.hover-from = -1;
+                return;
+            }
+            root.at-x = self.mouse-x;
+            root.at-y = self.mouse-y;
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+                root.holding = true;
+                root.dragged = false;
+                root.released = false;
+                root.pressed();
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.holding {
+                root.holding = false;
+                root.released = true;
+            } else if root.holding && (abs(root.at-x - root.press-x) > 4px || abs(root.at-y - root.press-y) > 4px) {
+                root.dragged = true;
+            }
+            root.ask();
+        }
+    }
+    if root.probing: WordProbe {
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        font-size: root.font-size;
+        line: root.line;
+        max-lines: root.max-lines;
+        tick: root.tick;
+        press-x: root.press-x;
+        press-y: root.press-y;
+        at-x: root.at-x;
+        at-y: root.at-y;
+        from: root.show-from;
+        to: root.show-to;
+        looked(press, at, hit) => {
+            root.answered = root.tick;
+            if root.dragged && press >= 0 {
+                let reached = HistoryData.reach(root.entry-text, root.first + press, root.first + at) - root.first;
+                root.hover-from = min(press, reached);
+                root.hover-to = max(press, reached);
+            } else {
+                root.hover-from = hit ? at : -1;
+                root.hover-to = root.hover-from;
+            }
+            if root.released {
+                root.released = false;
+                root.dragged = false;
+                if root.hover-from >= 0 {
+                    root.chosen(root.first + root.hover-from, root.first + root.hover-to);
+                }
+            }
+        }
+        placed(from, to, x1, row1, edge, x2, row2) => {
+            root.x1 = x1;
+            root.row1 = row1;
+            root.edge = edge;
+            root.x2 = x2;
+            root.row2 = row2;
+            root.placed-from = from;
+            root.placed-to = to;
+            root.placed-text = root.text;
+            root.placed-width = root.width;
+            if root.marked {
+                root.shown(root.first-row * root.line, (root.last-row - root.first-row + 1) * root.line);
+            }
+        }
+        past(word) => {
+            if root.marked {
+                root.past(root.first + word);
+            }
+        }
+    }
+    // Gone soon after the last answer; never before one.
+    Timer {
+        interval: 300ms;
+        running: root.probing;
+        triggered => {
+            if root.answered == root.tick {
+                root.probing = false;
+            }
+        }
+    }
+}
+
+// The paragraphs of an open entry, each a `WordLine`.
+component WordLines {
+    in property <HistoryRow> entry;
+    in property <int> from: -1;
+    in property <int> to: -1;
+    callback pressed();
+    callback chosen(from: int, to: int);
+    callback shown(y: length, height: length);
+    VerticalLayout {
+        for line[i] in root.entry.paragraphs: WordLine {
+            text: line == "" ? " " : line;
+            entry-text: root.entry.text;
+            first: root.entry.words-before[i];
+            from: root.from;
+            to: root.to;
+            boxed: root.entry.fix-from >= 0;
+            pressed => {
+                root.pressed();
+            }
+            chosen(from, to) => {
+                root.chosen(from, to);
+            }
+            shown(y, height) => {
+                root.shown(self.y + y, height);
+            }
+        }
+    }
+}
+
+// An entry's text: three lines at most, or up to six and then scrolling
+// when open. A click on a word opens the box that fixes it. It is one Tab
+// stop, whose arrow keys choose a word (with Shift, several), and Enter or
+// Space opens the same box.
+component EntryText {
+    in property <HistoryRow> entry;
+    in property <length> line;
+    in property <length> open-max;
+    // The keyboard is here: the list shows it.
+    callback reveal();
+
+    // The keyboard's words: where Shift began, and the one it is on.
+    property <int> anchor;
+    property <int> caret;
+    property <int> last: max(0, HistoryData.words(root.entry.text).length - 1);
+    property <int> key-from: min(root.anchor, root.caret, root.last);
+    property <int> key-to: min(max(root.anchor, root.caret), root.last);
+    // The focus came with a press of the mouse on the text, which shows no
+    // ring; the control itself cannot tell (the text takes the press).
+    property <bool> by-mouse;
+    property <bool> pressing;
+    property <bool> ring: press.focus-visible && !root.by-mouse;
+    property <int> from: root.entry.fix-from >= 0 ? root.entry.fix-from : root.ring ? root.key-from : -1;
+    property <int> to: root.entry.fix-from >= 0 ? root.entry.fix-to : root.ring ? root.key-to : -1;
+
+    // A fix can have more words than before, or fewer: the keyboard is on
+    // them when the box goes.
+    property <int> fix-from: root.entry.fix-from;
+    property <int> fix-to: root.entry.fix-to;
+    function follow() {
+        if root.fix-from >= 0 {
+            root.anchor = root.fix-from;
+            root.caret = root.fix-to;
+        }
+    }
+    changed fix-from => {
+        root.follow();
+    }
+    changed fix-to => {
+        root.follow();
+    }
+
+    accessible-role: button;
+    accessible-label: (root.key-from == root.key-to ? "Fix a word: " : "Fix these words: ") + HistoryData.said(root.entry.text, root.key-from, root.key-to);
+    accessible-description: "The left and right arrow keys choose a word, with Shift several.";
+    accessible-action-default => {
+        press.activate(true);
+    }
+
+    function pressed-here() {
+        root.pressing = !press.has-focus;
+        root.by-mouse = true;
+        if root.pressing {
+            press.focus-now();
+        }
+    }
+    function choose(from: int, to: int) {
+        root.anchor = from;
+        root.caret = to;
+        HistoryData.choose-words(root.entry.id, root.entry.text, from, to);
+    }
+    function step(to: int, extend: bool) {
+        let word = max(0, min(to, root.last));
+        root.by-mouse = false;
+        if extend {
+            root.caret = HistoryData.reach(root.entry.text, root.anchor, word);
+        } else {
+            root.anchor = word;
+            root.caret = word;
+        }
+    }
+
+    press := Pressable {
+        width: parent.width - 2px;
+        height: 100%;
+        key(event) => {
+            if event.text == Key.LeftArrow {
+                root.step(root.caret - 1, event.modifiers.shift);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.step(root.caret + 1, event.modifiers.shift);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.step(0, event.modifiers.shift);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.step(root.last, event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+        clicked => {
+            HistoryData.choose-words(root.entry.id, root.entry.text, root.key-from, root.key-to);
+        }
+        changed has-focus => {
+            if self.has-focus {
+                root.by-mouse = root.pressing;
+                root.pressing = false;
+                if root.ring {
+                    root.reveal();
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        // Three lines at most, the last one ending in "…"
+        // (`-webkit-line-clamp: 3`). A text given `max-lines` measures
+        // one line high, so the height comes from the whole text.
+        if !root.entry.expanded: clamp := Rectangle {
+            height: min(whole.preferred-height, 3 * root.line);
+            whole := WrapLabel {
+                visible: false;
+                x: 0;
+                width: parent.width;
+                text: root.entry.clamp-text;
+                font-size: Theme.text-button;
+                wrap: TextWrap.word-wrap;
+            }
+            WordLine {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: root.entry.clamp-text;
+                max-lines: 3;
+                entry-text: root.entry.text;
+                from: root.from;
+                to: root.to;
+                boxed: root.entry.fix-from >= 0;
+                pressed => {
+                    root.pressed-here();
+                }
+                chosen(from, to) => {
+                    root.choose(from, to);
+                }
+                // The keyboard stays on the words that can be seen; See
+                // more shows the rest.
+                past(word) => {
+                    if root.entry.fix-from < 0 {
+                        root.caret = word;
+                        root.anchor = min(root.anchor, word);
+                    }
+                }
+            }
+        }
+        if root.entry.expanded: full := Rectangle {
+            property <length> wanted: probe.preferred-height;
+            property <bool> scrolls: self.wanted > root.open-max + 0.5px;
+            height: min(self.wanted, root.open-max);
+            // Measured at the width the text gets when it does not
+            // scroll (`padding-right: 2px`).
+            probe := Paragraphs {
+                visible: false;
+                x: 0;
+                width: parent.width - 2px;
+                lines: root.entry.paragraphs;
+            }
+            if !full.scrolls: WordLines {
+                x: 0;
+                y: 0;
+                width: parent.width - 2px;
+                entry: root.entry;
+                from: root.from;
+                to: root.to;
+                pressed => {
+                    root.pressed-here();
+                }
+                chosen(from, to) => {
+                    root.choose(from, to);
+                }
+            }
+            if full.scrolls: area := ScrollArea {
+                width: parent.width;
+                height: parent.height;
+                content-height: inner.preferred-height;
+                inner := WordLines {
+                    width: parent.width - 2px;
+                    entry: root.entry;
+                    from: root.from;
+                    to: root.to;
+                    pressed => {
+                        root.pressed-here();
+                    }
+                    chosen(from, to) => {
+                        root.choose(from, to);
+                    }
+                    // The keyboard's word stays in view.
+                    shown(y, height) => {
+                        if root.entry.fix-from < 0 {
+                            if y < -area.scroll-y {
+                                area.scroll-y = -y;
+                            } else if y + height > area.visible-height - area.scroll-y {
+                                area.scroll-y = area.visible-height - y - height;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    FocusRing {
+        x: -4px;
+        y: -2px;
+        width: parent.width + 8px;
+        height: parent.height + 4px;
+        shown: root.ring;
+    }
+}
+
 // One row (`TranscriptRow` in `.history-row`): the check box, the date, the
 // text (three lines, or up to six and then scrolling when open), the note's
 // analysis, the details with See more, and the buttons in two rows.
@@ -367,57 +1061,12 @@ component HistoryItem {
             Rectangle {
                 height: 3px;
             }
-            // Three lines at most, the last one ending in "…"
-            // (`-webkit-line-clamp: 3`). A text given `max-lines` measures
-            // one line high, so the height comes from the whole text.
-            if !root.entry.expanded: clamp := Rectangle {
-                height: min(whole.preferred-height, 3 * root.line);
-                whole := WrapLabel {
-                    visible: false;
-                    x: 0;
-                    width: parent.width;
-                    text: root.entry.clamp-text;
-                    font-size: Theme.text-button;
-                    wrap: TextWrap.word-wrap;
-                }
-                WrapLabel {
-                    x: 0;
-                    y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    text: root.entry.clamp-text;
-                    font-size: Theme.text-button;
-                    color: Theme.p.text-secondary;
-                    max-lines: 3;
-                    wrap: TextWrap.word-wrap;
-                }
-            }
-            if root.entry.expanded: full := Rectangle {
-                property <length> wanted: probe.preferred-height;
-                property <bool> scrolls: self.wanted > root.open-max + 0.5px;
-                height: min(self.wanted, root.open-max);
-                // Measured at the width the text gets when it does not
-                // scroll (`padding-right: 2px`).
-                probe := Paragraphs {
-                    visible: false;
-                    x: 0;
-                    width: parent.width - 2px;
-                    lines: root.entry.paragraphs;
-                }
-                if !full.scrolls: Paragraphs {
-                    x: 0;
-                    y: 0;
-                    width: parent.width - 2px;
-                    lines: root.entry.paragraphs;
-                }
-                if full.scrolls: ScrollArea {
-                    width: parent.width;
-                    height: parent.height;
-                    content-height: inner.preferred-height;
-                    inner := Paragraphs {
-                        width: parent.width - 2px;
-                        lines: root.entry.paragraphs;
-                    }
+            EntryText {
+                entry: root.entry;
+                line: root.line;
+                open-max: root.open-max;
+                reveal => {
+                    root.reveal();
                 }
             }
             if root.entry.analysis != "": VerticalLayout {
@@ -710,9 +1359,328 @@ export component CombinePreview {
     }
 }
 
-// The page. Its combine preview covers the whole window, so the frame draws
-// it (`PageOverlays` in `host.slint`): Slint draws nothing of an element
-// outside its parent's box.
+// A button of the fix box, one stop of its Tab order.
+component FixButton inherits HorizontalLayout {
+    in property <string> text;
+    in property <ButtonKind> kind: ButtonKind.secondary;
+    // Its place in the order; the stop that is to take the focus, looked at
+    // again on each change of `asked`.
+    in property <int> stop;
+    in property <int> wanted;
+    in property <int> asked;
+    out property <bool> focus-visible: button.focus-visible;
+    callback reached(int);
+    callback clicked <=> button.clicked;
+    public function take() {
+        button.focus();
+    }
+    changed asked => {
+        if root.wanted == root.stop {
+            button.focus();
+        }
+    }
+    button := Button {
+        text: root.text;
+        kind: root.kind;
+        changed has-focus => {
+            if self.has-focus {
+                root.reached(root.stop);
+            }
+        }
+    }
+}
+
+// Fixing a word where it is: a small box beside the words. It asks what they
+// should say, then whether to write it like that every time.
+export component FixWord {
+    property <length> gap: 6px;
+    property <length> edge: 12px;
+    property <length> panel-width: min(340px, root.width - 2 * root.edge);
+    property <int> stage: HistoryData.fix-stage;
+    property <int> rules: HistoryData.fix-rules.length;
+
+    // The Tab order of what is shown, and where the focus is in it.
+    property <int> stops: root.stage == 1 ? root.rules + 3 : root.stage == 2 || HistoryData.fix-turn-on ? 2 : 1;
+    property <int> at: -1;
+    property <int> wanted;
+    property <int> asked;
+    function go(stop: int) {
+        root.wanted = stop;
+        root.asked += 1;
+    }
+    // The last answer came from the keyboard: the next question takes the
+    // focus where its ring can be seen. After a click nothing wears a ring.
+    property <bool> keyed;
+    // What the field says now, for the button.
+    property <string> typed: HistoryData.fix-text;
+    // A click beside the box closes it, but not the second one of a double
+    // click on the word.
+    property <bool> armed;
+
+    init => {
+        FocusReturn.remember(FocusReturn.overlay);
+    }
+    Timer {
+        interval: 400ms;
+        running: !root.armed;
+        triggered => {
+            root.armed = true;
+        }
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            if root.armed {
+                FocusReturn.by-key = false;
+                HistoryData.close-fix();
+            }
+        }
+        // The list stays where it is under the box.
+        scroll-event(event) => {
+            return accept;
+        }
+    }
+    trap := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                FocusReturn.by-key = true;
+                HistoryData.close-fix();
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let back = event.text == Key.Backtab || event.modifiers.shift;
+                if back {
+                    root.go(root.at <= 0 ? root.stops - 1 : root.at - 1);
+                } else {
+                    root.go(root.at + 1 >= root.stops ? 0 : root.at + 1);
+                }
+                return accept;
+            }
+            return reject;
+        }
+        panel := Rectangle {
+            property <length> top: HistoryData.fix-top - root.absolute-position.y;
+            property <length> bottom: HistoryData.fix-bottom - root.absolute-position.y;
+            property <length> lowest: root.height - root.edge - self.height;
+            // Under the words, or over them when there is no room.
+            x: max(root.edge, min(HistoryData.fix-x - root.absolute-position.x - root.edge, root.width - root.edge - self.width));
+            y: max(root.edge, self.bottom + root.gap <= self.lowest ? self.bottom + root.gap : min(self.lowest, self.top - root.gap - self.height));
+            width: root.panel-width;
+            height: layout.preferred-height;
+            border-radius: 10px;
+            border-width: Theme.hairline;
+            border-color: Theme.line(0.2);
+            background: Theme.p.surface-sunken;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: rgba(2, 6, 14, 0.45);
+            accessible-role: groupbox;
+            accessible-label: "Fix a word";
+            // A click on the panel is the panel's.
+            TouchArea { }
+            layout := VerticalLayout {
+                padding: 14px + Theme.hairline;
+                spacing: 10px;
+                if root.stage == 1: VerticalLayout {
+                    spacing: 10px;
+                    for rule[i] in HistoryData.fix-rules: VerticalLayout {
+                        spacing: 6px;
+                        SpokenLabel {
+                            text: rule.line;
+                            font-size: Theme.text-button;
+                            color: Theme.p.text-secondary;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            FixButton {
+                                text: rule.put-back;
+                                stop: i;
+                                wanted: root.wanted;
+                                asked: root.asked;
+                                reached(stop) => {
+                                    root.at = stop;
+                                }
+                                clicked => {
+                                    root.keyed = self.focus-visible;
+                                    HistoryData.put-back(i);
+                                }
+                            }
+                        }
+                    }
+                    if root.rules > 0: Rectangle {
+                        height: Theme.hairline;
+                        background: Theme.line(0.16);
+                    }
+                    WrapLabel {
+                        text: "What should this say?";
+                        font-size: Theme.text-button;
+                        font-weight: Theme.weight-strong;
+                    }
+                    TextField {
+                        property <int> asked: root.asked;
+                        label: "What should this say?";
+                        init => {
+                            self.text = HistoryData.fix-text;
+                            self.focus();
+                            self.select-all();
+                            root.at = root.rules;
+                        }
+                        changed asked => {
+                            if root.wanted == root.rules {
+                                self.focus();
+                            }
+                        }
+                        changed has-focus => {
+                            if self.has-focus {
+                                root.at = root.rules;
+                            }
+                        }
+                        edited(text) => {
+                            root.typed = text;
+                        }
+                        accepted(text) => {
+                            root.keyed = true;
+                            FocusReturn.by-key = true;
+                            HistoryData.fix(text);
+                        }
+                    }
+                }
+                if root.stage == 2: VerticalLayout {
+                    spacing: 6px;
+                    SpokenLabel {
+                        text: HistoryData.fix-message;
+                        font-size: Theme.text-button;
+                        accessible-live-region: polite;
+                    }
+                    for warning in HistoryData.fix-warnings: SpokenLabel {
+                        text: warning;
+                        font-size: Theme.text-button;
+                        color: Theme.p.warning;
+                    }
+                }
+                if root.stage == 3: SpokenLabel {
+                    text: HistoryData.fix-message;
+                    font-size: Theme.text-button;
+                    accessible-live-region: polite;
+                }
+                if HistoryData.fix-error != "": SpokenLabel {
+                    text: HistoryData.fix-error;
+                    font-size: Theme.text-button;
+                    color: Theme.p.danger;
+                    accessible-live-region: assertive;
+                }
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: end;
+                    if root.stage == 1: FixButton {
+                        text: "Fix";
+                        kind: ButtonKind.primary;
+                        stop: root.rules + 1;
+                        wanted: root.wanted;
+                        asked: root.asked;
+                        reached(stop) => {
+                            root.at = stop;
+                        }
+                        clicked => {
+                            root.keyed = self.focus-visible;
+                            HistoryData.fix(root.typed);
+                        }
+                    }
+                    if root.stage == 1: FixButton {
+                        text: "Cancel";
+                        kind: ButtonKind.ghost;
+                        stop: root.rules + 2;
+                        wanted: root.wanted;
+                        asked: root.asked;
+                        reached(stop) => {
+                            root.at = stop;
+                        }
+                        clicked => {
+                            HistoryData.close-fix();
+                        }
+                    }
+                    if root.stage == 2: FixButton {
+                        text: "Every time";
+                        kind: ButtonKind.primary;
+                        stop: 0;
+                        wanted: root.wanted;
+                        asked: root.asked;
+                        reached(stop) => {
+                            root.at = stop;
+                        }
+                        clicked => {
+                            root.keyed = self.focus-visible;
+                            HistoryData.fix-every-time();
+                        }
+                    }
+                    if root.stage == 2: FixButton {
+                        text: "Just this once";
+                        stop: 1;
+                        wanted: root.wanted;
+                        asked: root.asked;
+                        init => {
+                            if root.keyed {
+                                self.take();
+                                root.at = 1;
+                            } else {
+                                trap.focus();
+                                root.at = -1;
+                            }
+                        }
+                        reached(stop) => {
+                            root.at = stop;
+                        }
+                        clicked => {
+                            HistoryData.close-fix();
+                        }
+                    }
+                    if root.stage == 3 && HistoryData.fix-turn-on: FixButton {
+                        text: "Turn it back on";
+                        stop: 0;
+                        wanted: root.wanted;
+                        asked: root.asked;
+                        reached(stop) => {
+                            root.at = stop;
+                        }
+                        clicked => {
+                            root.keyed = self.focus-visible;
+                            HistoryData.turn-rule-on();
+                        }
+                    }
+                    if root.stage == 3: FixButton {
+                        text: "Close";
+                        kind: HistoryData.fix-turn-on ? ButtonKind.ghost : ButtonKind.secondary;
+                        stop: root.stops - 1;
+                        wanted: root.wanted;
+                        asked: root.asked;
+                        init => {
+                            if root.keyed {
+                                self.take();
+                                root.at = root.stops - 1;
+                            } else {
+                                trap.focus();
+                                root.at = -1;
+                            }
+                        }
+                        reached(stop) => {
+                            root.at = stop;
+                        }
+                        clicked => {
+                            HistoryData.close-fix();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The page. Its combine preview and the fix box cover the whole window, so
+// the frame draws them (`PageOverlays` in `host.slint`): Slint draws nothing
+// of an element outside its parent's box.
 export component HistoryPage {
     // The Compact window's tighter cards (`@media (max-height: 660px)`).
     in property <bool> compact;

@@ -215,7 +215,10 @@ impl HistoryController {
 
     /// Starts the box's answer, once: `act` runs on the page's thread, also
     /// when the box closes meanwhile. None when there is nothing to answer.
-    fn answer(&self, act: impl FnOnce(&HistoryController, &dyn HistoryEngine, FixBox) + Send + 'static) {
+    fn answer(
+        &self,
+        act: impl FnOnce(&HistoryController, &dyn HistoryEngine, FixBox) + Send + 'static,
+    ) {
         let fix = {
             let mut m = lock(&self.inner.model);
             let Some(fix) = m.fix.as_mut().filter(|fix| !fix.working) else {

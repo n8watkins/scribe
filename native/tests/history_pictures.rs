@@ -6,7 +6,8 @@
 //!
 //! `filled-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `filled` scene at 125 percent (1120 x 760 logical px) and 150 percent
-//! (960 x 660, the most a small laptop leaves).
+//! (960 x 660, the most a small laptop leaves). The box that fixes a word
+//! (`fix*`) is pictured in both themes at 100, 125 and 150 percent.
 //!
 //! As the update screens' golden pictures: a pixel differs when a channel
 //! moves by more than 8 of 255, and a picture fails when more than 0.1% of
@@ -52,6 +53,18 @@ pub const SCENES: [&str; 8] = [
     "notes",
     "combine",
     "delete",
+];
+
+/// The box that fixes a word: what should this say, the question after it
+/// without and with a warning, a word that one rule and one that two can have
+/// written, and the rule turned off.
+pub const FIX_SCENES: [&str; 6] = [
+    "fix",
+    "fix-question",
+    "fix-warning",
+    "fix-rule",
+    "fix-rules",
+    "fix-off",
 ];
 
 struct Headless {
@@ -255,6 +268,103 @@ fn draw_all() -> Vec<(String, Picture)> {
         main.close();
         advance(Duration::from_millis(50));
     }
+    // The box that fixes a word, in both themes at the three scales.
+    for (theme_name, theme) in [
+        ("midnight", ThemeName::Midnight),
+        ("daylight", ThemeName::Daylight),
+    ] {
+        for (scale, w, h) in [
+            (1.0f32, SIZE.0, SIZE.1),
+            (1.25, 1120u32, 760u32),
+            (1.5, 960, 660),
+        ] {
+            for scene in FIX_SCENES {
+                let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+                let engine = Arc::new(FixtureHistory::new(0, None));
+                engine.set_words_scene();
+                main.use_history(engine, Arc::new(FixturePlayer::new(None, true)));
+                main.set_history_zone(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
+                main.open_without_focus().unwrap();
+                let window = windows.borrow_mut().pop().expect("the window's adapter");
+                let ui = main.window().unwrap();
+                let t = ui.global::<Theme>();
+                t.set_name(theme);
+                t.set_font_family("Inter".into());
+                t.set_ascent(1984.0 / 2048.0);
+                t.set_descent(494.0 / 2048.0);
+                t.set_static_weights(false);
+                t.set_mono_family("DejaVu Sans Mono".into());
+                t.set_mono_ascent(1901.0 / 2048.0);
+                t.set_mono_descent(483.0 / 2048.0);
+                window.dispatch_event(WindowEvent::ScaleFactorChanged {
+                    scale_factor: scale,
+                });
+                let size = (
+                    (w as f32 * scale).round() as u32,
+                    (h as f32 * scale).round() as u32,
+                );
+                window.set_size(PhysicalSize::new(size.0, size.1));
+                main.navigate(Page::History);
+                let page = main.history().expect("the page opened");
+                // The words say where they are once they are drawn, and the
+                // box opens there: some rounds of drawing.
+                let settle = || {
+                    page.wait_idle();
+                    show::show(&ui, &page.model().view());
+                    for _ in 0..4 {
+                        advance(Duration::from_millis(400));
+                        render(&window, size);
+                    }
+                };
+                settle();
+                if scale != 1.0 {
+                    t.set_device_scale(scale);
+                }
+                settle();
+                let choose = |id: &str, from: usize, to: usize| {
+                    let text = page.model().transcript(id).unwrap().text.clone();
+                    page.choose_words(id, &text, from, to);
+                    settle();
+                };
+                match scene {
+                    "fix" => choose("fx00002", 5, 6),
+                    "fix-question" => {
+                        choose("fx00001", 5, 5);
+                        page.fix("Zoey");
+                    }
+                    "fix-warning" => {
+                        choose("fx00002", 8, 8);
+                        page.fix("Monday the 14th");
+                    }
+                    "fix-rule" => choose("fx00002", 2, 2),
+                    "fix-rules" => choose("fx00001", 2, 2),
+                    "fix-off" => {
+                        choose("fx00002", 2, 2);
+                        page.put_back(0);
+                    }
+                    _ => unreachable!(),
+                }
+                settle();
+                assert!(
+                    ui.global::<HistoryData>().get_fix_placed(),
+                    "{scene}: the box knows where its words are"
+                );
+                // The text cursor blinks: the pictures have it off or on by
+                // the clock, which is the same in every run.
+                let scaled = if scale == 1.0 {
+                    String::new()
+                } else {
+                    format!("-{}", (scale * 100.0).round() as u32)
+                };
+                pictures.push((
+                    format!("{scene}-{theme_name}{scaled}"),
+                    render(&window, size),
+                ));
+                main.close();
+                advance(Duration::from_millis(50));
+            }
+        }
+    }
     pictures
 }
 
@@ -278,7 +388,11 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
     }
     let golden = match Picture::read(&path) {
         Ok(golden) => golden,
-        Err(e) => return Some(format!("{name}: {e}")),
+        Err(e) => {
+            // A new scene: its picture, to look at and keep.
+            actual.write(&diffs().join(format!("{name}-actual.png")));
+            return Some(format!("{name}: {e}"));
+        }
     };
     if (golden.width, golden.height) != (actual.width, actual.height) {
         actual.write(&diffs().join(format!("{name}-actual.png")));

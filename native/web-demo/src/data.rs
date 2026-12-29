@@ -14,7 +14,9 @@ use scribe_core::stats::BasicStats;
 use scribe_core::text_replace::TextReplacement;
 use scribe_core::transcript::{Transcript, TranscriptSearchResult};
 
-use crate::pages::history::engine::{HistoryEngine, HistorySettings, SearchQuery};
+use crate::pages::history::engine::{
+    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, WrittenBy,
+};
 use crate::pages::history::fixtures::{self as history, FixtureHistory};
 use crate::pages::home::fixtures as home;
 use crate::pages::words::fixtures as words;
@@ -219,5 +221,23 @@ impl HistoryEngine for DemoHistory {
     }
     fn copy_text(&self, text: &str) -> Result<(), CommandError> {
         self.0.copy_text(text)
+    }
+    fn fix(&self, id: &str, place: &Place, written: &str) -> Result<Transcript, CommandError> {
+        self.0.fix(id, place, written)
+    }
+    fn preview(&self, heard: &str, written: &str) -> Result<EveryTime, CommandError> {
+        self.0.preview(heard, written)
+    }
+    fn every_time(&self, id: &str, heard: &str, written: &str) -> Result<(), CommandError> {
+        self.0.every_time(id, heard, written)
+    }
+    fn written_by(&self, id: &str, at: usize) -> Result<Vec<WrittenBy>, CommandError> {
+        self.0.written_by(id, at)
+    }
+    fn put_back(&self, id: &str, word: &WrittenBy) -> Result<(Transcript, bool), CommandError> {
+        self.0.put_back(id, word)
+    }
+    fn turn_on(&self, suggestion_id: &str) -> Result<(), CommandError> {
+        self.0.turn_on(suggestion_id)
     }
 }
