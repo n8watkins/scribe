@@ -877,8 +877,8 @@ impl HomeModel {
     }
 
     /// The hotkey rows Home lists, and what Q and A do under Toggle dictation,
-    /// which is the only one it is true of: with Hold to talk's keys down
-    /// Windows may keep a letter for itself. A copy without global hotkeys
+    /// which is the only one both are true of: with Hold to talk's Ctrl+Win
+    /// down Windows keeps Q for itself. A copy without global hotkeys
     /// takes no letters.
     pub fn hotkey_rows(&self) -> Vec<HotkeyRow> {
         let mut rows = self.action_rows();

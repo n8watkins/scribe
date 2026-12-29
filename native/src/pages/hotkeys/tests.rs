@@ -8,7 +8,7 @@ use super::HotkeysController;
 use super::fixtures::FixtureHotkeys;
 use super::model::{
     HotkeysModel, KeyName, Keystroke, Modifier, NOT_REGISTERED, PRESS_KEYS, Recorded, audio_pastes,
-    error_text, format_hotkey, name_of_text, toggle_hint,
+    error_text, format_hotkey, hold_hint, name_of_text, toggle_hint,
 };
 use super::show::key_name;
 use scribe_core::settings::{OutputMode, TriggerEdge};
@@ -372,11 +372,28 @@ fn audio_is_pasted_only_where_a_kept_recording_can_go() {
     }
 }
 
-/// Toggle dictation's line follows the settings while the page is open, and
-/// it is the only row that names Q or A: with Hold to talk's keys down
-/// Windows may keep a letter for itself.
+/// Hold to talk names A with the keys Windows is known to give it with, while
+/// A pastes the audio, and never Q, which Windows keeps with Ctrl+Win.
 #[test]
-fn only_toggle_dictation_names_the_letters() {
+fn hold_to_talk_names_a_only_where_it_works() {
+    let plain = "Hold to record, release to transcribe";
+    let with_a = "Hold to record, release to transcribe. While you talk: A pastes the audio.";
+    assert_eq!(hold_hint("Ctrl+Win", Some(true)), with_a);
+    for (keys, letters) in [
+        ("Ctrl+Win", Some(false)),
+        ("Ctrl+Win", None),
+        ("Ctrl+Shift", Some(true)),
+        ("Ctrl+Win+Space", Some(true)),
+        ("F8", Some(true)),
+    ] {
+        assert_eq!(hold_hint(keys, letters), plain, "{keys} {letters:?}");
+    }
+}
+
+/// The lines follow the settings while the page is open, and no row but
+/// Toggle dictation and Hold to talk names a letter.
+#[test]
+fn the_dictation_rows_name_the_letters() {
     let engine = Arc::new(FixtureHotkeys::new(None));
     let page = HotkeysController::new(engine.clone());
     page.start();
@@ -385,8 +402,9 @@ fn only_toggle_dictation_names_the_letters() {
     let both = "Acts on release. While you talk: Q saves a note, A pastes the audio. Press again for text.";
     let only_q = "Acts on release. While you talk: Q saves a note. Press again for text.";
     assert_eq!(line(&page), both);
-    let others = page.model().rows();
-    for row in others.iter().filter(|r| r.label != "Toggle dictation") {
+    let rows = page.model().rows();
+    assert_eq!(rows[0].line, hold_hint("Ctrl+Win", Some(true)));
+    for row in &rows[2..] {
         assert!(
             !row.line.contains(" Q ") && !row.line.contains(" A "),
             "{row:?}"
@@ -395,6 +413,7 @@ fn only_toggle_dictation_names_the_letters() {
     let settings = engine.edit_settings(|s| s.save_audio_clips = false);
     page.on_event(&CoreEvent::SettingsChanged(settings));
     assert_eq!(line(&page), only_q);
+    assert_eq!(page.model().rows()[0].line, hold_hint("Ctrl+Win", None));
     let settings = engine.edit_settings(|s| s.save_audio_clips = true);
     page.on_event(&CoreEvent::SettingsChanged(settings));
     assert_eq!(line(&page), both);

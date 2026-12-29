@@ -384,7 +384,7 @@ The same letter again brings the text back.
 - **Decide while talking.** The recording goes on, and what the pill says when you stop is what you get: "Will save a note" in your note color, "Will paste audio" in green, or the words as they come.
 - **A note is saved, never pasted.**
 - **Only while you record.** `Q` and `A` are ordinary keys the rest of the time, and `Ctrl+A`, `Ctrl+Q` and `Shift+A` always are.
-- **Not with hold to talk.** Windows keeps `Ctrl+Win+Q` for Quick Assist, so the app names the letters for `` ` `` only.
+- **Only `A` with hold to talk.** Windows keeps `Ctrl+Win+Q` for Quick Assist, so there the Hotkeys page names `A` alone.
 - **No separate note key.** `Alt` + `` ` `` was built first and taken out before any release: the owner wanted one key and two letters.
 
 ### One home for notes

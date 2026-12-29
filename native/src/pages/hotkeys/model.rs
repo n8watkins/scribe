@@ -6,7 +6,7 @@
 //! the keys pressed; and how each change is saved.
 //!
 //! Toggle dictation's line says more than today's: what Q and A do while
-//! something records ([`toggle_hint`]).
+//! something records ([`toggle_hint`], and A alone in [`hold_hint`]).
 
 use std::collections::HashMap;
 
@@ -55,8 +55,7 @@ pub fn hint(action: HotkeyAction) -> &'static str {
 /// Toggle's line, where its edge is chosen (`toggleHint`), and what Q and A
 /// do while the dictation it started records (`scribe_core::letter_keys`).
 /// `letters`: whether A pastes the audio, or `None` where no letter does
-/// anything. Not said of Hold to talk, whose keys are down then: Windows
-/// keeps some letters with them for itself (Ctrl+Win+Q).
+/// anything. Hold to talk has a line of its own ([`hold_hint`]).
 pub fn toggle_hint(trigger: Option<TriggerEdge>, letters: Option<bool>) -> &'static str {
     match (trigger == Some(TriggerEdge::Press), letters) {
         (true, None) => "Acts on press",
@@ -73,6 +72,18 @@ pub fn toggle_hint(trigger: Option<TriggerEdge>, letters: Option<bool>) -> &'sta
         (false, Some(true)) => {
             "Acts on release. While you talk: Q saves a note, A pastes the audio. Press again for text."
         }
+    }
+}
+
+/// Hold to talk's line. Its keys are down while it records, so a letter works
+/// only where Windows gives it with them: Ctrl+Win+A it gives, Ctrl+Win+Q it
+/// keeps for Quick Assist (`letter_keys_proof`, on GitHub's Windows). Of other
+/// keys nothing is said.
+pub fn hold_hint(shortcut: &str, letters: Option<bool>) -> &'static str {
+    if letters == Some(true) && format_hotkey(shortcut) == format_hotkey("Ctrl+Win") {
+        "Hold to record, release to transcribe. While you talk: A pastes the audio."
+    } else {
+        hint(HotkeyAction::HoldToTalk)
     }
 }
 
@@ -444,6 +455,8 @@ impl HotkeysModel {
                     (reason.clone(), false)
                 } else if action == HotkeyAction::ToggleDictation {
                     (toggle_hint(binding.trigger, letters).to_string(), false)
+                } else if action == HotkeyAction::HoldToTalk {
+                    (hold_hint(&binding.shortcut, letters).to_string(), false)
                 } else {
                     (hint(action).to_string(), false)
                 };
