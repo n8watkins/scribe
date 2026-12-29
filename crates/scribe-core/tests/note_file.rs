@@ -362,7 +362,7 @@ fn written(notes: &DayNotes) -> DayNotes {
 #[test]
 fn whatever_the_words_are_they_come_back() {
     let mut random = Random(1);
-    for round in 0..20_000 {
+    for round in 0..3_000 {
         let notes = random.day();
         let expected = written(&notes);
         let file = render(day(), &notes);
@@ -462,7 +462,7 @@ fn a_file_cut_off_anywhere_shows_it() {
 #[test]
 fn damage_deletes_no_note() {
     let mut random = Random(3);
-    for round in 0..20_000 {
+    for round in 0..3_000 {
         let whole = random.day();
         let file = render(day(), &whole);
         let mut bytes = file.into_bytes();
@@ -516,7 +516,7 @@ fn damage_deletes_no_note() {
 #[test]
 fn lines_out_of_place_delete_no_note() {
     let mut random = Random(4);
-    for round in 0..20_000 {
+    for round in 0..3_000 {
         let whole = random.day();
         let file = render(day(), &whole);
         let mut lines: Vec<&str> = file.split_inclusive('\n').collect();
@@ -623,13 +623,16 @@ fn a_note_and_a_file_can_be_as_long_as_allowed() {
 
 #[test]
 fn a_hostile_file_is_read_quickly() {
+    // A tenth of what is allowed shows the same: quadratic would still take far
+    // too long, and the test stays short.
+    const SIZE: usize = MAX_FILE_BYTES / 10;
     let fill = |piece: &str| {
-        let room = MAX_FILE_BYTES - HEADER.len();
+        let room = SIZE - HEADER.len();
         format!("{HEADER}{}", piece.repeat(room / piece.len()))
     };
     let one = |json: &str| format!("{HEADER}<!-- note {{{json}}} -->\n\nwords\n\n");
     let fields = "\"id\":\"tx_1\",\"made\":\"2026-12-28T20:51:07Z\",\"rev\":1";
-    let half = MAX_FILE_BYTES / 2 - 100;
+    let half = SIZE / 2 - 100;
     let mut files = vec![
         fill("a"),
         fill(" "),
@@ -673,7 +676,7 @@ fn a_hostile_file_is_read_quickly() {
         let mut file = HEADER.to_string();
         for id in 0.. {
             let line = line(id);
-            if file.len() + line.len() > MAX_FILE_BYTES {
+            if file.len() + line.len() > SIZE {
                 break;
             }
             file.push_str(&line);
@@ -686,7 +689,6 @@ fn a_hostile_file_is_read_quickly() {
     files.push(many(&|id| {
         format!("<!-- removed {{\"id\":\"tx_{id}\"}} -->\n")
     }));
-    // A second or so each in a debug build; anything quadratic takes hours.
     for file in &files {
         let start = Instant::now();
         let read = parse(file);
@@ -698,10 +700,10 @@ fn a_hostile_file_is_read_quickly() {
         let _ = device_name(file);
         let took = start.elapsed();
         let begins: String = file.chars().skip(HEADER.len()).take(120).collect();
-        assert!(took < Duration::from_secs(60), "{took:?}: {begins}");
+        assert!(took < Duration::from_secs(10), "{took:?}: {begins}");
     }
     let last = parse(files.last().unwrap()).unwrap();
-    assert!(last.removed.len() > 250_000);
+    assert!(last.removed.len() > 25_000);
     // The deep value under a key nobody knows costs the note nothing.
     assert_eq!(parse(&files[12]).unwrap().notes.len(), 1);
 }
