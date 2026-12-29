@@ -129,9 +129,8 @@ pub trait Host: Send + Sync + 'static {
     ///
     /// The engine's rule: once the shell's event loop runs, the engine never
     /// calls this from the shell's main thread (rebinds, settings changes and
-    /// the note chord register from engine threads), so a host may wait for
-    /// its main thread here (Tauri's does). The one exception is the shell's
-    /// own setup, which registers the first hotkeys on the main thread before
+    /// Q and A register from engine threads), so a host may wait for its main
+    /// thread here (Tauri's does). The one exception is the shell's own setup, which registers the first hotkeys on the main thread before
     /// the event loop starts.
     fn register_shortcut(&self, shortcut: HotKey) -> Result<(), String>;
 
@@ -151,18 +150,18 @@ pub trait Host: Send + Sync + 'static {
         true
     }
 
-    /// Whether Shift sends a dictation's voice in this app
+    /// Whether A and Shift send a dictation's voice in this app
     /// ([`crate::send_voice`]). It needs a pill that shows which one is sent,
     /// so false unless a host says otherwise.
     fn sends_voice(&self) -> bool {
         false
     }
 
-    /// Whether this app has the note key: Alt+backquote takes a note, and a
-    /// tap on Alt turns the dictation that records into one
-    /// ([`crate::send_voice`]). It needs a pill that shows which one it is,
-    /// so false unless a host says otherwise.
-    fn has_note_key(&self) -> bool {
+    /// Whether Q and A change what records in this app: a note, its audio or
+    /// its text ([`crate::letter_keys`], [`crate::send_voice`]). It needs a
+    /// pill that shows which one it is, so false unless a host says otherwise.
+    /// Without it Q only starts and stops notes, with the toggle key held.
+    fn letters_choose(&self) -> bool {
         false
     }
 
@@ -270,7 +269,7 @@ pub struct RecordingHost {
     taken: Mutex<HashSet<HotKey>>,
     hotkeys_off: std::sync::atomic::AtomicBool,
     voice_on: std::sync::atomic::AtomicBool,
-    note_key_on: std::sync::atomic::AtomicBool,
+    letters_on: std::sync::atomic::AtomicBool,
     levels_off: std::sync::atomic::AtomicBool,
 }
 
@@ -297,7 +296,7 @@ impl RecordingHost {
             taken: Mutex::new(HashSet::new()),
             hotkeys_off: std::sync::atomic::AtomicBool::new(false),
             voice_on: std::sync::atomic::AtomicBool::new(false),
-            note_key_on: std::sync::atomic::AtomicBool::new(false),
+            letters_on: std::sync::atomic::AtomicBool::new(false),
             levels_off: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -324,10 +323,10 @@ impl RecordingHost {
         self.voice_on.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// From now on the host has the note key ([`Host::has_note_key`]), as
-    /// the native app.
-    pub fn turn_note_key_on(&self) {
-        self.note_key_on
+    /// From now on Q and A change what records ([`Host::letters_choose`]), as
+    /// in the native app.
+    pub fn turn_letters_on(&self) {
+        self.letters_on
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -498,8 +497,8 @@ impl Host for RecordingHost {
         self.voice_on.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn has_note_key(&self) -> bool {
-        self.note_key_on.load(std::sync::atomic::Ordering::SeqCst)
+    fn letters_choose(&self) -> bool {
+        self.letters_on.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn launch_at_login(&self) -> Result<bool, String> {

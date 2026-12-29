@@ -19,7 +19,7 @@ use crate::{core::Core, dictation_worker::Intent};
 pub enum HotkeyUse {
     /// Started a dictation with hold to talk.
     HoldToTalk,
-    /// Started a dictation with the toggle.
+    /// Started a dictation with the toggle, alone or with A.
     ToggleDictation,
     /// Started a note.
     NoteDictation,
@@ -36,7 +36,7 @@ impl HotkeyUse {
     pub(crate) fn of(intent: Intent) -> Option<Self> {
         match intent {
             Intent::StartHold => Some(Self::HoldToTalk),
-            Intent::Toggle => Some(Self::ToggleDictation),
+            Intent::Toggle | Intent::ToggleVoice => Some(Self::ToggleDictation),
             Intent::ToggleNote => Some(Self::NoteDictation),
             Intent::ToggleTransform => Some(Self::TransformSelection),
             Intent::PasteLast => Some(Self::PasteLastTranscript),
