@@ -6,6 +6,8 @@
 //! (`fixtures::FixtureHistory`) and the tests their own.
 
 use chrono::{DateTime, Utc};
+#[cfg(not(target_arch = "wasm32"))]
+use scribe_core::assistants::suggestions;
 use scribe_core::{
     core::Core,
     data_hygiene,
@@ -45,6 +47,38 @@ impl Default for HistorySettings {
     }
 }
 
+// Fixing a word (`scribe_core::assistants::suggestions`), in types of the
+// page's own: the web demo has no such module.
+
+/// Words in an entry's text, to change just these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// Where they begin, in bytes.
+    pub start: usize,
+    pub text: String,
+}
+
+/// What writing a fix every time would do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EveryTime {
+    /// It is a rule already: there is nothing to ask.
+    pub is_rule: bool,
+    /// It would have changed this many of the last `of` dictations.
+    pub changed: u32,
+    pub of: u32,
+    /// What to look at before saying yes, a sentence each.
+    pub warnings: Vec<String>,
+}
+
+/// An approved rule that can have written a word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrittenBy {
+    pub suggestion_id: String,
+    pub heard: String,
+    pub written: String,
+    pub place: Place,
+}
+
 /// The engine's commands behind the page. Every call blocks; the page runs
 /// them on a thread of its own (`HistoryController`).
 pub trait HistoryEngine: Send + Sync + 'static {
@@ -80,6 +114,19 @@ pub trait HistoryEngine: Send + Sync + 'static {
     /// The combine preview's Copy (`navigator.clipboard.writeText` today):
     /// an ordinary clipboard write.
     fn copy_text(&self, text: &str) -> Result<(), CommandError>;
+    /// Writes `written` in place of these words, in this entry only.
+    fn fix(&self, id: &str, place: &Place, written: &str) -> Result<Transcript, CommandError>;
+    /// What writing it every time would do; the error `not_a_replacement`
+    /// when these two can't be a rule.
+    fn preview(&self, heard: &str, written: &str) -> Result<EveryTime, CommandError>;
+    /// The fix becomes a rule.
+    fn every_time(&self, id: &str, heard: &str, written: &str) -> Result<(), CommandError>;
+    /// The rules that can have written the word at `at`, in bytes.
+    fn written_by(&self, id: &str, at: usize) -> Result<Vec<WrittenBy>, CommandError>;
+    /// Puts back what was heard; true when that turned the rule off.
+    fn put_back(&self, id: &str, word: &WrittenBy) -> Result<(Transcript, bool), CommandError>;
+    /// Turns a rule on again.
+    fn turn_on(&self, suggestion_id: &str) -> Result<(), CommandError>;
 }
 
 pub use scribe_core::db::transcript_audio_missing;
@@ -192,5 +239,64 @@ impl HistoryEngine for CoreHistory {
             .map_err(failed)?
             .set_text(text.to_string())
             .map_err(failed)
+    }
+
+    fn fix(&self, id: &str, place: &Place, written: &str) -> Result<Transcript, CommandError> {
+        suggestions::fix(&self.0, id, &place.into(), written)
+    }
+
+    fn preview(&self, heard: &str, written: &str) -> Result<EveryTime, CommandError> {
+        let preview = suggestions::preview(&self.0, heard, written)?;
+        Ok(EveryTime {
+            is_rule: preview.is_rule,
+            changed: preview.replay.changed,
+            of: preview.replay.of,
+            warnings: preview.warnings.iter().map(|w| w.text()).collect(),
+        })
+    }
+
+    fn every_time(&self, id: &str, heard: &str, written: &str) -> Result<(), CommandError> {
+        suggestions::every_time(&self.0, id, heard, written, Utc::now()).map(|_| ())
+    }
+
+    fn written_by(&self, id: &str, at: usize) -> Result<Vec<WrittenBy>, CommandError> {
+        let found = suggestions::written_by(&self.0, id, at)?;
+        Ok(found
+            .into_iter()
+            .map(|word| WrittenBy {
+                suggestion_id: word.suggestion_id,
+                heard: word.heard,
+                written: word.written,
+                place: Place {
+                    start: word.place.start,
+                    text: word.place.text,
+                },
+            })
+            .collect())
+    }
+
+    fn put_back(&self, id: &str, word: &WrittenBy) -> Result<(Transcript, bool), CommandError> {
+        let word = suggestions::WrittenBy {
+            suggestion_id: word.suggestion_id.clone(),
+            heard: word.heard.clone(),
+            written: word.written.clone(),
+            place: (&word.place).into(),
+        };
+        let done = suggestions::put_back(&self.0, id, &word, Utc::now())?;
+        Ok((done.transcript, done.rule_is_off))
+    }
+
+    fn turn_on(&self, suggestion_id: &str) -> Result<(), CommandError> {
+        suggestions::approve(&self.0, &[suggestion_id.to_string()], Utc::now()).map(|_| ())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<&Place> for suggestions::Place {
+    fn from(place: &Place) -> Self {
+        Self {
+            start: place.start,
+            text: place.text.clone(),
+        }
     }
 }
