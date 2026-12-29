@@ -638,15 +638,17 @@ fn scribe_stops_at_once_with_connections_open() {
     assert_eq!(answer, b"");
     half.recv_timeout(PATIENCE).unwrap();
 
-    // The name is free for the next start.
+    // The name is free for the next start, as soon as the threads of the two
+    // calls are gone.
     let runtime = runtime();
     let _in = runtime.enter();
-    create(
-        ServerOptions::new().first_pipe_instance(true),
-        &scribe.pipe(),
-        &scribes_descriptor(&this_account()),
-    )
-    .unwrap();
+    let descriptor = scribes_descriptor(&this_account());
+    let mut first = ServerOptions::new();
+    first.first_pipe_instance(true);
+    while let Err(error) = create(&mut first, &scribe.pipe(), &descriptor) {
+        assert!(stopped.elapsed() < LATE, "{error}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The threads of this process whose name begins with `assistant`.
