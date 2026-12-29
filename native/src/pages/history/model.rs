@@ -110,6 +110,36 @@ pub fn format_count(count: u64, unit: &str) -> String {
     )
 }
 
+/// A size as people read it: "820 bytes", "14 KB", "0.2 MB", "607 MB",
+/// "1.8 GB". Kilobytes only below a tenth of a megabyte, so the recordings
+/// of a list read in one unit; a tenth only below ten; "0 MB" for nothing.
+pub fn size_text(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * KB;
+    let b = bytes as f64;
+    if bytes == 0 {
+        return "0 MB".into();
+    }
+    if b < KB {
+        return format!("{bytes} byte{}", if bytes == 1 { "" } else { "s" });
+    }
+    if b < 0.1 * MB {
+        return format!("{:.0} KB", b / KB);
+    }
+    // 1,000 MB is written as the gigabyte it nearly is.
+    let (value, unit) = if b < 999.5 * MB {
+        (b / MB, "MB")
+    } else {
+        (b / (MB * KB), "GB")
+    };
+    let number = if value < 9.95 {
+        format!("{value:.1}")
+    } else {
+        format_number(value.round() as u64)
+    };
+    format!("{} {unit}", number.strip_suffix(".0").unwrap_or(&number))
+}
+
 /// `formatDuration`. JavaScript's `toFixed(1)` rounds half away from zero
 /// on the decimal it prints, as `{:.1}` does on these values.
 pub fn format_duration(milliseconds: Option<u32>) -> String {

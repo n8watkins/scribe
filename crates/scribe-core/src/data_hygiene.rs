@@ -338,7 +338,7 @@ fn remove_unknown_clips(dirs: &DataDirs, referenced: &[String], older_than: Syst
 
 /// What the settings `after` would delete of the dictations, or of the notes:
 /// entries past their window, and every recording past that of the audio. For
-/// dictations these include the failed ones, which the next start deletes.
+/// dictations these include the failed ones ([`expire_failed_recordings`]).
 ///
 /// It takes the whole settings as they will be, not one timer, because one
 /// change can store more than one ([`AppSettings::keep_audio_windows`]).
@@ -357,10 +357,9 @@ pub fn past_retention(
 
 /// How many failed recordings are older than `window`.
 fn failed_past(dirs: &DataDirs, window: Option<u16>) -> u32 {
-    let Some(days) = window else {
+    let Some(cutoff) = failed_cutoff(window) else {
         return 0;
     };
-    let cutoff = SystemTime::now() - Duration::from_secs(u64::from(days) * 24 * 60 * 60);
     let failed = fs::read_dir(dirs.failed_recordings())
         .map(|entries| {
             entries
@@ -371,6 +370,22 @@ fn failed_past(dirs: &DataDirs, window: Option<u16>) -> u32 {
         })
         .unwrap_or(0);
     u32::try_from(failed).unwrap_or(u32::MAX)
+}
+
+/// When a failed recording past `window` was last written at the latest; none
+/// goes while the audio is kept forever.
+fn failed_cutoff(window: Option<u16>) -> Option<SystemTime> {
+    let days = u64::from(window?);
+    Some(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60))
+}
+
+/// Deletes the failed recordings older than `window`, the time dictations'
+/// audio is kept: at each start, and at once when the person makes it
+/// shorter.
+pub(crate) fn expire_failed_recordings(dirs: &DataDirs, window: Option<u16>) -> SweepReport {
+    failed_cutoff(window)
+        .map(|cutoff| remove_files_older_than(&dirs.failed_recordings(), cutoff))
+        .unwrap_or_default()
 }
 
 /// Deletes every file under `dir` (recursively) last modified before
@@ -470,10 +485,8 @@ pub fn run_startup_maintenance_logged(
 
     match state.db().and_then(|db| db.get_settings()) {
         Ok(settings) => {
-            if let Some(days) = settings.retention_windows().dictation_audio {
-                let cutoff = now - Duration::from_secs(u64::from(days) * 24 * 60 * 60);
-                removed.add(remove_files_older_than(&dirs.failed_recordings(), cutoff));
-            }
+            let window = settings.retention_windows().dictation_audio;
+            removed.add(expire_failed_recordings(&dirs, window));
         }
         Err(error) => log::warn!("Skipping failed-recording retention: {}", error.message),
     }

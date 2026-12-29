@@ -1,10 +1,12 @@
 //! The Your data page in the main window on Slint's headless platform, on
 //! the fixture engine: every control worked by keyboard (Tab to it, then
 //! Space, Enter or the arrow keys) and by mouse (a click), each reaching the
-//! engine with the right command; the "All history" danger dialog
-//! (Escape, Enter, a refused clear asking again); the restore dialog (its
-//! replace choice, Tab kept inside, Escape); the copy button's check; the
-//! error lines; the page's state going when the page or the window closes.
+//! engine with the right command; the four "Keep for" times, an older
+//! install's among them; the sizes, first a quiet mark; the "All audio" and
+//! "All history" danger dialogs (Escape, Enter, a refused clear asking
+//! again); the restore dialog (its replace choice, Tab kept inside, Escape);
+//! the error lines; the page's state going when the page or the window
+//! closes.
 //! The same with real keys and mouse on a real window is
 //! `scripts/your_data.ps1`, on a Windows runner. One test, so the testing
 //! backend is set up once.
@@ -15,7 +17,10 @@ use std::time::Duration;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use scribe_native::{
     nav::Page,
-    pages::your_data::fixtures::{self, FixtureYourData},
+    pages::your_data::{
+        engine::{AudioRetention, DataSettings},
+        fixtures::{FixtureYourData, old_install, sizes},
+    },
     state::ShellState,
     window::MainWindow,
 };
@@ -31,14 +36,49 @@ fn pump(main: &MainWindow) {
         if let Some(page) = main.your_data() {
             page.wait_idle();
         }
-        slint::invoke_from_event_loop(|| {
-            let _ = slint::quit_event_loop();
-        })
-        .unwrap();
-        slint::run_event_loop().unwrap();
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
-        slint::platform::update_timers_and_animations();
+        turn();
     }
+}
+
+/// One turn of the interface thread, waiting for nothing.
+fn turn() {
+    slint::invoke_from_event_loop(|| {
+        let _ = slint::quit_event_loop();
+    })
+    .unwrap();
+    slint::run_event_loop().unwrap();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+    slint::platform::update_timers_and_animations();
+}
+
+/// What the drop-down named `label` shows.
+fn shows(ui: &Ui, label: &str) -> String {
+    with_role(ui, label, AccessibleRole::Combobox)
+        .unwrap_or_else(|| panic!("the {label} drop-down"))
+        .accessible_value()
+        .unwrap()
+        .to_string()
+}
+
+/// The four "Keep for" times as shown: text and audio of dictations, then
+/// of notes.
+fn times(ui: &Ui) -> [String; 4] {
+    [
+        "Keep dictation text for",
+        "Keep dictation audio for",
+        "Keep note text for",
+        "Keep note audio for",
+    ]
+    .map(|label| shows(ui, label))
+}
+
+/// What the row named `label` says besides its name.
+fn row_says(ui: &Ui, label: &str) -> String {
+    with_role(ui, label, AccessibleRole::Groupbox)
+        .unwrap_or_else(|| panic!("the {label} row"))
+        .accessible_description()
+        .unwrap()
+        .to_string()
 }
 
 fn with_role(ui: &Ui, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
@@ -89,11 +129,26 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
         main.your_data().is_none(),
         "no page state before the page opens"
     );
+    // Measuring the folders takes a while: the page is there and works, with
+    // a quiet mark where the sizes come.
+    engine.hold_sizes(true);
     main.navigate(Page::YourData);
+    main.your_data().unwrap().wait_jobs();
+    turn();
+    assert_eq!(row_says(&ui, "Audio"), "Your recordings");
+    assert!(!says(&ui, "118 GB free on C:"));
+    let clips = with_role(&ui, "Save audio", AccessibleRole::Switch).unwrap();
+    for on in [false, true] {
+        click(&clips);
+        main.your_data().unwrap().wait_jobs();
+        turn();
+        assert!(heard(&engine, &format!("set saveAudioClips={on}")));
+    }
+    engine.hold_sizes(false);
     pump(&main);
     assert!(main.your_data().is_some());
     assert_eq!(ui.get_page_title(), "Your data");
-    assert!(heard(&engine, "settings") && heard(&engine, "data-dir"));
+    assert!(heard(&engine, "settings"));
 
     // ---- the four cards and the folders, named ----
     for card in [
@@ -107,16 +162,24 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
             "the {card} card"
         );
     }
-    let data_row = with_role(&ui, "Data", AccessibleRole::Groupbox).expect("the Data row");
+    for (row, words) in [
+        ("Audio", "Your recordings, 1.8 GB"),
+        ("Text", "History, notes and settings, 3 MB"),
+        ("Models", "Speech models, 607 MB"),
+        ("Logs", "For bug reports, 12 MB"),
+        ("Failed recordings", "Up to 20, to retry, 0.3 MB"),
+    ] {
+        assert_eq!(row_says(&ui, row), words, "a row's size is said with it");
+    }
+    assert!(says(&ui, "118 GB free on C:"));
     assert_eq!(
-        data_row.accessible_description().as_deref(),
-        Some(fixtures::DATA_DIR),
-        "the path is the row's description (today's tooltip)"
+        row_says(&ui, "Keep for"),
+        "Audio is never kept longer than its text."
     );
-    let models = with_role(&ui, "Models", AccessibleRole::Groupbox).unwrap();
     assert_eq!(
-        models.accessible_description().as_deref(),
-        Some(format!("{}\\models", fixtures::DATA_DIR).as_str())
+        times(&ui),
+        ["Forever", "30 days", "Forever", "30 days"],
+        "the defaults"
     );
 
     // ---- the History card: mouse on the first switch, then the keyboard
@@ -131,8 +194,8 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
         engine.calls()
     );
     assert!(!engine.stored().keep_history);
-    // Today's note under Keep dictations for and Save audio clips, said to
-    // a screen reader as a text (the Windows proof's D settings finds it).
+    // Today's note, once, in the box of the times; said to a screen reader
+    // as a text (the Windows proof's D settings finds it).
     assert_eq!(
         ElementHandle::find_by_accessible_label(
             &ui,
@@ -140,42 +203,48 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
         )
         .filter(|e| e.accessible_role() == Some(AccessibleRole::Text))
         .count(),
-        2,
-        "the note under both rows"
+        1,
+        "the note"
     );
-    let row = with_role(&ui, "Keep dictations for", AccessibleRole::Groupbox).unwrap();
-    assert_eq!(
-        row.accessible_description().as_deref(),
-        Some("Older dictations and their audio are deleted.")
-    );
-    // Tab: Keep dictations for; Down picks 90 days.
+    // Tab goes along the rows: dictations' text and audio, notes' text and
+    // audio. Up and Down pick.
+    for (key, call) in [
+        (Key::UpArrow, "set historyRetentionDays=365"),
+        (Key::DownArrow, "set historyAudioRetentionDays=90"),
+        (Key::UpArrow, "set notesRetentionDays=365"),
+        (Key::UpArrow, "set notesAudioRetentionDays=7"),
+    ] {
+        press(&ui, Key::Tab);
+        press(&ui, key);
+        pump(&main);
+        assert!(heard(&engine, call), "{call}: {:?}", engine.calls());
+    }
+    assert_eq!(times(&ui), ["365 days", "90 days", "365 days", "7 days"]);
+    let data = ui.global::<scribe_native::ui::YourDataData>();
+    // Audio lists the times up to its text's: past the last one, Down does
+    // nothing, and shorter text takes its audio along.
+    assert_eq!(data.get_dictation_audio_choices(), 4);
+    data.set_keep_dictations(1);
+    data.invoke_keep_dictations_changed(1);
+    pump(&main);
+    assert_eq!(times(&ui)[..2], ["30 days", "30 days"]);
+    assert_eq!(data.get_dictation_audio_choices(), 2);
+    click(&with_role(&ui, "Keep history", AccessibleRole::Switch).unwrap());
+    pump(&main);
+    assert!(heard(&engine, "set historyEnabled=true"));
     press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    let before = engine.calls().len();
     press(&ui, Key::DownArrow);
     pump(&main);
-    assert!(
-        heard(&engine, "set historyRetentionDays=90"),
-        "{:?}",
-        engine.calls()
-    );
-    assert_eq!(
-        with_role(&ui, "Keep dictations for", AccessibleRole::Combobox)
-            .unwrap()
-            .accessible_value()
-            .as_deref(),
-        Some("90 days")
-    );
-    // Tab: Keep notes for; Up picks 365 days.
-    press(&ui, Key::Tab);
+    assert_eq!(engine.calls().len(), before, "no longer time to pick");
     press(&ui, Key::UpArrow);
     pump(&main);
-    assert!(
-        heard(&engine, "set notesRetentionDays=365"),
-        "{:?}",
-        engine.calls()
-    );
-    // Every row of the retention drop-downs (both list the same): the
-    // words shown, and the value stored for them.
-    let data = ui.global::<scribe_native::ui::YourDataData>();
+    assert_eq!(times(&ui)[..2], ["30 days", "7 days"]);
+    click(&with_role(&ui, "Keep history", AccessibleRole::Switch).unwrap());
+    pump(&main);
+    // Every row of the text drop-downs (both list the same): the words
+    // shown, and the value stored for them.
     for (i, (words, days)) in [
         ("7 days", Some(7)),
         ("30 days", Some(30)),
@@ -189,80 +258,56 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
         data.set_keep_notes(i as i32);
         data.invoke_keep_notes_changed(i as i32);
         pump(&main);
-        assert_eq!(
-            with_role(&ui, "Keep notes for", AccessibleRole::Combobox)
-                .unwrap()
-                .accessible_value()
-                .as_deref(),
-            Some(words)
-        );
+        assert_eq!(shows(&ui, "Keep note text for"), words);
         assert_eq!(engine.stored().keep_notes, days, "{words}");
+        assert_eq!(shows(&ui, "Keep note audio for"), "7 days", "untouched");
     }
-    // Tab: "More" after Save audio clips' sentence; Enter opens it.
-    press(&ui, Key::Tab);
-    press(&ui, Key::Return);
-    pump(&main);
+    // The last switch by mouse, then Space on it.
     assert_eq!(
-        with_role(&ui, "Save audio clips", AccessibleRole::Groupbox)
-            .unwrap()
-            .accessible_description()
-            .as_deref(),
-        Some("Keep recordings so you can play them back. Clips go when their dictation does.")
+        row_says(&ui, "Save audio"),
+        "Off: new recordings go once their text is ready."
     );
-    assert!(with_role(&ui, "More", AccessibleRole::Button).is_none());
-    // The opened "More" is gone, so focus is back with the window: the
-    // switch by mouse, then Space on it.
-    let clips = with_role(&ui, "Save audio clips", AccessibleRole::Switch).unwrap();
+    let clips = with_role(&ui, "Save audio", AccessibleRole::Switch).unwrap();
     click(&clips);
     pump(&main);
-    assert!(heard(&engine, "set saveAudioClips=false"));
+    assert_eq!(count(&engine, "set saveAudioClips=false"), 2);
     press(&ui, " ");
     pump(&main);
-    assert!(heard(&engine, "set saveAudioClips=true"));
-    // The keyboard from the switch into the folders: Tab, Enter opens the
-    // data folder; Tab, Space copies its path.
-    press(&ui, Key::Tab);
-    press(&ui, Key::Return);
-    pump(&main);
-    assert!(heard(&engine, "open data"), "{:?}", engine.calls());
-    press(&ui, Key::Tab);
-    press(&ui, " ");
-    pump(&main);
-    assert!(heard(&engine, &format!("copy {}", fixtures::DATA_DIR)));
-    assert!(
-        with_role(&ui, "Path copied", AccessibleRole::Button).is_some(),
-        "the copy button shows its check"
-    );
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1700));
-    slint::platform::update_timers_and_animations();
-    assert_eq!(
-        ElementHandle::find_by_accessible_label(&ui, "Copy path").count(),
-        4,
-        "the check goes after 1.6 s"
-    );
-    // Every other folder by mouse.
+    assert_eq!(count(&engine, "set saveAudioClips=true"), 2);
+    // The keyboard from the switch down the folders: Tab, and Enter or
+    // Space, opens each.
+    for (i, key) in ["audio", "text", "models", "logs", "failed"]
+        .into_iter()
+        .enumerate()
+    {
+        press(&ui, Key::Tab);
+        if i % 2 == 0 {
+            press(&ui, Key::Return);
+        } else {
+            press(&ui, " ");
+        }
+        pump(&main);
+        assert!(
+            heard(&engine, &format!("open {key}")),
+            "{key}: {:?}",
+            engine.calls()
+        );
+    }
+    // And by mouse.
     for (open, key) in [
-        ("Open models", "models"),
-        ("Open logs", "logs"),
-        ("Open failed recordings", "failed"),
+        ("Open the audio folder", "audio"),
+        ("Open the data folder", "text"),
+        ("Open the models folder", "models"),
+        ("Open the logs folder", "logs"),
+        ("Open the failed recordings folder", "failed"),
     ] {
         click(&button(&ui, open));
         pump(&main);
-        assert!(heard(&engine, &format!("open {key}")), "{open}");
-    }
-    let copies: Vec<ElementHandle> = ElementHandle::find_by_accessible_label(&ui, "Copy path")
-        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-        .collect();
-    for c in &copies {
-        click(c);
-    }
-    pump(&main);
-    for path in [fixtures::LOGS_DIR, fixtures::FAILED_DIR] {
-        assert!(heard(&engine, &format!("copy {path}")), "{path}");
+        assert_eq!(count(&engine, &format!("open {key}")), 2, "{open}");
     }
     // A folder that cannot be opened: the card's error line, with Refresh.
     engine.fail_next("Could not open folder.");
-    click(&button(&ui, "Open data"));
+    click(&button(&ui, "Open the data folder"));
     pump(&main);
     assert!(says(&ui, "Could not open folder."));
     let reads = count(&engine, "settings");
@@ -278,6 +323,48 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     click(&button(&ui, "Delete last transcript"));
     pump(&main);
     assert!(heard(&engine, "clear-last"));
+    // Tab from there to All audio, Enter: its question says what it frees
+    // and what goes besides; Cancel has the focus, so Enter keeps all.
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(ui.get_dialog_open() && ui.get_dialog().danger);
+    assert_eq!(ui.get_dialog().title, "Delete all dictation audio?");
+    for words in ["all failed recordings", "frees about 1.8 GB", "Every text"] {
+        assert!(ui.get_dialog().message.contains(words), "{words}");
+    }
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert!(!heard(&engine, "delete-audio"));
+    // Confirmed by keyboard: deleted, closed, and the sizes read again.
+    let mut less = sizes();
+    less.storage.dictation_audio.bytes = 0;
+    engine.set_sizes(Ok(less));
+    click(&button(&ui, "Delete all audio"));
+    pump(&main);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(heard(&engine, "delete-audio"));
+    assert!(!heard(&engine, "clear-history"));
+    assert!(!ui.get_dialog_open());
+    assert_eq!(row_says(&ui, "Audio"), "Your recordings, 43 MB");
+    // Refused: the dialog closes and the card says why.
+    engine.fail_next("The database is locked.");
+    click(&button(&ui, "Delete all audio"));
+    pump(&main);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(says(
+        &ui,
+        "The audio could not be deleted. The database is locked."
+    ));
+    assert!(!ui.get_dialog_open());
+    click(&button(&ui, "Delete last transcript"));
+    pump(&main);
+    press(&ui, Key::Tab);
     // A held Space on All history opens the dialog and confirms nothing:
     // its repeats land on the focused Cancel and are ignored.
     press(&ui, Key::Tab);
@@ -304,6 +391,7 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     pump(&main);
     let enter: slint::SharedString = Key::Return.into();
     press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: enter.clone(),
     });
@@ -326,8 +414,9 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     pump(&main);
     click(&button(&ui, "Delete last transcript"));
     pump(&main);
-    // Keyboard: Tab from Last transcript to All history, Enter: the danger
-    // dialog; Escape cancels and nothing is cleared.
+    // Keyboard: Tab, Tab from Last transcript to All history, Enter: the
+    // danger dialog; Escape cancels and nothing is cleared.
+    press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump(&main);
@@ -341,6 +430,7 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     // Enter twice: the second lands on Cancel, so nothing is cleared.
     click(&button(&ui, "Delete last transcript"));
     pump(&main);
+    press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump(&main);
@@ -371,11 +461,12 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     assert!(!ui.get_dialog_open());
 
     // ---- export: the drop-downs by keyboard, the button by mouse ----
-    // From Last transcript, Tab twice reaches Export format: Down picks CSV;
+    // From Last transcript, three Tabs reach Export format: Down picks CSV;
     // Tab, Down: Notes only. (The open list's own keys are the kit's
     // `DropDown`, tested there.)
     click(&button(&ui, "Delete last transcript"));
     pump(&main);
+    press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::DownArrow);
@@ -521,12 +612,7 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     // ---- a shorter time to keep dictations: asked first ----
     engine.set_past(10, 8);
     let kept = engine.stored().keep_dictations;
-    let shown = || {
-        with_role(&ui, "Keep dictations for", AccessibleRole::Combobox)
-            .unwrap()
-            .accessible_value()
-            .unwrap()
-    };
+    let shown = || shows(&ui, "Keep dictation text for");
     let was = shown();
     let pick = |i: i32| {
         data.set_keep_dictations(i);
@@ -565,6 +651,33 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     assert!(!ui.get_dialog_open());
     assert_eq!(engine.stored().keep_dictations, Some(7));
     assert_eq!(shown(), "7 days");
+    // An audio time asks about the audio alone.
+    engine.set_past(0, 3);
+    let audio = shows(&ui, "Keep note audio for");
+    assert_eq!(engine.stored().keep_notes, None);
+    engine.set_settings(DataSettings {
+        keep_note_audio: AudioRetention::Forever,
+        ..engine.stored()
+    });
+    main.your_data().unwrap().refresh();
+    pump(&main);
+    assert_ne!(shows(&ui, "Keep note audio for"), audio);
+    data.set_keep_note_audio(1);
+    data.invoke_keep_note_audio_changed(1);
+    pump(&main);
+    pump(&main);
+    assert_eq!(
+        ui.get_dialog().title,
+        "Delete the audio of notes older than 30 days?"
+    );
+    assert!(
+        ui.get_dialog()
+            .message
+            .contains("The text of every note stays.")
+    );
+    press(&ui, Key::Escape);
+    pump(&main);
+    assert_eq!(shows(&ui, "Keep note audio for"), "Forever");
     engine.set_past(0, 0);
 
     // A refused export: its error line.
@@ -587,42 +700,30 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     assert!(says(&ui, "The settings could not be saved."));
 
     // ---- the page's state goes with the page ----
-    // A path copied, its check gone, then the page left and opened again:
-    // no row shows "Path copied" (the new page counts copies from zero).
-    click(&button(&ui, "Copy path"));
-    pump(&main);
-    assert!(with_role(&ui, "Path copied", AccessibleRole::Button).is_some());
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1700));
-    slint::platform::update_timers_and_animations();
-    assert!(with_role(&ui, "Path copied", AccessibleRole::Button).is_none());
-    // A new page's counts start at zero; a row that sees its count go down
-    // (drawn before the reset) shows no check either.
-    ui.global::<scribe_native::ui::YourDataData>()
-        .set_copies(slint::ModelRc::new(slint::VecModel::from(vec![0, 0, 0, 0])));
-    slint::platform::update_timers_and_animations();
-    assert!(
-        with_role(&ui, "Path copied", AccessibleRole::Button).is_none(),
-        "a count that goes down shows no check"
-    );
     main.navigate(Page::Home);
     pump(&main);
     assert!(main.your_data().is_none());
     assert!(with_role(&ui, "Keep history", AccessibleRole::Switch).is_none());
+    // Opened again on an install from before audio had its own time, whose
+    // sizes are not read yet: the times in force, and none of the old sizes.
+    engine.set_settings(old_install());
+    engine.set_sizes(Ok(sizes()));
+    engine.hold_sizes(true);
     main.navigate(Page::YourData);
-    // The page drawn before its engine answers, as a window may draw it.
-    assert!(with_role(&ui, "Path copied", AccessibleRole::Button).is_none());
+    main.your_data().unwrap().wait_jobs();
+    turn();
+    turn();
+    assert_eq!(row_says(&ui, "Audio"), "Your recordings");
+    assert_eq!(times(&ui), ["30 days", "30 days", "Forever", "30 days"]);
+    engine.hold_sizes(false);
     pump(&main);
-    assert!(main.your_data().is_some());
-    assert!(
-        with_role(&ui, "Path copied", AccessibleRole::Button).is_none(),
-        "a copy made before the page closed shows no check when it opens again"
-    );
-    assert_eq!(
-        ElementHandle::find_by_accessible_label(&ui, "Copy path")
-            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-            .count(),
-        4
-    );
+    assert_eq!(row_says(&ui, "Audio"), "Your recordings, 1.8 GB");
+    // Text kept forever from now on: the audio column does not move.
+    data.set_keep_dictations(4);
+    data.invoke_keep_dictations_changed(4);
+    pump(&main);
+    assert_eq!(times(&ui), ["Forever", "30 days", "Forever", "30 days"]);
+    assert_eq!(engine.stored().windows().dictation_audio, Some(30));
     main.close();
     pump(&main);
     assert!(!main.is_open());

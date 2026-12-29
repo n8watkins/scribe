@@ -5,9 +5,13 @@
 // a file" and "Restore from a backup" cards of `SyncView part="files"`
 // (views/Sync.tsx, sync.css) placed between them, built from the kit.
 //
+// Not in today's page: how long text and audio are kept as four times in one
+// box, the size of everything on this device with the drive's free space,
+// and "All audio" (docs/PARITY.md).
+//
 // The page draws what `YourDataData` holds and says what the user did
 // through its callbacks; the shell's Rust code
-// (`src/pages/your_data/show.rs`, `window.rs`) fills it. "All history" asks
+// (`src/pages/your_data/show.rs`, `window.rs`) fills it. The deletes ask
 // through the frame's danger dialog; the restore dialog, which holds more
 // than a message, is the page's own (`RestoreDialog`), drawn over the whole
 // window by the frame (`PageOverlays` in `host.slint`).
@@ -18,8 +22,8 @@
 // takes the next cell, 2 px up (`.sync-status-line`). When it does not
 // fit, the page scrolls with today's bar in the frame's 10 px gutter.
 import {
-    Theme, IconName, Card, SettingRow, Toggle, DropDown, InlineNotice, NoticeKind, Button,
-    ButtonKind, IconButton, Label, WrapLabel, ScrollArea, Icon, Checkbox,
+    Theme, IconName, Card, SettingRow, SettingBlock, Toggle, DropDown, InlineNotice, NoticeKind,
+    Button, ButtonKind, IconButton, Label, WrapLabel, ScrollArea, Icon, Checkbox,
 } from "../kit/kit.slint";
 import { FocusReturn } from "../kit/kit.slint";
 
@@ -27,9 +31,15 @@ export global YourDataData {
     // The History card's settings. A control sets its own value when used
     // (at once, as today's); a refused save sets it back from Rust.
     in-out property <bool> keep-history;
-    // Rows of the retention drop-downs: 7, 30, 90, 365 days, Forever.
+    // Rows of the "Keep for" drop-downs: 7, 30, 90, 365 days, Forever. The
+    // audio ones list the first `…-choices` of them: those up to the time
+    // their text is kept.
     in-out property <int> keep-dictations;
+    in-out property <int> keep-dictation-audio;
+    in property <int> dictation-audio-choices: 5;
     in-out property <int> keep-notes;
+    in-out property <int> keep-note-audio;
+    in property <int> note-audio-choices: 5;
     in-out property <bool> save-clips;
     // A save is running: every setting waits (`savingSettings`).
     in property <bool> saving;
@@ -37,13 +47,14 @@ export global YourDataData {
     in property <string> error;
     // "On this device"'s own error line (`dataError`), with Refresh.
     in property <string> data-error;
-    // The four folders' paths (data, models, logs, failed recordings), ""
-    // while unknown: the row's copy button waits.
-    in property <[string]> paths: ["", "", "", ""];
-    // How many times each folder's path went to the clipboard: each new
-    // one shows that row's check.
-    in property <[int]> copies: [0, 0, 0, 0];
+    // The space of audio, text, models, logs and failed recordings ("1.8
+    // GB"), "…" until `measured`; and what is free on the drive ("118 GB
+    // free on C:"), "" while it is not known.
+    in property <[string]> sizes: ["…", "…", "…", "…", "…"];
+    in property <bool> measured;
+    in property <string> free;
     in property <bool> clearing-last;
+    in property <bool> deleting-audio;
     in property <bool> clearing-history;
     // The backup from before the native switch: when it was taken and its
     // size, "" when none is kept (then its row is not shown).
@@ -75,14 +86,15 @@ export global YourDataData {
 
     callback keep-history-changed(bool);
     callback keep-dictations-changed(int);
+    callback keep-dictation-audio-changed(int);
     callback keep-notes-changed(int);
+    callback keep-note-audio-changed(int);
     callback save-clips-changed(bool);
     callback retry();
-    // A folder by its row: 0 data, 1 models, 2 logs, 3 failed recordings.
+    // A folder by its row, in the order of `sizes`.
     callback open-folder(int);
-    // Its path to the clipboard (`copies` says when it got there).
-    callback copy-path(int);
     callback clear-last();
+    callback delete-audio();
     callback clear-history();
     // "Remove now" on the backup from before the native switch.
     callback remove-backup();
@@ -100,17 +112,126 @@ export global YourDataData {
     callback cancel-restore();
 }
 
+// One time of the "Keep for" box: a drop-down of the first `choices` times.
+// The kit's drop-down cannot grey out a row, so a time that would do nothing
+// (audio longer than its text) is not listed.
+component KeepTime inherits DropDown {
+    in property <int> choices: 5;
+    options: root.choices == 1 ? ["7 days"]
+        : root.choices == 2 ? ["7 days", "30 days"]
+        : root.choices == 3 ? ["7 days", "30 days", "90 days"]
+        : root.choices == 4 ? ["7 days", "30 days", "90 days", "365 days"]
+        : ["7 days", "30 days", "90 days", "365 days", "Forever"];
+    enabled: !YourDataData.saving;
+}
+
+// The name of a column of the "Keep for" box.
+component ColumnName inherits Label {
+    font-size: Theme.text-button;
+    font-weight: Theme.weight-button;
+    color: Theme.p.text-secondary;
+}
+
+// How long everything is kept: text and audio side by side, for dictations
+// and for notes, on lines 8 px apart as `SettingBlock` sets its rows.
+component KeepFor {
+    in property <bool> compact;
+    in property <string> blocked;
+    // Every column is as wide as a drop-down with all five times.
+    property <length> column: dictations.preferred-width;
+    property <length> between: 9px;
+    min-height: block.min-height;
+    preferred-height: block.preferred-height;
+    block := SettingBlock {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+        label: "Keep for";
+        blocked: root.blocked;
+        accessible-description: "Audio is never kept longer than its text.";
+        HorizontalLayout {
+            spacing: root.between;
+            Label {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                text: "Dictations";
+            }
+            dictations := KeepTime {
+                width: root.column;
+                label: "Keep dictation text for";
+                current <=> YourDataData.keep-dictations;
+                selected(i) => {
+                    YourDataData.keep-dictations-changed(i);
+                }
+            }
+            KeepTime {
+                width: root.column;
+                label: "Keep dictation audio for";
+                choices: YourDataData.dictation-audio-choices;
+                current <=> YourDataData.keep-dictation-audio;
+                selected(i) => {
+                    YourDataData.keep-dictation-audio-changed(i);
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: root.between;
+            Label {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                text: "Notes";
+            }
+            KeepTime {
+                width: root.column;
+                label: "Keep note text for";
+                current <=> YourDataData.keep-notes;
+                selected(i) => {
+                    YourDataData.keep-notes-changed(i);
+                }
+            }
+            KeepTime {
+                width: root.column;
+                label: "Keep note audio for";
+                choices: YourDataData.note-audio-choices;
+                current <=> YourDataData.keep-note-audio;
+                selected(i) => {
+                    YourDataData.keep-note-audio-changed(i);
+                }
+            }
+        }
+        WrapLabel {
+            text: "Audio is never kept longer than its text.";
+            font-size: root.compact ? 12px : Theme.text-small;
+            line-height: root.compact ? 1.3 : 1.35;
+            color: Theme.p.text-muted;
+        }
+    }
+    // The columns' names, on the line of the box's own.
+    property <length> line: Theme.text-body * Theme.line-height;
+    property <length> names-y: (root.compact ? 5px : 8px) + Theme.hairline;
+    property <length> audio-x: root.width - 9px - Theme.hairline - root.column;
+    ColumnName {
+        x: root.audio-x - root.between - root.column;
+        y: root.names-y + (root.line - self.height) / 2;
+        width: root.column;
+        text: "Text";
+    }
+    ColumnName {
+        x: root.audio-x;
+        y: root.names-y + (root.line - self.height) / 2;
+        width: root.column;
+        text: "Audio";
+    }
+}
+
 // The History card (`DataPrivacyView`'s first `SectionPanel`).
 component HistoryCard inherits Card {
     title: "History";
     icon: IconName.shield-check;
-    // "More" after "Save audio clips"'s sentence was clicked.
-    property <bool> more-open;
-    property <string> blocked: YourDataData.keep-history ? "" : "Keep history is off: new dictations aren't saved, notes still are.";
     SettingRow {
         compact: root.compact;
         label: "Keep history";
-        description: "Save each dictation so you can search it in History.";
+        description: "Save each dictation so you can search it later.";
         Toggle {
             label: "Keep history";
             checked <=> YourDataData.keep-history;
@@ -120,47 +241,16 @@ component HistoryCard inherits Card {
             }
         }
     }
-    SettingRow {
+    KeepFor {
         compact: root.compact;
-        label: "Keep dictations for";
-        description: "Older dictations and their audio are deleted.";
-        blocked: root.blocked;
-        DropDown {
-            label: "Keep dictations for";
-            options: ["7 days", "30 days", "90 days", "365 days", "Forever"];
-            current <=> YourDataData.keep-dictations;
-            enabled: !YourDataData.saving;
-            selected(i) => {
-                YourDataData.keep-dictations-changed(i);
-            }
-        }
+        blocked: YourDataData.keep-history ? "" : "Keep history is off: new dictations aren't saved, notes still are.";
     }
     SettingRow {
         compact: root.compact;
-        label: "Keep notes for";
-        description: "Notes stay until you delete them, unless you set a limit.";
-        DropDown {
-            label: "Keep notes for";
-            options: ["7 days", "30 days", "90 days", "365 days", "Forever"];
-            current <=> YourDataData.keep-notes;
-            enabled: !YourDataData.saving;
-            selected(i) => {
-                YourDataData.keep-notes-changed(i);
-            }
-        }
-    }
-    SettingRow {
-        compact: root.compact;
-        label: "Save audio clips";
-        description: root.more-open ? "Keep recordings so you can play them back. Clips go when their dictation does." : "Keep recordings so you can play them back.";
-        description-words: root.more-open ? [] : ["Keep", "recordings", "so", "you", "can", "play", "them", "back."];
-        more: root.more-open ? "" : "More";
-        blocked: root.blocked;
-        more-clicked => {
-            root.more-open = true;
-        }
+        label: "Save audio";
+        description: "Off: new recordings go once their text is ready.";
         Toggle {
-            label: "Save audio clips";
+            label: "Save audio";
             checked <=> YourDataData.save-clips;
             enabled: !YourDataData.saving;
             toggled(on) => {
@@ -170,35 +260,23 @@ component HistoryCard inherits Card {
     }
 }
 
-// One folder of "On this device" (`FolderRow`): its name and what it
-// holds, then open and copy; a faint line under it. The full path is the
-// row's accessible description (today's `title` tooltip).
+// One row of "On this device" (`FolderRow`): its name and what it holds,
+// then its size and the button that opens its folder; a faint line under it.
+// A screen reader hears the size with what the row holds.
 component FolderRow {
     in property <int> index;
     in property <string> label;
     in property <string> note;
-    in property <string> path;
-    // The copies so far; each new one shows the check for 1.6 s. Only a
-    // count that rises does: a new page's counts start at zero again.
-    in property <int> copies;
-    property <int> seen;
-    property <bool> copied;
-    init => {
-        root.seen = root.copies;
-    }
-    changed copies => {
-        if root.copies > root.seen {
-            root.copied = true;
-            tick.running = true;
-            tick.restart();
-        }
-        root.seen = root.copies;
-    }
+    // The button's name.
+    in property <string> open;
+    // The size is what the page is mostly opened for: the audio's.
+    in property <bool> strong;
+    property <string> size: YourDataData.sizes[root.index];
     min-height: 40px;
     preferred-height: 40px;
     accessible-role: groupbox;
     accessible-label: root.label;
-    accessible-description: root.path;
+    accessible-description: YourDataData.measured ? root.note + ", " + root.size : root.note;
 
     Rectangle {
         y: root.height - Theme.hairline;
@@ -231,41 +309,30 @@ component FolderRow {
                 color: Theme.p.text-muted;
             }
         }
-        HorizontalLayout {
+        // The size on the name's baseline, never cut.
+        Rectangle {
             horizontal-stretch: 0;
-            spacing: 6px;
-            alignment: end;
-            VerticalLayout {
-                alignment: center;
-                IconButton {
-                    icon: IconName.folder-open;
-                    label: "Open " + (root.index == 3 ? "failed recordings" : root.index == 2 ? "logs" : root.index == 1 ? "models" : "data");
-                    clicked => {
-                        YourDataData.open-folder(root.index);
-                    }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                IconButton {
-                    icon: root.copied ? IconName.check : IconName.copy;
-                    label: root.copied ? "Path copied" : "Copy path";
-                    active: root.copied;
-                    enabled: root.path != "";
-                    tip-leftward: true;
-                    clicked => {
-                        YourDataData.copy-path(root.index);
-                    }
-                }
+            min-width: amount.preferred-width;
+            preferred-width: self.min-width;
+            amount := Label {
+                y: (parent.height - self.height) / 2;
+                text: root.size;
+                font-size: 12.5px;
+                font-weight: YourDataData.measured ? Theme.weight-strong : 400;
+                color: !YourDataData.measured ? Theme.p.text-faint : root.strong ? Theme.p.accent-bright : Theme.p.text;
             }
         }
-    }
-    tick := Timer {
-        interval: 1600ms;
-        running: false;
-        triggered => {
-            root.copied = false;
-            self.stop();
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            IconButton {
+                icon: IconName.folder-open;
+                label: root.open;
+                tip-leftward: true;
+                clicked => {
+                    YourDataData.open-folder(root.index);
+                }
+            }
         }
     }
 }
@@ -374,49 +441,74 @@ component DataError {
     }
 }
 
-// `.device-delete`: "Delete" and the two delete buttons, 10 px under what
-// is above it.
+// `.device-delete`: "Delete" and the three delete buttons, 10 px under what
+// is above it. When they do not fit on one line, the buttons go under the
+// word (as `ExportRow`'s does).
 component DeleteRow {
-    VerticalLayout {
-        padding-top: 10px;
-        HorizontalLayout {
-            spacing: 10px;
-            Label {
-                y: (parent.height - self.height) / 2;
-                horizontal-stretch: 1;
-                text: "Delete";
-                font-size: 12.5px;
-                font-weight: Theme.weight-bold;
-                color: Theme.p.text-secondary;
-            }
-            HorizontalLayout {
-                spacing: 7px;
-                horizontal-stretch: 0;
-                Button {
-                    text: YourDataData.clearing-last ? "Clearing..." : "Last transcript";
-                    // Said without the row's "Delete" in front of it.
-                    accessible-label: YourDataData.clearing-last ? "Clearing..." : "Delete last transcript";
-                    icon: IconName.eraser;
-                    icon-size: 15px;
-                    kind: ButtonKind.secondary;
-                    enabled: !YourDataData.clearing-last;
-                    clicked => {
-                        YourDataData.clear-last();
-                    }
-                }
-                Button {
-                    text: YourDataData.clearing-history ? "Clearing..." : "All history";
-                    accessible-label: YourDataData.clearing-history ? "Clearing..." : "Delete all history";
-                    icon: IconName.trash;
-                    icon-size: 15px;
-                    kind: ButtonKind.ghost-danger;
-                    enabled: !YourDataData.clearing-history;
-                    clicked => {
-                        YourDataData.clear-history();
-                    }
-                }
+    property <length> words: word.preferred-width + 10px + buttons.preferred-width;
+    property <bool> wraps: root.words > root.width;
+    property <length> under: root.wraps ? word.height + 6px : 0px;
+    min-height: 10px + root.under + Theme.control-height;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    word := Label {
+        x: 0;
+        y: root.wraps ? 10px : 10px + (Theme.control-height - self.height) / 2;
+        width: self.preferred-width;
+        text: "Delete";
+        font-size: 12.5px;
+        font-weight: Theme.weight-bold;
+        color: Theme.p.text-secondary;
+    }
+    buttons := HorizontalLayout {
+        x: root.wraps ? 0px : root.width - self.width;
+        y: 10px + root.under;
+        width: self.preferred-width;
+        height: Theme.control-height;
+        spacing: 7px;
+        Button {
+            text: YourDataData.clearing-last ? "Clearing..." : "Last transcript";
+            // Said without the row's "Delete" in front of it.
+            accessible-label: YourDataData.clearing-last ? "Clearing..." : "Delete last transcript";
+            kind: ButtonKind.secondary;
+            enabled: !YourDataData.clearing-last;
+            clicked => {
+                YourDataData.clear-last();
             }
         }
+        Button {
+            text: YourDataData.deleting-audio ? "Deleting..." : "All audio";
+            accessible-label: YourDataData.deleting-audio ? "Deleting..." : "Delete all audio";
+            kind: ButtonKind.danger-fill;
+            enabled: !YourDataData.deleting-audio;
+            clicked => {
+                YourDataData.delete-audio();
+            }
+        }
+        Button {
+            text: YourDataData.clearing-history ? "Clearing..." : "All history";
+            accessible-label: YourDataData.clearing-history ? "Clearing..." : "Delete all history";
+            kind: ButtonKind.danger-fill;
+            enabled: !YourDataData.clearing-history;
+            clicked => {
+                YourDataData.clear-history();
+            }
+        }
+    }
+}
+
+// What is free on the drive, at the right of the card's heading. The page
+// draws it over the card, whose heading has no room for it.
+component FreeSpace {
+    accessible-role: AccessibleRole.text;
+    accessible-label: YourDataData.free;
+    preferred-width: words.preferred-width;
+    words := Label {
+        y: (parent.height - self.height) / 2;
+        text: YourDataData.free;
+        font-size: 12px;
+        font-weight: Theme.weight-button;
+        color: Theme.p.text-muted;
     }
 }
 
@@ -428,6 +520,9 @@ component DeviceCard inherits Card {
     // The height of the row the card shares (the History card's, when that
     // is taller); 0 alone in a column.
     in property <length> stretch-to;
+    // Where the heading's line begins and ends, for `FreeSpace` on it.
+    out property <length> edge: root.inset + Theme.hairline;
+    out property <length> heading-y: (root.compact ? root.inset - 2px : root.inset) + Theme.hairline;
     // The card's height with the deletes right under the folders: what the
     // page compares with the History card's.
     out property <length> natural: 2 * ((root.compact ? root.inset - 2px : root.inset) + Theme.hairline) + 13px * 1.25 + (root.compact ? 6px : 8px) + top.preferred-height + (root.compact ? root.spacing - 2px : root.spacing) + bottom-row.preferred-height;
@@ -442,31 +537,34 @@ component DeviceCard inherits Card {
             spacing: 0px;
         FolderRow {
             index: 0;
-            label: "Data";
-            note: "Database and audio clips";
-            path: YourDataData.paths[0];
-            copies: YourDataData.copies[0];
+            label: "Audio";
+            note: "Your recordings";
+            open: "Open the audio folder";
+            strong: true;
         }
         FolderRow {
             index: 1;
-            label: "Models";
-            note: "Downloaded speech models";
-            path: YourDataData.paths[1];
-            copies: YourDataData.copies[1];
+            label: "Text";
+            note: "History, notes and settings";
+            open: "Open the data folder";
         }
         FolderRow {
             index: 2;
-            label: "Logs";
-            note: "For bug reports";
-            path: YourDataData.paths[2];
-            copies: YourDataData.copies[2];
+            label: "Models";
+            note: "Speech models";
+            open: "Open the models folder";
         }
         FolderRow {
             index: 3;
+            label: "Logs";
+            note: "For bug reports";
+            open: "Open the logs folder";
+        }
+        FolderRow {
+            index: 4;
             label: "Failed recordings";
-            note: "Up to 20, kept so you can retry";
-            path: YourDataData.paths[3];
-            copies: YourDataData.copies[3];
+            note: "Up to 20, to retry";
+            open: "Open the failed recordings folder";
         }
         if YourDataData.backup-note != "": BackupRow { }
         }
@@ -958,6 +1056,12 @@ export component YourDataPage {
             height: root.narrow ? self.natural : root.row1;
             stretch-to: root.narrow ? 0px : root.row1;
             compact: root.compact;
+        }
+        if YourDataData.free != "": FreeSpace {
+            x: device.x + device.width - self.width - device.edge;
+            y: device.y + device.heading-y;
+            width: self.preferred-width;
+            height: 13px * 1.25;
         }
         export := ExportCard {
             x: root.left;

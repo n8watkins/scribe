@@ -376,6 +376,11 @@ fn enforce_retention_change(
     if before.dictation_audio != now.dictation_audio {
         crate::nothing_heard::expire(state.dirs(), now.dictation_audio);
     }
+    // The failed recordings past a shorter one, which the page counted when
+    // it asked (`data_hygiene::past_retention`).
+    if is_shorter(before.dictation_audio, now.dictation_audio) {
+        crate::data_hygiene::expire_failed_recordings(state.dirs(), now.dictation_audio);
+    }
 
     if before != now || (!previous.history_enabled && settings.history_enabled) {
         state.db()?.enforce_retention(&now)?;
@@ -996,6 +1001,17 @@ mod tests {
                 let copy = crate::voice_files::make(state.dirs(), &entry).unwrap();
                 (entry.id, clip, copy)
             });
+            // Failed recordings are dictations' audio: the old one goes with
+            // it, one of today stays.
+            let failed = state.dirs().failed_recordings();
+            std::fs::create_dir_all(&failed).unwrap();
+            let day = std::time::Duration::from_secs(24 * 60 * 60);
+            for (name, days) in [("old.wav", 20), ("new.wav", 0)] {
+                std::fs::File::create(failed.join(name))
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::now() - day * days)
+                    .unwrap();
+            }
 
             let changed = AppSettings {
                 history_audio_retention_days: dictations,
@@ -1013,6 +1029,8 @@ mod tests {
             }
             let kept = crate::nothing_heard::last(state.dirs()).is_some();
             assert_eq!(kept, heard, "{what}");
+            assert_eq!(failed.join("old.wav").exists(), heard, "{what}");
+            assert!(failed.join("new.wav").exists(), "{what}");
         }
     }
 

@@ -1,34 +1,87 @@
 //! A fixture engine for the Your data page's proofs and tests: settings and
-//! folders kept in memory, never the real ones, and nothing opened, copied,
-//! cleared, exported or restored for real. A proof run (`--frame-proof`)
+//! sizes kept in memory, never the real ones, and nothing opened, cleared,
+//! exported or restored for real. A proof run (`--frame-proof`)
 //! gets it instead of the real engine; every command it hears is written,
 //! one per line, to its journal (`your-data-calls.txt` in the data folder),
-//! so a proof can tell that a control reached the engine. Its folders and
-//! backup are the ones today's fixture answers give (mock-ipc.js), so the
-//! two pages show the same words.
+//! so a proof can tell that a control reached the engine. Its backup is the
+//! one today's fixture answers give (mock-ipc.js), so the two pages show the
+//! same words.
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use scribe_core::error::CommandError;
 use scribe_core::import::{ImportReport, TranscriptImportPreview};
 
 use super::engine::{
-    Change, ChosenBackup, DataSettings, ExportFormat, ExportScope, Folder, Older, OlderEntries,
-    PastWindow, YourDataEngine, default_export_name,
+    AudioRetention, Change, ChosenBackup, DataSettings, ExportFormat, ExportScope, FilesSize,
+    Folder, Older, OlderEntries, PastWindow, Sizes, StorageSizes, YourDataEngine,
+    default_export_name,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub const DATA_DIR: &str = "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe";
-pub const LOGS_DIR: &str = "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\logs";
-pub const FAILED_DIR: &str =
-    "C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\failed-recordings";
 /// Where the fixture's save dialog "saves" an export.
 pub const EXPORT_FOLDER: &str = "C:\\Users\\you\\Documents";
+
+/// The settings of an install from before audio had its own time: everything
+/// goes with the dictations, after 30 days.
+pub fn old_install() -> DataSettings {
+    DataSettings {
+        keep_dictations: Some(30),
+        keep_dictation_audio: AudioRetention::WithHistory,
+        keep_note_audio: AudioRetention::WithHistory,
+        ..DataSettings::default()
+    }
+}
+
+/// `count` files of `kb` kilobytes together.
+fn files(count: u64, kb: u64) -> FilesSize {
+    FilesSize {
+        files: count,
+        bytes: kb * 1024,
+    }
+}
+
+/// The space everything takes: "1.8 GB" of audio, "3 MB" of text and
+/// "118 GB free on C:".
+pub fn sizes() -> Sizes {
+    Sizes {
+        storage: StorageSizes {
+            dictation_audio: files(1385, 1_800 * 1024),
+            note_audio: files(24, 42 * 1024),
+            other_audio: files(2, 900),
+            failed_recordings: files(2, 300),
+            text: files(2, 3 * 1024),
+            models: files(3, 607 * 1024),
+            logs: files(4, 12 * 1024),
+            free_bytes: Some(118 * 1024 * 1024 * 1024),
+        },
+        drive: Some('C'),
+    }
+}
+
+/// The longest texts the sizes can come to.
+pub fn long_sizes() -> Sizes {
+    let most = files(98_000, 888 * 1024 * 1024);
+    Sizes {
+        storage: StorageSizes {
+            dictation_audio: most,
+            note_audio: files(0, 0),
+            other_audio: files(0, 0),
+            failed_recordings: most,
+            text: most,
+            models: most,
+            logs: most,
+            free_bytes: Some(8_888 * 1024 * 1024 * 1024),
+        },
+        drive: Some('W'),
+    }
+}
 
 /// The backup the fixture's open dialog "picks": twelve transcripts, two of
 /// them already here, none older than the windows.
@@ -104,6 +157,12 @@ pub struct FixtureYourData {
     older: Mutex<u32>,
     /// What any shorter window would delete.
     past: Mutex<PastWindow>,
+    /// The space everything takes, or why it cannot be read.
+    sizes: Mutex<Result<Sizes, String>>,
+    /// The sizes wait while held (they are read beside the other commands,
+    /// so they are counted and not journaled).
+    sizes_gate: Gate,
+    sizes_read: AtomicU32,
     /// The next command fails with this message.
     fail_next: Mutex<Option<String>>,
     calls: Mutex<Vec<String>>,
@@ -111,16 +170,11 @@ pub struct FixtureYourData {
 }
 
 impl FixtureYourData {
-    /// Today's defaults: history kept, dictations 30 days, notes forever,
-    /// clips saved.
+    /// The defaults: history kept, all text forever, all audio 30 days,
+    /// recordings saved.
     pub fn new(journal: Option<PathBuf>) -> Self {
         Self {
-            settings: Mutex::new(DataSettings {
-                keep_history: true,
-                keep_dictations: Some(30),
-                keep_notes: None,
-                save_clips: true,
-            }),
+            settings: Mutex::new(DataSettings::default()),
             dialogs: Mutex::new(Dialogs::Choose),
             dialog_gate: Gate::default(),
             call_gate: Gate::default(),
@@ -128,6 +182,9 @@ impl FixtureYourData {
             no_conflicts: Mutex::new(false),
             older: Mutex::new(0),
             past: Mutex::new(PastWindow::default()),
+            sizes: Mutex::new(Ok(sizes())),
+            sizes_gate: Gate::default(),
+            sizes_read: AtomicU32::new(0),
             fail_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,
@@ -177,6 +234,21 @@ impl FixtureYourData {
         };
     }
 
+    /// What the next reads of the sizes answer: them, or this error.
+    pub fn set_sizes(&self, sizes: Result<Sizes, &str>) {
+        *lock(&self.sizes) = sizes.map_err(str::to_string);
+    }
+
+    /// While true, a read of the sizes waits.
+    pub fn hold_sizes(&self, on: bool) {
+        self.sizes_gate.hold(on);
+    }
+
+    /// How many times the sizes were asked for.
+    pub fn sizes_read(&self) -> u32 {
+        self.sizes_read.load(Ordering::SeqCst)
+    }
+
     /// The next command fails with `message`.
     pub fn fail_next(&self, message: &str) {
         *lock(&self.fail_next) = Some(message.to_string());
@@ -221,42 +293,42 @@ impl YourDataEngine for FixtureYourData {
     }
 
     fn set(&self, change: Change) -> Result<DataSettings, CommandError> {
-        let (key, value) = change.patch();
-        self.record(format!("set {key}={value}"))?;
+        // The setting changed first, then what is stored along with it.
+        let patch = change.patch(&self.stored().to_settings());
+        let along = patch
+            .iter()
+            .filter(|(key, _)| *key != change.key())
+            .map(|(key, value)| format!(" {key}={value}"))
+            .collect::<String>();
+        self.record(format!("set {}={}{along}", change.key(), change.value()))?;
         let mut settings = lock(&self.settings);
         settings.apply(change);
         Ok(*settings)
     }
 
     fn past_window(&self, change: Change) -> Result<PastWindow, CommandError> {
-        let (key, value) = change.patch();
-        self.record(format!("past {key}={value}"))?;
+        self.record(format!("past {}={}", change.key(), change.value()))?;
         Ok(*lock(&self.past))
     }
 
-    fn data_dir(&self) -> Result<String, CommandError> {
-        self.record("data-dir".into())?;
-        Ok(DATA_DIR.into())
-    }
-
-    fn logs_dir(&self) -> Result<String, CommandError> {
-        Ok(LOGS_DIR.into())
-    }
-
-    fn failed_dir(&self) -> Result<String, CommandError> {
-        Ok(FAILED_DIR.into())
+    fn sizes(&self) -> Result<Sizes, CommandError> {
+        self.sizes_gate.pass();
+        self.sizes_read.fetch_add(1, Ordering::SeqCst);
+        lock(&self.sizes)
+            .clone()
+            .map_err(|message| CommandError::new("fixture_failure", message))
     }
 
     fn open(&self, folder: Folder) -> Result<(), CommandError> {
         self.record(format!("open {}", folder.key()))
     }
 
-    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
-        self.record(format!("copy {text}"))
-    }
-
     fn clear_last_transcript(&self) -> Result<(), CommandError> {
         self.record("clear-last".into())
+    }
+
+    fn delete_audio(&self, _: chrono::DateTime<chrono::Utc>) -> Result<(), CommandError> {
+        self.record("delete-audio".into())
     }
 
     fn clear_history(&self, _: chrono::DateTime<chrono::Utc>) -> Result<(), CommandError> {
