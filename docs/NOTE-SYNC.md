@@ -1,6 +1,6 @@
 # Notes on every device: the design
 
-This is a design, not a description of the app: nothing in it is built yet, and nothing in it was run.
+This is a design, not a description of the app: section 8 lists the pull requests that build it, and until number 9 nobody can turn it on.
 Notes spoken on a PC or a phone go to one private GitHub repository, and every device shows the notes of the others.
 It covers "Notes on every device" in [`ROADMAP.md`](ROADMAP.md): first the PC, later an Android app that reads and writes the same files.
 Build with the names and texts here as written; change this file first if one must change.
@@ -175,10 +175,13 @@ Notes made after the copy come back that way, and two PCs that share one copied 
 A note that another folder already holds is not written again until it is edited here, so nothing appears twice.
 Every id ever sent is remembered in `sent_notes`, also after "Clear all notes".
 So a note cleared here doesn't come back from the old folder: it comes in as `hidden`.
+Which of two PCs moves out depends on who first sees the other's file, so it can be the original that becomes "PC 2".
+Once the old folder is gone from the repository, or another repository is connected, no folder holds those notes any more, and this device writes them in its own.
 
 **The same id in two folders:** a `removed` line in any folder wins, then the highest `rev`.
 With the same `rev`, the copy that came first stays.
 An edit here takes the highest known `rev` plus one.
+A note whose `rev` is already the highest there is (4,294,967,295, which only a file changed by hand can bring) can't be edited for the others any more: the page names it, and it can still be deleted everywhere.
 
 ## 4. Changing and deleting
 
@@ -187,7 +190,7 @@ A note is changed or deleted where it was made, and the others follow.
 
 | What a device sees | What it does |
 | --- | --- |
-| A higher `rev` | Shows the new words |
+| A higher `rev` | Shows the new words. The note keeps the time it first came with, and one that was `combined`, or didn't say where it is from, stays so |
 | A `removed` line | Drops the note's text and keeps the id, so it can never come back, whatever a file says later |
 | The same `rev`, other words | Somebody changed it by hand on GitHub: keeps the words it has. The device that made the note writes its words back with a higher `rev`, so one that first saw the changed words gets the right ones |
 | The note is not in the file, and there is no `removed` line | Keeps the note |
@@ -200,6 +203,8 @@ A note is changed or deleted where it was made, and the others follow.
 A round compares it with the note as it is now, so an edit is found whoever made it: the word fix of pull request 396, the Tauri app, or an older Scribe in between.
 A deletion can't be found that way, because an age limit removes rows too.
 So `delete_transcript` marks the id as removed, and only that mark writes a `removed` line.
+It marks every deleted note, also when nothing is shared yet, because a copy of the data folder may have sent it.
+The line is written once the note is known to be in a folder of the repository, so turning the switch on doesn't list every note ever deleted here, and an assistant's note undone within its 10 minutes leaves nothing on GitHub.
 A note deleted by an older Scribe has no mark and stays on the other devices.
 
 **Kept on purpose:** "Clear all notes" and "Keep notes for" work on this PC only, as today.
@@ -228,28 +233,40 @@ CREATE TABLE device_notes (
   started_at TEXT, stopped_at TEXT, word_count INTEGER NOT NULL, character_count INTEGER NOT NULL,
   analysis TEXT, origin TEXT, saved_by TEXT
 );
-CREATE INDEX device_notes_created_at ON device_notes (created_at);
+CREATE INDEX device_notes_created_at ON device_notes (created_at) WHERE state = 'shown';
 CREATE TABLE sent_notes (
   id TEXT PRIMARY KEY, path TEXT,   -- its file in this device's folder; NULL when another folder holds it
-  rev INTEGER NOT NULL, hash TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0
+  rev INTEGER NOT NULL,             -- 0 for a deleted note that no folder is known to have
+  hash TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, utc_offset_minutes INTEGER   -- as first written, never changed again
 );
 CREATE TABLE note_files (path TEXT PRIMARY KEY, sha TEXT NOT NULL);   -- of the repository connected now
 CREATE VIEW all_entries AS
   SELECT id, text, created_at, duration_ms, word_count, character_count, model_id, language, output_mode,
          paste_method, transcription_latency_ms, audio_path, COALESCE(is_note, 0) AS is_note, analysis,
          analysis_model, analysis_created_at, started_at, stopped_at, utc_offset_minutes, origin, saved_by,
-         NULL AS device
+         CAST(NULL AS TEXT) AS device
   FROM transcripts
   UNION ALL
-  SELECT n.id, n.text, n.created_at, NULL, n.word_count, n.character_count, NULL, NULL, NULL,
-         NULL, NULL, NULL, 1, n.analysis,
-         NULL, NULL, n.started_at, n.stopped_at, n.utc_offset_minutes, n.origin, n.saved_by,
-         COALESCE(d.name, 'Another device')
-  FROM device_notes n LEFT JOIN note_devices d ON d.folder = n.folder
-  WHERE n.state = 'shown' AND n.id NOT IN (SELECT id FROM transcripts);
+  SELECT n.id, n.text, n.created_at, CAST(NULL AS INTEGER), n.word_count, n.character_count,
+         CAST(NULL AS TEXT), CAST(NULL AS TEXT),
+         CAST(NULL AS TEXT), CAST(NULL AS TEXT), CAST(NULL AS INTEGER), CAST(NULL AS TEXT),
+         1, n.analysis, CAST(NULL AS TEXT), CAST(NULL AS TEXT),
+         n.started_at, n.stopped_at, n.utc_offset_minutes,
+         CAST(CASE WHEN n.origin IN ('spoken', 'assistant') THEN n.origin ELSE 'combined' END AS TEXT),
+         n.saved_by,
+         CAST(COALESCE((SELECT name FROM note_devices WHERE folder = n.folder), 'Another device')
+              AS TEXT)
+  FROM device_notes AS n
+  WHERE n.state = 'shown' AND NOT EXISTS (SELECT 1 FROM transcripts AS t WHERE t.id = n.id);
 ```
 
-The repository's `id` and the last commit seen are two keys in `settings`.
+The view is written so that SQLite reads the newest page from the two indexes: with a join, or with columns of different types in its halves, it would read and sort every entry first.
+The view gives `combined` for an imported note whose `from` is missing or unknown, because an assistant's Today only limit leaves out what is `combined`.
+The table keeps what the file said, so a page that wants to tell the two apart can.
+
+The repository's `id`, the last commit seen and the "Keep notes for" of the last round are three keys in `settings`.
+When "Keep notes for" got longer, the other devices' files are read again, for the notes that were too old before.
 A copied data folder can leave an id in both tables: it is then shown from `transcripts`, and deleting, clearing and age limits act on both.
 
 **Why not a column in `transcripts`.**
@@ -284,6 +301,7 @@ With a separate table, code that doesn't know about them misses them, which is t
 **Text from the repository is untrusted.** Anyone who can write to it can put anything there.
 
 - **Size:** a file up to 10 MB, a note up to 5 MB (as `import.rs` allows), a name up to 40 characters, 50 devices, 100,000 imported notes. The writer keeps the same limits, and names a note or file it can't send.
+  What is over the last two limits is not brought in, but a `removed` line always counts, so the ids of deleted notes have no limit.
 - **Paths:** only `notes/<letters>-<8 characters>/README.md` and `.../YYYY-MM/YYYY-MM-DD.md` with a real date are looked at. Nothing from the repository becomes a file name on the PC, except the id of a note opened in an editor (`DataDirs::editor_copy`), which must pass `valid_transcript_id`.
 - **Broken files:** a note whose line can't be read is skipped and counted, and the others in the file are kept. No error text or log line holds words from a note or the repository's name.
 - **Markdown and HTML:** History shows plain text, so links, images and HTML do nothing. A device's name is plain text too, on one line.
@@ -383,10 +401,19 @@ pub struct DayNotes { pub notes: Vec<NoteEntry>, pub removed: Vec<String>, pub u
 pub fn render(day: NaiveDate, notes: &DayNotes) -> String;
 pub fn parse(text: &str) -> Result<DayNotes, Unreadable>;      // Unreadable::{Newer, Broken}
 pub fn path_of(folder: &str, note: &NoteEntry) -> String;
-// scribe_core::db (4)
+// scribe_core::device_notes::store (4), on Database; in the order of a round
+pub fn begin_note_round(&mut self, repository: u64) -> Result<(), CommandError>;   // another one: every sha is dropped
+pub fn seen_note_commit(&self) -> Result<Option<String>, CommandError>;            // and note_commit_was_seen
+pub fn forget_other_note_files(&mut self, listed: &HashSet<String>) -> Result<(), CommandError>;
+pub fn note_files(&self) -> Result<HashMap<String, String>, CommandError>;         // the kept shas; keep_note_file adds one
+pub fn bring_in_device_name(&mut self, file: &FileHere, name: &str) -> Result<(), CommandError>;
 pub fn bring_in(&mut self, file: &FileHere, notes: &DayNotes) -> Result<BroughtIn, CommandError>;  // one transaction
-pub fn notes_to_send(&mut self, now: DateTime<Utc>) -> Result<Vec<DayToSend>, CommandError>;     // saves each new rev first
+pub fn notes_to_send(&mut self, now: DateTime<Utc>) -> Result<NotesToSend, CommandError>;        // saves each new rev first
+pub fn note_day_was_sent(&mut self, day: &DayToSend, sha: &str) -> Result<(), CommandError>;
 pub fn hide_device_note(&self, id: &str) -> Result<(), CommandError>;
+pub fn note_device(&self) -> Result<Option<NoteDevice>, CommandError>;             // and ensure_note_device, rename_note_device
+pub struct NotesToSend { pub days: Vec<DayToSend>, pub unsent: Vec<UnsentNote> }   // unsent: named, with why
+impl DayToSend { pub fn over(&self, there: &DayNotes) -> DayNotes }                // what to write in place of the file there
 // scribe_core::device_notes::read (7)
 pub struct ShownEntry { pub entry: Transcript, pub device: Option<String> }
 pub fn search_entries(&self, query: &EntrySearch) -> Result<EntryPage, CommandError>;
