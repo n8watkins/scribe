@@ -19,15 +19,22 @@
 //! (a capital letter, Shift+click, Ctrl+Shift) counts for nothing, so typing
 //! during a dictation never turns it into a sound file ([`Choice`]).
 //!
-//! The keyboard is read only while a recording that could go out as voice
-//! runs, by one thread that ends with it ([`watch`]), and only in an app that
-//! sends voice ([`crate::host::Host::sends_voice`]) and takes hotkeys. Only
+//! Alt chooses too: a tap saves the dictation as a note, the next one makes
+//! it a dictation again ([`NoteTap`]), whatever happens to its text. A note
+//! is saved, never pasted, so it wins over voice.
+//!
+//! The keyboard is read only while a recording that could go out as voice or
+//! become a note runs, by one thread that ends with it ([`watch`]), and only
+//! in an app that sends voice ([`crate::host::Host::sends_voice`]) or has the
+//! note key ([`crate::host::Host::has_note_key`]) and takes hotkeys. Only
 //! Windows can read it (`platform::keys_down`); elsewhere every dictation is
 //! text.
 //!
 //! A second dictation can record while the first is being finished
 //! (`next_dictation`), so each choice belongs to its recording's session, is
 //! final at that recording's stop, and is taken by its output ([`take`]).
+//! Whether it is a note is part of the stopped recording from then on
+//! ([`SendVoice::is_note`]).
 
 use std::{
     sync::{Mutex, MutexGuard},
@@ -38,17 +45,27 @@ use global_hotkey::hotkey::HotKey;
 use serde::Serialize;
 
 use crate::{
-    app_state::AppStatus, core::Core, dictation_worker::Intent, events::CoreEvent, hotkeys,
+    app_state::AppStatus,
+    core::Core,
+    dictation_worker::Intent,
+    events::{CoreEvent, RecordingNotePayload},
+    hotkeys,
+    note_tap::NoteTap,
     settings::OutputMode,
 };
 
-/// How often the keys are looked at while a recording runs.
+/// How often the keys are looked at while a recording runs and none moves.
 const POLL: Duration = Duration::from_millis(20);
 
-/// The longest a tap of Shift takes, a slow one included. Held longer, it is
-/// used for something, maybe for something that can't be seen here: the mouse
-/// wheel is no key.
-const TAP: Duration = Duration::from_millis(400);
+/// How often after one moved, which is told of at once: a tap of Alt can be
+/// over in 30 ms, and its menu must be kept shut before that.
+#[cfg(windows)]
+const NEAR: Duration = Duration::from_millis(5);
+
+/// The longest a tap of Shift or Alt takes, a slow one included. Held longer,
+/// it is used for something, maybe for something that can't be seen here: the
+/// mouse wheel is no key.
+pub(crate) const TAP: Duration = Duration::from_millis(400);
 
 /// A Shift held for longer than a tap and let go this shortly before a stop
 /// was held at the end: a chord's keys never come up at the same moment.
@@ -142,6 +159,8 @@ pub struct Keys([u64; 4]);
 
 /// Shift, and the left and the right one.
 const SHIFT: [u8; 3] = [0x10, 0xA0, 0xA1];
+/// Alt, and the left and the right one.
+const ALT: [u8; 3] = [0x12, 0xA4, 0xA5];
 
 impl Keys {
     pub fn press(&mut self, key: u8) {
@@ -160,34 +179,47 @@ impl Keys {
         self.any(&SHIFT)
     }
 
+    pub(crate) fn alt(self) -> bool {
+        self.any(&ALT)
+    }
+
     /// The modifiers among them. Windows has a code for either Ctrl or Alt, and
     /// one each for the left and the right one; for Win only those two.
     pub(crate) fn modifiers(self) -> hotkeys::ModifierChord {
         hotkeys::ModifierChord {
             ctrl: self.any(&[0x11, 0xA2, 0xA3]),
             shift: self.shift(),
-            alt: self.any(&[0x12, 0xA4, 0xA5]),
+            alt: self.alt(),
             win: self.any(&[0x5B, 0x5C]),
         }
     }
 
     /// Every key but Shift.
-    fn others(mut self) -> Self {
-        for key in SHIFT {
+    fn others(self) -> Self {
+        self.but(&SHIFT)
+    }
+
+    /// Every key but Alt.
+    pub(crate) fn but_alt(self) -> Self {
+        self.but(&ALT)
+    }
+
+    fn but(mut self, keys: &[u8]) -> Self {
+        for key in keys {
             self.0[usize::from(key >> 6)] &= !(1 << (key & 63));
         }
         self
     }
 
-    fn both(self, other: Self) -> Self {
+    pub(crate) fn both(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & other.0[i]))
     }
 
-    fn without(self, other: Self) -> Self {
+    pub(crate) fn without(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & !other.0[i]))
     }
 
-    fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         self.0 == [0; 4]
     }
 }
@@ -288,12 +320,48 @@ impl Choice {
     }
 }
 
+/// What becomes of one recording. A note wins over voice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Goes {
+    voice: bool,
+    note: bool,
+}
+
+/// What the pill has to hear, if anything.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct News {
+    voice: Option<bool>,
+    note: Option<bool>,
+}
+
 /// A recording whose choice is still open.
 #[derive(Debug)]
 struct Open {
     session_id: String,
-    choice: Choice,
+    /// Text or voice, when the text would be pasted.
+    choice: Option<Choice>,
     toggle: Option<Toggle>,
+    /// Note or dictation, where Alt chooses.
+    note: Option<NoteTap>,
+}
+
+impl Open {
+    /// What a stop now would do with it, and what the pill shows.
+    fn goes(&self) -> Goes {
+        Goes {
+            voice: self.choice.is_some_and(|choice| choice.is_voice()),
+            note: self.note.is_some_and(|note| note.is_note()),
+        }
+    }
+
+    /// Takes in the keys that are down `now`. True when a menu has to be kept
+    /// shut ([`NoteTap::look`]).
+    fn look(&mut self, keys: Keys, now: Instant) -> bool {
+        if let Some(choice) = &mut self.choice {
+            choice.look(keys, self.toggle, now);
+        }
+        self.note.as_mut().is_some_and(|note| note.look(keys, now))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -301,46 +369,78 @@ struct State {
     /// Shift was held with the press that starts the next recording.
     start: bool,
     open: Option<Open>,
-    decided: Vec<(String, bool)>,
+    decided: Vec<(String, Goes)>,
     /// The session of a recording the pill does not show yet, because the
     /// dictation before it is still being finished.
     unseen: Option<String>,
 }
 
 impl State {
-    /// The event for the pill, when it shows the recording.
-    fn news(&self, session_id: &str, voice: bool) -> Option<VoiceSendEvent> {
-        (self.unseen.as_deref() != Some(session_id)).then_some(VoiceSendEvent::Recording { voice })
+    /// What the pill has to hear when it shows the recording.
+    fn news(&self, session_id: &str, before: Goes, after: Goes) -> News {
+        if self.unseen.as_deref() == Some(session_id) {
+            return News::default();
+        }
+        News {
+            voice: (before.voice != after.voice).then_some(after.voice),
+            note: (before.note != after.note).then_some(after.note),
+        }
     }
 
     /// The stop of the open recording: its choice is final. Returns what the
     /// pill needs to hear when it shows the other one.
-    fn decide(&mut self, keys: Option<Keys>, now: Instant) -> Option<VoiceSendEvent> {
-        let mut open = self.open.take()?;
-        let shown = open.choice.is_voice();
+    fn decide(&mut self, keys: Option<Keys>, now: Instant) -> News {
+        let Some(mut open) = self.open.take() else {
+            return News::default();
+        };
+        let shown = open.goes();
         if let Some(keys) = keys {
-            open.choice.look(keys, open.toggle, now);
+            open.look(keys, now);
         }
-        let voice = open.choice.at_stop(now);
-        let news = self
-            .news(&open.session_id, voice)
-            .filter(|_| voice != shown);
-        self.decided.push((open.session_id, voice));
+        let goes = Goes {
+            voice: open.choice.is_some_and(|choice| choice.at_stop(now)),
+            ..open.goes()
+        };
+        let news = self.news(&open.session_id, shown, goes);
+        self.decided.push((open.session_id, goes));
         if self.decided.len() > KEPT {
             self.decided.remove(0);
         }
         news
     }
+
+    /// The recording `session_id`, while its choice is open.
+    fn open(&mut self, session_id: &str) -> Option<&mut Open> {
+        self.open
+            .as_mut()
+            .filter(|open| open.session_id == session_id)
+    }
+
+    /// What becomes of the recording `session_id`, open or decided.
+    fn goes(&self, session_id: &str) -> Option<Goes> {
+        let open = self.open.iter().map(|open| (&open.session_id, open.goes()));
+        let decided = self.decided.iter().map(|(id, goes)| (id, *goes));
+        open.chain(decided)
+            .find(|(id, _)| *id == session_id)
+            .map(|(_, goes)| goes)
+    }
 }
 
-/// Which dictations go out as voice; held by the engine.
+/// Which dictations go out as voice, and which are saved as notes; held by
+/// the engine.
 #[derive(Default)]
 pub struct SendVoice {
     state: Mutex<State>,
-    /// Tests: the keys that are down, in place of the machine's keyboard,
-    /// which no test reads.
+    /// Tests: the keys that are down, in place of the machine's keyboard.
     #[cfg(test)]
     pub(crate) test_keys: Mutex<Option<Keys>>,
+    /// Tests: a menu can't be kept shut.
+    #[cfg(test)]
+    test_menu_opens: std::sync::atomic::AtomicBool,
+    /// The one test of the real keyboard (`note_key_proof`): it is read, and
+    /// menus are kept shut on it.
+    #[cfg(test)]
+    pub(crate) test_on_real_keys: std::sync::atomic::AtomicBool,
 }
 
 impl SendVoice {
@@ -352,18 +452,43 @@ impl SendVoice {
 
     fn keys(&self) -> Option<Keys> {
         #[cfg(test)]
-        {
-            *self.test_keys.lock().unwrap()
+        if !self.on_real_keys() {
+            return *self.test_keys.lock().unwrap();
         }
-        #[cfg(not(test))]
         crate::platform::keys_down()
+    }
+
+    /// Keeps the Alt that is held from opening a menu
+    /// (`platform::keep_menu_shut`). False when it may still open one.
+    pub(crate) fn keep_menu_shut(&self) -> bool {
+        #[cfg(test)]
+        if !self.on_real_keys() {
+            return !self
+                .test_menu_opens
+                .load(std::sync::atomic::Ordering::SeqCst);
+        }
+        crate::platform::keep_menu_shut()
+    }
+
+    #[cfg(test)]
+    fn on_real_keys(&self) -> bool {
+        self.test_on_real_keys
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether the dictation recorded as `session_id` is saved as a note
+    /// because of Alt or the note key. Asked as its recording is stopped, so
+    /// before [`take`].
+    pub(crate) fn is_note(&self, session_id: &str) -> bool {
+        self.lock().goes(session_id).is_some_and(|goes| goes.note)
     }
 }
 
 /// The keys, when this app may read them for this.
 fn keys_of(core: &Core) -> Option<Keys> {
     let host = core.host();
-    if !host.sends_voice() || !host.hotkeys_enabled() {
+    let chooses = host.sends_voice() || host.has_note_key();
+    if !chooses || !host.hotkeys_enabled() {
         return None;
     }
     core.backend().send_voice().keys()
@@ -390,11 +515,12 @@ pub(crate) fn shift_stops(core: &Core) -> bool {
 pub(crate) fn asked(core: &Core, intent: Intent) {
     let keys = keys_of(core);
     let runtime = core.hotkey_runtime();
+    let sends_voice = core.host().sends_voice();
     let records = records(core);
     let mut state = core.backend().send_voice().lock();
     // One that ended by itself is not what this press stops.
     let mut changed = if records {
-        None
+        News::default()
     } else {
         state.decide(None, Instant::now())
     };
@@ -405,7 +531,8 @@ pub(crate) fn asked(core: &Core, intent: Intent) {
             changed = state.decide(keys, Instant::now());
         }
         Intent::Toggle | Intent::StartHold if state.open.is_none() => {
-            state.start = hotkeys::shift_is_free(runtime, intent == Intent::StartHold)
+            state.start = sends_voice
+                && hotkeys::shift_is_free(runtime, intent == Intent::StartHold)
                 && keys.is_some_and(Keys::shift);
         }
         Intent::Cancel => state.open = None,
@@ -423,8 +550,7 @@ pub(crate) fn ended(core: &Core, session_id: &str) {
     let keys = keys_of(core);
     let changed = {
         let mut state = core.backend().send_voice().lock();
-        let open = state.open.as_ref();
-        if open.is_none_or(|open| open.session_id != session_id) {
+        if state.open(session_id).is_none() {
             return;
         }
         state.decide(keys, Instant::now())
@@ -439,31 +565,21 @@ pub(crate) fn began_unseen(core: &Core, session_id: &str) {
     began(core, session_id);
 }
 
-/// The pill shows the recording that waited: it hears what that one sends.
+/// The pill shows the recording that waited: it hears what becomes of it.
 pub(crate) fn shows(core: &Core) {
     let news = {
         let mut state = core.backend().send_voice().lock();
         let Some(session_id) = state.unseen.take() else {
             return;
         };
-        let open = state
-            .open
-            .as_ref()
-            .filter(|open| open.session_id == session_id)
-            .map(|open| open.choice.is_voice());
-        let decided = || {
-            let mut decided = state.decided.iter();
-            decided.find(|(id, _)| *id == session_id).map(|(_, v)| *v)
-        };
-        open.or_else(decided)
-            .filter(|voice| *voice)
-            .and_then(|voice| state.news(&session_id, voice))
+        let goes = state.goes(&session_id).unwrap_or_default();
+        state.news(&session_id, Goes::default(), goes)
     };
     tell(core, news);
 }
 
 /// A dictation (never a note or a transform) records as `session_id`: from
-/// now on Shift chooses, if its text would be pasted.
+/// now on Alt chooses, and Shift if its text would be pasted.
 pub(crate) fn began(core: &Core, session_id: &str) {
     let Some(keys) = keys_of(core) else {
         return;
@@ -478,31 +594,31 @@ pub(crate) fn began(core: &Core, session_id: &str) {
                 OutputMode::AutoPaste | OutputMode::CopyAndPaste
             )
         });
-    let toggle = hotkeys::toggle_key(core.hotkey_runtime());
+    let runtime = core.hotkey_runtime();
+    let voices = core.host().sends_voice() && pastes;
+    let notes = core.host().has_note_key() && hotkeys::alt_is_free(runtime);
+    let toggle = hotkeys::toggle_key(runtime);
     let news = {
         let mut state = core.backend().send_voice().lock();
-        let known = |id: &str| id == session_id;
         // A second start of a recording that runs is not a start.
-        if state
-            .open
-            .as_ref()
-            .is_some_and(|open| known(&open.session_id))
-            || state.decided.iter().any(|(id, _)| known(id))
-        {
+        if state.goes(session_id).is_some() {
             return;
         }
-        let voice = std::mem::take(&mut state.start);
-        state.open = pastes.then(|| Open {
+        let voice = std::mem::take(&mut state.start) && voices;
+        let now = Instant::now();
+        state.open = (voices || notes).then(|| Open {
             session_id: session_id.to_string(),
-            choice: Choice::start(voice, keys, Instant::now()),
+            choice: voices.then(|| Choice::start(voice, keys, now)),
+            note: notes.then(|| NoteTap::start(keys, now)),
             toggle: toggle.map(|(_, key)| Toggle {
                 key,
                 with_shift: false,
             }),
         });
-        state.news(session_id, voice).filter(|_| voice)
+        let goes = Goes { voice, note: false };
+        state.news(session_id, Goes::default(), goes)
     };
-    if !pastes {
+    if !voices && !notes {
         return;
     }
     tell(core, news);
@@ -514,16 +630,29 @@ pub(crate) fn began(core: &Core, session_id: &str) {
             .name("scribe-send-voice".to_string())
             .spawn(move || watch(&core, &session_id));
         if let Err(error) = watching {
-            log::warn!("Shift can't change this dictation to voice: {error}");
+            log::warn!("Shift and Alt can't change this dictation: {error}");
         }
     }
 }
 
 /// Follows the keys until the recording's choice is final. Meanwhile
-/// Shift+toggle key is Scribe's, as the toggle key alone always is.
-fn watch(core: &Core, session_id: &str) {
+/// Shift+toggle key is Scribe's, as the toggle key alone always is, if Shift
+/// has a choice to make.
+pub(crate) fn watch(core: &Core, session_id: &str) {
+    let mut state = core.backend().send_voice().lock();
+    let voices = state
+        .open(session_id)
+        .is_some_and(|open| open.choice.is_some());
+    drop(state);
     let grabbed = hotkeys::toggle_key(core.hotkey_runtime())
+        .filter(|_| voices)
         .and_then(|toggle| grab(core, session_id, toggle));
+    #[cfg(windows)]
+    {
+        crate::platform::listen_for_keys();
+        crate::platform::keys().look_while(NEAR, POLL, || look(core, session_id));
+    }
+    #[cfg(not(windows))]
     while look(core, session_id) {
         std::thread::sleep(POLL);
     }
@@ -545,11 +674,7 @@ fn grab(core: &Core, session_id: &str, (shortcut, key): (HotKey, u8)) -> Option<
         return None;
     }
     let mut state = core.backend().send_voice().lock();
-    if let Some(open) = state
-        .open
-        .as_mut()
-        .filter(|open| open.session_id == session_id)
-    {
+    if let Some(open) = state.open(session_id) {
         open.toggle = Some(Toggle {
             key,
             with_shift: true,
@@ -559,30 +684,55 @@ fn grab(core: &Core, session_id: &str, (shortcut, key): (HotKey, u8)) -> Option<
 }
 
 /// One look at the keys. False once there is nothing more to choose.
-fn look(core: &Core, session_id: &str) -> bool {
+pub(crate) fn look(core: &Core, session_id: &str) -> bool {
     if !records(core) {
         // Its choice stays, for an output that is on its way.
         return false;
     }
     let keys = keys_of(core);
-    let news = {
-        let mut state = core.backend().send_voice().lock();
-        let Some(open) = state
-            .open
-            .as_mut()
-            .filter(|open| open.session_id == session_id)
-        else {
+    let choices = core.backend().send_voice();
+    let (news, menu) = {
+        let mut state = choices.lock();
+        let Some(open) = state.open(session_id) else {
             return false;
         };
-        let before = open.choice.is_voice();
-        if let Some(keys) = keys {
-            open.choice.look(keys, open.toggle, Instant::now());
-        }
-        let after = open.choice.is_voice();
-        state.news(session_id, after).filter(|_| before != after)
+        let before = open.goes();
+        let menu = keys.is_some_and(|keys| open.look(keys, Instant::now()));
+        let after = open.goes();
+        (state.news(session_id, before, after), menu)
     };
+    // First of all: Alt may be let go any moment.
+    if menu && !choices.keep_menu_shut() {
+        let mut state = choices.lock();
+        if let Some(note) = state.open(session_id).and_then(|open| open.note.as_mut()) {
+            note.spoil();
+        }
+    }
     tell(core, news);
     true
+}
+
+/// The note key was pressed: the dictation that records, if one does, is
+/// saved as a note by the stop that follows. A note stays one, and nothing
+/// else that records can become one.
+pub(crate) fn make_note(core: &Core) {
+    if !records(core) {
+        return;
+    }
+    let news = {
+        let mut state = core.backend().send_voice().lock();
+        let Some(open) = &mut state.open else {
+            return;
+        };
+        let before = open.goes();
+        if let Some(note) = &mut open.note {
+            note.make_note();
+        }
+        let after = open.goes();
+        let session_id = open.session_id.clone();
+        state.news(&session_id, before, after)
+    };
+    tell(core, news);
 }
 
 /// Whether anything records: the dictation, or the one that waits for it.
@@ -594,25 +744,27 @@ fn records(core: &Core) -> bool {
             .is_ok_and(|machine| *machine.status() == AppStatus::Recording)
 }
 
-fn tell(core: &Core, news: Option<VoiceSendEvent>) {
-    if let Some(news) = news {
-        core.emit(CoreEvent::VoiceSend(news));
+fn tell(core: &Core, news: News) {
+    if let Some(voice) = news.voice {
+        core.emit(CoreEvent::VoiceSend(VoiceSendEvent::Recording { voice }));
+    }
+    if let Some(note) = news.note {
+        core.emit(CoreEvent::RecordingNote(RecordingNotePayload { note }));
     }
 }
 
-/// Whether the dictation recorded as `session_id` goes out as voice. Asked
-/// once, by its output.
+/// Whether the dictation recorded as `session_id` goes out as voice, which a
+/// note never does. Asked once, by its output.
 pub(crate) fn take(core: &Core, session_id: &str) -> bool {
     let mut state = core.backend().send_voice().lock();
-    if state
-        .open
-        .as_ref()
-        .is_some_and(|open| open.session_id == session_id)
-    {
+    if state.open(session_id).is_some() {
         state.decide(None, Instant::now());
     }
     let found = state.decided.iter().position(|(id, _)| id == session_id);
-    found.is_some_and(|at| state.decided.remove(at).1)
+    found.is_some_and(|at| {
+        let (_, goes) = state.decided.remove(at);
+        goes.voice && !goes.note
+    })
 }
 
 #[cfg(test)]
@@ -1059,6 +1211,174 @@ mod tests {
         assert!(!look(core, "one"));
         assert!(!take(core, "one"));
         test.core.shutdown();
+    }
+
+    const ALT_KEY: u8 = 0xA4;
+
+    /// [`recording`] in an app with the note key.
+    fn recording_with_a_note_key() -> TestCore {
+        let test = recording();
+        test.host.turn_note_key_on();
+        test
+    }
+
+    fn tap_alt(core: &Core, session_id: &str) {
+        for down in [&[ALT_KEY] as &[u8], &[]] {
+            press(core, down);
+            assert!(look(core, session_id));
+        }
+    }
+
+    fn told_of_notes(test: &TestCore) -> Vec<bool> {
+        let events = test.host.events();
+        let told = events.iter().filter_map(|event| match event {
+            CoreEvent::RecordingNote(payload) => Some(payload.note),
+            _ => None,
+        });
+        told.collect()
+    }
+
+    fn is_note(core: &Core, session_id: &str) -> bool {
+        core.backend().send_voice().is_note(session_id)
+    }
+
+    #[test]
+    fn a_tap_of_alt_makes_a_note_and_the_next_one_a_dictation() {
+        let test = recording_with_a_note_key();
+        let core = &test.core;
+        asked(core, Intent::Toggle);
+        began(core, "one");
+        tap_alt(core, "one");
+        assert_eq!(told_of_notes(&test), [true]);
+        assert!(is_note(core, "one"));
+        tap_alt(core, "one");
+        assert_eq!(told_of_notes(&test), [true, false]);
+        assert!(!is_note(core, "one"));
+        tap_alt(core, "one");
+        asked(core, Intent::Toggle);
+        assert!(is_note(core, "one"), "and still after the stop");
+        assert!(!is_note(core, "two"));
+        assert!(told(&test).is_empty(), "text or voice never changed");
+        test.core.shutdown();
+    }
+
+    #[test]
+    fn a_note_wins_over_voice_whichever_came_first() {
+        for alt_first in [false, true] {
+            let test = recording_with_a_note_key();
+            let core = &test.core;
+            began(core, "one");
+            if alt_first {
+                tap_alt(core, "one");
+            }
+            for down in [&[SHIFT_KEY] as &[u8], &[]] {
+                press(core, down);
+                look(core, "one");
+            }
+            if !alt_first {
+                tap_alt(core, "one");
+            }
+            asked(core, Intent::Toggle);
+            assert!(is_note(core, "one"));
+            assert!(!take(core, "one"), "never sent as voice");
+            assert_eq!(
+                (told(&test), told_of_notes(&test)),
+                (vec![true], vec![true])
+            );
+            test.core.shutdown();
+        }
+    }
+
+    /// Alt+backquote while a dictation records. While a note does, or nothing
+    /// at all, there is nothing to change.
+    #[test]
+    fn the_note_key_saves_the_dictation_that_records_as_a_note() {
+        let test = recording_with_a_note_key();
+        let core = &test.core;
+        make_note(core);
+        began(core, "one");
+        press(core, &[ALT_KEY, TOGGLE]);
+        make_note(core);
+        make_note(core);
+        assert_eq!(told_of_notes(&test), [true], "told once");
+        asked(core, Intent::ToggleNote);
+        assert!(is_note(core, "one"));
+        test.core.shutdown();
+    }
+
+    /// The menu of the app in front may open: that Alt was the app's.
+    #[test]
+    fn an_alt_that_may_open_a_menu_makes_no_note() {
+        let test = recording_with_a_note_key();
+        let core = &test.core;
+        let opens = &core.backend().send_voice().test_menu_opens;
+        began(core, "one");
+        opens.store(true, std::sync::atomic::Ordering::SeqCst);
+        tap_alt(core, "one");
+        assert!(told_of_notes(&test).is_empty());
+        opens.store(false, std::sync::atomic::Ordering::SeqCst);
+        tap_alt(core, "one");
+        assert_eq!(told_of_notes(&test), [true]);
+        test.core.shutdown();
+    }
+
+    #[test]
+    fn a_note_among_waiting_recordings_is_told_of_when_the_pill_shows_it() {
+        let test = recording_with_a_note_key();
+        let core = &test.core;
+        began_unseen(core, "two");
+        tap_alt(core, "two");
+        assert!(told_of_notes(&test).is_empty());
+        shows(core);
+        assert_eq!(told_of_notes(&test), [true]);
+        test.core.shutdown();
+    }
+
+    /// Alt works whatever becomes of the text; Shift only for a paste.
+    #[test]
+    fn alt_makes_a_note_of_a_dictation_that_is_not_pasted() {
+        let test = recording_with_a_note_key();
+        let core = &test.core;
+        let mut settings = core.backend().db().unwrap().get_settings().unwrap();
+        settings.output_mode = OutputMode::SaveOnly;
+        core.backend()
+            .db()
+            .unwrap()
+            .save_settings(&settings)
+            .unwrap();
+        press(core, &[SHIFT_KEY]);
+        asked(core, Intent::StartHold);
+        press(core, &[]);
+        began(core, "one");
+        tap_alt(core, "one");
+        asked(core, Intent::Stop);
+        assert!(is_note(core, "one"));
+        assert!(told(&test).is_empty());
+        test.core.shutdown();
+    }
+
+    #[test]
+    fn without_the_note_key_or_hotkeys_alt_does_nothing() {
+        for no_hotkeys in [false, true] {
+            let test = if no_hotkeys {
+                recording_with_a_note_key()
+            } else {
+                recording()
+            };
+            if no_hotkeys {
+                test.host.turn_hotkeys_off();
+            }
+            let core = &test.core;
+            began(core, "one");
+            for down in [&[ALT_KEY] as &[u8], &[]] {
+                press(core, down);
+                look(core, "one");
+            }
+            asked(core, Intent::Toggle);
+            assert!(!is_note(core, "one"));
+            assert!(told_of_notes(&test).is_empty());
+            test.core.shutdown();
+        }
     }
 
     #[test]

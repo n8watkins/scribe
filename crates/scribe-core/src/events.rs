@@ -45,6 +45,12 @@ pub struct NavigatePayload {
     pub route: String,
 }
 
+/// The `scribe:recording-note` payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RecordingNotePayload {
+    pub note: bool,
+}
+
 /// An event from the engine to the interface.
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
@@ -108,6 +114,9 @@ pub enum CoreEvent {
     /// `scribe:update-state`: the updater's state changed (a check answered,
     /// an install moved on).
     UpdateState(UpdateSnapshot),
+    /// `scribe:recording-note`: the dictation that records is saved as a note
+    /// now, or is a dictation again (`send_voice`).
+    RecordingNote(RecordingNotePayload),
     /// `scribe:assistants-changed`: an assistant was added, changed or
     /// disconnected, or connected for the first time.
     AssistantsChanged,
@@ -144,6 +153,7 @@ impl CoreEvent {
             Self::MicrophoneOff(_) => "scribe:microphone-off",
             Self::VoiceSend(_) => "scribe:voice-send",
             Self::UpdateState(_) => UPDATE_STATE_EVENT,
+            Self::RecordingNote(_) => "scribe:recording-note",
             Self::AssistantsChanged => "scribe:assistants-changed",
             Self::AssistantActivity(_) => "scribe:assistant-activity",
         }
@@ -256,8 +266,9 @@ mod tests {
             CoreEvent::MicrophoneOff(_) => 22,
             CoreEvent::UpdateState(_) => 23,
             CoreEvent::VoiceSend(_) => 24,
-            CoreEvent::AssistantsChanged => 25,
-            CoreEvent::AssistantActivity(_) => 26,
+            CoreEvent::RecordingNote(_) => 25,
+            CoreEvent::AssistantsChanged => 26,
+            CoreEvent::AssistantActivity(_) => 27,
         }
     }
 
@@ -632,6 +643,11 @@ mod tests {
                 }),
             ),
             (
+                CoreEvent::RecordingNote(RecordingNotePayload { note: true }),
+                "scribe:recording-note",
+                json!({"note": true}),
+            ),
+            (
                 CoreEvent::AssistantsChanged,
                 "scribe:assistants-changed",
                 json!(null),
@@ -665,7 +681,7 @@ mod tests {
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 27);
+        assert_eq!(samples.len(), 28);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -680,7 +696,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 27);
+        assert_eq!(names.len(), 28);
     }
 
     /// The settings event carries the settings the windows read, key for key.

@@ -5,6 +5,8 @@ mod clipboard_loan;
 mod foreground;
 mod key_events;
 mod mic_state;
+#[cfg(test)]
+mod note_key_proof;
 
 pub use self::clipboard_loan::{lend_clipboard_file, lend_clipboard_text, ClipboardLoan};
 pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
@@ -394,12 +396,13 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
 }
 
 /// The keys and mouse buttons that are down, for `send_voice`. Not
-/// `VK_PACKET`, which is text another program types.
+/// `VK_PACKET`, which is text another program types, nor [`UNASSIGNED_KEY`],
+/// which nobody can press.
 pub fn keys_down() -> Option<crate::send_voice::Keys> {
     const LAST: u8 = 0xFE;
     const PACKET: u8 = 0xE7;
     let mut keys = crate::send_voice::Keys::default();
-    for key in (1..=LAST).filter(|key| *key != PACKET) {
+    for key in (1..=LAST).filter(|key| *key != PACKET && u16::from(*key) != UNASSIGNED_KEY.0) {
         if is_down(VIRTUAL_KEY(key.into())) {
             keys.press(key);
         }
@@ -452,6 +455,23 @@ pub fn wait_for_modifier_release() {
 /// keeps letting go of them from opening the Start menu or a menu bar, or
 /// from switching the keyboard layout, as those keys do when pressed alone.
 const UNASSIGNED_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+
+/// Taps [`UNASSIGNED_KEY`] while the person holds Alt, so that letting go of
+/// Alt does not open the menu of the app in front and take the keyboard away
+/// from its text. Returns whether Windows took the tap.
+pub fn keep_menu_shut() -> bool {
+    let tap = [
+        keyboard_input(UNASSIGNED_KEY, 0, KEYBD_EVENT_FLAGS::default()),
+        keyboard_input(UNASSIGNED_KEY, 0, KEYEVENTF_KEYUP),
+    ];
+    match send_inputs(&tap, "menu_not_kept_shut", "a key that does nothing") {
+        Ok(()) => true,
+        Err(error) => {
+            log::warn!("Alt may open a menu: {}", error.message);
+            false
+        }
+    }
+}
 
 /// Whether Windows wants a modifier marked as an extended key, which tells the
 /// right Ctrl and Alt from the left ones.

@@ -98,9 +98,11 @@ $HK_ROWS = @(
   , @("Discard recording", "discard_dictation", "Ctrl + Alt + X")
   , @("Transform selection", "transform_selection", "Ctrl + Alt + R")
 )
-# The row under Toggle dictation that is no action's: its key never changes.
+# The rows under Toggle dictation whose keys never change.
 $VOICE_ROW = "Paste your voice"
 $VOICE_KEY = "Paste your voice: Shift. This key can't be changed."
+$NOTE_ROW = "Take a note"
+$NOTE_KEY = "Take a note: Alt + ~ (tilde). This key can't be changed."
 $REFUSED = "Could not register the hotkey. Another app may be using it; choose a different shortcut."
 $HOLD_NOTE = "Hold-to-talk release is tracked by a native key watcher, so modifier-only chords like Ctrl+Shift work for holding."
 $STATUS_FAILED = "The hotkey registration status could not be read."
@@ -196,8 +198,9 @@ function Run-Proofs {
       $facts["'$($row[0])' has Press and Release, $(if ($wantRelease) { 'Release' } else { 'Press' }) chosen"] = [bool]($press -and $release -and (Chosen $release) -eq $wantRelease -and (Chosen $press) -eq (-not $wantRelease))
     }
     $facts["Hold to talk has no Press and Release"] = [bool](-not (Trigger-El $h "Hold to talk" "Press"))
-    $tops = @(@("Toggle dictation", $VOICE_ROW, "Paste last transcript") | ForEach-Object { $e = Find-El $h $_ "Group"; if ($e) { [math]::Round($e.Current.BoundingRectangle.Top) } else { -1 } })
-    $facts["'$VOICE_ROW' stands between Toggle dictation and Paste last transcript"] = @([bool]($tops[0] -ge 0 -and $tops[0] -lt $tops[1] -and $tops[1] -lt $tops[2]), "tops at $($tops -join ', ') px")
+    $tops = @(@("Toggle dictation", $VOICE_ROW, $NOTE_ROW, "Paste last transcript") | ForEach-Object { $e = Find-El $h $_ "Group"; if ($e) { [math]::Round($e.Current.BoundingRectangle.Top) } else { -1 } })
+    $facts["'$VOICE_ROW' and '$NOTE_ROW' stand between Toggle dictation and Paste last transcript"] = @([bool]($tops[0] -ge 0 -and $tops[0] -lt $tops[1] -and $tops[1] -lt $tops[2] -and $tops[2] -lt $tops[3]), "tops at $($tops -join ', ') px")
+    $facts["'$NOTE_ROW' shows its keys as text, not as a button, with no Press and Release"] = [bool]((Has-Text $h $NOTE_KEY) -and -not (Btn $h $NOTE_KEY) -and -not (Trigger-El $h $NOTE_ROW "Press"))
     $facts["'$VOICE_ROW' shows Shift as text, not as a button, with no Press and Release"] = [bool]((Has-Text $h $VOICE_KEY) -and -not (Btn $h $VOICE_KEY) -and -not (Trigger-El $h $VOICE_ROW "Press"))
     $facts["the hold-to-talk note is on the page"] = [bool](Has-Text $h $HOLD_NOTE)
     Check-All "rows" "The six rows in today's order with today's shortcuts, Press and Release, the toolbar and the hold note" $facts "the lines under the names are accessible descriptions, which UI Automation's HelpText does not carry; tests/hotkeys.rs checks them headless" "H"
