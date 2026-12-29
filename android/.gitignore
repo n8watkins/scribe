@@ -1,0 +1,23 @@
+# Gradle and Android build output
+.gradle/
+.kotlin/
+build/
+captures/
+*.apk
+*.aab
+*.hprof
+
+# Machine-specific settings (SDK path)
+local.properties
+
+# IDE files
+.idea/
+*.iml
+
+# Speech models are downloaded, never committed
+*.onnx
+*.weights
+
+# Signing keys
+*.jks
+*.keystore

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Pins the speech library, which comes from GitHub release files (settings.gradle.kts), where a
+     file can be replaced under the same name. Everything else comes from Google and Maven Central,
+     which never change a published file, and is trusted here. -->
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
+   <configuration>
+      <verify-metadata>false</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <trust group="^(?!k2-fsa$).*$" regex="true"/>
+      </trusted-artifacts>
+   </configuration>
+   <components>
+      <component group="k2-fsa" name="sherpa-onnx-static-link-onnxruntime" version="2.0.4">
+         <artifact name="sherpa-onnx-static-link-onnxruntime-2.0.4.aar">
+            <sha256 value="0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087" origin="GitHub release asset digest"/>
+         </artifact>
+      </component>
+      <component group="k2-fsa" name="sherpa-onnx-native-lib-linux-x64" version="2.0.4">
+         <artifact name="sherpa-onnx-native-lib-linux-x64-2.0.4.jar">
+            <sha256 value="86cf220f4020e0a921066a6cc0b20b35d706d560f1ef1b6071da0f72f7662fbf" origin="GitHub release asset digest"/>
+         </artifact>
+      </component>
+   </components>
+</verification-metadata>
