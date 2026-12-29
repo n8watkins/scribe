@@ -194,7 +194,10 @@ pub fn warnings() -> Review {
         waiting: vec![
             seen(
                 36,
-                &[("Before.", "After.")],
+                &[(
+                    "...please send it to maya at my studio on larkspur street number twelve right behind the old bakery now...",
+                    "...Maya Lindqvist, Larkspur Studio, 12 Larkspur Street, second floor, maya@larkspur.test, https://larkspur.test/visit/the-second-floor...",
+                )],
                 warned(
                     &[
                         Warning::Email,

@@ -513,6 +513,52 @@ fn the_words_page_works_on_the_fixture_engine() {
     assert!(says(&ui, "7 waiting"));
     let waiting = || with_role(&ui, "Waiting suggestions", AccessibleRole::List).unwrap();
     assert_eq!(waiting().accessible_item_count(), Some(5));
+    // In a short window Tab brings each control into view, and Review goes
+    // back to the card's top. From the first box: its Show examples, the next
+    // row's box (it has no examples), and three rows of two.
+    let size = |height| {
+        ui.window()
+            .set_size(slint::LogicalSize::new(1120.0, height));
+    };
+    size(420.0);
+    pump(&main);
+    let top = with_role(&ui, "Suggestions", AccessibleRole::Groupbox)
+        .unwrap()
+        .absolute_position()
+        .y;
+    assert!(with_role(&ui, "Show examples: linden quest", AccessibleRole::Button).is_none());
+    let first = with_role(&ui, "lark spur → Larkspur", AccessibleRole::Checkbox).unwrap();
+    click(&first);
+    click(&first);
+    for _ in 0..8 {
+        press(&ui, Key::Tab);
+        pump(&main);
+    }
+    let last = button(&ui, "Show examples: linden quest");
+    let bottom = last.absolute_position().y + last.size().height;
+    assert!(bottom <= 420.0, "its bottom is at {bottom}");
+    press(&ui, " ");
+    pump(&main);
+    press(&ui, Key::Tab);
+    pump(&main);
+    assert!(
+        with_role(&ui, "Show 2 more", AccessibleRole::Button).is_some(),
+        "Space opened the examples and Tab went on under them"
+    );
+    main.review_suggestions();
+    pump(&main);
+    assert_eq!(
+        with_role(&ui, "Suggestions", AccessibleRole::Groupbox)
+            .unwrap()
+            .absolute_position()
+            .y,
+        top
+    );
+    // Tall enough for the cards under it: what is out of view is not found.
+    size(1700.0);
+    pump(&main);
+    button(&ui, "Hide examples: linden quest").invoke_accessible_default_action();
+    pump(&main);
     // Nothing is ticked, and the buttons are off.
     let tick = |pair: &str| {
         with_role(&ui, pair, AccessibleRole::Checkbox).unwrap_or_else(|| panic!("{pair}'s box"))
@@ -629,6 +675,7 @@ fn the_words_page_works_on_the_fixture_engine() {
     page.on_event(&CoreEvent::SuggestionsChanged { waiting: 0 });
     pump(&main);
     assert!(with_role(&ui, "Suggestions", AccessibleRole::Groupbox).is_none());
+    size(760.0);
     main.navigate(Page::ModelsLanguage);
     pump(&main);
 
