@@ -10,6 +10,7 @@
 #      row turning to Connected by itself; a waiting one's setup copied
 #      again with a new key; Everything asked first, and the level put back
 #      on cancel; Disconnect asked first; Open and Undo with its answers;
+#      Review opening Words at its Suggestions card;
 #      the taken connection; and a copy without the flag has no such page;
 #   K  every control named, and the Tab order there and back;
 #   P  no key in any evidence, tree, journal or log of the run;
@@ -310,6 +311,23 @@ function Run-Proofs {
       "and offers neither any more" = $buttons
       "Tab goes on from there" = @(($next.name -eq "Review: Claude Code suggested 3 replacements"), (Short $next))
       "one that was backed up says what stays on GitHub" = $second
+    })
+  }
+
+  Try-Check "H" "review" "Review opens Words at the Suggestions card" {
+    Request "words scene suggestions"
+    Fresh-Page $h "many"
+    [void](Tab-To $h "Review: Claude Code suggested 3 replacements")
+    Press Enter
+    $card = Wait-Shown $h { param($w) [bool](Has-Group $w "Suggestions") } "the Suggestions card"
+    $title = Page-Title $h
+    $rect = (Describe (Find-El $h "Suggestions" "Group")).rect
+    $client = Client $h
+    Picture $h "review"
+    Check-All "review" "Review opens Words at the Suggestions card" ([ordered]@{
+      "the page is Words" = @(($title -eq "Words"), $title)
+      "the card is there" = $card
+      "its top is in view" = @(($rect -and $rect[1] -ge $client.y -and $rect[1] -lt ($client.y + $client.h / 2)), "$($rect -join ',') in a window at $($client.x),$($client.y)")
     })
   }
 

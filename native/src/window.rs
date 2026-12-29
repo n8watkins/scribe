@@ -119,8 +119,8 @@ use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
 use crate::toasts::{Toasts, engine::CoreToasts};
 use crate::ui::{
-    CustomColors, DialogSpec, Dictation, FrameSlots, HistoryData, IconName, NavEntry, NavGroup,
-    NoteLinks, ScribeWindow, SearchHit, Theme, ThemeName,
+    AssistantsData, CustomColors, DialogSpec, Dictation, FrameSlots, HistoryData, IconName,
+    NavEntry, NavGroup, NoteLinks, ScribeWindow, SearchHit, Theme, ThemeName,
 };
 use crate::update_view::fixtures::{self, FixtureEngine};
 use crate::update_view::{self, CoreUpdates, UpdateEngine, UpdateScreens};
@@ -1923,6 +1923,8 @@ impl Inner {
                 self.assistants_deletes.clone(),
             );
             pages::assistants::show::bind(ui, &controller, Rc::new(FramePageShell));
+            ui.global::<AssistantsData>()
+                .on_review(|_| with_frame(|inner| inner.review_suggestions()));
             *self
                 .assistants_events
                 .lock()
