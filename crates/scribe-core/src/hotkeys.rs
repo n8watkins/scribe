@@ -245,12 +245,12 @@ pub struct HotkeyRegistrationFailure {
 }
 
 /// Notifies the frontend that one or more hotkey bindings could not be
-/// registered. No-op when `failures` is empty.
+/// registered. No-op when there is none.
+///
+/// The note key is only logged: it can't be changed, so its notice would come
+/// back at every start with nothing to do about it. The Hotkeys page and Home
+/// say it.
 pub fn emit_registration_failures(host: &dyn Host, failures: &[HotkeyRegistrationFailure]) {
-    if failures.is_empty() {
-        return;
-    }
-
     for failure in failures {
         log::error!(
             "Hotkey registration failed for {:?} ({}): {}",
@@ -260,10 +260,16 @@ pub fn emit_registration_failures(host: &dyn Host, failures: &[HotkeyRegistratio
         );
     }
 
+    let failures: Vec<_> = failures
+        .iter()
+        .filter(|failure| failure.action != HotkeyAction::NoteDictation)
+        .cloned()
+        .collect();
+    if failures.is_empty() {
+        return;
+    }
     host.emit(CoreEvent::HotkeyRegistrationFailed(
-        HotkeyRegistrationFailedPayload {
-            failures: failures.to_vec(),
-        },
+        HotkeyRegistrationFailedPayload { failures },
     ));
 }
 
@@ -3236,8 +3242,8 @@ mod tests {
         bindings.any(|binding| binding.action == action && binding.registered)
     }
 
-    /// Another program has it: told of like any other hotkey, and the rest
-    /// works.
+    /// Another program has it: the status says so, with no notice at every
+    /// start, and the rest works.
     #[test]
     fn a_taken_note_key_fails_alone() {
         let host = recording_host();
@@ -3265,6 +3271,21 @@ mod tests {
             &status.bindings,
             HotkeyAction::ToggleDictation
         ));
+
+        emit_registration_failures(&host, &registration.failures);
+        assert!(host.events().is_empty(), "{:?}", host.events());
+        // Beside a hotkey that can be changed, only that one is told of.
+        let other = HotkeyRegistrationFailure {
+            action: HotkeyAction::PasteLastTranscript,
+            ..failure.clone()
+        };
+        emit_registration_failures(&host, &[failure.clone(), other]);
+        let events = host.events();
+        let [CoreEvent::HotkeyRegistrationFailed(told)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(told.failures.len(), 1);
+        assert_eq!(told.failures[0].action, HotkeyAction::PasteLastTranscript);
     }
 
     /// It is no setting: nothing a person or an old file can say changes it.
