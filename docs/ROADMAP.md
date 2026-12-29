@@ -731,7 +731,7 @@ This order comes from reading the code on December 28, 2026. The later steps may
 - [ ] Build the note key
 - [ ] Build the assistant tools for dictations and notes: [the design](ASSISTANT-ACCESS.md) splits them into 11 pull requests
 - [ ] Build the shared approval list and the [word fix in History](#fix-a-word-where-you-see-it), then close pull request 322
-- [ ] Build two-way note syncing
+- [ ] Build two-way note syncing: [the design](NOTE-SYNC.md) splits it into 9 pull requests, and the Android app follows
 - [ ] Time both speech models on the real phone, then build the Android app for notes, starting with the record widget
 - [ ] Run the Windows trial of all-day recording on the owner's PC
 - [ ] Try Earshot's notetaker on one real call
