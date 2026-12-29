@@ -23,7 +23,7 @@ use scribe_core::{
 pub const READY_HIDE_DELAY: Duration = Duration::from_millis(2000);
 /// `CONFIRM_HIDE_DELAY_MS`: the "Transcribed" confirmation lingers this long.
 pub const CONFIRM_HIDE_DELAY: Duration = Duration::from_millis(8000);
-/// "Sent your voice" is short news: the file is there to see in the app.
+/// "Sent your audio" is short news: the file is there to see in the app.
 pub const SENT_HIDE_DELAY: Duration = Duration::from_millis(2000);
 /// `COPIED_RESET_MS`: "Copied" turns back into "Copy" after this long.
 pub const COPIED_RESET: Duration = Duration::from_millis(1500);
@@ -194,7 +194,7 @@ impl VoiceResult {
                     transcript_id: transcript_id.clone(),
                     sent: true,
                     label: format!(
-                        "Sent your voice \u{b7} {}:{:02} \u{b7} {megabytes:.1} MB",
+                        "Sent your audio \u{b7} {}:{:02} \u{b7} {megabytes:.1} MB",
                         seconds / 60,
                         seconds % 60
                     ),
@@ -940,14 +940,14 @@ mod tests {
         let view = model.view();
         assert_eq!(
             (view.label.as_str(), view.layout),
-            ("Sent your voice", Layout::Bar)
+            ("Sent your audio", Layout::Bar)
         );
 
         assert!(model.event(&transcribed("t1", "Ask not.")).confirm_timer);
         let view = model.view();
         assert_eq!(
             view.confirm_label,
-            "Sent your voice \u{b7} 1:12 \u{b7} 2.3 MB"
+            "Sent your audio \u{b7} 1:12 \u{b7} 2.3 MB"
         );
         assert_eq!(view.layout, Layout::Wide);
         assert!(!view.voice_tone && !view.undelivered);

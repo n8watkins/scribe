@@ -121,11 +121,11 @@ impl NoVoice {
     pub fn label(self) -> &'static str {
         match self {
             NoVoice::NotKept => "Typed instead · no recording kept",
-            NoVoice::Failed => "Typed instead · no voice file",
+            NoVoice::Failed => "Typed instead · no audio file",
             NoVoice::ClipboardInUse => "Typed instead · clipboard in use",
             NoVoice::Terminal => "Typed instead · terminals take text",
             NoVoice::NotTaken => "Typed instead · this app takes text",
-            NoVoice::Unsure => "Typed too · voice may not be there",
+            NoVoice::Unsure => "Typed too · audio may not be there",
         }
     }
 
@@ -133,22 +133,22 @@ impl NoVoice {
     pub fn message(self) -> &'static str {
         match self {
             NoVoice::NotKept => {
-                "Scribe sent text instead of your voice, because Save audio clips is off."
+                "Scribe sent text instead of your audio, because Save audio clips is off."
             }
             NoVoice::Failed => {
-                "Scribe sent text instead of your voice, because it couldn't make the sound file."
+                "Scribe sent text instead of your audio, because it couldn't make the sound file."
             }
             NoVoice::ClipboardInUse => {
-                "Scribe sent text instead of your voice, because it couldn't use the clipboard."
+                "Scribe sent text instead of your audio, because it couldn't use the clipboard."
             }
             NoVoice::Terminal => {
-                "Scribe sent text instead of your voice, because terminals don't take sound files."
+                "Scribe sent text instead of your audio, because terminals don't take sound files."
             }
             NoVoice::NotTaken => {
-                "Scribe sent text instead of your voice, because this app didn't take the sound file."
+                "Scribe sent text instead of your audio, because this app didn't take the sound file."
             }
             NoVoice::Unsure => {
-                "Scribe couldn't tell whether this app took your voice, so it sent the text too."
+                "Scribe couldn't tell whether this app took your audio, so it sent the text too."
             }
         }
     }
