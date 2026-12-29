@@ -95,7 +95,10 @@
 ; PREINSTALL, after the shared step (the old publisher's folder adopted, three
 ; engines in bin\windows stopped): every engine this or an earlier build
 ; shipped is stopped by its full path, so the voice detector and any engine a
-; later build adds are covered too. The app itself is stopped first with the
+; later build adds are covered too. The shared step misses them all when the
+; folder's path has a space (see SCRIBE_NATIVE_MCP_STOP); this one does not,
+; so that file can stay as the Tauri build has it.
+; The app itself is stopped first with the
 ; template's own check (it runs again right after this hook and then finds
 ; nothing), since a running app could start an engine again.
 ; Nothing is deleted here: an install that fails or is cancelled from here on
@@ -109,7 +112,7 @@
   Push $0
   !insertmacro SCRIBE_NATIVE_INSTDIR_LENGTH
   ${If} $0 > 3
-    nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$dir) $$names = ${SCRIBE_NATIVE_ENGINE_EXES}; Get-CimInstance Win32_Process | Where-Object { $$names -contains $$_.Name -and $$_.ExecutablePath -and [IO.Path]::GetFullPath($$_.ExecutablePath) -ieq [IO.Path]::GetFullPath((Join-Path $$dir $$_.Name)) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$INSTDIR\bin\windows"`
+    nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [Environment]::GetCommandLineArgs()[-1]; $$names = ${SCRIBE_NATIVE_ENGINE_EXES}; Get-CimInstance Win32_Process | Where-Object { $$names -contains $$_.Name -and $$_.ExecutablePath -and [IO.Path]::GetFullPath($$_.ExecutablePath) -ieq [IO.Path]::GetFullPath((Join-Path $$dir $$_.Name)) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } #" "$INSTDIR\bin\windows"`
     Sleep 300
     Push $1
     ${For} $1 1 5
@@ -149,7 +152,7 @@
     !insertmacro SCRIBE_NATIVE_MCP_DELETE_OLD
   ${EndIf}
   Pop $0
-  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$dir) $$want = [IO.Path]::GetFullPath($$dir).TrimEnd('\'); Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'msedgewebview2.exe' -and (($$_.CommandLine -replace [char]34, '') -match '--user-data-dir=(.+?)(\s--|$$)') -and [IO.Path]::GetFullPath($$Matches[1]).TrimEnd('\') -ieq $$want } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$LOCALAPPDATA\${BUNDLEID}\EBWebView"`
+  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [Environment]::GetCommandLineArgs()[-1]; $$want = [IO.Path]::GetFullPath($$dir).TrimEnd('\'); Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'msedgewebview2.exe' -and (($$_.CommandLine -replace [char]34, '') -match '--user-data-dir=(.+?)(\s--|$$)') -and [IO.Path]::GetFullPath($$Matches[1]).TrimEnd('\') -ieq $$want } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } #" "$LOCALAPPDATA\${BUNDLEID}\EBWebView"`
   Sleep 300
   RMDir /r "$LOCALAPPDATA\${BUNDLEID}\EBWebView"
 !macroend

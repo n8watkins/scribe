@@ -7,7 +7,9 @@
 #   update after one of them ended; an update with every old name taken by a
 #   running one; an update while another program keeps the file from being
 #   renamed at all; an uninstall while two run. A scribe-mcp.exe that runs from
-#   another folder must live through all of it.
+#   another folder must live through all of it. The space also covers the
+#   hooks' two older stops: a speech engine that runs during an update, and
+#   (the command alone, not through the setup) the old app's WebView2.
 # The MSI: an earlier MSI (only native-installer.yml builds one) updated while
 #   its program runs and the first old name is taken, then an uninstall while
 #   they all run. Exit code 0 each time: 3010 would be a restart of the PC.
@@ -38,6 +40,36 @@ function Check-Still-Open($assistant, [string] $what) {
 
 function Check-Ended($assistant, [string] $what) {
   Check "$what was stopped" ($assistant.Process.WaitForExit(5000))
+}
+
+# Runs Node under another program's name, for a stop to find or to spare.
+function Start-Stand-In([string] $exe, [string] $more = "") {
+  New-Item -ItemType Directory -Force (Split-Path $exe) | Out-Null
+  Copy-Item (Get-Command node -CommandType Application | Select-Object -First 1).Source $exe -Force
+  $process = Start-Process $exe -ArgumentList "-e setInterval(()=>{},1000) -- $more" -PassThru -WindowStyle Hidden
+  Start-Sleep -Seconds 1
+  Check "$exe runs (pid $($process.Id))" (-not $process.HasExited)
+  $process
+}
+
+# The WebView2 stop in hooks.nsh, run as the setup runs it but for a folder
+# with a space: the setup itself only ever names the runner's own
+# %LOCALAPPDATA%, which has none.
+function Check-WebView-Stop {
+  $line = @(Get-Content (Join-Path $PSScriptRoot "hooks.nsh") | Where-Object { $_ -match 'nsExec::ExecToLog `powershell\.exe (.*\\EBWebView")`' })
+  if ($line.Count -ne 1) { throw "Expected one WebView2 stop in hooks.nsh, found $($line.Count)" }
+  $null = $line[0] -match 'nsExec::ExecToLog `powershell\.exe (.*)`'
+  $folder = Join-Path $assistantParent "Local Data\$identifier\EBWebView"
+  $arguments = $Matches[1].Replace('$$', '$').Replace('$LOCALAPPDATA\${BUNDLEID}\EBWebView', $folder)
+  if (-not $arguments.EndsWith("`"$folder`"")) { throw "The WebView2 stop does not end with its folder: $arguments" }
+  $webViewExe = Join-Path $elsewhereDir "msedgewebview2.exe"
+  $old = Start-Stand-In $webViewExe "--user-data-dir=`"$folder`" --type=check"
+  $other = Start-Process $webViewExe -ArgumentList "-e setInterval(()=>{},1000) -- --user-data-dir=`"${folder}Keep`" --type=check" -PassThru -WindowStyle Hidden
+  $code = Run-Wait "powershell.exe" $arguments 120
+  Check "the WebView2 stop ran (exit code 0)" ($code -eq 0) "(was $code)"
+  Check "a WebView2 process of a folder with a space was stopped" ($old.WaitForExit(5000))
+  Check "one of a folder whose name starts the same still runs" (-not $other.HasExited)
+  $old, $other | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 # Puts an older build's files in the install folder and opens its program.
@@ -78,10 +110,18 @@ function Assistant-Setup-Scenario {
   $fresh = Open-Checked $program "a fresh install: the program"
   Check "a fresh install: the program ends by itself when the assistant leaves" (Close-Assistant $fresh)
 
-  # Two updates in a row, the program of each still open.
+  # Two updates in a row, the program of each still open. During the first a
+  # speech engine runs from the install folder, and one from another folder.
   $one = Open-Older $assistantDir "one"
   $oneHash = Hash-Of $program
+  $engineExe = Join-Path $assistantDir "bin\windows\scribe-parakeet.exe"
+  $engine = Start-Stand-In $engineExe
+  $otherEngine = Start-Stand-In (Join-Path $elsewhereDir "bin\windows\scribe-parakeet.exe")
   Update-Setup "the first update" $assistantDir
+  Check "the first update: the speech engine that ran there was stopped" ($engine.WaitForExit(5000))
+  Check "the first update: that engine is this build's" ((Hash-Of $engineExe) -eq (Hash-Of (Join-Path $Staged "resources\bin\windows\scribe-parakeet.exe"))) "($(Hash-Of $engineExe))"
+  Check "the first update: an engine of the same name in another folder still runs" (-not $otherEngine.HasExited)
+  $otherEngine | Stop-Process -Force -ErrorAction SilentlyContinue
   Check-Files "the first update" $assistantDir @("scribe-mcp.exe", "scribe-mcp-old.exe")
   Check "the first update: the running program has the old name" ((Hash-Of (Join-Path $assistantDir "scribe-mcp-old.exe")) -eq $oneHash)
   Check-Still-Open $one "the first update: the older program"
@@ -138,6 +178,7 @@ function Assistant-Setup-Scenario {
   Check-Ended $current "the uninstall: the current program"
   Check-Still-Open $elsewhere "the uninstall: the scribe-mcp.exe in another folder"
   [void](Close-Assistant $elsewhere)
+  Check-WebView-Stop
   Clean-All
 }
 
