@@ -302,6 +302,11 @@ impl<Z: TimeZone> Twins<Z> {
             let db = old.core().backend().db().unwrap();
             db.count_hotkey_use(yesterday, HotkeyUse::HoldToTalk)
                 .unwrap();
+            let counted_since = db.conn.execute(
+                "UPDATE settings SET value = ?1 WHERE key = 'hotkey_uses_since'",
+                [long_ago.to_rfc3339()],
+            );
+            assert_eq!(counted_since.unwrap(), 1);
             for outcome in [SyncOutcome::Success, SyncOutcome::Error] {
                 db.save_github_sync_activity(&backup(before, outcome))
                     .unwrap();
