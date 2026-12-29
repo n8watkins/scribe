@@ -51,7 +51,7 @@ use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 const CHANNEL_TOLERANCE: u8 = 8;
-const PIXEL_SHARE: f64 = 0.001;
+const PIXEL_SHARE: f64 = 0.0;
 
 const WINDOW: (u32, u32) = (1120, 760);
 const COMPACT: (u32, u32) = (960, 660);
