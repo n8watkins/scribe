@@ -15,7 +15,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::Command;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -698,18 +698,27 @@ fn waiting_for_assistants_costs_nothing() {
     // The last call's thread ends just after its answer.
     std::thread::sleep(Duration::from_secs(1));
 
-    let cycles = |thread: &OwnedHandle| {
+    let cycles = |thread: &dyn AsRawHandle| {
         let mut cycles = 0;
         unsafe { QueryThreadCycleTime(HANDLE(thread.as_raw_handle()), &mut cycles).unwrap() };
         cycles
     };
+    // One that only wakes each second, to see that this would show.
+    let (stop_waking, stopped) = mpsc::channel::<()>();
+    let waking = std::thread::spawn(move || {
+        while stopped.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {}
+    });
     let threads = assistant_threads();
     let names: Vec<_> = threads.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["assistants"]);
+    std::thread::sleep(Duration::from_millis(500));
     let before = cycles(&threads[0].1);
-    assert!(before > 0);
+    let waking_before = cycles(&waking);
     std::thread::sleep(Duration::from_secs(5));
+    assert!(cycles(&waking) > waking_before);
     assert_eq!(cycles(&threads[0].1), before, "it ran while idle");
+    drop(stop_waking);
+    waking.join().unwrap();
 
     scribe.core.shutdown();
     assert_eq!(assistant_threads().len(), 0, "after the end");
