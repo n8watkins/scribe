@@ -9,7 +9,8 @@
 //!
 //! `default-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `default` scene at 125 percent (1120 x 760 logical px) and 150 percent
-//! (960 x 660, the most a small laptop leaves).
+//! (960 x 660, the most a small laptop leaves). `suggestions-midnight-...`
+//! and `warnings-midnight-...` are the Suggestions card at the same widths.
 //!
 //! Refresh with `SCRIBE_WORDS_GOLDENS=1 cargo test --test words_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -185,10 +186,17 @@ fn draw_all() -> Vec<(String, Picture)> {
         }
     }
     // The layout on a scaled screen.
-    for (scale, w, h) in [(1.25f32, 1120u32, 760u32), (1.5, 960, 660)] {
+    for (name, scale, w, h) in [
+        ("default", 1.25f32, 1120u32, 760u32),
+        ("default", 1.5, 960, 660),
+        ("suggestions", 1.25, 1120, 1000),
+        ("suggestions", 1.5, 960, 1000),
+        ("warnings", 1.25, 1120, 1000),
+        ("warnings", 1.5, 960, 1000),
+    ] {
         let scene = fixtures::Scene {
             size: (w, h),
-            ..fixtures::scene("default").unwrap()
+            ..fixtures::scene(name).unwrap()
         };
         let (main, window) = open(&windows, &advance, &scene, ThemeName::Midnight, scale);
         let size = (
@@ -198,7 +206,7 @@ fn draw_all() -> Vec<(String, Picture)> {
         render(&window, size);
         advance(Duration::from_secs(1));
         pictures.push((
-            format!("default-midnight-{}", (scale * 100.0).round() as u32),
+            format!("{name}-midnight-{}", (scale * 100.0).round() as u32),
             render(&window, size),
         ));
         main.close();
@@ -225,7 +233,11 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
     }
     let golden = match Picture::read(&path) {
         Ok(golden) => golden,
-        Err(e) => return Some(format!("{name}: {e}")),
+        Err(e) => {
+            // A new scene's first picture, to look at and take over.
+            actual.write(&diffs().join(format!("{name}-actual.png")));
+            return Some(format!("{name}: {e}"));
+        }
     };
     if (golden.width, golden.height) != (actual.width, actual.height) {
         actual.write(&diffs().join(format!("{name}-actual.png")));

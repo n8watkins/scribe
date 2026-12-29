@@ -18,6 +18,7 @@ use scribe_core::{
 };
 
 use super::engine::{PAUSE_MAX_MS, PAUSE_MIN_MS, Patch, WordsSettings};
+use super::suggestions::{Suggestions, SuggestionsView};
 
 /// The pasted entries the preview lists, at most, and the errors it names.
 const PREVIEW_ROWS: usize = 50;
@@ -361,6 +362,9 @@ pub struct WordsModel {
     pub busy: bool,
     /// The format guide's dialog is open.
     pub format_open: bool,
+
+    /// The Suggestions card above the three.
+    pub suggestions: Suggestions,
 }
 
 impl WordsModel {
@@ -586,6 +590,7 @@ impl WordsModel {
     fn start_add(&mut self) {
         self.busy = true;
         self.replacements_error = None;
+        self.suggestions.forget_said();
     }
 
     /// An add's answer. `pasted` says which form asked: the form empties its
@@ -617,6 +622,7 @@ impl WordsModel {
     /// A remove starts: the error line goes.
     pub fn start_remove(&mut self) {
         self.replacements_error = None;
+        self.suggestions.forget_said();
     }
 
     /// A remove's answer, or the error of any other replacements command.
@@ -673,7 +679,12 @@ impl WordsModel {
             more: self.more.clone(),
             advanced: self.advanced,
             saving: self.saving,
-            error: self.error.clone(),
+            // The Suggestions card may not be there to say that it could not
+            // be read, so this line says it; its Refresh reads it again.
+            error: self
+                .error
+                .clone()
+                .or_else(|| self.suggestions.unread().cloned()),
 
             count: match &self.info {
                 Some(info) => info.rows.len().to_string(),
@@ -752,6 +763,7 @@ impl WordsModel {
             notice: self.notice.clone(),
             replacements_error: self.replacements_error.clone(),
             format_open: self.format_open,
+            suggestions: self.suggestions.view(),
         }
     }
 }
@@ -814,4 +826,5 @@ pub struct WordsView {
     pub notice: Option<String>,
     pub replacements_error: Option<String>,
     pub format_open: bool,
+    pub suggestions: SuggestionsView,
 }

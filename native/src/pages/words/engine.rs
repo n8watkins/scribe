@@ -5,10 +5,13 @@
 //! `open_replacements_file` in `app/src-tauri/src/commands/data.rs`), the
 //! format guide's link (`open_release_page`), and what today's page does in
 //! the web view itself: the clipboard (Copy all) and the file picker
-//! (Import file). [`CoreWords`] is the real engine, each call the body of
-//! the command it stands for; a proof run gets the fixture engine
-//! (`fixtures::FixtureWords`) and the tests their own.
+//! (Import file); and what assistants suggest
+//! (`scribe_core::assistants::suggestions`). [`CoreWords`] is the real
+//! engine, each call the body of the command it stands for; a proof run gets
+//! the fixture engine (`fixtures::FixtureWords`) and the tests their own.
 
+#[cfg(not(target_arch = "wasm32"))]
+use scribe_core::assistants::suggestions;
 use scribe_core::{
     core::Core,
     error::CommandError,
@@ -107,6 +110,144 @@ impl Patch {
     }
 }
 
+/// What assistants suggest and what the user decided
+/// (`scribe_core::assistants::suggestions::Review`), as far as the page
+/// shows it. Types of the page's own, because the web demo builds the page
+/// without that part of the engine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Review {
+    /// Newest first.
+    pub waiting: Vec<Waiting>,
+    /// The last 30 days, newest first.
+    pub decided: Vec<Decided>,
+}
+
+/// One suggestion that waits for the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Waiting {
+    pub id: String,
+    pub heard: String,
+    pub written: String,
+    /// The assistant's name.
+    pub from: String,
+    /// Why, in the assistant's own words.
+    pub reason: Option<String>,
+    /// The sentences of the engine's warnings.
+    pub warnings: Vec<String>,
+    /// Whether the replay's count says something: not for a pair that
+    /// changes a rule (the old rule already changed those dictations, so it
+    /// is about 0), and not when a warning gives the same count.
+    pub count: bool,
+    /// Dictations it would have changed, of the last so many.
+    pub changed: u32,
+    pub of: u32,
+    /// Before and after, the newest few.
+    pub examples: Vec<(String, String)>,
+}
+
+/// One suggestion the user decided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decided {
+    pub id: String,
+    pub heard: String,
+    pub written: String,
+    /// The assistant's name; `None` for the user's own fix.
+    pub from: Option<String>,
+    pub decision: Decision,
+    /// Whether replacements.txt has it now.
+    pub is_rule: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Approved,
+    TurnedDown,
+    /// Approved, and off since the user put its words back twice.
+    Off,
+}
+
+/// What approving did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approved {
+    /// How many became a rule.
+    pub added: u32,
+    pub info: ReplacementsInfo,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<suggestions::Review> for Review {
+    fn from(review: suggestions::Review) -> Self {
+        Self {
+            waiting: review.waiting.into_iter().map(Waiting::from).collect(),
+            decided: review.decided.into_iter().map(Decided::from).collect(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<suggestions::Waiting> for Waiting {
+    fn from(waiting: suggestions::Waiting) -> Self {
+        use suggestions::Warning;
+        let suggestions::Waiting {
+            suggestion,
+            preview,
+        } = waiting;
+        Self {
+            id: suggestion.id,
+            heard: suggestion.heard,
+            written: suggestion.written,
+            // Only assistants' suggestions wait: the user's own fix is a
+            // rule at once.
+            from: assistant(suggestion.source).unwrap_or_default(),
+            reason: suggestion.reason,
+            count: !preview.warnings.iter().any(|warning| {
+                matches!(
+                    warning,
+                    Warning::ChangesRule { .. } | Warning::ManyEntries { .. }
+                )
+            }),
+            warnings: preview.warnings.iter().map(Warning::text).collect(),
+            changed: preview.replay.changed,
+            of: preview.replay.of,
+            examples: preview
+                .replay
+                .examples
+                .into_iter()
+                .map(|example| (example.before, example.after))
+                .collect(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<suggestions::Decided> for Decided {
+    fn from(decided: suggestions::Decided) -> Self {
+        use suggestions::SuggestionState;
+        let suggestion = decided.suggestion;
+        Self {
+            id: suggestion.id,
+            heard: suggestion.heard,
+            written: suggestion.written,
+            from: assistant(suggestion.source),
+            decision: match suggestion.state {
+                SuggestionState::Approved => Decision::Approved,
+                SuggestionState::Off => Decision::Off,
+                // The engine lists no waiting one here.
+                SuggestionState::TurnedDown | SuggestionState::Waiting => Decision::TurnedDown,
+            },
+            is_rule: decided.is_rule,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn assistant(source: suggestions::SuggestionSource) -> Option<String> {
+    match source {
+        suggestions::SuggestionSource::Assistant { name, .. } => Some(name),
+        suggestions::SuggestionSource::You => None,
+    }
+}
+
 /// The engine's commands behind the page. Every call blocks; the page runs
 /// them on a thread of its own (`WordsController`).
 pub trait WordsEngine: Send + Sync + 'static {
@@ -133,6 +274,13 @@ pub trait WordsEngine: Send + Sync + 'static {
     /// picker was canceled. `parent` is the main window's handle, which the
     /// picker is owned by.
     fn pick_list_file(&self, parent: Option<isize>) -> Result<Option<String>, CommandError>;
+    /// What assistants suggest and what was decided (`suggestions::list`).
+    fn review(&self) -> Result<Review, CommandError>;
+    /// Makes rules of these suggestions; also turns one back on that is off
+    /// (`suggestions::approve`). After an error those before it are rules.
+    fn approve(&self, ids: &[String]) -> Result<Approved, CommandError>;
+    /// Turns these down (`suggestions::turn_down`).
+    fn turn_down(&self, ids: &[String]) -> Result<(), CommandError>;
 }
 
 /// The real engine's answers.
@@ -206,6 +354,22 @@ impl WordsEngine for CoreWords {
 
     fn pick_list_file(&self, parent: Option<isize>) -> Result<Option<String>, CommandError> {
         pick_list_file(parent)
+    }
+
+    fn review(&self) -> Result<Review, CommandError> {
+        suggestions::list(&self.0, chrono::Utc::now()).map(Review::from)
+    }
+
+    fn approve(&self, ids: &[String]) -> Result<Approved, CommandError> {
+        let approval = suggestions::approve(&self.0, ids, chrono::Utc::now())?;
+        Ok(Approved {
+            added: approval.added,
+            info: approval.rules,
+        })
+    }
+
+    fn turn_down(&self, ids: &[String]) -> Result<(), CommandError> {
+        suggestions::turn_down(&self.0, ids, chrono::Utc::now())
     }
 }
 
