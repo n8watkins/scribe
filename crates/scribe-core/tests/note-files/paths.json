@@ -1,0 +1,100 @@
+{
+  "of_a_note": [
+    {
+      "folder": "pc-k3v9x2qa",
+      "made": "2026-12-28T20:51:07.482Z",
+      "offset": -300,
+      "path": "notes/pc-k3v9x2qa/2026-12/2026-12-28.md"
+    },
+    {
+      "folder": "pc-k3v9x2qa",
+      "made": "2026-12-31T23:30:00Z",
+      "offset": 60,
+      "path": "notes/pc-k3v9x2qa/2027-01/2027-01-01.md"
+    },
+    {
+      "folder": "pc-k3v9x2qa",
+      "made": "2027-01-01T04:59:59Z",
+      "offset": -300,
+      "path": "notes/pc-k3v9x2qa/2026-12/2026-12-31.md"
+    },
+    {
+      "folder": "phone-7hd2mw4c",
+      "made": "2028-02-29T00:00:00Z",
+      "offset": null,
+      "path": "notes/phone-7hd2mw4c/2028-02/2028-02-29.md"
+    },
+    {
+      "folder": "pc-k3v9x2qa",
+      "made": "2026-12-28T23:59:59Z",
+      "offset": 841,
+      "path": "notes/pc-k3v9x2qa/2026-12/2026-12-28.md"
+    }
+  ],
+  "good": [
+    {
+      "path": "notes/pc-k3v9x2qa/README.md",
+      "folder": "pc-k3v9x2qa",
+      "day": null
+    },
+    {
+      "path": "notes/phone-7hd2mw4c/2028-02/2028-02-29.md",
+      "folder": "phone-7hd2mw4c",
+      "day": "2028-02-29"
+    },
+    {
+      "path": "notes/pc-01234589/README.md",
+      "folder": "pc-01234589",
+      "day": null
+    },
+    {
+      "path": "notes/tablet-abcdefgh/0001-01/0001-01-01.md",
+      "folder": "tablet-abcdefgh",
+      "day": "0001-01-01"
+    }
+  ],
+  "bad": [
+    "",
+    "notes",
+    "notes/",
+    "notes/pc-k3v9x2qa",
+    "notes/pc-k3v9x2qa/",
+    "/notes/pc-k3v9x2qa/README.md",
+    "Notes/pc-k3v9x2qa/README.md",
+    "notes/pc-k3v9x2qa/readme.md",
+    "notes/pc-k3v9x2qa/2026-12/README.md",
+    "notes/pc-k3v9x2qa/README.md/",
+    "notes//pc-k3v9x2qa/README.md",
+    "2026-12/2026-12-28.md",
+    "notes/2026-12/2026-12-28.md",
+    "notes/-k3v9x2qa/README.md",
+    "notes/k3v9x2qa/README.md",
+    "notes/PC-k3v9x2qa/README.md",
+    "notes/pc-K3V9X2QA/README.md",
+    "notes/pc-k3v9x2q/README.md",
+    "notes/pc-k3v9x2qab/README.md",
+    "notes/pc-k3v9x2q_/README.md",
+    "notes/pc-a-k3v9x2qa/README.md",
+    "notes/p\u00e7-k3v9x2qa/README.md",
+    "notes/pc2-k3v9x2qa/README.md",
+    "notes/../README.md",
+    "notes/pc-k3v9x2qa/../2026-12-28.md",
+    "notes/pc-k3v9x2qa/2026-12-28.md",
+    "notes/pc-k3v9x2qa/2026-11/2026-12-28.md",
+    "notes/pc-k3v9x2qa/2026-02/2026-02-29.md",
+    "notes/pc-k3v9x2qa/2026-13/2026-13-01.md",
+    "notes/pc-k3v9x2qa/2026-12/2026-12-00.md",
+    "notes/pc-k3v9x2qa/2026-1/2026-1-5.md",
+    "notes/pc-k3v9x2qa/2026-01/2026-01-5.md",
+    "notes/pc-k3v9x2qa/2026-12/2026-12-28.MD",
+    "notes/pc-k3v9x2qa/2026-12/2026-12-28",
+    "notes/pc-k3v9x2qa/2026-12/2026-12-28.md ",
+    "notes/pc-k3v9x2qa/2026-12/ 2026-12-28.md",
+    "notes/pc-k3v9x2qa/2026-12/2026-12-28.md.md",
+    "notes/pc-k3v9x2qa/2026-12/x/2026-12-28.md",
+    "notes/pc-k3v9x2qa/0000-01/0000-01-01.md",
+    "notes/pc-k3v9x2qa/+12026-01/+12026-01-01.md",
+    "notes/pc-k3v9x2qa/-001-01/-001-01-01.md",
+    "notes\\pc-k3v9x2qa\\README.md"
+  ]
+}
