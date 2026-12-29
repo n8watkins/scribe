@@ -18,7 +18,7 @@ It follows the privacy settings (`nothing_heard.rs`):
 
 | Settings | Where | When it goes |
 | --- | --- | --- |
-| History and "Save audio clips" both on | `<app data>/nothing-heard/` | replaced by the next one, after "Transcribe anyway", on "Clear history", once older than the History retention window (checked at startup, after every saved dictation and when the window is changed), or when either setting is turned off (it then lasts this run only) |
+| History and "Save audio clips" both on | `<app data>/nothing-heard/` | replaced by the next one, after "Transcribe anyway", on "Clear history", on deleting the audio of all dictations unless it is a note's, once older than the audio of dictations is kept (checked at startup, after every saved dictation and when the window is changed), or when either setting is turned off (it then lasts this run only) |
 | History or "Save audio clips" off | `<app cache>/nothing-heard/` (the app's temp area), this run only | when the next dictation ends, when Scribe exits, at startup at once (so never after a restart or a crash), and on "Clear history" |
 
 "Clear notes" forgets it when it was a note.

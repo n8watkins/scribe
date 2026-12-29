@@ -128,11 +128,8 @@ fn a_saves_event_reaches_the_page_before_its_answer() {
     );
     let clips = !before.save_clips;
 
-    // Kept for a month and forever by default.
-    assert_eq!(
-        (before.keep_dictations, before.keep_notes),
-        (Some(30), None)
-    );
+    // Both texts are kept forever by default.
+    assert_eq!((before.keep_dictations, before.keep_notes), (None, None));
     // A dictation and a note older than a week, and a database that refuses
     // to delete them: a week's window is stored and announced, then
     // applying it fails.

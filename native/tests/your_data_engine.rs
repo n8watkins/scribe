@@ -141,6 +141,7 @@ fn a_restored_history_stays_or_goes_as_chosen() {
         let dir = tempfile::tempdir().unwrap();
         let core = start(dir.path());
         let page = CoreYourData(core.clone());
+        page.set(Change::KeepDictations(Some(30))).unwrap();
         let old: Vec<Transcript> = (0..10).map(|day| aged("restored", 40 + day)).collect();
         let file = dir.path().join("export.json");
         std::fs::write(&file, export::to_json(&old)).unwrap();

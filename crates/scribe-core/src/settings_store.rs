@@ -384,8 +384,9 @@ fn enforce_retention_change(
     // A window the user made shorter deletes recordings on their word, and so
     // their voice files too (a recording that ages out on its own leaves its
     // voice file to `voice_files::sweep`).
-    // Audio never outlives its text, so its windows say it all.
-    if is_shorter(before.dictation_audio, now.dictation_audio)
+    if is_shorter(before.dictations, now.dictations)
+        || is_shorter(before.notes, now.notes)
+        || is_shorter(before.dictation_audio, now.dictation_audio)
         || is_shorter(before.note_audio, now.note_audio)
     {
         let kept = state.db()?.ids_with_recordings()?;

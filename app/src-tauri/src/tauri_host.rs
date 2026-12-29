@@ -119,6 +119,10 @@ impl Host for TauriHost {
         scribe_desktop::open::path(path)
     }
 
+    fn show_file(&self, path: &Path) -> Result<(), String> {
+        scribe_desktop::open::show_file(path)
+    }
+
     fn open_url(&self, url: &str) -> Result<(), String> {
         scribe_desktop::open::link(url)
     }

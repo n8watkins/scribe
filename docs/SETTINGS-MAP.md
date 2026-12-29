@@ -198,8 +198,21 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Connects to: the local database and the clips folder.
 - Engine: both.
 - Off or unavailable: with Keep history off, new dictations aren't saved to history; notes and their clips still are.
-- Implications: clips are deleted with their dictation, or after the dictation retention for notes.
+- Implications: both "Keep" settings are about the text; how long its audio stays is the next entry.
 - UI label: "Keep history is off: new dictations aren't saved, notes still are" under Keep dictations for and Save audio clips.
+
+### How long audio is kept (`historyAudioRetentionDays`, `notesAudioRetentionDays`)
+
+- Connects to: the clips folder, voice files, failed recordings and the kept "Nothing heard" recording.
+- Engine: both.
+- Values: 7, 30, 90 or 365 days, `null` for forever, or `"history"`, which no page offers.
+  - `"history"` is what settings from before these two existed are read as, and what a missing one means: the audio goes after "Keep dictations for", for notes too, as it did.
+  - A new install starts with text forever and audio 30 days.
+- Implications:
+  - Audio never outlives its text: the shorter of the two windows counts (`AppSettings::retention_windows`), and the stored choice stays as it was made.
+  - Failed recordings and the "Nothing heard" recording follow the dictations' audio.
+  - A version from before these two drops them when it saves the settings; the audio then follows "Keep dictations for" again.
+- UI label: none yet; the pages come later.
 
 ## Local AI
 

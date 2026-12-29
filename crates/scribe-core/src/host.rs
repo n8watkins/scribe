@@ -118,6 +118,10 @@ pub trait Host: Send + Sync + 'static {
     /// Opens a file or folder with the system's default program.
     fn open_path(&self, path: &Path) -> Result<(), String>;
 
+    /// Opens the system's file browser on the folder `path` is in, with the
+    /// file selected where the system can.
+    fn show_file(&self, path: &Path) -> Result<(), String>;
+
     /// Opens a URL in the default browser.
     fn open_url(&self, url: &str) -> Result<(), String>;
 
@@ -192,6 +196,7 @@ pub fn no_main_window() -> CommandError {
 pub enum HostCall {
     Exit(i32),
     OpenPath(PathBuf),
+    ShowFile(PathBuf),
     OpenUrl(String),
     Notify {
         title: String,
@@ -230,6 +235,7 @@ pub enum Recorded {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Failing {
     OpenPath,
+    ShowFile,
     OpenUrl,
     Notify,
     RegisterShortcut,
@@ -447,6 +453,11 @@ impl Host for RecordingHost {
     fn open_path(&self, path: &Path) -> Result<(), String> {
         self.record(HostCall::OpenPath(path.to_path_buf()));
         self.check(Failing::OpenPath)
+    }
+
+    fn show_file(&self, path: &Path) -> Result<(), String> {
+        self.record(HostCall::ShowFile(path.to_path_buf()));
+        self.check(Failing::ShowFile)
     }
 
     fn open_url(&self, url: &str) -> Result<(), String> {

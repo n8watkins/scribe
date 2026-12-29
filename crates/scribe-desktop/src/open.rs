@@ -11,6 +11,8 @@
 //!   `Opener::open_path` did (`lib.rs:128`-`:134`; unlike the free function
 //!   `open_path`, it does not look for the path first, and Scribe's callers
 //!   called the method);
+//! - [`show_file`] is Scribe's own: the plugin's `reveal_item_in_dir` was
+//!   never used;
 //! - [`link`] replaces `Opener::open_url` (`lib.rs:74`-`:77`) and opens
 //!   `https` links only. Every caller (the window's license link, the release
 //!   page, the GitHub sign-in page) names an `https` page, so the narrower
@@ -27,6 +29,65 @@ use std::path::Path;
 /// Opens a file or folder with the program the system has for it.
 pub fn path(path: &Path) -> Result<(), String> {
     ::open::that_detached(path).map_err(|error| error.to_string())
+}
+
+/// Opens the system's file browser with the file `path` selected (Windows
+/// and macOS), or on its folder (Linux, where file browsers have no common
+/// way to select). The caller has looked that the file is there: Explorer
+/// opens some other folder for one that is not, and says nothing.
+pub fn show_file(path: &Path) -> Result<(), String> {
+    // Checked everywhere, so a test on any system finds a caller's mistake.
+    let argument = select_argument(path)?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // By its full path, so nothing else named explorer.exe is started.
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        // Its exit code is not looked at: it is 1 when all went well.
+        std::process::Command::new(Path::new(&windows).join("explorer.exe"))
+            .raw_arg(argument)
+            .spawn()
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = argument;
+        let shown = std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(path)
+            .status()
+            .map_err(|error| error.to_string())?;
+        shown
+            .success()
+            .then_some(())
+            .ok_or_else(|| "Finder could not show it.".to_string())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = argument;
+        // One that is absolute and names a file has a folder.
+        self::path(path.parent().unwrap_or(path))
+    }
+}
+
+/// Explorer's argument that selects `path`. Explorer reads its command line
+/// itself: the quotes go around the path alone, not around the whole argument
+/// as Rust would put them, or it opens Documents instead for a path with a
+/// space. A comma is safe only inside the quotes, and a `/` starts a switch.
+fn select_argument(path: &Path) -> Result<std::ffi::OsString, String> {
+    let text = path
+        .to_str()
+        .ok_or("Its path has characters that cannot be passed on.")?;
+    if !path.is_absolute() {
+        return Err("Its path is not a full one.".to_string());
+    }
+    // No Windows file name can have one, and it would end the argument.
+    if text.contains('"') || text.chars().any(char::is_control) {
+        return Err("Its path has characters that cannot be passed on.".to_string());
+    }
+    Ok(format!("/select,\"{}\"", text.replace('/', "\\")).into())
 }
 
 /// Opens a web link in the user's browser: `https` only, whoever asks (a
@@ -106,6 +167,43 @@ pub fn release_link(link: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The quotes are around the path only, and slashes are Windows' own.
+    #[test]
+    fn explorer_is_asked_to_select_the_file() {
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        for (rest, argument) in [
+            ("clips/a.wav", r"clips\a.wav"),
+            (
+                "Users/Ann Lee, Jr/a b/tx_1.wav",
+                r"Users\Ann Lee, Jr\a b\tx_1.wav",
+            ),
+            ("Zoë/å & %TEMP% ^.wav", r"Zoë\å & %TEMP% ^.wav"),
+        ] {
+            let path = Path::new(root).join(rest);
+            let start = root.replace('/', r"\");
+            assert_eq!(
+                select_argument(&path).unwrap().to_str(),
+                Some(format!("/select,\"{start}{argument}\"").as_str())
+            );
+        }
+    }
+
+    /// What cannot be put safely in Explorer's command line is refused before
+    /// anything is started.
+    #[test]
+    fn a_path_that_could_become_another_argument_is_refused() {
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        for path in [
+            "a.wav".to_string(),
+            "clips/a.wav".to_string(),
+            String::new(),
+            format!("{root}a\" /root,x"),
+            format!("{root}a\nb.wav"),
+        ] {
+            assert!(show_file(Path::new(&path)).is_err(), "{path:?}");
+        }
+    }
 
     #[test]
     fn release_pages_are_opened_as_written() {

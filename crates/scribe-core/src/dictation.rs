@@ -3894,6 +3894,10 @@ pub(crate) mod voice_wait_tests {
             self.0.open_path(path)
         }
 
+        fn show_file(&self, path: &Path) -> Result<(), String> {
+            self.0.show_file(path)
+        }
+
         fn open_url(&self, url: &str) -> Result<(), String> {
             self.0.open_url(url)
         }

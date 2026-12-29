@@ -41,7 +41,7 @@ Scribe is free and open source under the MIT license.
 **Keep and find your words**
 
 - **History & stats:** searchable transcript history in a local SQLite database: search by text and **date range**, sort newest / oldest / longest, expand entries inline, open in an external editor, and **multi-select → combine** into one merged entry.
-- **Separate retention for transcripts and notes:** transcripts auto-prune on a window you choose; notes default to **keep forever** (they're deliberate saves) and are never auto-deleted.
+- **Separate retention for transcripts and notes:** both are kept **forever** unless you choose a window, and their recordings go sooner than their text.
 
 **Sync, back up, export**
 
@@ -122,8 +122,8 @@ If a hotkey conflicts with another app, rebind it on the **Hotkeys** page, where
 
 Your audio is recorded and transcribed on your PC, and Scribe never uploads it.
 A recording leaves your PC only when you paste it somewhere yourself, such as an AI chat: with **Paste your voice**, or with **Copy audio** in History.
-By default Scribe keeps each recording with its transcript so you can play it back, and deletes both automatically after 30 days.
-Notes keep their text until you delete them, but their recordings are deleted after the same 30 days.
+By default Scribe keeps the text of dictations and notes until you delete it, and each recording for 30 days so you can play it back.
+A Scribe installed before audio had its own time keeps what you had: recordings are deleted after **Keep dictations for**, with the dictation's text, and a note's text stays.
 Recordings that no transcript points at any more move to the `clips-set-aside` folder in the data folder, and are deleted after 30 days or with **Clear history**.
 **Copy audio** in History makes a copy of the recording for other apps to paste: it is deleted at once when you delete the entry, and when the recording is deleted automatically it goes with the next dictation or start of Scribe, though never within an hour of being copied.
 The sound file of a dictation you paste as your voice is such a copy too, and is deleted by the same rules.
