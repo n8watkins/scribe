@@ -1,6 +1,6 @@
 # Assistant access: the design
 
-This is a design, not a description of the app: none of it is built.
+This is a design, not a description of the app: 1 to 5 of section 9 are built, and no page shows them yet.
 It lets Claude, Codex or any assistant that can start a local MCP server search dictations and notes, save a note, and suggest word replacements that the user approves in Scribe.
 The point is the last one: an assistant knows the project, so it can see that "nate bulds" should be "n8builds", and Scribe asks before it learns it.
 It covers "Assistant tools for dictations and notes" and "Fix a word where you see it" in [`ROADMAP.md`](ROADMAP.md).
@@ -168,6 +168,13 @@ Each gets a `result`: `waiting`, `already_waiting`, `already_a_rule`, `turned_do
  "suggestions": [{"heard": "nate bulds", "result": "waiting"}], "message": "The user can review this in Scribe, under Words."}
 ```
 
+- A field that is missing, too long or of the wrong type is `bad_input` for the whole call, and one unreadable id is `not_found`. Then nothing is kept.
+- `refused` is for one suggestion that can't be a rule, or when 100 of the assistant's wait. `why` is a fixed sentence and never repeats the text.
+- `turned_down` is a pair the user decided against: turned down, switched off after two undos, or approved and later removed from `replacements.txt`.
+- **What others suggested stays with them.** A suggestion of another assistant or a fix of the user can come from an old dictation, so `already_waiting` or `turned_down` for it would say that somebody met that phrase. Only an assistant with Everything for both hears it, the rule `problems` and `backup` have.
+  Any other gets `waiting`, and nothing new is kept. Its own waiting ones are `waiting` too, or asking twice would tell its own from others'. `turned_down` it gets only for its own.
+  The limit of 100 is checked before others' suggestions are looked at. One trace is left: a suggestion that was not kept doesn't count toward the 100, which shows only to an assistant that has about 100 waiting in the user's sight.
+
 ### Error texts
 
 | Code | Text |
@@ -216,11 +223,14 @@ pub struct Suggestion {
 }
 ```
 
-- **One waiting per heard phrase**, compared as `same_heard` does (trimmed, any case; `replacements_file.rs:148`). While one waits, a second from an assistant is `already_waiting`; a fix by the user replaces it. A turned-down pair never comes back; the same phrase with another spelling may.
-- **Refused:** anything that doesn't read back unchanged through `parse_line` (`replacements_file.rs:92`). `format_row` writes raw text (`:130`), so a line break, an arrow, a leading `#` or outer quotes could smuggle in a second rule. Also refused: control characters, no letter or digit in `heard`, and `heard` equal to `written`.
-- **Approve** calls a new `ReplacementStore::put(row)`: one atomic write that replaces the line with the same heard phrase or adds one. `add` skips existing phrases (`:154`), so it can't change a rule. The file is written first, then the state; a waiting suggestion whose exact rule already exists is marked approved at the next read. Then `notify_backup` (`:513`).
+- **One waiting per heard phrase**, compared as `same_heard` does (trimmed, any case; `replacements_file.rs:148`). While one waits, a second from an assistant is not kept (section 3 has what it is told); a fix by the user settles it. A turned-down pair never comes back; the same phrase with another spelling may.
+- **Refused:** anything that doesn't read back unchanged through `parse_line` (`replacements_file.rs:92`). `format_row` writes raw text (`:130`), so a line break, an arrow, a leading `#` or outer quotes could smuggle in a second rule. Also refused: control characters and those that can't be seen or turn the direction of the text (also in `reason`), no letter or digit in `heard`, nothing in `written`, and `heard` equal to `written`. Another case is not equal: "claude" to "Claude" is a good rule.
+- **Approve** calls a new `ReplacementStore::put(row)`: one atomic write that replaces the line with the same heard phrase or adds one. `add` skips existing phrases (`:154`), so it can't change a rule. The file is written first, then the state; a waiting suggestion whose exact rule already exists is marked approved at the next read. Then `notify_backup` (`:513`). Approving also takes back a decision: it turns a rule on again that is off, and accepts one that was turned down.
+- **Decided** ones are listed for 30 days, with only the last decision for each phrase, and with whether `replacements.txt` still has the rule. A disconnected assistant is kept for as long as one of its suggestions is listed, so its name can be shown.
 
-**Warnings**, computed in Scribe when the list is shown:
+**Warnings**, computed in Scribe when the list is shown.
+A number is a whole run of digits, so "n8builds" has none.
+A link is `://`, `www.` or a common ending such as `.com`, so "Node.js" and "CLAUDE.md" are none.
 
 | Kind | Text |
 | --- | --- |
@@ -233,12 +243,14 @@ pub struct Suggestion {
 
 **The replay** answers "how many earlier dictations would this have changed". For the last 500 it compares `text_replace::apply` with today's list against the list with the new row: the engine dictation really uses.
 It reads the rows under the lock and compares outside it, so dictation never waits. `ManyEntries` starts at 5 percent, a guess.
-It undercounts a little, because saved text already went through today's rules and Scribe doesn't keep the raw words.
+It leaves out notes, combined entries and what assistants saved.
+It undercounts a little, because saved text already went through the rules of its day and Scribe doesn't keep the raw words. For a phrase that has a rule already it is therefore about 0, so with `ChangesRule` the count says nothing.
 
 **Fixing a word in History.** Click a word, or select a few, and type the fix. The entry changes at once through `update_transcript` (`db.rs:1063`). Then Scribe asks "Every time?" with the replay's count.
 Yes is the approval: it writes the rule and records a `Suggestion` from `You`, already `Approved`. If an assistant's suggestion for that phrase waits, it is settled by the same answer, so the word shows up once.
 
-**Undo twice turns a rule off.** Clicking a word that an approved rule writes offers "Put back". It restores that entry's words and adds one to `undos`; at 2, Scribe removes the line and sets `Off`. No log of which rule touched which dictation is needed.
+**Undo twice turns a rule off.** Clicking a word that an approved rule writes offers "Put back". It restores that entry's words and adds one to `undos`; at 2, Scribe removes the line and sets `Off`. Turned on again, it starts at 0.
+No log of which rule touched which dictation is needed: the word has to be what the rule writes today, whole and in the same case, in an entry that is newer than the approval. Two rules can write the same word, so there can be more than one answer, and the user picks. A rule the user typed in Words is never offered.
 
 **Pull request 322: replace it, don't merge it.** Close it with a link here once its replacement lands; the branch keeps the code.
 
@@ -315,7 +327,7 @@ Scribe never edits another app's settings. The copied text holds the key, so it 
 | When | Title | Body |
 | --- | --- | --- |
 | A saved note | {name} saved a note | Open Scribe to read it or undo it. |
-| Suggestions, once per call | {name} suggested {n} replacements | Nothing changes until you approve them in Scribe. |
+| Suggestions, once per call | {name} suggested {n} replacements / 1 replacement | Nothing changes until you approve them / it in Scribe. |
 | The first read after 10 quiet minutes | {name} is reading your {dictations / notes} | See what it read in Scribe, under Assistants. |
 
 ## 8. Database
@@ -345,7 +357,7 @@ CREATE TABLE suggestions (
 
 - `origin` gains the value `assistant`. 378 reads an unknown origin as none, so its version still opens such a row and its export.
 - **Older versions still open the file:** a newer `user_version` is logged and left alone (`db.rs:1507`), and every query names its columns. An older Scribe has no pipe, so assistants get `not_running`. It shows an assistant's note without its label and **ignores the 10-minute wait**, so going back during those minutes uploads the note.
-- Activity, and assistants disconnected, more than 30 days ago are removed at startup.
+- Activity, and assistants disconnected, more than 30 days ago are removed at startup, but not an assistant whose suggestion is still listed. Suggestions stay for good, or a turned-down one could come back.
 
 ## 9. Pull requests
 
@@ -387,7 +399,19 @@ pub fn set_levels(core: &Core, id: &str, dictations: Level, notes: Level) -> Res
 pub fn new_key(core: &Core, id: &str) -> Result<String, CommandError>;
 pub fn disconnect(core: &Core, id: &str, now: DateTime<Utc>) -> Result<(), CommandError>;
 // CoreEvent: AssistantsChanged, AssistantActivity(Activity), SuggestionsChanged { waiting: u32 }
+// scribe_core::assistants::suggestions, for 8. Call these off the interface's thread; SuggestionsChanged follows
+pub fn list(core: &Core, now: DateTime<Utc>) -> Result<Review, CommandError>;          // waiting with Preview, decided
+pub fn approve(core: &Core, ids: &[String], now: DateTime<Utc>) -> Result<Approval, CommandError>;  // also "Turn it back on"
+pub fn turn_down(core: &Core, ids: &[String], now: DateTime<Utc>) -> Result<(), CommandError>;
+// for 9. A Place is a byte position and the words there; if they changed, the error is entry_changed
+pub fn fix(core: &Core, transcript_id: &str, place: &Place, written: &str) -> Result<Transcript, CommandError>;
+pub fn preview(core: &Core, heard: &str, written: &str) -> Result<Preview, CommandError>;           // warnings, replay
+pub fn every_time(core: &Core, transcript_id: &str, heard: &str, written: &str, now: DateTime<Utc>) -> Result<Approval, CommandError>;
+pub fn written_by(core: &Core, transcript_id: &str, at: usize) -> Result<Vec<WrittenBy>, CommandError>;
+pub fn put_back(core: &Core, transcript_id: &str, word: &WrittenBy, now: DateTime<Utc>) -> Result<PutBack, CommandError>;
 ```
+
+`ReplacementsChanged` is only sent for edits outside Scribe, so the Words page also reads its rules again on `SuggestionsChanged`.
 
 **Tests, by pull request**
 
