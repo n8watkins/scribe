@@ -46,7 +46,8 @@ Pull request 1 of section 8 closes that gap.
 - After a change of time zone, a deleted entry's day and time no longer match the file, so its words stay on GitHub (`removal_of`, `merge`).
 - An entry deleted while no repository is set is not recorded, so it stays on GitHub after connecting again (`leaves_github_too`).
 
-The new files have neither, because a deletion goes by the note's id and is always recorded. The old files keep both.
+The new files have neither, because a deletion goes by the note's id and is always recorded.
+Pull request 1 closes both for the old files too, because dictations stay in them.
 
 ## 2. The files
 
@@ -131,7 +132,7 @@ One worker does both, the one in `note_sync.rs`, under its present lock. A **rou
 1. **Ask what is new.** `GET /repos/{owner}/{repo}` says whether the repository is still private, and its number (`id`). `GET /repos/{owner}/{repo}/commits/HEAD` with the media type `application/vnd.github.sha` gives the newest commit [2]. Both are sent with `If-None-Match`, and a 304 answer doesn't count against the hourly limit [3].
 2. **Nothing new, nothing to send:** done.
 3. **List that commit's files once** (`git/trees/<commit>?recursive=1`) and compare each `sha` under `notes/` with the one kept from last time.
-4. **Read the changed files** of the other devices by that `sha` (`git/blobs/<sha>` [14]), the newest day first, at most 500 in a round; if some are left, the next round follows at once. Each file's notes and its `sha` are saved in one database transaction.
+4. **Read the changed files** by that `sha` (`git/blobs/<sha>` [14]), the newest day first, at most 500 in a round; if some are left, the next round follows at once. This device's own folder is included: a file there that changed since this device last sent it shows a restored copy, a crash or a change by hand (below, and section 4). Each file's notes and its `sha` are saved in one database transaction.
 5. **Send** this device's changed days, the newest first, one at a time. A day is read first: a note in it that an age limit or "Clear all notes" took off this PC stays in the file.
 6. **Keep the commit** as seen, only if every file was read.
 
@@ -163,7 +164,7 @@ So the first upload sends one day's file a second: someone with more than 500 da
 | An empty repository | GitHub answers 409 [6]. That counts as "no files", and the first note creates them |
 | The same repository after a disconnect | The device keeps its folder, and imported notes stayed in History. The first round catches up, deletions too |
 | Another repository, or a new one with the old name | Its `id` differs, so all the kept `sha`s are dropped, and everything of this device is written there. The old repository is not touched |
-| The switch is turned off | Both directions stop. Imported notes stay. "Back up notes" goes back to today's files |
+| The switch is turned off | Both directions stop. Imported notes stay. "Back up notes" goes back to today's files. A note deleted meanwhile is still marked, and leaves this PC's folder and the other devices once the switch is on again; until then its words stay there |
 
 **A restored or copied data folder.**
 It thinks it is the same device, but knows less.
@@ -358,9 +359,9 @@ An older Scribe doesn't know the setting: going back means today's files again.
 
 | # | Pull request | Files | Needs | May not touch |
 | --- | --- | --- | --- | --- |
-| 1 | `fix(core)`: a deleted or corrected entry reaches the backup at once | `data_hygiene.rs`, `assistants/suggestions.rs`, and their callers in both apps | 396 | Database, formats |
+| 1 | `fix(core)`: a deleted or corrected entry leaves the backup at once, also after a change of time zone or while disconnected | `data_hygiene.rs`, `assistants/suggestions.rs` and their callers in both apps, `db.rs`: `leaves_github_too`, `github_backup.rs`: `removal_of`, `day_file.rs` | 396 | Migrations, the files' format |
 | 2 | The file format | `scribe-core/src/note_file.rs`, `scribe-core/tests/note-files/` | - | Everything else |
-| 3 | GitHub: the two cheap questions, a commit's listing, reading by `sha`, three tries, one write a second | `github_backup.rs`, `github_backup/fake_github.rs` | - | `day_file.rs`, database |
+| 3 | GitHub: the two cheap questions, a commit's listing, reading by `sha`, three tries, one write a second | `github_backup.rs`, `github_backup/fake_github.rs` | 1 | `day_file.rs`, database |
 | 4 | Database version 7 | `migrations/007_device_notes.sql`, `db.rs`, `scribe-core/src/device_notes/store.rs` | 2 | `native/`, `note_sync.rs` |
 | 5 | Sending | `device_notes/send.rs`, `settings.rs` and `github_oauth.rs` (the setting), `note_sync.rs` | 1, 3, 4 | `db.rs`, `native/` |
 | 6 | Bringing in, and the 5-minute round | `device_notes/bring_in.rs`, `note_sync.rs`, `events.rs` | 5 | `db.rs`, `native/` |
@@ -369,7 +370,7 @@ An older Scribe doesn't know the setting: going back means today's files again.
 | 9 | GitHub backup page: the card. This makes it available | The page's own files, `docs/PARITY.md`, `README.md` | 6, 8 | Kit, `crates/` |
 | 10 | Android app: files, sign-in and list of notes | Its own project, with a design of its own | 2, and 9 tried by the owner | Everything else |
 
-Side by side: 1, 2 and 3; then 5 with 7; then 6 with 8.
+Side by side: 1 with 2; then 3 with 4; then 5 with 7; then 6 with 8.
 Only 4 changes the database.
 At most two wait for review at once.
 Until 9, only tests turn the setting on, so 5 to 8 can be released without anybody noticing.
@@ -393,7 +394,7 @@ pub fn search_entries(&self, query: &EntrySearch) -> Result<EntryPage, CommandEr
 
 **Tests, by pull request**
 
-- **1:** a deletion and a word fix are in the fake repository without another dictation.
+- **1:** a deletion and a word fix are in the fake repository without another dictation. A deletion after a change of time zone, over midnight too, and one made while disconnected both leave the file. Another entry with the same words on a neighboring day stays.
 - **2:** render then parse gives the same for random texts, and for texts made of the format's own lines, `-->`, backslashes, every line end and other scripts. Pairs of a file and its JSON in `tests/note-files/`, which the Android app must pass unchanged. A cut-off file at every byte never panics and never gives a `removed` line that wasn't there.
 - **3:** the fake GitHub learns `ETag`, 304, commits, a public repository, another `id`, and a 409 because of another file.
 - **4:** migration from every earlier shape; a version 6 build opens a version 7 file, and its backup, age limit and statistics don't see imported notes.
