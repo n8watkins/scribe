@@ -249,6 +249,7 @@ fn matters(event: &CoreEvent) -> bool {
             | CoreEvent::OutputCompleted(_)
             | CoreEvent::OutputFailed(_)
             | CoreEvent::VoiceSend(_)
+            | CoreEvent::RecordingNote(_)
     )
 }
 

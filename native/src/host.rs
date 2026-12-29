@@ -426,6 +426,11 @@ impl Host for NativeHost {
         true
     }
 
+    /// And whether a note is recorded.
+    fn has_note_key(&self) -> bool {
+        true
+    }
+
     /// Real in the installed copy: whether the entry starts this exe and
     /// Windows' Startup apps switch is on. Any other copy answers "no".
     fn launch_at_login(&self) -> Result<bool, String> {

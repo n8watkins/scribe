@@ -44,6 +44,12 @@ pub struct NavigatePayload {
     pub route: String,
 }
 
+/// The `scribe:recording-note` payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RecordingNotePayload {
+    pub note: bool,
+}
+
 /// An event from the engine to the interface.
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
@@ -107,6 +113,9 @@ pub enum CoreEvent {
     /// `scribe:update-state`: the updater's state changed (a check answered,
     /// an install moved on).
     UpdateState(UpdateSnapshot),
+    /// `scribe:recording-note`: the dictation that records is saved as a note
+    /// now, or is a dictation again (`send_voice`).
+    RecordingNote(RecordingNotePayload),
 }
 
 impl CoreEvent {
@@ -138,6 +147,7 @@ impl CoreEvent {
             Self::MicrophoneOff(_) => "scribe:microphone-off",
             Self::VoiceSend(_) => "scribe:voice-send",
             Self::UpdateState(_) => UPDATE_STATE_EVENT,
+            Self::RecordingNote(_) => "scribe:recording-note",
         }
     }
 
@@ -248,6 +258,7 @@ mod tests {
             CoreEvent::MicrophoneOff(_) => 22,
             CoreEvent::UpdateState(_) => 23,
             CoreEvent::VoiceSend(_) => 24,
+            CoreEvent::RecordingNote(_) => 25,
         }
     }
 
@@ -621,13 +632,18 @@ mod tests {
                     "bytes": 384_044
                 }),
             ),
+            (
+                CoreEvent::RecordingNote(RecordingNotePayload { note: true }),
+                "scribe:recording-note",
+                json!({"note": true}),
+            ),
         ]
     }
 
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 25);
+        assert_eq!(samples.len(), 26);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -642,7 +658,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 26);
     }
 
     /// The settings event carries the settings the windows read, key for key.

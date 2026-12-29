@@ -363,6 +363,7 @@ impl PillModel {
             CoreEvent::VoiceSend(event) => {
                 self.voice_result = VoiceResult::of(event);
             }
+            CoreEvent::RecordingNote(payload) => self.note_session = payload.note,
             // Comes after its output, if it had one.
             CoreEvent::DictationTranscribed(result) => {
                 self.voice_result = self
@@ -496,13 +497,16 @@ impl PillModel {
             Some(problem) if !confirming => problem.to_string(),
             _ => match (&self.voice_result, status.as_ref()) {
                 (Some(voice), Some(AppStatus::Ready)) => voice.short().to_string(),
-                (None, Some(AppStatus::Pasting)) if self.voice => "Sending...".to_string(),
+                (None, Some(AppStatus::Pasting)) if self.voice && !self.note_session => {
+                    "Sending...".to_string()
+                }
                 _ => self.app_state.as_ref().map(label_for).unwrap_or_default(),
             },
         };
         let running = !confirming && (recording || pending(status.as_ref()));
         let note_tone = self.note_session && running;
-        let voice_tone = self.voice && running;
+        // A note is saved, never sent.
+        let voice_tone = self.voice && running && !note_tone;
         let live = self.partial.trim();
         let hint = if recording && voice_tone {
             "Click to stop and send your voice - drag to move".to_string()
@@ -819,6 +823,43 @@ mod tests {
             transcript_id: id.into(),
             why: scribe_core::send_voice::NoVoice::NotTaken,
         })
+    }
+
+    /// Alt turns the pill the note color at once, and back. A note is saved
+    /// whatever Shift chose, so its color wins over the voice's.
+    #[test]
+    fn a_dictation_made_a_note_is_shown_as_one() {
+        let note =
+            |note| CoreEvent::RecordingNote(scribe_core::events::RecordingNotePayload { note });
+        let mut model = shown(PillDisplayMode::Visualizer);
+        model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+        state(&mut model, AppStatus::Recording);
+        let tones = |model: &mut PillModel| {
+            let view = model.view();
+            (view.note_tone, view.voice_tone)
+        };
+        assert_eq!(tones(&mut model), (false, false));
+        model.event(&note(true));
+        assert_eq!(tones(&mut model), (true, false));
+        model.event(&note(false));
+        assert_eq!(tones(&mut model), (false, false));
+
+        model.event(&voice(true));
+        assert_eq!(tones(&mut model), (false, true));
+        model.event(&note(true));
+        assert_eq!(tones(&mut model), (true, false));
+        assert_eq!(model.view().hint, "Click to stop - drag to move");
+        // While it is transcribed too.
+        state(&mut model, AppStatus::Transcribing);
+        assert_eq!(tones(&mut model), (true, false));
+        state(&mut model, AppStatus::Recording);
+        model.event(&note(false));
+        assert_eq!(tones(&mut model), (false, true));
+
+        // The next one starts as a dictation.
+        model.event(&note(true));
+        model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+        assert_eq!(tones(&mut model), (false, false));
     }
 
     /// Shift turns the pill green at once, and back; the choice stays on

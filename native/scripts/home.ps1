@@ -69,7 +69,7 @@ $HM_CARDS = @("Status: Ready for dictation", "Microphone: Realtek(R) Audio", "Mo
 $HM_CELLS = @("GPU: On", "Custom words: 56 / 450", "Replacements: 0", "Model kept loaded: Off", "Live transcription: On")
 $HM_BUTTONS = @("Insert into focused app", "Copy to clipboard", "Clear")
 $HM_STATS = @("Words today: 412", "Dictations today: 9", "Speaking speed: 148 wpm", "Transcribe time: 412 ms", "Recording time: 11.8 s", "Total words: 48,213")
-$HM_HOTKEYS = @("Hold to talk: Ctrl + Win", "Toggle dictation: ~ (tilde)", "Paste your voice: Shift as you talk",
+$HM_HOTKEYS = @("Hold to talk: Ctrl + Win", "Toggle dictation: ~ (tilde)", "Paste your voice: Shift as you talk", "Take a note: Alt + ~ (tilde)",
   "Paste last transcript: Ctrl + Alt + V", "Open Scribe: Ctrl + Alt + F", "Discard recording: Ctrl + Alt + X", "Transform selection: Ctrl + Alt + R")
 # Today's Tab order through the page: the cards, the cells (a cell's fix
 # after it, when it has one), the transcript's buttons, All hotkeys.
