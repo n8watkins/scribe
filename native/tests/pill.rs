@@ -217,6 +217,11 @@ fn the_pill_follows_a_dictation_in_all_thirteen_states() {
     recording_started(true);
     status(AppStatus::Recording);
     assert!(ui().get_note_tone());
+    assert!(says("Stop and save the note"));
+    assert_eq!(
+        ui().get_hint(),
+        "Click to stop and save the note - drag to move"
+    );
     idle();
 
     // 5. text: "Listening..." until the first words.

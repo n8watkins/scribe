@@ -4189,6 +4189,16 @@ class Run:
     def wait_q_free(self) -> None:
         wait_until("Scribe to let go of Q (it is grabbed only while the toggle key is down)", lambda: not hotkey_grabbed(Q_KEY), 5, 0.05)
 
+    def check_q_while_recording(self) -> None:
+        """With the toggle key up again, the native app keeps Q for as long as
+        it records, where a tap switches the recording (send_voice.rs). Today's
+        app has let go of it."""
+        if not NATIVE:
+            self.wait_q_free()
+            return
+        wait_until("Scribe to hold Q while it records", lambda: hotkey_grabbed(Q_KEY), 5, Q_PROBE_INTERVAL)
+        stays("Q held while it records", lambda: hotkey_grabbed(Q_KEY), 0.5)
+
     def nothing_started(self, describe: str, count: int, seconds: float = 1.0) -> None:
         try:
             stays(
@@ -4322,9 +4332,9 @@ class Run:
 
     def note_chord(self) -> None:
         """Hold the toggle key and tap Q: a note starts instead of a dictation,
-        neither key types, Q is let go with the toggle key and types again,
-        and the same chord ends the note, which is saved as a note and never
-        pasted."""
+        neither key types, Q is let go with the toggle key (on the native shell
+        with the recording's end) and types again, and the same chord ends the
+        note, which is saved as a note and never pasted."""
         toggle = self.chord("toggleDictation")
         target = self.targets["A"]
         sentinel = "clipboard before the note chord"
@@ -4334,7 +4344,7 @@ class Run:
         self.press_note_chord(toggle)
         wait_recording()
         check(target.text == "", f"The note chord typed {target.text!r} into the app")
-        self.wait_q_free()
+        self.check_q_while_recording()
         wait_clip_played(played)
         self.press_note_chord(toggle)
 
@@ -4364,8 +4374,8 @@ class Run:
 
     def press_trigger_toggle(self) -> None:
         """The toggle set to act on Press: the watcher restarts on the press
-        edge, the recording starts while the key is still down, and no Q grab
-        is made (the note chord needs Release). Each press must show up as the
+        edge, the recording starts while the key is still down, and in
+        today's app no Q grab is made (the note chord needs Release). Each press must show up as the
         watcher's own "Toggle key pressed" line, so the toggle is proven to come
         from the watcher's press edge and not from some other path."""
         starts = self.watcher_starts()
@@ -4373,8 +4383,7 @@ class Run:
         try:
             toggle = self.chord("toggleDictation")
             check(toggle.bare_key, f"The toggle is {toggle}, not a bare key")
-            # On the native shell (no hotkey status) "Q never grabbed on
-            # Press" below is the proof.
+            # The native shell has no hotkey status.
             if not NATIVE:
                 check(not self.hotkey_status.get("noteChordActive"), "The note chord is still active on Press")
             self.wait_toggle_watcher(starts, toggle, "Press")
@@ -4393,7 +4402,9 @@ class Run:
                     0.05,
                 )
                 wait_recording()
-                check(not hotkey_grabbed(Q_KEY), "Q was grabbed with the toggle on Press")
+                # The native app takes Q for the recording, not for the key.
+                if not NATIVE:
+                    check(not hotkey_grabbed(Q_KEY), "Q was grabbed with the toggle on Press")
             finally:
                 self.keys.up(toggle.key)
             check(target.text == "", f"The toggle key typed {target.text!r} into the app")
@@ -4486,7 +4497,7 @@ class Run:
             "nothing typed, pasted or saved",
             lambda: target.text == "" and transcript_count() == count and self.clipboard.read() == sentinel,
         )
-        check(not hotkey_grabbed(Q_KEY), "Q is grabbed after the combination toggle")
+        self.wait_q_free()
         print(f"Combination toggle {combo}: states {self.states_seen()}")
 
     def open_dashboard_hotkey(self) -> None:

@@ -16,10 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use scribe_core::{
     error::CommandError,
-    hotkeys::{
-        self, HotkeyAction, HotkeyBindingStatus, HotkeyRegistrationFailure, HotkeyStatus, NOTE_KEY,
-        NoteKeyStatus,
-    },
+    hotkeys::{self, HotkeyAction, HotkeyBindingStatus, HotkeyRegistrationFailure, HotkeyStatus},
     settings::{AppSettings, HotkeySettings, TriggerEdge},
 };
 
@@ -193,21 +190,6 @@ impl FixtureHotkeys {
         failed
     }
 
-    /// As the engine's: a hotkey the person set on the same keys keeps them.
-    fn note_key_of(state: &State) -> NoteKeyStatus {
-        let used_by = ACTIONS
-            .into_iter()
-            .find(|action| action.shortcut(&state.hotkeys) == NOTE_KEY);
-        let taken = state.refused.contains(NOTE_KEY);
-        NoteKeyStatus {
-            shortcut: NOTE_KEY.into(),
-            registered: used_by.is_none() && !taken && !state.suspended,
-            used_by,
-            error: (taken && used_by.is_none())
-                .then(|| CommandError::note_key_registration_failed(NOTE_KEY).message),
-        }
-    }
-
     fn status_of(state: &State) -> HotkeyStatus {
         let hotkeys = &state.hotkeys;
         let bindings = ACTIONS
@@ -241,7 +223,6 @@ impl FixtureHotkeys {
             portal_state: None,
             portal_configurable: false,
             control_command: None,
-            note_key: Some(Self::note_key_of(state)),
         }
     }
 }

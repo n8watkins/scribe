@@ -16,7 +16,8 @@ Scribe is free and open source under the MIT license.
 - **Live transcription:** phrases are transcribed in the background while you're still talking, so text is ready the moment you stop.
   You can watch it build up on the pill.
 - **Floating pill:** a small always-on-top status pill shows recording/transcribing state even while the app is hidden in the tray, with a live waveform. Drag it anywhere; it remembers its spot. Click it to stop recording. Colors and background are configurable.
-- **Paste your voice (new Windows app):** tap `Shift` while you talk, or hold it as you finish, and the pill turns green: Scribe pastes the recording as a `.wav` file, for AI chats that can listen, instead of the text.
+- **Paste the audio (new Windows app):** start with the `` ` `` key and tap `A` while you talk. The pill turns green, and when you stop Scribe pastes the recording as a `.wav` file, for AI chats that can listen, instead of the text.
+  Tap `A` again for text.
   The transcript is in History as always.
   When the app takes no files, when it is a terminal, or when **Save audio clips** is off, Scribe types the text and says why.
 - **Paste last transcript:** a hotkey re-inserts your most recent dictation anywhere, instantly.
@@ -35,7 +36,8 @@ Scribe is free and open source under the MIT license.
 
 **Quick notes**
 
-- **Notes:** hold the toggle key and tap `Q` to dictate a **note** (blue pill) that's saved to your Notes list instead of pasted, so you can capture a thought without disturbing the focused app.
+- **Notes (Windows):** start with the `` ` `` key and tap `Q` while you talk to make it a **note** (blue pill) that's saved to your Notes list instead of pasted, so you can capture a thought without disturbing the focused app.
+  Tap `Q` again for text.
 - **On-demand analysis:** with the AI tools turned on, run your local AI server over a note (summarize, extract action items, or your own prompt).
 
 **Keep and find your words**
@@ -109,8 +111,8 @@ These are the Windows defaults; macOS uses `Control+Option` and Linux `Ctrl+Alt`
 | --- | --- |
 | Hold to talk | `Ctrl+Win` (hold) |
 | Toggle dictation | `` ` `` (left of `1`) |
-| Dictate a note | hold the toggle key + tap `Q` |
-| Paste your voice (new Windows app) | tap `Shift` while you talk; this key can't be changed |
+| Save it as a note | tap `Q` while you talk in toggle mode |
+| Paste the audio (new Windows app) | tap `A` while you talk in toggle mode |
 | Paste last transcript | `Ctrl+Alt+V` |
 | Transform selection | `Ctrl+Alt+R` |
 | Discard / cancel recording | `Ctrl+Alt+X` |
@@ -139,7 +141,7 @@ The text holds a private key, so don't share it.
 ### Privacy
 
 Your audio is recorded and transcribed on your PC, and Scribe never uploads it.
-A recording leaves your PC only when you paste it somewhere yourself, such as an AI chat: with **Paste your voice**, or with **Copy audio** in History.
+A recording leaves your PC only when you paste it somewhere yourself, such as an AI chat: by tapping `A` while you talk, or with **Copy audio** in History.
 By default Scribe keeps each recording with its transcript so you can play it back, and deletes both automatically after 30 days.
 Notes keep their text until you delete them, but their recordings are deleted after the same 30 days.
 Recordings that no transcript points at any more move to the `clips-set-aside` folder in the data folder, and are deleted after 30 days or with **Clear history**.

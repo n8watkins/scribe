@@ -250,6 +250,7 @@ fn matters(event: &CoreEvent) -> bool {
             | CoreEvent::OutputFailed(_)
             | CoreEvent::VoiceSend(_)
             | CoreEvent::RecordingNote(_)
+            | CoreEvent::LetterKeys(_)
     )
 }
 

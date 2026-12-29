@@ -13,6 +13,7 @@ use std::time::Duration;
 use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},
     events::CoreEvent,
+    letter_keys::Works,
     output::{OutputAction, OutputStatus},
     send_voice::VoiceSendEvent,
     settings::{AppSettings, PillDisplayMode},
@@ -22,7 +23,7 @@ use scribe_core::{
 pub const READY_HIDE_DELAY: Duration = Duration::from_millis(2000);
 /// `CONFIRM_HIDE_DELAY_MS`: the "Transcribed" confirmation lingers this long.
 pub const CONFIRM_HIDE_DELAY: Duration = Duration::from_millis(8000);
-/// "Sent your voice" is short news: the file is there to see in the app.
+/// "Sent your audio" is short news: the file is there to see in the app.
 pub const SENT_HIDE_DELAY: Duration = Duration::from_millis(2000);
 /// `COPIED_RESET_MS`: "Copied" turns back into "Copy" after this long.
 pub const COPIED_RESET: Duration = Duration::from_millis(1500);
@@ -130,12 +131,14 @@ pub struct PillView {
     pub recording: bool,
     pub dot_mode: bool,
     pub with_text: bool,
+    /// It is saved as a note: the note color, with "Note".
     pub note_tone: bool,
-    /// The dictation goes out as voice: green, with "Voice" or a wave.
+    /// The dictation goes out as audio: green, with "Audio" or a wave.
     pub voice_tone: bool,
     /// The status line ("Transcribing...", "Done", an error's message).
     pub label: String,
-    /// The live text, or "Listening..." before the first words.
+    /// The live text, or "Listening..." before the first words. While the
+    /// recording itself will be pasted, how to get its text instead.
     pub live_text: String,
     pub confirm_text: String,
     /// What the confirmation says: "Transcribed", what became of a voice, or
@@ -191,7 +194,7 @@ impl VoiceResult {
                     transcript_id: transcript_id.clone(),
                     sent: true,
                     label: format!(
-                        "Sent your voice \u{b7} {}:{:02} \u{b7} {megabytes:.1} MB",
+                        "Sent your audio \u{b7} {}:{:02} \u{b7} {megabytes:.1} MB",
                         seconds / 60,
                         seconds % 60
                     ),
@@ -231,6 +234,8 @@ pub struct PillModel {
     confirm_undelivered: Option<&'static str>,
     /// The dictation that records, or is being finished, goes out as voice.
     voice: bool,
+    /// Which of Q and A switch what records.
+    letters: Works,
     /// What became of the last voice, until its confirmation is over.
     voice_result: Option<VoiceResult>,
     /// "Done" hid itself; any change of the effect's values shows it again.
@@ -364,6 +369,7 @@ impl PillModel {
                 self.voice_result = VoiceResult::of(event);
             }
             CoreEvent::RecordingNote(payload) => self.note_session = payload.note,
+            CoreEvent::LetterKeys(works) => self.letters = *works,
             // Comes after its output, if it had one.
             CoreEvent::DictationTranscribed(result) => {
                 self.voice_result = self
@@ -391,6 +397,7 @@ impl PillModel {
                 self.copied = false;
                 self.undelivered = None;
                 self.voice = false;
+                self.letters = Works::default();
                 self.voice_result = None;
                 self.note_session = info.is_note;
                 return Follow {
@@ -509,7 +516,9 @@ impl PillModel {
         let voice_tone = self.voice && running && !note_tone;
         let live = self.partial.trim();
         let hint = if recording && voice_tone {
-            "Click to stop and send your voice - drag to move".to_string()
+            "Click to stop and paste the audio - drag to move".to_string()
+        } else if recording && note_tone {
+            "Click to stop and save the note - drag to move".to_string()
         } else if recording {
             "Click to stop - drag to move".to_string()
         } else if layout == Layout::Dot && !label.is_empty() {
@@ -529,7 +538,10 @@ impl PillModel {
             note_tone,
             voice_tone,
             label,
-            live_text: if live.is_empty() {
+            // Named only when A does it: Windows may have kept it from us.
+            live_text: if voice_tone && self.letters.voice {
+                "Press A for text instead".into()
+            } else if live.is_empty() {
                 "Listening...".into()
             } else {
                 live.into()
@@ -825,7 +837,7 @@ mod tests {
         })
     }
 
-    /// Alt turns the pill the note color at once, and back. A note is saved
+    /// Q turns the pill the note color at once, and back. A note is saved
     /// whatever Shift chose, so its color wins over the voice's.
     #[test]
     fn a_dictation_made_a_note_is_shown_as_one() {
@@ -848,7 +860,10 @@ mod tests {
         assert_eq!(tones(&mut model), (false, true));
         model.event(&note(true));
         assert_eq!(tones(&mut model), (true, false));
-        assert_eq!(model.view().hint, "Click to stop - drag to move");
+        assert_eq!(
+            model.view().hint,
+            "Click to stop and save the note - drag to move"
+        );
         // While it is transcribed too.
         state(&mut model, AppStatus::Transcribing);
         assert_eq!(tones(&mut model), (true, false));
@@ -862,7 +877,41 @@ mod tests {
         assert_eq!(tones(&mut model), (false, false));
     }
 
-    /// Shift turns the pill green at once, and back; the choice stays on
+    /// The words make way for how to get them, and come back with the text.
+    /// A key that does nothing here is never named.
+    #[test]
+    fn the_live_words_make_way_for_the_key_that_brings_them_back() {
+        let letters = |voice| CoreEvent::LetterKeys(Works { note: true, voice });
+        let live = |model: &mut PillModel| model.view().live_text;
+        let mut model = shown(PillDisplayMode::VisualizerWithText);
+        model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+        state(&mut model, AppStatus::Recording);
+        model.event(&letters(true));
+        assert_eq!(live(&mut model), "Listening...");
+        model.event(&voice(true));
+        assert_eq!(live(&mut model), "Press A for text instead");
+        model.event(&partial("Ask not."));
+        assert_eq!(live(&mut model), "Press A for text instead");
+        model.event(&voice(false));
+        assert_eq!(live(&mut model), "Ask not.");
+
+        // A note keeps its words.
+        model.event(&CoreEvent::RecordingNote(
+            scribe_core::events::RecordingNotePayload { note: true },
+        ));
+        assert_eq!(live(&mut model), "Ask not.");
+
+        // The next recording could not take A.
+        model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+        model.event(&voice(true));
+        assert_eq!(live(&mut model), "Listening...", "not told yet");
+        model.event(&letters(false));
+        assert_eq!(live(&mut model), "Listening...");
+        model.event(&letters(true));
+        assert_eq!(live(&mut model), "Press A for text instead");
+    }
+
+    /// A or Shift turns the pill green at once, and back; the choice stays on
     /// show until the voice is sent, which is short news.
     #[test]
     fn a_voice_is_shown_from_shift_to_sent() {
@@ -875,7 +924,7 @@ mod tests {
         assert!(view.voice_tone);
         assert_eq!(
             view.hint,
-            "Click to stop and send your voice - drag to move"
+            "Click to stop and paste the audio - drag to move"
         );
         model.event(&voice(false));
         assert!(!model.view().voice_tone);
@@ -891,14 +940,14 @@ mod tests {
         let view = model.view();
         assert_eq!(
             (view.label.as_str(), view.layout),
-            ("Sent your voice", Layout::Bar)
+            ("Sent your audio", Layout::Bar)
         );
 
         assert!(model.event(&transcribed("t1", "Ask not.")).confirm_timer);
         let view = model.view();
         assert_eq!(
             view.confirm_label,
-            "Sent your voice \u{b7} 1:12 \u{b7} 2.3 MB"
+            "Sent your audio \u{b7} 1:12 \u{b7} 2.3 MB"
         );
         assert_eq!(view.layout, Layout::Wide);
         assert!(!view.voice_tone && !view.undelivered);

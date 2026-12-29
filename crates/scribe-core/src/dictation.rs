@@ -3953,7 +3953,7 @@ pub(crate) mod voice_wait_tests {
             }
             *state.send_voice().test_keys.lock().unwrap() = Some(keys);
             send_voice::asked(core, Intent::StartHold);
-            send_voice::began(core, &recording.session_id);
+            send_voice::began(core, &recording.session_id, false);
             send_voice::ended(core, &recording.session_id);
 
             let parts = CoreParts {

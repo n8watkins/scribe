@@ -647,9 +647,9 @@ fn paste_voice<S: OutputPlatform>(
     });
     result.action = OutputAction::PasteAudio;
     result.message = if result.status == OutputStatus::Completed {
-        "Sent your voice and restored your clipboard."
+        "Sent your audio and restored your clipboard."
     } else {
-        "Sent your voice, but couldn't restore your previous clipboard."
+        "Sent your audio, but couldn't restore your previous clipboard."
     }
     .to_string();
     host.emit(CoreEvent::VoiceSend(VoiceSendEvent::Sent {
@@ -679,7 +679,7 @@ fn tell_text_instead(
         why,
     }));
     if !settings.show_floating_pill {
-        notify(host, "Scribe couldn't send your voice", why.message());
+        notify(host, "Scribe couldn't send your audio", why.message());
     }
 }
 

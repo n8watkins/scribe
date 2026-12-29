@@ -39,6 +39,7 @@ pub mod import;
 pub mod incremental;
 #[cfg(any(windows, test))]
 mod key_watch;
+pub mod letter_keys;
 pub mod local_day;
 pub mod mic_check;
 pub mod model_manager;
@@ -47,7 +48,6 @@ mod next_dictation;
 pub mod note_analysis;
 pub mod note_file;
 pub mod note_sync;
-mod note_tap;
 pub mod nothing_heard;
 pub mod output;
 pub mod parakeet;

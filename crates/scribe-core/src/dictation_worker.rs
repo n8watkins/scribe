@@ -56,9 +56,12 @@ use crate::{
 pub enum Intent {
     /// Toggle hotkey: start when idle, stop when recording.
     Toggle,
-    /// Hold-toggle-key + Q note chord: start a note when idle, stop when
-    /// recording.
+    /// Hold-toggle-key + Q: start a note when idle, stop and save what records
+    /// as one when recording ([`crate::send_voice`]).
     ToggleNote,
+    /// Hold-toggle-key + A: start a dictation that goes out as audio when
+    /// idle, stop and send it so when recording ([`crate::send_voice`]).
+    ToggleVoice,
     /// Transform Selection hotkey: capture the selection and record an
     /// instruction when idle, stop when recording.
     ToggleTransform,
@@ -157,7 +160,7 @@ pub fn resolve(
     };
 
     match intent {
-        Intent::Toggle => toggle(DictationCommand::Start {
+        Intent::Toggle | Intent::ToggleVoice => toggle(DictationCommand::Start {
             request: None,
             allow_auto_stop: true,
         }),
@@ -891,6 +894,14 @@ impl Executor for AppExecutor {
     }
 }
 
+/// Q, A and Shift may change what records now, unless it is a transform's
+/// instruction or a test clip.
+fn began(core: &Core, session: &RecordingSessionInfo) {
+    if !session.is_transform && !session.is_test_clip {
+        send_voice::began(core, &session.session_id, session.is_note);
+    }
+}
+
 /// Runs one admitted command, asked for at `requested` (`None`: Scribe acted
 /// on its own).
 fn execute(
@@ -921,9 +932,7 @@ fn execute(
         } => {
             let session =
                 audio::start_requested_recording(core, request, allow_auto_stop, requested)?;
-            if !session.is_note && !session.is_test_clip && !session.is_transform {
-                send_voice::began(core, &session.session_id);
-            }
+            began(core, &session);
             Outcome::Started(session)
         }
         DictationCommand::StartNote => {
@@ -931,12 +940,9 @@ fn execute(
                 is_note: true,
                 ..Default::default()
             };
-            Outcome::Started(audio::start_requested_recording(
-                core,
-                Some(request),
-                true,
-                requested,
-            )?)
+            let session = audio::start_requested_recording(core, Some(request), true, requested)?;
+            began(core, &session);
+            Outcome::Started(session)
         }
         DictationCommand::StartTransform => {
             start_transform(core)?;
@@ -1103,10 +1109,19 @@ mod tests {
         resolve(&status, false, intent).as_ref().map(label)
     }
 
+    /// What starts something when idle and stops what records.
+    const TOGGLES: [Intent; 4] = [
+        Intent::Toggle,
+        Intent::ToggleNote,
+        Intent::ToggleVoice,
+        Intent::ToggleTransform,
+    ];
+
     #[test]
     fn toggles_start_when_startable_and_stop_when_recording() {
         for status in [AppStatus::Idle, AppStatus::Ready, AppStatus::Error] {
             assert_eq!(resolved(status.clone(), Intent::Toggle), Some("start"));
+            assert_eq!(resolved(status.clone(), Intent::ToggleVoice), Some("start"));
             assert_eq!(
                 resolved(status.clone(), Intent::ToggleNote),
                 Some("start-note")
@@ -1116,7 +1131,7 @@ mod tests {
                 Some("start-transform")
             );
         }
-        for intent in [Intent::Toggle, Intent::ToggleNote, Intent::ToggleTransform] {
+        for intent in TOGGLES {
             assert_eq!(resolved(AppStatus::Recording, intent), Some("stop"));
         }
     }
@@ -1132,6 +1147,7 @@ mod tests {
             for intent in [
                 Intent::Toggle,
                 Intent::ToggleNote,
+                Intent::ToggleVoice,
                 Intent::ToggleTransform,
                 Intent::StartHold,
                 Intent::StartFromTray,
@@ -1147,7 +1163,7 @@ mod tests {
 
     #[test]
     fn a_toggle_behind_a_queued_start_stops_but_a_busy_press_is_still_ignored() {
-        for intent in [Intent::Toggle, Intent::ToggleNote, Intent::ToggleTransform] {
+        for intent in TOGGLES {
             let command = resolve(&AppStatus::Idle, true, intent);
             assert_eq!(command.as_ref().map(label), Some("stop"));
             assert_eq!(
@@ -1400,6 +1416,11 @@ mod tests {
         assert_eq!(
             counted(&slow(), &[ToggleNote, Cancel, Cancel]),
             [HotkeyUse::NoteDictation, HotkeyUse::DiscardDictation]
+        );
+        assert_eq!(
+            counted(&slow(), &[ToggleVoice, ToggleNote]),
+            [HotkeyUse::ToggleDictation],
+            "how it ends does not count"
         );
         assert_eq!(
             counted(&slow(), &[ToggleTransform, StartHold]),
@@ -2046,34 +2067,88 @@ mod tests {
         test.core.shutdown();
     }
 
-    /// What a tap on Alt chose is what the stopped recording is.
+    /// What Q and A chose is what the stopped recording is: a note is never
+    /// pasted, and one made text again is, as any dictation. In the Tauri app
+    /// they choose nothing.
     #[test]
-    fn a_dictation_made_a_note_is_stopped_as_one() {
-        for (taps, note) in [(0, false), (1, true), (2, false)] {
-            let test = recorder();
-            test.host.turn_note_key_on();
-            let core = &test.core;
-            hold_shift(core, false);
-            let session = started(core, start());
-            assert!(!session.is_note);
-            for _ in 0..taps {
-                for alt in [true, false] {
-                    let mut keys = send_voice::Keys::default();
-                    if alt {
-                        keys.press(0xA4);
-                    }
-                    *core.backend().send_voice().test_keys.lock().unwrap() = Some(keys);
-                    assert!(send_voice::look(core, &session.session_id));
+    fn a_recording_is_stopped_as_what_q_and_a_made_it() {
+        use crate::letter_keys::Letter::{Note, Voice};
+        for letters_choose in [true, false] {
+            for (is_note, taps, ends_as_note) in [
+                (false, &[] as &[_], false),
+                (false, &[Note], true),
+                (false, &[Note, Note], false),
+                (false, &[Note, Voice], false),
+                (true, &[], true),
+                (true, &[Note], false),
+                (true, &[Voice], false),
+                (true, &[Voice, Note], true),
+            ] {
+                let test = recorder();
+                if letters_choose {
+                    test.host.turn_voice(true);
+                    test.host.turn_letters_on();
                 }
+                let core = &test.core;
+                hold_shift(core, false);
+                let command = if is_note {
+                    DictationCommand::StartNote
+                } else {
+                    start()
+                };
+                let session = started(core, command);
+                assert_eq!(session.is_note, is_note);
+                for letter in taps {
+                    send_voice::choose(core, *letter);
+                }
+                send_voice::asked(core, Intent::Toggle);
+                let stopped = audio::stop_recording(core).unwrap();
+                let expected = if letters_choose {
+                    ends_as_note
+                } else {
+                    is_note
+                };
+                assert_eq!(stopped.is_note, expected, "{is_note}, {taps:?}");
+                test.core.shutdown();
             }
-            send_voice::asked(core, Intent::Toggle);
-            let stopped = audio::stop_recording(core).unwrap();
-            assert_eq!(stopped.is_note, note, "{taps} taps");
-            test.core.shutdown();
         }
     }
 
-    /// Only a recording that `send_voice` was told of can go out as voice.
+    /// Q and A are taken once something records, so a start that fails has
+    /// none to let go, and leaves nothing for the next one.
+    #[test]
+    fn a_start_that_fails_takes_no_letters() {
+        let test = recorder();
+        test.host.turn_letters_on();
+        let core = &test.core;
+        let model = crate::models::catalog_model(crate::models::DEFAULT_MODEL_ID).unwrap();
+        let models = crate::model_manager::models_dir(core.host().as_ref());
+        std::fs::remove_file(models.join(model.filename)).unwrap();
+        hold_shift(core, false);
+        for intent in [Intent::ToggleVoice, Intent::ToggleNote] {
+            send_voice::asked(core, intent);
+            let command = if intent == Intent::ToggleNote {
+                DictationCommand::StartNote
+            } else {
+                start()
+            };
+            assert!(execute(core, command, None).is_err());
+            send_voice::choose(core, crate::letter_keys::Letter::Note);
+            send_voice::watch(core, "never recorded");
+        }
+        let taken = test.host.calls().into_iter().any(|call| {
+            matches!(
+                call,
+                crate::host::HostCall::RegisterShortcut(_)
+                    | crate::host::HostCall::UnregisterShortcut(_)
+            )
+        });
+        assert!(!taken);
+        test.core.shutdown();
+    }
+
+    /// Only a recording that `send_voice` was told of can go out as voice, and
+    /// Shift with the start says nothing for a note.
     #[test]
     fn shift_chooses_for_a_dictation_but_not_for_a_note_or_a_transform() {
         let recording = |is_note, is_transform| DictationCommand::Start {
@@ -2092,6 +2167,7 @@ mod tests {
             (recording(false, true), false),
         ] {
             let test = recorder();
+            test.host.turn_letters_on();
             let core = &test.core;
             let what = format!("{start:?}");
             let session = started_with_shift(core, start);

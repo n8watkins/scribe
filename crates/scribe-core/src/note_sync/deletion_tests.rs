@@ -374,28 +374,49 @@ fn words_deleted_offline_leave_github_once_it_is_there_again() {
     }
 }
 
+/// Twenty deletions in a row, with the backup on or off. `None` when this
+/// computer was so busy that two of them were `debounce` apart: the worker
+/// rightly takes those for two rows.
+fn twenty_deletions(on: bool, debounce: Duration) -> Option<Backup> {
+    let backup = Backup::start(tempfile::tempdir().unwrap(), debounce);
+    backup.connect(REPO);
+    let entries: Vec<_> = (0..20)
+        .map(|minute| entry("deleted", local(12, minute), false))
+        .collect();
+    entries.iter().for_each(|entry| backup.save(entry));
+    backup.sync_now();
+    if !on {
+        let db = backup.db();
+        let mut settings = db.get_settings().unwrap();
+        settings.github_sync_enabled = false;
+        settings.github_sync_all_transcripts = false;
+        db.save_settings(&settings).unwrap();
+    }
+    backup.github.asked();
+    let mut in_a_row = true;
+    let mut before = Instant::now();
+    for entry in &entries {
+        let began = Instant::now();
+        delete(backup.core(), &entry.id);
+        // From before the last one to after this one: never less than what
+        // the worker saw between them.
+        in_a_row &= before.elapsed() < debounce;
+        before = began;
+    }
+    if in_a_row {
+        return Some(backup);
+    }
+    backup.done();
+    None
+}
+
 /// Twenty deletions in a row are one backup, and none while it is off.
 #[test]
 fn many_deletions_wake_the_backup_once_and_never_while_it_is_off() {
     for on in [true, false] {
-        let backup = Backup::start(tempfile::tempdir().unwrap(), Duration::from_secs(1));
-        backup.connect(REPO);
-        let entries: Vec<_> = (0..20)
-            .map(|minute| entry("deleted", local(12, minute), false))
-            .collect();
-        entries.iter().for_each(|entry| backup.save(entry));
-        backup.sync_now();
-        if !on {
-            let db = backup.db();
-            let mut settings = db.get_settings().unwrap();
-            settings.github_sync_enabled = false;
-            settings.github_sync_all_transcripts = false;
-            db.save_settings(&settings).unwrap();
-        }
-        backup.github.asked();
-        for entry in &entries {
-            delete(backup.core(), &entry.id);
-        }
+        let backup = (0..10)
+            .find_map(|_| twenty_deletions(on, Duration::from_secs(1)))
+            .expect("twenty deletions without a second's pause, in ten tries");
         assert!(soon(|| backup.runs.load(Ordering::SeqCst) == 1));
         thread::sleep(Duration::from_millis(1500));
         assert_eq!(backup.runs.load(Ordering::SeqCst), 1);
