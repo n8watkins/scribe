@@ -470,8 +470,7 @@ mod tests {
             Hotkeys => &["ui/pages/hotkeys.slint", "src/pages/hotkeys/model.rs"],
             LocalAi => &["ui/pages/local_ai.slint"],
             GitHubBackup => &["ui/pages/github_backup.slint"],
-            // Its file goes here with the page (`nav::unfinished`).
-            Assistants => &[],
+            Assistants => &["ui/pages/assistants.slint"],
             YourData => &["ui/pages/your_data.slint"],
             Appearance => &["ui/pages/appearance.slint"],
             // Its Updates card is the update screens'.
