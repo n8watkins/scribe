@@ -126,6 +126,7 @@ pub fn transcript(index: usize) -> Transcript {
         stopped_at: None,
         utc_offset_minutes: None,
         origin: None,
+        saved_by: None,
         created_at,
         text,
     }

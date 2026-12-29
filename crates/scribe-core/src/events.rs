@@ -191,6 +191,7 @@ mod tests {
             stopped_at: None,
             utc_offset_minutes: None,
             origin: None,
+            saved_by: None,
         }
     }
 
@@ -272,7 +273,8 @@ mod tests {
             "startedAt": null,
             "stoppedAt": null,
             "utcOffsetMinutes": null,
-            "origin": null
+            "origin": null,
+            "savedBy": null
         });
         let recording_json = json!({
             "sessionId": "s1",

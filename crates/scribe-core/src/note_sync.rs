@@ -4,10 +4,12 @@
 //! again later by itself, unless it failed for something only the person can
 //! put right.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use crate::backend::BackendState;
@@ -122,6 +124,18 @@ struct NotesHere {
     uploaded: Vec<TextReplacement>,
 }
 
+impl NotesHere {
+    fn read(db: &crate::db::Database, repo: String) -> Result<Self, CommandError> {
+        Ok(Self {
+            // The daily GitHub file is a clean notes-only log.
+            notes: db.notes_for_backup(Utc::now())?,
+            removed: removed_of(db, true)?,
+            uploaded: db.github_replacements(&repo)?,
+            repo,
+        })
+    }
+}
+
 fn collect_notes(
     state: &BackendState,
     replacements_store: &ReplacementStore,
@@ -155,26 +169,7 @@ fn collect_notes(
             )
             .into());
         }
-        // The daily GitHub file is a clean notes-only log.
-        let notes = db
-            .search_transcripts(
-                None,
-                true,
-                None,
-                None,
-                crate::transcript::TranscriptSort::default(),
-                100_000,
-                0,
-            )?
-            .transcripts;
-        let removed = removed_of(&db, true)?;
-        let uploaded = db.github_replacements(&settings.github_repo)?;
-        NotesHere {
-            repo: settings.github_repo,
-            notes,
-            removed,
-            uploaded,
-        }
+        NotesHere::read(&db, settings.github_repo)?
     };
 
     // replacements.txt goes along with the notes, when it changed since the
@@ -638,6 +633,8 @@ enum Signal {
     Synced(Ended),
     /// Another account or repository is backed up to since then.
     Switched(Instant),
+    /// A saved note may go to the backup from this time on.
+    HeldUntil(DateTime<Utc>),
 }
 
 /// How a sync ended.
@@ -733,6 +730,34 @@ impl NoteSyncWorker {
         let _ = self.tx.send(Signal::Saved);
     }
 
+    /// Signals that a note was saved that is held from the backup until `time`
+    /// (`Database::notes_for_backup`): the worker syncs then. Each held note
+    /// needs its own call; [`Core::new`] makes it for those held since before
+    /// this start.
+    pub fn notify_at(&self, time: DateTime<Utc>) {
+        let _ = self.tx.send(Signal::HeldUntil(time));
+    }
+
+    /// [`Self::notify_at`] for every note still held when Scribe starts, so a
+    /// restart doesn't lose the wait. One whose time came while Scribe was
+    /// closed goes at once, when notes are backed up.
+    pub(crate) fn wait_for_held_notes(&self, state: &BackendState) {
+        let held = state.db().and_then(|db| {
+            let on = db.get_settings()?.github_sync_enabled;
+            let mut times = db.held_backup_times()?;
+            let now = Utc::now();
+            times.retain(|time| on || *time > now);
+            Ok(times)
+        });
+        match held {
+            Ok(times) => times.into_iter().for_each(|time| self.notify_at(time)),
+            Err(error) => log::warn!(
+                "Notes held from the GitHub backup go with the next one: {}",
+                error.message
+            ),
+        }
+    }
+
     /// Says how a sync the worker did not run itself ended: one to try again
     /// is tried by the worker later, and any other ends its wait to do so.
     fn synced(&self, ended: Ended) {
@@ -754,7 +779,11 @@ const CORE_POLL: Duration = Duration::from_millis(50);
 /// Returns `None`, and the thread ends, when the engine is gone for good or
 /// the channel disconnects (the app is shutting down); otherwise a
 /// note-saved signal is never dropped whatever the startup timing.
-fn wait_for_core<C>(find_core: &impl Fn() -> CoreLookup<C>, rx: &Receiver<Signal>) -> Option<C> {
+fn wait_for_core<C>(
+    find_core: &impl Fn() -> CoreLookup<C>,
+    rx: &Receiver<Signal>,
+    held: &mut Held,
+) -> Option<C> {
     loop {
         match find_core() {
             CoreLookup::Ready(core) => return Some(core),
@@ -765,6 +794,8 @@ fn wait_for_core<C>(find_core: &impl Fn() -> CoreLookup<C>, rx: &Receiver<Signal
             CoreLookup::NotFilled => {}
         }
         match rx.recv_timeout(CORE_POLL) {
+            // The sync that follows may be too early for this one.
+            Ok(Signal::HeldUntil(time)) => held.add(time),
             // More saves while waiting: the sync that follows covers them.
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return None,
@@ -779,9 +810,35 @@ struct Pending {
     refused: bool,
 }
 
-/// Syncs once saves have been quiet for `debounce`, and again after a sync
-/// that failed, when it is worth it. It only ever waits on the channel, so it
-/// ends as soon as that closes.
+/// When the notes held from the backup may go there. Kept as clock times, as
+/// the database has them: the clock can be set while the worker waits.
+#[derive(Default)]
+struct Held(BTreeSet<DateTime<Utc>>);
+
+impl Held {
+    fn add(&mut self, time: DateTime<Utc>) {
+        self.0.insert(time);
+    }
+
+    /// When the first of them is due, as far as the clock says now.
+    fn due(&self) -> Option<Instant> {
+        let wait = *self.0.first()? - Utc::now();
+        // One already due has a wait below zero.
+        Some(Instant::now() + wait.to_std().unwrap_or_default())
+    }
+
+    /// Drops those whose time has come, and says whether there was one.
+    fn take_due(&mut self) -> bool {
+        let now = Utc::now();
+        let before = self.0.len();
+        self.0.retain(|time| *time > now);
+        self.0.len() < before
+    }
+}
+
+/// Syncs once saves have been quiet for `debounce`, when a held note's time
+/// has come, and again after a sync that failed, when it is worth it. It only
+/// ever waits on the channel, so it ends as soon as that closes.
 fn worker_loop<C>(
     find_core: impl Fn() -> CoreLookup<C>,
     sync: impl Fn(&C) -> Ended,
@@ -792,6 +849,7 @@ fn worker_loop<C>(
     // When the saves so far have been quiet for long enough.
     let mut saved: Option<Instant> = None;
     let mut again: Option<Pending> = None;
+    let mut held = Held::default();
     let mut failures = 0;
     // How things stood then; what is heard of from before it is old news.
     let mut known_at: Option<Instant> = None;
@@ -802,13 +860,18 @@ fn worker_loop<C>(
             (Some(saved), _) => Some(saved),
             (None, again) => again.as_ref().map(|again| again.at),
         };
-        let signal = match due {
+        let next = [due, held.due()].into_iter().flatten().min();
+        let signal = match next {
             Some(due) => rx.recv_deadline(due),
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let Ended { began, at, retry } = match signal {
             Ok(Signal::Saved) => {
                 saved = Some(Instant::now() + debounce);
+                continue;
+            }
+            Ok(Signal::HeldUntil(time)) => {
+                held.add(time);
                 continue;
             }
             Ok(Signal::Synced(ended)) => ended,
@@ -823,7 +886,16 @@ fn worker_loop<C>(
             }
             Err(RecvTimeoutError::Disconnected) => return, // the app is shutting down
             Err(RecvTimeoutError::Timeout) => {
-                let Some(core) = wait_for_core(&find_core, &rx) else {
+                // A held note whose time has come is like one just saved: it
+                // waits when GitHub refuses. When the clock was set back, its
+                // time has not come and it is waited for again.
+                if held.take_due() && saved.is_none() {
+                    saved = Some(Instant::now());
+                }
+                if due.is_none_or(|due| Instant::now() < due) {
+                    continue;
+                }
+                let Some(core) = wait_for_core(&find_core, &rx, &mut held) else {
                     return;
                 };
                 saved = None;
@@ -1493,6 +1565,83 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_held_note_brings_a_sync_when_its_time_comes() {
+        let (worker, thread, runs) = scripted_worker(Vec::new(), NEVER);
+        let began = Instant::now();
+        let from_now = |millis| Utc::now() + chrono::Duration::milliseconds(millis);
+        // Said in any order, and each of them counts.
+        worker.notify_at(from_now(700));
+        worker.notify_at(from_now(200));
+        worker.notify_at(from_now(3_600_000));
+        for wait in [200, 700] {
+            let at = runs.recv_timeout(TEST_DEADLINE).expect("a sync");
+            assert!(at - began >= Duration::from_millis(wait - 1), "{wait}");
+        }
+        assert!(runs.recv_timeout(QUIET).is_err());
+        // One whose time has passed goes at once.
+        worker.notify_at(from_now(-60_000));
+        runs.recv_timeout(TEST_DEADLINE).expect("a sync");
+        assert!(runs.recv_timeout(QUIET).is_err());
+        // Waiting for one doesn't keep the thread from ending.
+        drop(worker);
+        join_within_deadline(thread);
+    }
+
+    /// A held note is like any other to a GitHub that refuses, and one that
+    /// is still held does not put off a sync that is due.
+    #[test]
+    fn a_held_note_waits_out_a_refusal_only() {
+        let hour = chrono::Duration::hours(1);
+        for (retry, syncs_at_once) in [(Retry::Refused(None), false), (Retry::Failed, true)] {
+            let (worker, thread, runs) = scripted_worker(vec![Some(retry)], NEVER);
+            worker.notify_at(Utc::now() + hour);
+            worker.notify();
+            runs.recv_timeout(TEST_DEADLINE).expect("the first sync");
+            worker.notify_at(Utc::now() - hour);
+            let next = if syncs_at_once { TEST_DEADLINE } else { QUIET };
+            assert_eq!(runs.recv_timeout(next).is_ok(), syncs_at_once, "{retry:?}");
+            drop(worker);
+            join_within_deadline(thread);
+        }
+    }
+
+    /// What a held note's signal says while the engine is still being built
+    /// is kept, though a sync follows that is too early for it.
+    #[test]
+    fn a_held_note_said_before_the_engine_is_ready_is_not_forgotten() {
+        let (ready, is_ready) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (ran, runs) = crossbeam_channel::unbounded();
+        let (looked, built) = (ready.clone(), is_ready.clone());
+        let (worker, thread) = NoteSyncWorker::start(
+            move || {
+                looked.fetch_add(1, Ordering::SeqCst);
+                match built.load(Ordering::SeqCst) {
+                    0 => CoreLookup::NotFilled,
+                    _ => CoreLookup::Ready(()),
+                }
+            },
+            move |_| {
+                let _ = ran.send(Utc::now());
+                Ended::now(None)
+            },
+            Duration::ZERO,
+            NEVER,
+        );
+        worker.notify();
+        wait_until("the worker looks for the engine", || {
+            ready.load(Ordering::SeqCst) > 0
+        });
+        let time = Utc::now() + chrono::Duration::milliseconds(600);
+        worker.notify_at(time);
+        wait_until("it has heard of the note", || worker.tx.is_empty());
+        is_ready.store(1, Ordering::SeqCst);
+        runs.recv_timeout(TEST_DEADLINE).expect("the first sync");
+        wait_until("the note's sync", || runs.try_iter().any(|at| at >= time));
+        drop(worker);
+        join_within_deadline(thread.expect("the thread started"));
+    }
+
     /// "Sync now" that failed is tried again by the worker, and one that went
     /// well ends the wait, so what was saved meanwhile goes at once.
     #[test]
@@ -1859,6 +2008,96 @@ mod tests {
                 |backup| send_transcripts(state, backup, &dictations, &[], seen),
             )
         })
+    }
+
+    /// A sync of the notes in the history to `github`: the whole run but for
+    /// the look at the keychain.
+    fn notes_only(
+        core: &Core,
+        github: &crate::github_backup::fake_github::FakeGitHub,
+        seen: &mut DaysSeen,
+    ) -> SyncAttempt {
+        let state = core.backend();
+        let here = NotesHere::read(&state.db().unwrap(), "alice/notes".into()).unwrap();
+        let backup = GitHubBackup::with_base("tok", "alice", "notes", &github.base);
+        let sent = send_notes(state, &backup, &here, None, seen);
+        combine_sync_results(here.repo, sent, || Ok(SyncReport::default()))
+    }
+
+    /// The whole way of a note an assistant saved: "Sync now" leaves it, one
+    /// undone meanwhile never gets to GitHub and nothing is kept to remove
+    /// there, and after a restart each goes by itself once its time has come.
+    #[test]
+    fn a_held_note_reaches_github_only_when_its_time_has_come() {
+        use crate::core::test_core::TestCore;
+        use crate::github_backup::fake_github::FakeGitHub;
+        let github = Arc::new(FakeGitHub::start());
+        let on_github = |text: &str| {
+            let mut files = github.paths().into_iter();
+            files.any(|path| github.text(&path).unwrap().contains(text))
+        };
+        let from_now = |millis| Utc::now() + chrono::Duration::milliseconds(millis);
+        let note = |text: &str| {
+            let mut note = Transcript::new_last_buffer(text, None, None, None).unwrap();
+            note.is_note = true;
+            note
+        };
+
+        let (worker, _thread, _runs) = scripted_worker(Vec::new(), NEVER);
+        let first = core_with_backups_on(worker);
+        let state = first.core.backend();
+        let (own, undone) = (note("my own"), note("undone"));
+        let (soon, later) = (note("the first held"), note("the second held"));
+        {
+            let db = state.db().unwrap();
+            db.save_note_transcript(&own).unwrap();
+            for held in [&undone, &soon, &later] {
+                db.save_held_note(held, from_now(3_600_000)).unwrap();
+            }
+        }
+        sync_now_with(&first.core, |core, seen| notes_only(core, &github, seen)).unwrap();
+        assert!(on_github("my own"));
+        assert!(!on_github("held") && !on_github("undone"));
+        {
+            let db = state.db().unwrap();
+            db.delete_transcript(&undone.id).unwrap();
+            assert!(db.github_removed().unwrap().is_empty());
+            // One that was on GitHub leaves a removal, as ever.
+            db.delete_transcript(&own.id).unwrap();
+            assert_eq!(db.github_removed().unwrap().len(), 1);
+            for (held, wait) in [(&soon, 400), (&later, 1_000)] {
+                db.conn
+                    .execute(
+                        "UPDATE transcripts SET backup_after = ?1 WHERE id = ?2",
+                        [&from_now(wait).to_rfc3339(), &held.id],
+                    )
+                    .unwrap();
+            }
+        }
+        let TestCore { core, dir, .. } = first;
+        core.shutdown();
+        drop(core);
+
+        let server = github.clone();
+        let second = TestCore::with_note_sync_in(dir, move |cell| {
+            let sync = move |core: &Core| {
+                let mut seen = core.backend().github_sync_lock();
+                Ended::now(notes_only(core, &server, &mut seen).retry)
+            };
+            NoteSyncWorker::start(move || cell.lookup(), sync, Duration::ZERO, NEVER).0
+        });
+        wait_until("the first note is on GitHub", || {
+            on_github("the first held")
+        });
+        wait_until("the second too", || on_github("the second held"));
+        assert!(!on_github("undone"));
+        let db = second.core.backend().db().unwrap();
+        assert!(db.held_backup_times().unwrap().is_empty());
+        // It is there now, so deleting it has to reach there.
+        db.delete_transcript(&soon.id).unwrap();
+        assert_eq!(db.github_removed().unwrap().len(), 1);
+        drop(db);
+        second.core.shutdown();
     }
 
     fn patch(core: &Core, changes: &[(&str, serde_json::Value)]) {
