@@ -287,8 +287,11 @@ fn draw_all() -> Vec<(String, Picture)> {
         window.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: SCALE as f32,
         });
-        let height = if logical.1 > 56.0 { 96 } else { 56 };
-        window.set_size(PhysicalSize::new(logical.0 as u32 * SCALE, height * SCALE));
+        // One line of text fits; the pill itself grows for more.
+        window.set_size(PhysicalSize::new(
+            logical.0 as u32 * SCALE,
+            logical.1 as u32 * SCALE,
+        ));
         render(&window);
         // Past the 140 ms the border takes to change its color, and at the
         // same point of the pulse in every scene.

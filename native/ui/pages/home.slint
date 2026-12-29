@@ -97,6 +97,8 @@ export global HomeData {
     // A settings fix is being saved.
     in property <bool> saving;
     in property <[HomeHotkey]> hotkeys;
+    // The index of the one that is `under` another (-1: none is).
+    in property <int> hotkey-under-at: -1;
     in property <string> hotkey-note;
     // The note is a warning (a shortcut failed to register), drawn in red;
     // a copy that takes no global hotkeys says so in the muted color.
@@ -619,7 +621,11 @@ component LiveCard inherits Rectangle {
 // where the window leaves it less than `natural`.
 component HotkeysCard inherits Rectangle {
     in property <bool> compact;
-    property <int> count: HomeData.hotkeys.length;
+    // The line under a row is no row of its own: it has only the height it
+    // adds to that one.
+    property <bool> has-under: HomeData.hotkey-under-at >= 0;
+    property <length> under: root.has-under ? 17px : 0px;
+    property <int> count: HomeData.hotkeys.length - (root.has-under ? 1 : 0);
     property <length> row-min: root.compact ? 28px : 38px;
     // The closest the rows stand: the Compact window's.
     property <length> row-least: 28px;
@@ -630,8 +636,8 @@ component HotkeysCard inherits Rectangle {
     property <length> under-heading: root.compact ? 6px : 8px;
     property <length> list-top: 12px + Theme.hairline + 28px + root.under-heading;
     property <length> list: root.height - root.list-top - 12px - Theme.hairline - root.note;
-    property <length> pitch: max(root.row-least, root.list / max(1, root.count));
-    property <length> around: 2 * (12px + Theme.hairline) + 28px + root.under-heading + root.note;
+    property <length> pitch: max(root.row-least, (root.list - root.under) / max(1, root.count));
+    property <length> around: 2 * (12px + Theme.hairline) + 28px + root.under-heading + root.under + root.note;
     out property <length> natural: root.around + root.count * root.row-min;
     // The least height that holds every row and the note.
     out property <length> least: root.around + root.count * root.row-least;
@@ -658,9 +664,9 @@ component HotkeysCard inherits Rectangle {
     }
     for hotkey[i] in HomeData.hotkeys: Rectangle {
         x: 12px + Theme.hairline;
-        y: root.list-top + i * root.pitch;
+        y: root.list-top + (root.has-under && i > HomeData.hotkey-under-at ? (i - 1) * root.pitch + root.under : i * root.pitch);
         width: root.inner-width;
-        height: root.pitch;
+        height: hotkey.under ? root.under : root.pitch;
         accessible-role: AccessibleRole.text;
         accessible-label: hotkey.under ? hotkey.tip : hotkey.label + ": " + hotkey.keys + (hotkey.failed ? ". " + hotkey.tip : "");
         if hotkey.failed: Icon {
@@ -671,9 +677,10 @@ component HotkeysCard inherits Rectangle {
             colorize: Theme.p.danger;
         }
         Label {
-            x: hotkey.failed ? 18px : 0px;
-            // A line under a row stands closer to that row.
-            y: (parent.height - self.height) / (hotkey.under ? 4 : 2);
+            x: hotkey.failed || (hotkey.under && HomeData.hotkeys[i - 1].failed) ? 18px : 0px;
+            // A line under a row is 18 px below that row's name, which is in
+            // the middle of its row.
+            y: (hotkey.under ? 18px - root.pitch / 2 : parent.height / 2) - self.height / 2;
             width: parent.width - self.x - (hotkey.under ? 0px : keys.width + 10px);
             text: hotkey.label;
             font-size: hotkey.under ? 11.5px : 12px;
