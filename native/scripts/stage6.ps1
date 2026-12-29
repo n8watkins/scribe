@@ -79,7 +79,9 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
 $PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
-  "Local AI", "GitHub backup", "Your data", "Appearance", "General", "About")
+  "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
+# Assistants shows only in a copy started with this, until it is released.
+$STAGE6_FLAG = @("--unfinished-pages")
 $LOG_NAME = "stage6.log"
 $report = [ordered]@{
   machine = [ordered]@{}
@@ -124,6 +126,10 @@ $STAGE6_PAGES = @(
   # the repository's More link, the field, the two switches and Sync now
   # (github_backup.ps1's $GB_TAB_ORDER).
   @{ page = "GitHub backup"; proof = "github_backup"; stops = 6; dialog = ""; before = "github-backup account connected" }
+  # Assistants, with four connected: Add assistant; Disconnect and the two
+  # levels of each, Copy setup too for the one that waits; Open and Undo of
+  # two notes and one Review.
+  @{ page = "Assistants"; proof = "assistants"; stops = 19; dialog = "Add assistant"; before = "assistants scene many" }
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 # The pages this run checks: all, or those -Pages names. A name with no line
@@ -640,7 +646,7 @@ function S6-Mouse-Dialog($h, [string]$s6Page, [string]$s6Opener, $s6O, [string]$
 # ---- the proofs ------------------------------------------------------------------
 function Run-Proofs {
   [S6]::Hook()
-  Start-Shell "stage6"
+  Start-Shell "stage6" "" $STAGE6_FLAG
   $h = Wait-Window; Start-Sleep -Seconds 3
   Request "size 1120 760"
   [void](Bring-Front $h)
@@ -766,7 +772,7 @@ function Run-Proofs {
   # window's own focus report (`focus-report`, not UI Automation) must say
   # "none" before the keys go. Only Tab keys are judged for loss here.
   S6-Try "K" "lost-keys" "Keys still arrive after Enter into a page with Slint's focus at none, and clicks into two more" {
-    Start-Shell "lost-keys"
+    Start-Shell "lost-keys" "" $STAGE6_FLAG
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
     [void](Bring-Front $h)
@@ -821,7 +827,7 @@ function Run-Proofs {
   $s6Set = [W]::HighContrast($true); Start-Sleep -Seconds 3
   try {
     Note "High Contrast Black turned on: $([W]::HighContrastOn()) (asked: $s6Set)"
-    Start-Shell "high-contrast"
+    Start-Shell "high-contrast" "" $STAGE6_FLAG
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
     [void](Bring-Front $h)

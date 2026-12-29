@@ -1,0 +1,775 @@
+// The Assistants page (docs/ASSISTANT-ACCESS.md, section 7): the
+// "Connected assistants" card, with what each may read, over the "Activity"
+// card, with what they did.
+//
+// The page draws what `AssistantsData` holds and says what the user did
+// through its callbacks; the shell's Rust code
+// (`src/pages/assistants/show.rs`, `window.rs`) fills it. Disconnect and
+// Everything ask through the frame's dialog; adding one and making a new
+// key, which take a choice and a name, are the page's own dialogs, drawn
+// over the whole window by the frame (`PageOverlays` in `host.slint`). The
+// setup text and its key never come here.
+//
+// An assistant's row is a grid of two columns: its name over "Dictations",
+// how it is doing over "Notes". When the cards do not fit, the page scrolls
+// with today's bar in the frame's 10 px gutter.
+import {
+    Theme, IconName, Icon, Card, SectionHeading, DropDown, TextField, InlineNotice, NoticeKind,
+    Button, ButtonKind, ScrollArea, Label, WrapLabel, SpokenLabel, StatusDot, DotKind,
+} from "../kit/kit.slint";
+import { FocusReturn } from "../kit/kit.slint";
+
+// An assistant that is connected, or waits for its first start.
+export struct AssistantsItem {
+    id: string,
+    name: string,
+    connected: bool,
+    status: string,
+    // Rows of the drop-downs: Off, Today only, Everything.
+    dictations: int,
+    notes: int,
+    // It is being disconnected.
+    busy: bool,
+}
+
+// A line of the activity.
+export struct AssistantsLine {
+    id: int,
+    // The day, on its first line only.
+    day: string,
+    time: string,
+    text: string,
+    // The note's title, for the buttons' names, and its id: "" when there
+    // is no note to open or undo (any more).
+    title: string,
+    note-id: string,
+    review: bool,
+    undoing: bool,
+    // What became of an undo.
+    result: string,
+}
+
+export global AssistantsData {
+    // The first read answered: until then the cards claim nothing.
+    in property <bool> loaded;
+    in property <[AssistantsItem]> assistants;
+    in property <[AssistantsLine]> activity;
+    in property <bool> more;
+    // Something else on this PC holds the name assistants connect to.
+    in property <bool> unreachable;
+    in property <string> error;
+    in property <string> notice;
+    // The page's own dialog: the form, then what to do with the text.
+    in property <bool> dialog-open;
+    in property <bool> dialog-finished;
+    in property <bool> dialog-new-key;
+    in property <string> dialog-title;
+    in property <[string]> kinds;
+    in-out property <int> dialog-kind;
+    in-out property <string> dialog-name;
+    // There is a name to add it under.
+    in property <bool> dialog-ready;
+    in property <bool> dialog-busy;
+    in property <string> dialog-error;
+    in property <string> dialog-copied;
+    in property <bool> dialog-connected;
+    callback retry();
+    callback add();
+    callback new-key(string);
+    callback disconnect(string);
+    callback dictations-chosen(string, int);
+    callback notes-chosen(string, int);
+    // The question before Everything (from Rust, once it knows how far back
+    // the entries go).
+    callback ask-everything();
+    callback open-note(string);
+    callback undo(int);
+    // "Review" beside suggestions: nothing answers it until the list of
+    // suggestions exists.
+    callback review(int);
+    callback show-more();
+    callback kind-chosen(int);
+    callback name-edited(string);
+    callback make();
+    callback copy-again();
+    callback close-dialog();
+}
+
+// An icon and words that wrap in the width they are given, on an inset face
+// or a refusal's red one.
+component Note {
+    in property <IconName> icon: IconName.info;
+    in property <string> text;
+    in property <bool> error;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-live-region: root.error ? AccessibleLiveness.assertive : AccessibleLiveness.off;
+    // Placed by hand: a layout measures a text's height at its preferred
+    // width, not at the width it is given, so the words would not wrap.
+    property <length> pad-x: 10px + Theme.hairline;
+    property <length> pad-y: 8px + Theme.hairline;
+    min-height: words.height + 2 * root.pad-y;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: root.error ? Theme.red(0.24) : Theme.line(0.13);
+        background: root.error ? Theme.deep-red(0.14) : Theme.inset(0.32);
+    }
+    Icon {
+        x: root.pad-x;
+        // Beside the first line.
+        y: root.pad-y + (Theme.text-button * Theme.line-height - self.height) / 2;
+        name: root.icon;
+        size: 16px;
+        colorize: Theme.p.accent;
+    }
+    words := WrapLabel {
+        x: root.pad-x + 24px;
+        y: root.pad-y;
+        width: root.width - 2 * root.pad-x - 24px;
+        height: self.preferred-height;
+        text: root.text;
+        font-size: Theme.text-button;
+        color: root.error ? Theme.p.danger : Theme.p.text-secondary;
+    }
+}
+
+// "Dictations" or "Notes" and its level.
+component Level {
+    in property <string> text;
+    // Whose level it is, for a screen reader.
+    in property <string> owner;
+    in property <int> stored;
+    in property <bool> enabled;
+    callback chosen(int);
+    // The drop-down takes a choice before anyone answered; what is stored
+    // is shown again whatever came of it.
+    changed stored => {
+        list.current = root.stored;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Label {
+            y: (parent.height - self.height) / 2;
+            width: 68px;
+            text: root.text;
+            font-size: 12.5px;
+            color: Theme.p.text-secondary;
+        }
+        list := DropDown {
+            width: 124px;
+            label: root.owner + ": " + root.text;
+            options: ["Off", "Today only", "Everything"];
+            current: root.stored;
+            enabled: root.enabled;
+            selected(level) => {
+                root.chosen(level);
+                self.current = root.stored;
+            }
+        }
+    }
+}
+
+component AssistantRow {
+    in property <AssistantsItem> item;
+    property <length> pad: 9px + Theme.hairline;
+    // Where the second column starts: past the first drop-down at least.
+    property <length> second: max(224px, (root.width - 2 * root.pad) * 0.36);
+    accessible-role: groupbox;
+    accessible-label: root.item.name;
+    accessible-description: root.item.status;
+    min-height: layout.preferred-height;
+    preferred-height: layout.preferred-height;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: Theme.line(0.13);
+        background: Theme.inset(0.32);
+    }
+    layout := VerticalLayout {
+        padding: 8px + Theme.hairline;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 7px;
+        HorizontalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                width: root.second - 8px;
+                padding-right: 8px;
+                Label {
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 1;
+                    text: root.item.name;
+                    font-weight: Theme.weight-bold;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                StatusDot {
+                    kind: root.item.connected ? DotKind.success : DotKind.neutral;
+                }
+            }
+            Label {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                text: root.item.status;
+                font-size: 12.5px;
+                color: Theme.p.text-secondary;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-live-region: polite;
+            }
+            if !root.item.connected: Button {
+                text: "Copy setup";
+                accessible-label: "Copy setup for " + root.item.name;
+                kind: ButtonKind.compact;
+                icon: IconName.copy;
+                icon-size: 13px;
+                enabled: !root.item.busy;
+                clicked => {
+                    AssistantsData.new-key(root.item.id);
+                }
+            }
+            Button {
+                text: "Disconnect";
+                accessible-label: "Disconnect " + root.item.name;
+                kind: ButtonKind.compact;
+                enabled: !root.item.busy;
+                clicked => {
+                    AssistantsData.disconnect(root.item.id);
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Level {
+                width: root.second;
+                text: "Dictations";
+                owner: root.item.name;
+                stored: root.item.dictations;
+                enabled: !root.item.busy;
+                chosen(level) => {
+                    AssistantsData.dictations-chosen(root.item.id, level);
+                }
+            }
+            Level {
+                text: "Notes";
+                owner: root.item.name;
+                stored: root.item.notes;
+                enabled: !root.item.busy;
+                chosen(level) => {
+                    AssistantsData.notes-chosen(root.item.id, level);
+                }
+            }
+        }
+    }
+}
+
+component ConnectedCard inherits Card {
+    accessible-label: "Connected assistants";
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            SectionHeading {
+                title: "Connected assistants";
+                icon: IconName.plug;
+            }
+        }
+        Button {
+            text: "Add assistant";
+            icon: IconName.plus;
+            kind: ButtonKind.primary;
+            clicked => {
+                AssistantsData.add();
+            }
+        }
+    }
+    SpokenLabel {
+        text: "Let Claude, Codex and others on this PC use your dictations and notes.";
+        color: Theme.p.text-muted;
+    }
+    if AssistantsData.unreachable: Note {
+        icon: IconName.circle-alert;
+        error: true;
+        text: "Assistants can't connect to this Scribe, because another program is using its connection. Close that program, then restart Scribe.";
+    }
+    if AssistantsData.loaded && AssistantsData.assistants.length == 0: Note {
+        icon: IconName.plug;
+        text: "No assistant can use Scribe. Add one to search your dictations, save notes and fix words from a chat.";
+    }
+    for item in AssistantsData.assistants: AssistantRow {
+        item: item;
+    }
+    Note {
+        text: "What an assistant reads is sent to the company that runs it. Any connected assistant can also see your word lists.";
+    }
+}
+
+component ActivityRow {
+    in property <AssistantsLine> line;
+    // The day's first line has no rule over it: the day stands there.
+    property <bool> first: root.line.day != "";
+    // Undo goes with its note; a keyboard's focus goes on to the answer.
+    property <bool> undone-by-key;
+    property <string> result: root.line.result;
+    changed result => {
+        if root.result != "" && root.undone-by-key {
+            root.undone-by-key = false;
+            said.focus();
+        }
+    }
+    accessible-role: list-item;
+    accessible-label: root.line.time + ", " + root.line.text;
+    min-height: layout.preferred-height;
+    preferred-height: layout.preferred-height;
+    if !root.first: Rectangle {
+        y: 0px;
+        height: Theme.hairline;
+        background: Theme.line(0.13);
+    }
+    layout := VerticalLayout {
+        if root.first: VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 2px;
+            Label {
+                text: root.line.day;
+                font-size: 12.5px;
+                font-weight: Theme.weight-bold;
+                color: Theme.p.text-secondary;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+        HorizontalLayout {
+            padding-top: 4px;
+            padding-bottom: root.result != "" ? 0px : 4px;
+            spacing: 8px;
+            Label {
+                // Beside the text, whatever stands under it.
+                y: 4px + (23px - self.height) / 2;
+                width: 62px;
+                text: root.line.time;
+                font-size: 12.5px;
+                color: Theme.p.text-muted;
+            }
+            // As tall as the buttons, so that every line is.
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 80px;
+                height: 23px;
+                Label {
+                    x: 0px;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width;
+                    text: root.line.text;
+                    font-size: 12.5px;
+                }
+            }
+            if root.line.note-id != "": Button {
+                text: "Open";
+                accessible-label: "Open the note " + root.line.title;
+                kind: ButtonKind.compact;
+                enabled: !root.line.undoing;
+                clicked => {
+                    AssistantsData.open-note(root.line.note-id);
+                }
+            }
+            if root.line.note-id != "": Button {
+                text: "Undo";
+                accessible-label: "Undo: remove the note " + root.line.title;
+                kind: ButtonKind.compact;
+                enabled: !root.line.undoing;
+                clicked => {
+                    root.undone-by-key = self.focus-visible;
+                    AssistantsData.undo(root.line.id);
+                }
+            }
+            if root.line.review: Button {
+                text: "Review";
+                accessible-label: "Review: " + root.line.text;
+                kind: ButtonKind.compact;
+                clicked => {
+                    AssistantsData.review(root.line.id);
+                }
+            }
+        }
+        said := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            height: root.result != "" ? 24px : 0px;
+            if root.result != "": Label {
+                x: 70px;
+                y: 0px;
+                width: parent.width - 70px;
+                text: root.result;
+                font-size: 12.5px;
+                color: Theme.p.text-muted;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-live-region: polite;
+            }
+        }
+    }
+}
+
+component ActivityCard inherits Card {
+    title: "Activity";
+    icon: IconName.history;
+    if AssistantsData.loaded && AssistantsData.activity.length == 0: SpokenLabel {
+        text: "Nothing yet.";
+        color: Theme.p.text-muted;
+    }
+    if AssistantsData.activity.length > 0: VerticalLayout {
+        accessible-role: list;
+        accessible-label: "Activity";
+        for line in AssistantsData.activity: ActivityRow {
+            line: line;
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Label {
+            y: (parent.height - self.height) / 2;
+            horizontal-stretch: 1;
+            text: "Scribe keeps this list for 30 days.";
+            font-size: 12.5px;
+            color: Theme.p.text-muted;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        if AssistantsData.more: Button {
+            text: "Show more";
+            accessible-label: "Show more activity";
+            kind: ButtonKind.compact;
+            clicked => {
+                AssistantsData.show-more();
+            }
+        }
+    }
+}
+
+// The page's dialogs' frame, as the frame's own dialog draws it: Tab and
+// Shift+Tab stay inside, Escape and a click beside it close it.
+component AssistantsDialog {
+    in property <string> title;
+    in property <IconName> icon: IconName.plug;
+    callback tab(bool);
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim;
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            if !AssistantsData.dialog-busy {
+                FocusReturn.by-key = false;
+                AssistantsData.close-dialog();
+            }
+        }
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(420px, root.width - 48px);
+        height: layout.preferred-height;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        Rectangle {
+            border-radius: Theme.radius-dialog;
+            background: Theme.p.bg-elevated;
+            drop-shadow-offset-y: 24px;
+            drop-shadow-blur: 60px;
+            drop-shadow-color: rgba(0, 0, 0, 0.5);
+        }
+        Rectangle {
+            border-radius: Theme.radius-dialog;
+            border-width: Theme.hairline;
+            border-color: Theme.p.accent-soft;
+            background: Theme.card-gradient;
+        }
+        // A click on the panel is the panel's.
+        TouchArea { }
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    if !AssistantsData.dialog-busy {
+                        FocusReturn.by-key = true;
+                        AssistantsData.close-dialog();
+                    }
+                    return accept;
+                }
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    root.tab(event.text == Key.Backtab || event.modifiers.shift);
+                    return accept;
+                }
+                return reject;
+            }
+            layout := VerticalLayout {
+                padding: 16px + Theme.hairline;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 9px;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 7px;
+                        border-width: Theme.hairline;
+                        border-color: Theme.p.accent-soft;
+                        background: Theme.p.accent-ring;
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: root.icon;
+                            size: 16px;
+                            colorize: Theme.p.accent-bright;
+                        }
+                    }
+                    Label {
+                        y: (parent.height - self.height) / 2;
+                        horizontal-stretch: 1;
+                        text: root.title;
+                        font-size: 14px;
+                        font-weight: Theme.weight-strong;
+                        line-height: 1.25;
+                    }
+                }
+                @children
+            }
+        }
+    }
+}
+
+component DialogText inherits SpokenLabel {
+    font-size: Theme.text-small;
+    line-height: 1.55;
+    color: Theme.p.text-secondary;
+}
+
+component FieldName inherits Label {
+    font-size: 12.5px;
+    font-weight: Theme.weight-bold;
+    color: Theme.p.text-secondary;
+}
+
+// "Add an assistant", or "Make a new key?" for one that is waiting.
+export component AssistantForm inherits AssistantsDialog {
+    property <bool> named: !AssistantsData.dialog-new-key;
+    title: AssistantsData.dialog-title;
+    init => {
+        FocusReturn.remember(FocusReturn.overlay);
+        kind.focus();
+    }
+    tab(back) => {
+        // Cancel, the confirm button while it can be used, the kind, and
+        // the name when one is asked for.
+        let confirms = confirm.enabled ? 1 : 0;
+        let stops = 2 + confirms + (root.named ? 1 : 0);
+        let at = cancel.has-focus ? 0 : confirm.has-focus ? 1 : kind.has-focus ? 1 + confirms : 2 + confirms;
+        let to = back ? Math.mod(at + stops - 1, stops) : Math.mod(at + 1, stops);
+        if to == 0 {
+            cancel.focus();
+        } else if to == 1 && confirm.enabled {
+            confirm.focus();
+        } else if to == 1 + confirms {
+            kind.focus();
+        } else {
+            name.focus();
+        }
+    }
+    if AssistantsData.dialog-new-key: DialogText {
+        text: "The old one stops working. Scribe doesn't store keys, so copying the setup again takes a new one.";
+    }
+    // Without a name to ask for, its field takes no height.
+    VerticalLayout {
+        spacing: root.named ? 12px : 0px;
+        VerticalLayout {
+            spacing: 5px;
+            FieldName {
+                text: "Which assistant?";
+            }
+            kind := DropDown {
+                label: "Which assistant?";
+                options: AssistantsData.kinds;
+                current <=> AssistantsData.dialog-kind;
+                enabled: !AssistantsData.dialog-busy;
+                selected(index) => {
+                    AssistantsData.kind-chosen(index);
+                }
+            }
+        }
+        Rectangle {
+            visible: root.named;
+            height: root.named ? fields.preferred-height : 0px;
+            fields := VerticalLayout {
+                spacing: 5px;
+                FieldName {
+                    text: "Name";
+                }
+                name := TextField {
+                    label: "Name";
+                    text <=> AssistantsData.dialog-name;
+                    enabled: root.named && !AssistantsData.dialog-busy;
+                    edited(text) => {
+                        AssistantsData.name-edited(text);
+                    }
+                    accepted => {
+                        AssistantsData.make();
+                    }
+                }
+            }
+        }
+    }
+    if root.named: DialogText {
+        text: "It starts with today's dictations and notes. You can change that at any time.";
+    }
+    if AssistantsData.dialog-error != "": DialogText {
+        text: AssistantsData.dialog-error;
+        color: Theme.p.danger;
+        accessible-live-region: assertive;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        cancel := Button {
+            text: "Cancel";
+            kind: ButtonKind.ghost;
+            enabled: !AssistantsData.dialog-busy;
+            clicked => {
+                AssistantsData.close-dialog();
+            }
+        }
+        confirm := Button {
+            text: AssistantsData.dialog-busy ? "Working…" : root.named ? "Copy setup" : "New key";
+            kind: ButtonKind.primary;
+            enabled: !AssistantsData.dialog-busy && AssistantsData.dialog-ready;
+            clicked => {
+                AssistantsData.make();
+            }
+        }
+    }
+}
+
+// The setup text is on the clipboard: what to do with it, and whether the
+// assistant has started since.
+export component AssistantSetup inherits AssistantsDialog {
+    title: AssistantsData.dialog-title;
+    icon: AssistantsData.dialog-connected ? IconName.check : IconName.plug;
+    init => {
+        finish.focus();
+    }
+    tab(back) => {
+        if finish.has-focus && again.enabled {
+            again.focus();
+        } else {
+            finish.focus();
+        }
+    }
+    DialogText {
+        text: AssistantsData.dialog-error != "" ? AssistantsData.dialog-error : AssistantsData.dialog-copied;
+        color: AssistantsData.dialog-error != "" ? Theme.p.danger : Theme.p.text;
+        accessible-live-region: AssistantsData.dialog-error != "" ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
+    }
+    DialogText {
+        text: "This text holds a private key. Don't share it.";
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            StatusDot {
+                kind: AssistantsData.dialog-connected ? DotKind.success : DotKind.neutral;
+            }
+        }
+        Label {
+            horizontal-stretch: 1;
+            text: AssistantsData.dialog-connected ? "Connected" : "Waiting for its first start";
+            font-size: 12.5px;
+            color: Theme.p.text-secondary;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        again := Button {
+            text: "Copy again";
+            icon: IconName.copy;
+            kind: ButtonKind.ghost;
+            enabled: !AssistantsData.dialog-busy;
+            clicked => {
+                AssistantsData.copy-again();
+            }
+        }
+        finish := Button {
+            text: "Done";
+            kind: ButtonKind.primary;
+            clicked => {
+                AssistantsData.close-dialog();
+            }
+        }
+    }
+}
+
+export component AssistantsPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    property <length> gap: root.compact ? 6px : 8px;
+    property <string> line: AssistantsData.error != "" ? AssistantsData.error : AssistantsData.notice;
+    // The line above the cards, with its 8 px under it (a notice that is no
+    // error is taller than it prefers to be).
+    property <length> top: root.line != "" ? max(notice.min-height, notice.preferred-height) + 8px : 0px;
+    property <length> content: root.top + connected.preferred-height + root.gap + activity.preferred-height;
+
+    // As General's: the scroll area reaches the window's edges past the
+    // frame's padding, so the cards' shadows are cut where the others' are.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: root.line != "";
+            kind: AssistantsData.error != "" ? NoticeKind.error : NoticeKind.empty;
+            text: root.line;
+            if AssistantsData.error != "": Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    AssistantsData.retry();
+                }
+            }
+        }
+        connected := ConnectedCard {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+        activity := ActivityCard {
+            x: root.left;
+            y: connected.y + connected.height + root.gap;
+            width: root.width;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+    }
+}
