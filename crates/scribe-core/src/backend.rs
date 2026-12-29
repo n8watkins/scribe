@@ -210,6 +210,19 @@ impl Backend {
         }
     }
 
+    /// Takes the recording away from a dictation that could not be saved, if
+    /// `which` names it, and answers where its file is.
+    pub(crate) fn take_unsaved_audio(
+        &self,
+        which: impl FnOnce(&Transcript) -> bool,
+    ) -> Option<String> {
+        let mut slot = self.unsaved_last_transcript.lock().ok()?;
+        slot.as_mut()
+            .filter(|unsaved| which(unsaved))?
+            .audio_path
+            .take()
+    }
+
     /// The Last Transcript Buffer: an unsaved dictation when the last save
     /// failed (it is newer than anything in the database), else the saved one.
     pub fn last_transcript(&self) -> Result<Option<Transcript>, CommandError> {
