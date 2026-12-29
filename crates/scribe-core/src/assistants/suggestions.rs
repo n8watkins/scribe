@@ -464,9 +464,14 @@ fn write_rule(core: &Core, rule: &TextReplacement) -> Result<ReplacementsInfo, C
 
 fn remove_rule(core: &Core, rule: &TextReplacement) -> Result<(), CommandError> {
     let replacements = core.replacements();
+    let mut rows = replacements.current().rows;
     // The user can have the same line twice.
-    while is_rule(&replacements.current().rows, rule) {
-        replacements.remove(rule).map_err(replacements_error)?;
+    while is_rule(&rows, rule) {
+        let left = replacements.remove(rule).map_err(replacements_error)?.rows;
+        if left.len() == rows.len() {
+            break;
+        }
+        rows = left;
     }
     notify_backup(core);
     Ok(())

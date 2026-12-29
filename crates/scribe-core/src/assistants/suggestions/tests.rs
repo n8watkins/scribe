@@ -836,6 +836,8 @@ fn a_rule_that_can_not_be_removed_changes_nothing() {
     assert_eq!(words.state(&id), (SuggestionState::Approved, 1));
     fs::remove_dir(&path).unwrap();
     fs::rename(&aside, &path).unwrap();
+    // The user has the line twice: off is off.
+    fs::write(&path, "nate bulds -> n8builds\nNate Bulds => n8builds\n").unwrap();
     assert!(
         put_back(words.core(), "t2", &word, utc(later))
             .unwrap()
