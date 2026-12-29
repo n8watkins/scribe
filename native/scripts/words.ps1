@@ -398,27 +398,31 @@ function Run-Proofs {
   Try-Check "K" "suggestions-keys" "Suggestions by keyboard: Tab reaches each control in view, Space ticks, Enter approves" {
     $title = "Suggestions by keyboard: Tab reaches each control in view, Space ticks, Enter approves"
     Fresh-Words $h "suggestions"
-    # Two are ticked in the scene: the first is unticked and ticked again.
-    Click-El (Edit-Of $h "Custom words")
+    # Two are ticked in the scene: the first is unticked by a click, which
+    # gives it the focus, and ticked again. The cards under this one are out
+    # of the window, so UI Automation does not have them to start from.
+    $first = Pair-Name "lark spur" "Larkspur"
+    Click-El (Tick-Of $h "lark spur" "Larkspur")
+    $unticked = Waited "unticked" { (Toggle-State (Tick-Of $h "lark spur" "Larkspur")) -eq "Off" }
+    Press "Space"; $ticked = Waited "ticked" { (Toggle-State (Tick-Of $h "lark spur" "Larkspur")) -eq "On" }
     $stops = New-Object System.Collections.ArrayList; $outOfView = New-Object System.Collections.ArrayList
     $page = [ordered]@{ x = $client.x + 190; y = $client.y + 32; w = $client.w - 190; h = $client.h - 32 }
     for ($i = 0; $i -lt 20; $i++) {
-      Press "Tab" @("Shift"); Start-Sleep -Milliseconds 150; $f = Focused
+      if ($i) { Press "Tab"; Start-Sleep -Milliseconds 150 }
+      $f = Focused
       [void]$stops.Add($f.name)
       $r = [ordered]@{ x = $f.rect[0]; y = $f.rect[1]; w = $f.rect[2]; h = $f.rect[3] }
       if (-not (Inside $r $page)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
-      if ($f.name -eq (Pair-Name "lark spur" "Larkspur")) { break }
+      if ($f.name -eq "Decided in the last 30 days: 2") { break }
     }
-    $names = @("Decided in the last 30 days: 2", "Approve", "Turn down", "Show 2 more", "Show examples: linden quest", (Pair-Name "linden quest" "Lindqvist"), "Show examples: otter mill", (Pair-Name "otter mill" "Ottermill"),
-      "Show examples: fig jam board", (Pair-Name "fig jam board" "FigJam board"), (Pair-Name "main street" "12 Main Street"), "Show examples: lark spur", (Pair-Name "lark spur" "Larkspur"))
+    $names = @($first, "Show examples: lark spur", (Pair-Name "main street" "12 Main Street"), (Pair-Name "fig jam board" "FigJam board"), "Show examples: fig jam board",
+      (Pair-Name "otter mill" "Ottermill"), "Show examples: otter mill", (Pair-Name "linden quest" "Lindqvist"), "Show examples: linden quest", "Show 2 more", "Turn down", "Approve", "Decided in the last 30 days: 2")
     $order = ($stops -join "|") -eq ($names -join "|")
-    Press "Space"; $unticked = Waited "unticked" { (Toggle-State (Tick-Of $h "lark spur" "Larkspur")) -eq "Off" }
-    Press "Space"; $ticked = Waited "ticked" { (Toggle-State (Tick-Of $h "lark spur" "Larkspur")) -eq "On" }
-    for ($i = 0; $i -lt 20 -and (Focused).name -ne "Approve"; $i++) { Press "Tab" }
+    for ($i = 0; $i -lt 20 -and (Focused).name -ne "Approve"; $i++) { Press "Tab" @("Shift") }
     $m = Mark; Press "Enter"
     $approved = (Heard "approve s-larkspur s-fig" $m) -and (Wait-Says $h "2 replacements added.") -and (Wait-Says $h "5 waiting")
     Shot-Client $h "words-suggestions" | ForEach-Object { $_.Dispose() }
-    Check "K" "suggestions-keys" $title (Verdict ($order -and $outOfView.Count -eq 0 -and $unticked -and $ticked -and $approved)) "Shift+Tab from Custom words: $($stops -join ', '); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' }); Space unticked: $unticked and ticked: $ticked; Enter on Approve approved both: $approved"
+    Check "K" "suggestions-keys" $title (Verdict ($order -and $outOfView.Count -eq 0 -and $unticked -and $ticked -and $approved)) "Tab from the first check box: $($stops -join ', '); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' }); a click unticked it: $unticked and Space ticked it: $ticked; Enter on Approve approved both: $approved"
   }
 
   Try-Check "W" "suggestions-decided" "A rule that is off is turned back on, and Review opens Words at the card" {
