@@ -159,7 +159,7 @@ mod windows_pipe {
         // Owned by the account itself, also when Scribe runs as administrator
         // and would give it to all of them: `scribe-mcp` looks at the owner.
         // Only that account and Windows get in.
-        let sddl = HSTRING::from(format!("D:P(A;;GA;;;{account})(A;;GA;;;AU)")); // UNDONE
+        let sddl = HSTRING::from(format!("O:{account}D:P(A;;GA;;;{account})(A;;GA;;;SY)"));
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -178,8 +178,8 @@ mod windows_pipe {
         let connections = (0..CONNECTIONS)
             .map(|index| {
                 let mut mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
-                if index == CONNECTIONS {
-                    mode |= FILE_FLAG_FIRST_PIPE_INSTANCE; // UNDONE
+                if index == 0 {
+                    mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
                 }
                 let pipe = unsafe {
                     CreateNamedPipeW(
@@ -187,7 +187,8 @@ mod windows_pipe {
                         mode,
                         PIPE_TYPE_BYTE
                             | PIPE_READMODE_BYTE
-                            | (PIPE_WAIT & PIPE_REJECT_REMOTE_CLIENTS), // UNDONE
+                            | PIPE_WAIT
+                            | PIPE_REJECT_REMOTE_CLIENTS,
                         CONNECTIONS as u32,
                         BUFFER_BYTES,
                         BUFFER_BYTES,
@@ -235,9 +236,9 @@ mod windows_pipe {
                     &mut waits[index],
                 );
             }
-            let signaled = unsafe { WaitForMultipleObjects(&events, false, 1000) };
+            let signaled = unsafe { WaitForMultipleObjects(&events, false, INFINITE) };
             match (signaled.0.wrapping_sub(WAIT_OBJECT_0.0)) as usize {
-                1 | 258 => {} // UNDONE
+                1 => {}
                 event if (2..events.len()).contains(&event) => {
                     let index = event - 2;
                     waiting[index] = false;
@@ -342,7 +343,7 @@ mod windows_pipe {
             };
             let call = RunningCall {
                 connection: &self,
-                deadline: Instant::now() + ANSWER_TIMEOUT * 2, // UNDONE
+                deadline: Instant::now() + ANSWER_TIMEOUT,
             };
             answer_to(&core, &line, Utc::now(), &Local, &call);
         }
@@ -350,7 +351,7 @@ mod windows_pipe {
         /// The request's line, without what may come after it. None when the
         /// client was too slow, sent too much or left.
         fn read_request(&self) -> Option<Vec<u8>> {
-            let deadline = self.began + SEND_TIMEOUT * 2; // UNDONE
+            let deadline = self.began + SEND_TIMEOUT;
             let mut line = Vec::new();
             let mut buffer = vec![0u8; BUFFER_BYTES as usize];
             loop {
@@ -391,7 +392,7 @@ mod windows_pipe {
                 let left = deadline.saturating_duration_since(Instant::now());
                 // Rounded up, so it is never too early.
                 let left = u32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(INFINITE - 1);
-                let events = [raw(&done)]; // UNDONE
+                let events = [raw(&done), raw(&self.shared.stopping)];
                 if unsafe { WaitForMultipleObjects(&events, false, left) } != WAIT_OBJECT_0 {
                     // `wait` and the buffer must not go before Windows has
                     // let go of them. Bytes that did arrive are too late.
@@ -423,9 +424,7 @@ mod windows_pipe {
 
         fn hang_up(&self) -> Arc<dyn Fn() + Send + Sync> {
             let (shared, index) = (self.connection.shared.clone(), self.connection.index);
-            Arc::new(move || {
-                let _ = raw(&shared.connections[index]); // UNDONE
-            })
+            Arc::new(move || hang_up(&shared.connections[index]))
         }
 
         fn send(&self, line: &[u8]) {
