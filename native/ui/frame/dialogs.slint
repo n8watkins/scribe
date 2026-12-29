@@ -1,7 +1,8 @@
 // The window's pop-up dialogs (`ConfirmDialog` and `InfoDialog` in
 // app/src/components/modal.tsx): a scrim over the whole window with the
 // dialog in its middle. The confirm button takes the focus when it opens,
-// or Cancel when what it confirms cannot be undone (`danger`); Tab and
+// or Cancel when what it confirms cannot be undone (`danger`) or must not
+// be allowed by a stray Enter (`start-on-cancel`); Tab and
 // Shift+Tab stay inside the dialog; Escape and a click on the scrim
 // cancel, as today. Pages ask for one through the shell
 // (`native/src/window.rs`, `Dialog`), which hears the answer.
@@ -18,6 +19,9 @@ export struct DialogSpec {
     cancel: string,
     // Red outline and tile, and the stop button's colors for confirm.
     danger: bool,
+    // Cancel takes the focus as it opens, so a stray Enter allows nothing.
+    // A `danger` dialog always starts there.
+    start-on-cancel: bool,
     // The buttons are off while the answer is being acted on ("Working…").
     busy: bool,
 }
@@ -26,11 +30,16 @@ export struct DialogSpec {
 component ConfirmActions {
     in property <DialogSpec> spec;
     callback answered(bool);
-    // The confirm button takes the focus as the dialog opens, after the
-    // control that had it is kept to get it back (`FocusReturn`).
+    // The confirm button (or Cancel, `start-on-cancel`) takes the focus as
+    // the dialog opens, after the control that had it is kept to get it
+    // back (`FocusReturn`).
     init => {
         FocusReturn.remember(FocusReturn.dialog);
-        confirm.focus();
+        if root.spec.start-on-cancel {
+            cancel.focus();
+        } else {
+            confirm.focus();
+        }
     }
     trap := FocusScope {
         focus-on-click: false;
