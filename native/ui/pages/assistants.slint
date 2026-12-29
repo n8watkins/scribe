@@ -350,7 +350,8 @@ component ActivityRow {
             padding-bottom: root.result != "" ? 0px : 4px;
             spacing: 8px;
             Label {
-                y: (parent.height - self.height) / 2;
+                // Beside the text, whatever stands under it.
+                y: 4px + (23px - self.height) / 2;
                 width: 62px;
                 text: root.line.time;
                 font-size: 12.5px;
@@ -725,8 +726,9 @@ export component AssistantsPage {
     in property <bool> compact;
     property <length> gap: root.compact ? 6px : 8px;
     property <string> line: AssistantsData.error != "" ? AssistantsData.error : AssistantsData.notice;
-    // The line above the cards, with its 8 px under it.
-    property <length> top: root.line != "" ? notice.preferred-height + 8px : 0px;
+    // The line above the cards, with its 8 px under it (a notice that is no
+    // error is taller than it prefers to be).
+    property <length> top: root.line != "" ? max(notice.min-height, notice.preferred-height) + 8px : 0px;
     property <length> content: root.top + connected.preferred-height + root.gap + activity.preferred-height;
 
     // As General's: the scroll area reaches the window's edges past the

@@ -427,5 +427,7 @@ fn the_assistants_page_works_on_the_fixture_engine() {
     main.navigate(Page::Assistants);
     pump(&main);
     main.close();
+    pump(&main);
+    assert!(!main.is_open());
     assert!(main.assistants().is_none());
 }
