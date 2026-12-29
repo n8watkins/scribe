@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use scribe_core::{app_state::AppStatus, events::CoreEvent};
 
@@ -71,11 +71,24 @@ pub struct ShellState {
     /// (`NativeHost::with_sign_in`), so the window can tell without asking
     /// the system again.
     sign_in_allowed: AtomicBool,
+    /// The name assistants find this copy by, set once as the engine
+    /// starts, so the Assistants page hands out the name its pipe has.
+    assistant_copy: OnceLock<String>,
 }
 
 impl ShellState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The name assistants find this copy by; `None` until the engine
+    /// started.
+    pub fn assistant_copy(&self) -> Option<String> {
+        self.assistant_copy.get().cloned()
+    }
+
+    pub(crate) fn set_assistant_copy(&self, name: String) {
+        let _ = self.assistant_copy.set(name);
     }
 
     /// Whether this copy keeps the sign-in entry (and so may re-read

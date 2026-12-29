@@ -8,6 +8,7 @@
 
 pub mod about;
 pub mod appearance;
+pub mod assistants;
 pub mod developer;
 pub mod dictation_page;
 pub mod general;
@@ -26,8 +27,7 @@ pub mod your_data;
 use crate::nav::Page;
 use crate::ui::PageKind;
 
-/// What the frame draws for a page. Every page is built but Assistants,
-/// whose place in `ui/pages/host.slint` is still empty (`nav::unfinished`).
+/// What the frame draws for a page.
 pub fn kind(page: Page) -> PageKind {
     match page {
         Page::Home => PageKind::Home,

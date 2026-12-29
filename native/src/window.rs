@@ -42,6 +42,11 @@ use crate::pages::{
         engine::{AppearanceEngine, CoreAppearance},
         fixtures::FixtureAppearance,
     },
+    assistants::{
+        AssistantsController, WeakAssistants,
+        engine::{AssistantsEngine, CoreAssistants},
+        fixtures::FixtureAssistants,
+    },
     developer::{
         DeveloperController,
         engine::{CoreDeveloper, DeveloperEngine},
@@ -148,6 +153,8 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// (`pages::github_backup::show::proof_request` lists them); for the
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them); for the
+/// Assistants page `assistants <request>`
+/// (`pages::assistants::show::proof_request` lists them); for the
 /// Transcribe a file page `transcribe <request>`
 /// (`pages::transcribe::show::proof_request` lists them); `focus-report`
 /// (the window's own focus and page, [`FOCUS_REPORT_FILE`]); for the
@@ -248,6 +255,9 @@ pub const HOME_CALLS_FILE: &str = "home-calls.txt";
 /// Where a proof run's Your data engine ([`FixtureYourData`]) writes each
 /// command it hears.
 pub const YOUR_DATA_CALLS_FILE: &str = "your-data-calls.txt";
+/// Where a proof run's Assistants engine ([`FixtureAssistants`]) writes
+/// each command it hears (never a key).
+pub const ASSISTANTS_CALLS_FILE: &str = "assistants-calls.txt";
 /// Where a proof run's Transcribe a file engine ([`FixtureTranscribe`])
 /// writes each command it hears.
 pub const TRANSCRIBE_CALLS_FILE: &str = "transcribe-calls.txt";
@@ -601,10 +611,12 @@ struct Inner {
     github_backup_source: RefCell<Option<Arc<dyn GitHubBackupEngine>>>,
     github_backup_fixture: RefCell<Option<Arc<FixtureGitHubBackup>>>,
     github_backup_network: Arc<Network>,
-    /// The deletes confirmed on History and Your data, which go on when the
-    /// page or the window closes and which the quit waits for.
+    /// The deletes confirmed on History and Your data and the undos on
+    /// Assistants, which go on when the page or the window closes and which
+    /// the quit waits for.
     history_deletes: Outstanding,
     your_data_deletes: Outstanding,
+    assistants_deletes: Outstanding,
     github_backup_zone: Cell<Option<chrono::FixedOffset>>,
     /// The same four for the Models and language page (`pages::models`).
     models: RefCell<Option<ModelsController>>,
@@ -637,6 +649,13 @@ struct Inner {
     your_data_events: Arc<Mutex<Option<WeakYourData>>>,
     your_data_source: RefCell<Option<Arc<dyn YourDataEngine>>>,
     your_data_fixture: RefCell<Option<Arc<FixtureYourData>>>,
+    /// The same four for the Assistants page (`pages::assistants`), and the
+    /// time zone it shows times in.
+    assistants: RefCell<Option<AssistantsController>>,
+    assistants_events: Arc<Mutex<Option<WeakAssistants>>>,
+    assistants_source: RefCell<Option<Arc<dyn AssistantsEngine>>>,
+    assistants_fixture: RefCell<Option<Arc<FixtureAssistants>>>,
+    assistants_zone: Cell<Zone>,
     /// The same for the Microphone page (`pages::microphone`), and a proof
     /// run's fixture engine, which its requests drive.
     microphone: RefCell<Option<MicrophoneController>>,
@@ -744,6 +763,7 @@ impl MainWindow {
             github_backup_fixture: RefCell::new(None),
             github_backup_network: Network::new(),
             your_data_deletes: Outstanding::telling(&history_deletes),
+            assistants_deletes: Outstanding::telling(&history_deletes),
             history_deletes,
             github_backup_zone: Cell::new(None),
             models: RefCell::new(None),
@@ -767,6 +787,11 @@ impl MainWindow {
             your_data_events: Arc::default(),
             your_data_source: RefCell::new(None),
             your_data_fixture: RefCell::new(None),
+            assistants: RefCell::new(None),
+            assistants_events: Arc::default(),
+            assistants_source: RefCell::new(None),
+            assistants_fixture: RefCell::new(None),
+            assistants_zone: Cell::new(Zone::Local),
             microphone: RefCell::new(None),
             microphone_events: Arc::default(),
             microphone_source: RefCell::new(None),
@@ -901,6 +926,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakYourData::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Assistants.
+        let assistants = inner.assistants_events.clone();
+        state.on_event(move |event| {
+            let open = assistants
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakAssistants::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -1199,13 +1236,16 @@ impl MainWindow {
     /// nothing stays on screen, answering no messages, while the quit waits
     /// and the engine stops. Returns what the quit waits for before the
     /// engine stops (`EngineShutdown::run_after`): the GitHub backup page's
-    /// work and the deletes confirmed on History and Your data, which
-    /// outlive the page and the window.
+    /// work, and the deletes confirmed on History and Your data and the
+    /// undos on Assistants, which outlive the page and the window.
     pub fn close_for_quit(&self) -> Arc<dyn crate::shutdown::QuitWait> {
         self.inner.destroy();
         let deletes = (
             Arc::new(self.inner.history_deletes.clone()),
-            self.inner.your_data_deletes.clone(),
+            (
+                Arc::new(self.inner.your_data_deletes.clone()),
+                self.inner.assistants_deletes.clone(),
+            ),
         );
         Arc::new((self.inner.github_backup_network.clone(), deletes))
     }
@@ -1296,6 +1336,22 @@ impl MainWindow {
     /// The Your data page's controller while the page is open.
     pub fn your_data(&self) -> Option<YourDataController> {
         self.inner.your_data.borrow().clone()
+    }
+
+    /// The Assistants page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_assistants(&self, engine: Arc<dyn AssistantsEngine>) {
+        *self.inner.assistants_source.borrow_mut() = Some(engine);
+    }
+
+    /// Assistants shows its times in `zone` from its next opening on.
+    pub fn set_assistants_zone(&self, zone: Zone) {
+        self.inner.assistants_zone.set(zone);
+    }
+
+    /// The Assistants page's controller while the page is open.
+    pub fn assistants(&self) -> Option<AssistantsController> {
+        self.inner.assistants.borrow().clone()
     }
 
     /// The Developer page runs on `engine` from its next opening on (a
@@ -1417,6 +1473,10 @@ impl Inner {
         if let Some(words) = self.words.borrow().as_ref() {
             words.refresh_replacements();
         }
+        // "Last used" can change without an event, and nothing polls it.
+        if let Some(assistants) = self.assistants.borrow().as_ref() {
+            assistants.refresh();
+        }
     }
 
     /// The window came to the front: "Launch at startup" follows a change
@@ -1450,6 +1510,7 @@ impl Inner {
         self.sync_transcribe(ui);
         self.sync_hotkeys(ui);
         self.sync_your_data(ui);
+        self.sync_assistants(ui);
         self.sync_microphone(ui);
         self.sync_developer(ui);
         self.sync_local_ai(ui);
@@ -1838,6 +1899,78 @@ impl Inner {
         }
     }
 
+    /// The same for Assistants.
+    fn sync_assistants(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Assistants;
+        let open = self.assistants.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.assistants_engine() else {
+                log::warn!("The Assistants page has no engine yet");
+                return;
+            };
+            let controller = AssistantsController::keeping(
+                engine,
+                self.assistants_zone.get(),
+                self.assistants_deletes.clone(),
+            );
+            pages::assistants::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .assistants_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.assistants.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_assistants();
+        }
+    }
+
+    /// Assistants closes: a key its dialog still had goes with it, and the
+    /// window keeps nothing of what the page showed.
+    fn drop_assistants(&self) {
+        self.assistants.borrow_mut().take();
+        *self
+            .assistants_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        if let Ok(window) = self.window.try_borrow()
+            && let Some(ui) = window.as_ref()
+        {
+            pages::assistants::show::clear(ui);
+        }
+    }
+
+    /// What the Assistants page runs on: a test's engine, a proof run's
+    /// fixture (nothing real is added, copied or deleted), or the real
+    /// engine once it runs.
+    fn assistants_engine(&self) -> Option<Arc<dyn AssistantsEngine>> {
+        if let Some(engine) = self.assistants_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.assistants_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreAssistants {
+            core: self.core()?,
+            copy: self.state.assistant_copy()?,
+        }))
+    }
+
+    /// A proof run's Assistants fixture, made on first use.
+    fn assistants_fixture(&self) -> Option<Arc<FixtureAssistants>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.assistants_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    Arc::new(FixtureAssistants::new(Some(
+                        requests.with_file_name(ASSISTANTS_CALLS_FILE),
+                    )))
+                })
+                .clone(),
+        )
+    }
+
     /// The same for Local AI.
     fn sync_local_ai(&self, ui: &ScribeWindow) {
         let wanted = self.page.get() == Page::LocalAi;
@@ -1914,6 +2047,7 @@ impl Inner {
         self.drop_home();
         self.drop_hotkeys();
         self.drop_your_data();
+        self.drop_assistants();
         self.drop_local_ai();
         self.transcribe_shown.set(false);
         self.drop_microphone();
@@ -3386,6 +3520,21 @@ impl Inner {
                         pages::your_data::show::proof_request(window.as_ref(), &fixture, words);
                     }
                     None => log::warn!("Proof run: no Your data fixture"),
+                },
+                // The same for the Assistants page
+                // (`pages::assistants::show::proof_request`).
+                ("assistants", words) => match self.assistants_fixture() {
+                    Some(fixture) => {
+                        let window = self.window.borrow();
+                        let page = self.assistants.borrow().clone();
+                        pages::assistants::show::proof_request(
+                            window.as_ref(),
+                            &fixture,
+                            page.as_ref(),
+                            words,
+                        );
+                    }
+                    None => log::warn!("Proof run: no Assistants fixture"),
                 },
                 // The Developer page's fixture: its next load refused or
                 // leaving binds unregistered, and, from the page's next
