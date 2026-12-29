@@ -5,6 +5,9 @@
 //!
 //! - `engine`: what the page asks of the engine, the trait and the real one.
 //! - `model`: what the page shows and how each action changes it, as today's.
+//! - `suggestions`: the same for the Suggestions card above the three, which
+//!   is there only while an assistant's suggestion waits or was decided in
+//!   the last 30 days (`docs/ASSISTANT-ACCESS.md`, section 7).
 //! - `fixtures`: a fixture engine for the proofs; nothing real is read.
 //! - `show`: the model handed to Slint (`ui/pages/words.slint`) and the
 //!   controls wired back.
@@ -21,17 +24,19 @@ pub mod engine;
 pub mod fixtures;
 pub mod model;
 pub mod show;
+pub mod suggestions;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::Duration;
 
-use scribe_core::{events::CoreEvent, text_replace::TextReplacement};
+use scribe_core::{assistants::Action, events::CoreEvent, text_replace::TextReplacement};
 
-use engine::{Patch, WordsEngine, WordsSettings};
+use engine::{Patch, Review, WordsEngine, WordsSettings};
 use model::{More, Save, WordsModel, error_text, format_replacement_lines};
+use suggestions::{Choice, Decide};
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
@@ -52,6 +57,37 @@ struct Inner {
     aside: Arc<AtomicUsize>,
     /// Import file's picker is open: another click does nothing.
     picking: Arc<std::sync::atomic::AtomicBool>,
+    reviews: Arc<Reviews>,
+}
+
+/// Which reads of the suggestions were asked for, and up to which they were
+/// answered. A read compares hundreds of dictations with every suggestion,
+/// and one change can send several events, so one read answers all that were
+/// asked for before it began.
+#[derive(Default)]
+struct Reviews {
+    asked: AtomicU64,
+    answered: AtomicU64,
+}
+
+impl Reviews {
+    fn ask(&self) -> u64 {
+        self.asked.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn is_answered(&self, asked: u64) -> bool {
+        self.answered.load(Ordering::SeqCst) >= asked
+    }
+
+    fn read(&self, engine: &dyn WordsEngine) -> Result<Review, scribe_core::error::CommandError> {
+        let asked = self.asked.load(Ordering::SeqCst);
+        let answer = engine.review();
+        if let Err(error) = &answer {
+            log::warn!("Words could not read the suggestions ({})", error.code);
+        }
+        self.answered.fetch_max(asked, Ordering::SeqCst);
+        answer
+    }
 }
 
 /// The one thread a window's Words pages run their engine calls on, in the
@@ -201,6 +237,7 @@ impl WordsController {
                 worker,
                 aside: Arc::default(),
                 picking: Arc::default(),
+                reviews: Arc::default(),
             }),
         }
     }
@@ -329,7 +366,8 @@ impl WordsController {
         let _ = wait.recv_timeout(Duration::from_secs(20));
     }
 
-    /// The page opened, or Refresh: the stored settings and replacements.txt.
+    /// The page opened, or Refresh: the stored settings, replacements.txt
+    /// and the suggestions.
     pub fn start(&self) {
         self.run(|this| {
             // A save refused after the last page closed shows on the error
@@ -345,6 +383,7 @@ impl WordsController {
                 }
             }
             this.read_replacements();
+            this.read_review();
         });
     }
 
@@ -363,9 +402,37 @@ impl WordsController {
         self.change(|m| m.replacements_answer(answer));
     }
 
+    fn read_review(&self) {
+        let answer = self.inner.reviews.read(self.inner.engine.as_ref());
+        self.change(|m| m.suggestions.answer(answer));
+    }
+
+    /// The suggestions again, unless a read that begins after this answers
+    /// it first.
+    fn refresh_review(&self) {
+        let asked = self.inner.reviews.ask();
+        self.run(move |this| {
+            if !this.inner.reviews.is_answered(asked) {
+                this.read_review();
+            }
+        });
+    }
+
+    /// The same after the rules changed: a decided one may no longer be a
+    /// rule, and a waiting one may now change one. Nothing to do without the
+    /// card, which no change of a rule brings back.
+    fn rules_changed(&self) {
+        if self.model().suggestions.any() {
+            self.refresh_review();
+        }
+    }
+
     /// The engine's events while the page is open: the stored settings
-    /// changed (another window, Models), and replacements.txt changed (the
-    /// engine watches it; an edit in any editor arrives within about 2 s).
+    /// changed (another window, Models), replacements.txt changed (the
+    /// engine watches it; an edit in any editor arrives within about 2 s),
+    /// and an assistant suggested a replacement or one was decided. The last
+    /// also changes the rules, and `ReplacementsChanged` is only sent for
+    /// edits made outside Scribe.
     pub fn on_event(&self, event: &CoreEvent) {
         match event {
             CoreEvent::SettingsChanged(settings) => {
@@ -375,9 +442,95 @@ impl WordsController {
             CoreEvent::ReplacementsChanged(info) => {
                 let info = info.clone();
                 self.change(|m| m.replacements_answer(Ok(info)));
+                self.rules_changed();
+            }
+            CoreEvent::SuggestionsChanged { .. } => {
+                self.refresh_replacements();
+                self.refresh_review();
+            }
+            CoreEvent::AssistantActivity(activity) if activity.action == Action::Suggested => {
+                self.refresh_review();
             }
             _ => {}
         }
+    }
+
+    // ---- suggestions ----
+
+    /// Scrolls to the Suggestions card, for the Assistants page's Review
+    /// button (`window::Inner::review_suggestions`). With nothing waiting it
+    /// shows what was decided.
+    pub fn show_suggestions(&self) {
+        self.change(|m| m.suggestions.show());
+    }
+
+    /// A suggestion was ticked or unticked.
+    pub fn tick_suggestion(&self, id: &str, on: bool) {
+        self.change(|m| m.suggestions.tick(id, on));
+    }
+
+    /// Show examples or Hide examples.
+    pub fn show_examples(&self, id: &str, on: bool) {
+        self.change(|m| m.suggestions.show_examples(id, on));
+    }
+
+    /// "Show n more".
+    pub fn show_all_suggestions(&self) {
+        self.change(|m| m.suggestions.show_all());
+    }
+
+    /// The decided ones opened or closed.
+    pub fn open_decided(&self, open: bool) {
+        self.quietly(|m| m.suggestions.open_decided(open));
+    }
+
+    /// Approve: the ticked ones become replacements.
+    pub fn approve_ticked(&self) {
+        self.decide(self.change(|m| m.suggestions.decide(Choice::Approve)));
+    }
+
+    /// Turn down: the ones ticked.
+    pub fn turn_down_ticked(&self) {
+        self.decide(self.change(|m| m.suggestions.decide(Choice::TurnDown)));
+    }
+
+    /// "Turn it back on".
+    pub fn turn_back_on(&self, id: &str) {
+        self.decide(self.change(|m| m.suggestions.turn_back_on(id)));
+    }
+
+    fn decide(&self, decide: Option<Decide>) {
+        let Some(decide) = decide else { return };
+        let page = self.downgrade();
+        let reviews = self.inner.reviews.clone();
+        let (choice, ids) = (decide.choice, decide.ids.clone());
+        self.act(
+            move |engine| {
+                let done = match choice {
+                    Choice::Approve => engine.approve(&ids).map(Some),
+                    Choice::TurnDown => engine.turn_down(&ids).map(|()| None),
+                };
+                if let Err(error) = &done {
+                    log::warn!("Could not decide on suggestions ({})", error.code);
+                }
+                // With the answer, so the rows and the buttons change at
+                // once. Also after an error: some may be rules by then.
+                let review = page.upgrade().is_some().then(|| reviews.read(engine));
+                (done, review)
+            },
+            move |this, (done, review)| {
+                this.change(|m| {
+                    m.suggestions
+                        .done(&decide, done.as_ref().map(Option::as_ref));
+                    if let Ok(Some(approved)) = done {
+                        m.replacements_answer(Ok(approved.info));
+                    }
+                    if let Some(review) = review {
+                        m.suggestions.answer(review);
+                    }
+                });
+            },
+        );
     }
 
     // ---- settings ----
@@ -539,7 +692,10 @@ impl WordsController {
                 }
                 answer
             },
-            move |this, answer| this.change(|m| m.added(pasted, answer)),
+            move |this, answer| {
+                this.change(|m| m.added(pasted, answer));
+                this.rules_changed();
+            },
         );
     }
 
@@ -548,7 +704,10 @@ impl WordsController {
         self.change(|m| m.start_remove());
         self.act(
             move |engine| engine.remove(&row),
-            |this, answer| this.change(|m| m.replacements_answer(answer)),
+            |this, answer| {
+                this.change(|m| m.replacements_answer(answer));
+                this.rules_changed();
+            },
         );
     }
 
@@ -668,12 +827,25 @@ impl WordsController {
     }
 
     /// A scene's own state, for pictures: the paste box, Advanced, the
-    /// format guide.
+    /// format guide, and the Suggestions card's ticks, examples and decided
+    /// ones (once the page has read them).
     pub fn stage(&self, scene: &fixtures::Scene) {
         self.change(|m| {
             m.advanced = scene.advanced;
             m.importing = scene.paste.map(str::to_string);
             m.format_open = scene.format;
+        });
+        let (ticked, examples, decided) = (scene.ticked, scene.examples, scene.decided);
+        self.run(move |this| {
+            this.change(|m| {
+                for id in ticked {
+                    m.suggestions.tick(id, true);
+                }
+                for id in examples {
+                    m.suggestions.show_examples(id, true);
+                }
+                m.suggestions.open_decided(decided);
+            });
         });
     }
 
@@ -706,7 +878,8 @@ impl WordsController {
 ///   [`fixtures::PICKED_FILE`];
 /// - `outside`: replacements.txt edited in another program (a row added,
 ///   line 3 unreadable), as the engine's watcher reports it;
-/// - `parakeet on|off`: the speech model changed on another page.
+/// - `parakeet on|off`: the speech model changed on another page;
+/// - `suggest`: an assistant suggests one more, as the engine reports it.
 ///
 /// Returns the scene asked for.
 pub fn proof_request(
@@ -748,6 +921,13 @@ pub fn proof_request(
                 page.on_event(&CoreEvent::SettingsChanged(fixtures::app_settings(
                     &settings,
                 )));
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ["suggest"] => {
+            let waiting = fixture.suggest(fixtures::reviews::newcomer());
+            if let Some(page) = page {
+                page.on_event(&CoreEvent::SuggestionsChanged { waiting });
             }
         }
         _ => log::warn!("Proof run: no such Words request: {}", args.join(" ")),

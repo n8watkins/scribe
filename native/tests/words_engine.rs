@@ -3,7 +3,8 @@
 //! each of the four settings the page saves read back, adding (and adding
 //! again) and removing on the real replacements.txt, the file read again
 //! after another program wrote it, and the same saves through
-//! `WordsController` end to end. Every call that takes the engine's locks
+//! `WordsController` end to end; and an assistant's suggestions, approved and
+//! turned down. Every call that takes the engine's locks
 //! runs under a deadline, so a lock taken twice fails the test instead of
 //! hanging it. The commands that reach the system (the clipboard, the file
 //! picker, opening an editor) are left to the Windows proof.
@@ -61,6 +62,34 @@ fn start(root: &std::path::Path) -> Core {
         .unwrap(),
     );
     engine::start(host).expect("the engine starts")
+}
+
+/// An assistant called "Invented helper" suggests `pairs`, as its connector
+/// asks over the pipe.
+fn suggest(core: &Core, pairs: &[(&str, &str)]) {
+    let now = chrono::Utc::now();
+    let (_, key) = scribe_core::assistants::add(core, "Invented helper", now).unwrap();
+    let suggestions: Vec<_> = pairs
+        .iter()
+        .map(|(heard, written)| {
+            serde_json::json!({
+                "heard": heard,
+                "written": written,
+                "reason": "An invented reason.",
+            })
+        })
+        .collect();
+    let request = serde_json::from_value(serde_json::json!({
+        "protocol": 1,
+        "key": key,
+        "call": {"tool": {
+            "name": "propose_replacements",
+            "arguments": {"suggestions": suggestions},
+        }},
+    }))
+    .unwrap();
+    let answer = scribe_core::assistants::answer(core, &request, now, chrono::Utc);
+    assert!(answer.result.is_ok(), "the suggestions are taken");
 }
 
 #[test]
@@ -202,6 +231,62 @@ fn the_page_runs_on_the_real_engine() {
     let stored = within("words", move || words.settings()).unwrap();
     assert_eq!(stored.vocabulary, "Codex, Gemini");
     assert_eq!(stored.filler_words, ["um", "uh"]);
+
+    // An assistant suggests two replacements through the engine: they wait
+    // on the page, one is approved and becomes a line of the file, the other
+    // is turned down, and both are among the decided ones.
+    let (words, assistant, path) = (page.clone(), core.clone(), file.clone());
+    within("words-suggestions", move || {
+        suggest(
+            &assistant,
+            &[("lark spur", "Larkspur"), ("main street", "12 Main Street")],
+        );
+        let controller = WordsController::new(words);
+        controller.start();
+        controller.wait_idle();
+        let view = controller.model().view().suggestions;
+        assert_eq!(view.count, "2 waiting");
+        let row = |heard: &str| view.waiting.iter().find(|w| w.heard == heard).unwrap();
+        let (lark, street) = (row("lark spur"), row("main street"));
+        assert_eq!(lark.from, "From Invented helper");
+        assert_eq!(
+            lark.says,
+            "Invented helper says: \u{201c}An invented reason.\u{201d}"
+        );
+        assert_eq!(street.warnings, ["Contains a number."]);
+        assert!(!lark.ticked && !street.ticked);
+
+        controller.tick_suggestion(&lark.id, true);
+        controller.approve_ticked();
+        controller.wait_idle();
+        let model = controller.model().view();
+        assert_eq!(model.suggestions.error, "");
+        assert_eq!(
+            model.suggestions.said,
+            "lark spur is now written as Larkspur."
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("lark spur -> Larkspur"), "{text}");
+        controller.tick_suggestion(&street.id, true);
+        controller.turn_down_ticked();
+        controller.wait_idle();
+        let view = controller.model().view().suggestions;
+        assert_eq!(view.count, "");
+        let states: Vec<_> = view
+            .decided
+            .iter()
+            .map(|d| (d.heard.as_str(), d.state))
+            .collect();
+        assert!(states.contains(&("lark spur", "Approved.")), "{states:?}");
+        assert!(
+            states.contains(&("main street", "Turned down. It won't be suggested again.")),
+            "{states:?}"
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("main street"), "{text}");
+        controller.close();
+        controller.wait_idle();
+    });
 
     let shutdown = EngineShutdown::new(move || core.shutdown());
     let _ = shutdown.run("test");

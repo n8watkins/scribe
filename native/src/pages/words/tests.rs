@@ -1,3 +1,5 @@
+mod suggestions;
+
 use std::sync::Arc;
 
 use scribe_core::{
@@ -6,7 +8,7 @@ use scribe_core::{
 };
 
 use super::WordsController;
-use super::engine::{Patch, WordsSettings};
+use super::engine::{Approved, Patch, Review, WordsSettings};
 use super::fixtures::{self, FixtureWords};
 use super::model::{
     More, WordsModel, digits, format_replacement_lines, missing_from, parse_filler_words,
@@ -932,6 +934,16 @@ impl super::engine::WordsEngine for PanicsOnce {
     }
     fn pick_list_file(&self, parent: Option<isize>) -> Result<Option<String>, CommandError> {
         self.inner.pick_list_file(parent)
+    }
+    fn review(&self) -> Result<Review, CommandError> {
+        self.inner.review()
+    }
+    fn approve(&self, ids: &[String]) -> Result<Approved, CommandError> {
+        self.check();
+        self.inner.approve(ids)
+    }
+    fn turn_down(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.inner.turn_down(ids)
     }
 }
 

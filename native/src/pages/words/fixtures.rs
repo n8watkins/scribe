@@ -11,6 +11,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use scribe_core::{
@@ -21,8 +22,13 @@ use scribe_core::{
     text_replace::TextReplacement,
 };
 
-use super::engine::{Patch, WordsEngine, WordsSettings};
+use super::engine::{
+    Approved, Decided, Decision, Patch, Review, Waiting, WordsEngine, WordsSettings,
+};
 use crate::demo_text::not_in_demo;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod reviews;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -121,6 +127,14 @@ pub struct Scene {
     pub advanced: bool,
     /// The format guide's dialog open.
     pub format: bool,
+    /// What assistants suggest and what was decided.
+    pub review: Review,
+    /// The suggestions ticked, by id.
+    pub ticked: &'static [&'static str],
+    /// The suggestions whose examples are shown, by id.
+    pub examples: &'static [&'static str],
+    /// The decided ones open.
+    pub decided: bool,
 }
 
 /// The scenes, in the order the pictures draw them: `default` (the
@@ -129,9 +143,35 @@ pub struct Scene {
 /// (Parakeet in use, an empty file), `paste` (the paste box with its
 /// preview), `format` (the guide's dialog), and `default` in the Compact
 /// window (`compact`, 960 x 660) and one column (`narrow`, 860 x 660).
-pub const SCENES: [&str; 7] = [
-    "default", "busy", "parakeet", "paste", "format", "compact", "narrow",
+///
+/// Then the Suggestions card, which none of those has: one waiting
+/// (`suggested`), seven with two ticked (`suggestions`), every warning on
+/// the longest texts there can be (`warnings`), a suggestion's examples
+/// (`examples`), only decided ones (`decided`), and the longest texts in one
+/// column (`suggested-narrow`).
+pub const SCENES: [&str; 13] = [
+    "default",
+    "busy",
+    "parakeet",
+    "paste",
+    "format",
+    "compact",
+    "narrow",
+    "suggested",
+    "suggestions",
+    "warnings",
+    "examples",
+    "decided",
+    "suggested-narrow",
 ];
+
+/// `reviews`' own in the app; none in the web demo, which has no
+/// suggestions.
+macro_rules! review {
+    ($name:ident) => {
+        not_in_demo!(reviews::$name(), Review::default())
+    };
+}
 
 pub fn scene(name: &str) -> Option<Scene> {
     let info = |rows: Vec<TextReplacement>, skipped: Vec<usize>| ReplacementsInfo {
@@ -139,6 +179,11 @@ pub fn scene(name: &str) -> Option<Scene> {
         rows,
         skipped_lines: skipped,
     };
+    // With the one the suggestions' scenes say was approved.
+    let approved = info(
+        [rows(), vec![row("hazel would", "Hazelwood")]].concat(),
+        Vec::new(),
+    );
     let base = Scene {
         name: "default",
         size: (1120, 760),
@@ -147,6 +192,10 @@ pub fn scene(name: &str) -> Option<Scene> {
         paste: None,
         advanced: false,
         format: false,
+        review: Review::default(),
+        ticked: &[],
+        examples: &[],
+        decided: false,
     };
     Some(match name {
         "default" => base,
@@ -198,6 +247,48 @@ pub fn scene(name: &str) -> Option<Scene> {
             size: (860, 660),
             ..base
         },
+        "suggested" => Scene {
+            name: "suggested",
+            review: review!(one),
+            ..base
+        },
+        // Tall enough for all of the card.
+        "suggestions" => Scene {
+            name: "suggestions",
+            size: (1120, 1000),
+            info: approved,
+            review: review!(many),
+            ticked: &["s-larkspur", "s-fig"],
+            ..base
+        },
+        "warnings" => Scene {
+            name: "warnings",
+            size: (1120, 1000),
+            review: review!(warnings),
+            ..base
+        },
+        "examples" => Scene {
+            name: "examples",
+            review: review!(one),
+            ticked: &["s-larkspur"],
+            examples: &["s-larkspur"],
+            ..base
+        },
+        "decided" => Scene {
+            name: "decided",
+            size: (1120, 1000),
+            info: approved,
+            review: review!(decisions),
+            decided: true,
+            ..base
+        },
+        "suggested-narrow" => Scene {
+            name: "suggested-narrow",
+            size: (860, 1000),
+            review: review!(warnings),
+            examples: &["s-long"],
+            ..base
+        },
         _ => return None,
     })
 }
@@ -242,6 +333,13 @@ pub struct FixtureWords {
     held: Mutex<Option<std::sync::mpsc::Receiver<Option<String>>>>,
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
+    review: Mutex<Review>,
+    /// The suggestions can't be read, with this message.
+    review_fails: Mutex<Option<String>>,
+    /// How often they were read.
+    reviews: AtomicUsize,
+    /// The next approval stops after so many, with this message.
+    approve_stops: Mutex<Option<(usize, String)>>,
 }
 
 impl FixtureWords {
@@ -256,13 +354,44 @@ impl FixtureWords {
             held: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,
+            review: Mutex::new(scene.review),
+            review_fails: Mutex::new(None),
+            reviews: AtomicUsize::new(0),
+            approve_stops: Mutex::new(None),
         }
     }
 
-    /// The settings and the file of `scene`.
+    /// The settings, the file and the suggestions of `scene`.
     pub fn set_scene(&self, scene: &Scene) {
         *lock(&self.settings) = scene.settings.clone();
         *lock(&self.info) = scene.info.clone();
+        self.set_review(scene.review.clone());
+    }
+
+    pub fn set_review(&self, review: Review) {
+        *lock(&self.review) = review;
+    }
+
+    /// An assistant suggests one more. Answers how many wait.
+    pub fn suggest(&self, waiting: Waiting) -> u32 {
+        let mut review = lock(&self.review);
+        review.waiting.insert(0, waiting);
+        review.waiting.len() as u32
+    }
+
+    /// From now on the suggestions can't be read, or can again.
+    pub fn fail_review(&self, message: Option<&str>) {
+        *lock(&self.review_fails) = message.map(str::to_string);
+    }
+
+    /// How often the suggestions were read.
+    pub fn reviews(&self) -> usize {
+        self.reviews.load(Ordering::SeqCst)
+    }
+
+    /// The next approval makes the first `count` rules, then fails.
+    pub fn approve_only(&self, count: usize, message: &str) {
+        *lock(&self.approve_stops) = Some((count, message.to_string()));
     }
 
     pub fn set_settings(&self, settings: WordsSettings) {
@@ -297,6 +426,36 @@ impl FixtureWords {
         let (send, receive) = std::sync::mpsc::channel();
         *lock(&self.held) = Some(receive);
         send
+    }
+
+    /// Moves a suggestion to the top of the decided ones, and answers its
+    /// pair.
+    fn decide(&self, id: &str, decision: Decision) -> Option<TextReplacement> {
+        let mut review = lock(&self.review);
+        let decided = if let Some(at) = review.waiting.iter().position(|w| w.id == id) {
+            let waiting = review.waiting.remove(at);
+            Decided {
+                id: waiting.id,
+                heard: waiting.heard,
+                written: waiting.written,
+                from: Some(waiting.from),
+                decision,
+                is_rule: false,
+            }
+        } else {
+            let at = review.decided.iter().position(|d| d.id == id)?;
+            review.decided.remove(at)
+        };
+        let rule = row(&decided.heard, &decided.written);
+        review.decided.insert(
+            0,
+            Decided {
+                decision,
+                is_rule: decision == Decision::Approved,
+                ..decided
+            },
+        );
+        Some(rule)
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -391,8 +550,57 @@ impl WordsEngine for FixtureWords {
             .position(|have| same_heard(have, row) && have.to.trim() == row.to.trim())
         {
             info.rows.remove(at);
+            for decided in &mut lock(&self.review).decided {
+                if decided.heard.eq_ignore_ascii_case(row.from.trim()) {
+                    decided.is_rule = false;
+                }
+            }
         }
         Ok(info.clone())
+    }
+
+    fn review(&self) -> Result<Review, CommandError> {
+        self.reviews.fetch_add(1, Ordering::SeqCst);
+        match lock(&self.review_fails).as_ref() {
+            Some(message) => Err(CommandError::new("fixture_failure", message)),
+            None => Ok(lock(&self.review).clone()),
+        }
+    }
+
+    /// As the engine: one by one, a rule for the same phrase is changed,
+    /// and those before an error stay rules.
+    fn approve(&self, ids: &[String]) -> Result<Approved, CommandError> {
+        self.record(format!("approve {}", ids.join(" ")))?;
+        let stops = lock(&self.approve_stops).take();
+        let mut info = lock(&self.info);
+        let mut added = 0;
+        for id in ids {
+            if let Some((count, message)) = &stops
+                && added as usize == *count
+            {
+                return Err(CommandError::new("fixture_failure", message));
+            }
+            let Some(rule) = self.decide(id, Decision::Approved) else {
+                return Err(CommandError::new("not_found", "No such suggestion."));
+            };
+            match info.rows.iter_mut().find(|have| same_heard(have, &rule)) {
+                Some(have) => *have = rule,
+                None => info.rows.push(rule),
+            }
+            added += 1;
+        }
+        Ok(Approved {
+            added,
+            info: info.clone(),
+        })
+    }
+
+    fn turn_down(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.record(format!("turn-down {}", ids.join(" ")))?;
+        for id in ids {
+            self.decide(id, Decision::TurnedDown);
+        }
+        Ok(())
     }
 
     fn open_file(&self) -> Result<(), CommandError> {
