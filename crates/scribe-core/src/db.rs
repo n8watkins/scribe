@@ -1728,10 +1728,7 @@ impl Database {
     /// the notes counterpart to `enforce_history_retention`. Notes default to
     /// no retention (kept forever); this is a no-op unless the user opted into
     /// a notes window. The two retentions never touch each other's rows.
-    pub(crate) fn enforce_notes_retention(
-        &self,
-        retention_days: Option<u16>,
-    ) -> Result<(), CommandError> {
+    pub fn enforce_notes_retention(&self, retention_days: Option<u16>) -> Result<(), CommandError> {
         let Some(retention_days) = retention_days else {
             return Ok(());
         };
