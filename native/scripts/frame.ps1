@@ -611,7 +611,9 @@ function Run-Proofs {
       }
       Press K @("Ctrl"); Press Escape
       Press Tab -times 5; Press Enter; $t1 = Page-Title $h
-      $e = Entry $h "Hotkeys"; $p = Center $e; Click-At $p[0] $p[1]; $t2 = Page-Title $h
+      # A page that never scrolls: the window's bottom edge would cut
+      # through whatever a longer one has there.
+      $e = Entry $h "Transcribe a file"; $p = Center $e; Click-At $p[0] $p[1]; $t2 = Page-Title $h
       $edges = Steady-Edges $h "$pct-restored" $factor
       $max = Find-El $h "Maximize" "Button"; $p = Center $max; Click-At $p[0] $p[1]; Start-Sleep -Milliseconds 800
       $mc = Client $h
@@ -619,8 +621,8 @@ function Run-Proofs {
       $maxEdges = Steady-Edges $h "$pct-maximized" $factor
       Mouse-Away
       Stop-Shell
-      $ok = $sizeOk -and ($parts.Count -eq 5) -and ($off -le 1.5) -and ($t1 -eq "Home") -and ($t2 -eq "Hotkeys") -and ($colors -gt 12) -and $edges.ok -and $maxEdges.ok -and $fills
-      Check "X" "scale-$pct" "The frame at $pct%" (Verdict $ok) "client $($c.w)x$($c.h) (a first opening wants $($want -join 'x') logical, $([math]::Round($want[0] * $factor))x$([math]::Round($want[1] * $factor)) pixels); the parts measured are at most $([math]::Round($off, 2)) logical px from where they are at 100%; Tab five times and Enter opened '$t1', a click on Hotkeys '$t2'; edges restored: $($edges.said); maximized the client area is $($mc.x),$($mc.y) $($mc.w)x$($mc.h) (the work area: $fills), edges: $($maxEdges.said)"
+      $ok = $sizeOk -and ($parts.Count -eq 5) -and ($off -le 1.5) -and ($t1 -eq "Home") -and ($t2 -eq "Transcribe a file") -and ($colors -gt 12) -and $edges.ok -and $maxEdges.ok -and $fills
+      Check "X" "scale-$pct" "The frame at $pct%" (Verdict $ok) "client $($c.w)x$($c.h) (a first opening wants $($want -join 'x') logical, $([math]::Round($want[0] * $factor))x$([math]::Round($want[1] * $factor)) pixels); the parts measured are at most $([math]::Round($off, 2)) logical px from where they are at 100%; Tab five times and Enter opened '$t1', a click on Transcribe a file '$t2'; edges restored: $($edges.said); maximized the client area is $($mc.x),$($mc.y) $($mc.w)x$($mc.h) (the work area: $fills), edges: $($maxEdges.said)"
     }
     if ($script:proc) { Stop-Shell }
   }
