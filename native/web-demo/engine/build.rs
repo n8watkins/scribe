@@ -27,6 +27,7 @@ const PICKS: &[(&str, &str, &[&str])] = &[
             "start_cue_played_by_default",
         ],
     ),
+    ("assistants", "assistants/store.rs", &["Action", "Activity"]),
     // The engine's error, without its conversion from the database's
     // (`DROPPED`).
     ("error", "error.rs", &["CommandError", "impl CommandError"]),
