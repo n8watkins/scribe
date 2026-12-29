@@ -16,6 +16,10 @@
 #   repair           0.99.0-rc.1 crashes at two starts in a row; the third
 #                    installs 0.99.0-rc.2 before Scribe opens, with "Get beta
 #                    versions" and automatic installs both off;
+#   assistant        0.99.0-rc.1 installs 0.99.0-rc.2, and that the final
+#                    0.99.0, while the scribe-mcp.exe of each is open as
+#                    Claude or Codex keeps it; both go on answering, and an
+#                    uninstall ends and removes them all;
 #   going back       the switches off, the beta uninstalled, the newest
 #                    published release installed, which stays, with the data
 #                    kept. Always the newest one, Tauri or native: this checks
@@ -35,6 +39,8 @@ param(
   [Parameter(Mandatory)] [string] $OldVersion,
   [Parameter(Mandatory)] [string] $PubKey,   # the job key's public half (.pub file)
   [Parameter(Mandatory)] [string] $ModelDir, # the Parakeet model, for SCRIBE_MODEL_DIR
+  # The scribe-mcp.exe each setup carries, as <version>.exe, all different.
+  [Parameter(Mandatory)] [string] $McpDir,
   [int] $Port = 47971
 )
 
@@ -42,6 +48,7 @@ $ErrorActionPreference = "Stop"
 if (-not $env:GITHUB_ACTIONS) { throw "CI only: this script installs and uninstalls Scribe and changes its settings and sign-in entry" }
 
 . (Join-Path $PSScriptRoot "common.ps1")
+. (Join-Path $PSScriptRoot "../../../native/installer/assistant.ps1")
 $startedLine = 'Scribe \S+ started \(native shell'
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $marker = Join-Path $stable.Data "updater-test-marker.txt"
@@ -89,10 +96,11 @@ function Installed-Entries {
   @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq "Scribe" })
 }
 
-# Checks that rc.1 became $to by itself: the new copy logs the install, runs
-# alone and as the installed copy, and answers with its version.
-function Check-Updated([string] $name, [string] $to, [long] $offset, [string] $tail = "") {
-  $pattern = "Update installed \(native\): 0\.99\.0-rc\.1 to $([regex]::Escape($to))$tail`$"
+# Checks that $from (rc.1 unless given) became $to by itself: the new copy logs
+# the install, runs alone and as the installed copy, and answers with its
+# version.
+function Check-Updated([string] $name, [string] $to, [long] $offset, [string] $tail = "", [string] $from = "0.99.0-rc.1") {
+  $pattern = "Update installed \(native\): $([regex]::Escape($from)) to $([regex]::Escape($to))$tail`$"
   $installed = Wait-Line $stable.Log $offset $pattern 300
   $summary.Add("| $name | ``$installed`` |")
   Check "$name`: $to started and logs the install" ($null -ne $installed)
@@ -110,6 +118,13 @@ function Check-Updated([string] $name, [string] $to, [long] $offset, [string] $t
   Check "$name`: one Installed apps entry, at $to" ($entries.Count -eq 1 -and $entries[0].DisplayVersion -eq $to) "($($entries.DisplayVersion -join ', '))"
   Check "$name`: the user's data is untouched" ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq "kept across the update"))
   Check "$name`: nothing panicked" (-not $log.Contains("PANIC")) "($(($log -split "`n" | Where-Object { $_.Contains('PANIC') } | Select-Object -First 1)))"
+}
+
+# The assistant's program in the install folder is $version's own.
+function Check-Mcp([string] $name, [string] $version) {
+  $want = Hash-Of (Join-Path $McpDir "$version.exe")
+  $hash = Hash-Of (Join-Path $stable.Folder "scribe-mcp.exe")
+  Check "$name`: scribe-mcp.exe is $version's" ($want -ne "missing" -and $hash -eq $want) "(is $hash, $version has $want)"
 }
 
 $server = Start-FeedServer "older/$stablePath"
@@ -190,6 +205,49 @@ try {
   Check "repair: the third start exits with 0 for the setup" ($exited -and $third.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $third.ExitCode }))"
   Check-Updated "repair" "0.99.0-rc.2" $offset ", in safe mode"
   Stop-Scribe
+
+  # ---- An assistant keeps its program open ------------------------------------------
+  # Two updates in a row by Scribe's own updater, which must not notice.
+  Write-Host "Scenario: 0.99.0-rc.1 to 0.99.0-rc.2 to 0.99.0 while assistants keep scribe-mcp.exe open"
+  Install-Rc1 @{ betaUpdates = $true; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true; selectedModelId = "base.en" }
+  $mcp = Join-Path $stable.Folder "scribe-mcp.exe"
+  Check-Mcp "assistant, a fresh install" "0.99.0-rc.1"
+  $first = Open-Assistant $mcp
+  Check "assistant: 0.99.0-rc.1's program answers initialize" (Test-Greeted $first)
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/nextbeta"
+  $exited = $process.WaitForExit(180000)
+  Check "assistant, the first update: 0.99.0-rc.1 exits with 0" ($exited -and $process.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
+  Check-Updated "assistant, the first update" "0.99.0-rc.2" $offset
+  Check-Mcp "assistant, the first update" "0.99.0-rc.2"
+  Check "assistant, the first update: 0.99.0-rc.1's program still answers" (Test-Open $first)
+  Check "assistant, the first update: it has the old name" ((Assistant-Files $stable.Folder) -eq (Join-Names "scribe-mcp.exe", "scribe-mcp-old.exe")) "(there: $(Assistant-Files $stable.Folder))"
+  $second = Open-Assistant $mcp
+  Check "assistant: 0.99.0-rc.2's program answers initialize" (Test-Greeted $second)
+  Stop-Scribe
+
+  $offset = Log-Length $stable.Log
+  $process = Start-App $stable.Exe "$base/final"
+  $exited = $process.WaitForExit(180000)
+  Check "assistant, the second update: 0.99.0-rc.2 exits with 0" ($exited -and $process.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
+  Check-Updated "assistant, the second update" "0.99.0" $offset "" "0.99.0-rc.2"
+  Check-Mcp "assistant, the second update" "0.99.0"
+  Check "assistant, the second update: 0.99.0-rc.1's program still answers" (Test-Open $first)
+  Check "assistant, the second update: 0.99.0-rc.2's program still answers" (Test-Open $second)
+  Check "assistant, the second update: each has its own old name" ((Assistant-Files $stable.Folder) -eq (Join-Names "scribe-mcp.exe", "scribe-mcp-old.exe", "scribe-mcp-old-2.exe")) "(there: $(Assistant-Files $stable.Folder))"
+  $third = Open-Assistant $mcp
+  Check "assistant: 0.99.0's program answers initialize" (Test-Greeted $third)
+  Stop-Scribe
+
+  # Not Uninstall-Nsis: that empties the folder itself afterwards.
+  $process = Start-Process (Join-Path $stable.Folder "uninstall.exe") -ArgumentList "/S _?=$($stable.Folder)" -Wait -PassThru
+  Check "assistant: the uninstall exits with 0" ($process.ExitCode -eq 0) "(was $($process.ExitCode))"
+  Check "assistant: the uninstall leaves none of the programs" ((Assistant-Files $stable.Folder) -eq "") "(left: $(Assistant-Files $stable.Folder))"
+  foreach ($assistant in $first, $second, $third) {
+    Check "assistant: the uninstall ended the one with pid $($assistant.Process.Id)" ($assistant.Process.WaitForExit(5000))
+  }
+  Remove-Item $stable.Folder -Recurse -Force -ErrorAction SilentlyContinue
+  $summary.Add("| assistant | two updates and an uninstall with scribe-mcp.exe open |")
 
   # ---- Going back by hand ----------------------------------------------------------------
   # docs/BETA.md, "Going back to the release": the published release reads the

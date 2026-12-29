@@ -470,13 +470,20 @@ jobs:
           SCRIBE_GITHUB_APP_CLIENT_ID: ${{ vars.SCRIBE_GITHUB_APP_CLIENT_ID }}
         run: cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native
 
+      # The program assistants start (crates/scribe-mcp), beside Scribe.exe
+      # in the setup and the MSI.
+      - name: Build scribe-mcp.exe
+        if: steps.metadata.outputs.shell == 'native'
+        shell: pwsh
+        run: ./native/installer/build-mcp.ps1
+
       # The exe beside the engine files the step above built (no file may be
       # missing) and a tauri.conf.json derived from the real one
       # (native/installer/stage.ps1).
       - name: Stage the native exe for tauri bundle
         if: steps.metadata.outputs.shell == 'native'
         shell: pwsh
-        run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources app/src-tauri/resources -Version "${{ steps.metadata.outputs.version }}" -Out "$env:RUNNER_TEMP\native-bundle"
+        run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Mcp target/scribe-mcp/release/scribe-mcp.exe -Resources app/src-tauri/resources -Version "${{ steps.metadata.outputs.version }}" -Out "$env:RUNNER_TEMP\native-bundle"
 
       # Reads the file, runs nothing.
       - name: The staged exe carries the stable flavor's version information, icon and manifest
@@ -497,8 +504,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
 
       # What the bridge job installs over the old releases: the exe the
-      # setup carries (to recognise it once installed) and the engine files
-      # it ships.
+      # setup carries (to recognise it once installed), and under resources/
+      # scribe-mcp.exe and the engine files it ships.
       - name: Upload the staged native exe and engine files
         if: steps.metadata.outputs.shell == 'native'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -523,7 +530,7 @@ jobs:
           $built = if ("${{ steps.metadata.outputs.shell }}" -eq "native") { "native/target/release" } else { "target/release" }
           $exes = @(Get-ChildItem $built -Filter *.exe -File)
           if ("${{ steps.metadata.outputs.shell }}" -eq "native") {
-            $exes += @(Get-Item "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe")
+            $exes += @(Get-Item "$env:RUNNER_TEMP\native-bundle\target\release\Scribe.exe", "$env:RUNNER_TEMP\native-bundle\resources\scribe-mcp.exe")
           }
           if ($exes.Count -eq 0) { throw "No executable was built" }
           foreach ($exe in $exes) {
@@ -607,14 +614,16 @@ jobs:
           name: scribe-release-candidate
           path: candidate
 
-      # Only the short speech clip the self-test transcribes, and the script
-      # that turns the test copy's update checks off.
+      # Only the short speech clip the self-test transcribes, the script
+      # that turns the test copy's update checks off, and the assistant that
+      # talks to scribe-mcp.exe.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
           sparse-checkout: |
             app/src-tauri/tests/fixtures
             .github/scripts/updater
+            native/installer
           persist-credentials: false
 
       # A hung msiexec, installer or app must fail the job (so the logs
@@ -677,6 +686,15 @@ jobs:
             if (-not (Get-ChildItem $installDir -Recurse -Filter $name -ErrorAction SilentlyContinue | Select-Object -First 1)) {
               throw "Installed bundle is missing $name"
             }
+          }
+          # The program assistants start: beside Scribe.exe, and it answers.
+          $mcp = Join-Path $installDir "scribe-mcp.exe"
+          if ("${{ needs.build-windows.outputs.shell }}" -eq "native") {
+            if (-not (Test-Path $mcp -PathType Leaf)) { throw "Installed bundle is missing scribe-mcp.exe" }
+            . ./source/native/installer/assistant.ps1
+            $assistant = Open-Assistant $mcp
+            if (-not (Test-Greeted $assistant)) { throw "The installed scribe-mcp.exe did not answer initialize" }
+            if (-not (Close-Assistant $assistant)) { throw "The installed scribe-mcp.exe did not end when the assistant left" }
           }
 
           # End to end through the installed app: it starts on this fresh
@@ -758,6 +776,7 @@ jobs:
           }
           if ($uninstall.ExitCode -notin @(0, 3010)) { throw "Uninstall failed with $($uninstall.ExitCode)" }
           if (Test-Path $exe.FullName) { throw "Scribe executable remained after uninstall" }
+          if (Test-Path $mcp) { throw "scribe-mcp.exe remained after uninstall" }
 
       - name: Collect app logs on failure
         if: failure()

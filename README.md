@@ -220,6 +220,12 @@ Prerequisites: Windows 10/11 x64, [Rust](https://rustup.rs/) (stable, MSVC toolc
    A copy you build yourself has no GitHub sign-in, so no GitHub backup, unless `SCRIBE_GITHUB_APP_CLIENT_ID` is set to a GitHub App's client ID when you build ([app/README.md](app/README.md#github-app-configuration)).
    [native/README.md](native/README.md#build-and-test) has the checks and tests.
 
+   Then build `scribe-mcp.exe`, the small program an AI assistant on your PC starts to reach Scribe ([docs/ASSISTANT-ACCESS.md](docs/ASSISTANT-ACCESS.md)):
+
+   ```powershell
+   ./native/installer/build-mcp.ps1
+   ```
+
 3. **Package it as a setup:** `native/installer/stage.ps1` lays out a folder, and the Tauri command-line tool, used here only as a packager, makes the installers from it:
 
    ```powershell
@@ -228,7 +234,7 @@ Prerequisites: Windows 10/11 x64, [Rust](https://rustup.rs/) (stable, MSVC toolc
    $version = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
    # stage.ps1 empties this folder first.
    $out = Join-Path $env:TEMP "scribe-native-bundle"
-   ./native/installer/stage.ps1 -Repo $repo -Exe native/target/release/scribe-native.exe -Resources app/src-tauri/resources -Version $version -Out $out
+   ./native/installer/stage.ps1 -Repo $repo -Exe native/target/release/scribe-native.exe -Mcp target/scribe-mcp/release/scribe-mcp.exe -Resources app/src-tauri/resources -Version $version -Out $out
    Push-Location $out
    node "$repo/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles nsis,msi --no-sign
    Pop-Location

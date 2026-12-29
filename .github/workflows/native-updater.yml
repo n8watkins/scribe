@@ -9,8 +9,9 @@ name: Native updater
 # the real one), serves the feeds from 127.0.0.1 and runs the scenarios in
 # .github/scripts/updater/native.ps1: beta to beta with a speech model
 # loaded, beta to final, a beta that fails to start twice and is repaired by
-# the next one, a changed download refused, and the steps docs/BETA.md gives
-# for going back to the published release.
+# the next one, a changed download refused, two updates in a row while an
+# assistant keeps scribe-mcp.exe open, and the steps docs/BETA.md gives for
+# going back to the published release.
 #
 # It never publishes anything and never reads the real signing key. A draft
 # pull request waits: the job runs once it is marked ready for review. The
@@ -36,6 +37,8 @@ on:
       - "native/Cargo.lock"
       - "native/installer/hooks.nsh"
       - "native/installer/stage.ps1"
+      - "native/installer/build-mcp.ps1"
+      - "native/installer/assistant.ps1"
       - "app/src-tauri/installer-hooks.nsh"
       - "app/src-tauri/tauri.conf.json"
       - ".github/scripts/updater/**"
@@ -203,8 +206,14 @@ jobs:
           npx --no-install tauri signer generate --ci -w "$env:RUNNER_TEMP\updater-keys\test.key"
           if ($LASTEXITCODE -ne 0) { throw "Making the test key failed" }
 
+      # The program assistants start, as release.yml builds it.
+      - name: Build scribe-mcp.exe
+        shell: pwsh
+        run: ./native/installer/build-mcp.ps1
+
       # As release.yml builds and packages a native beta (the stable flavor,
-      # setup only), with the test feature and one version each.
+      # setup only), with the test feature and one version each. Each gets
+      # its own marked copy of scribe-mcp.exe, so an update of it shows.
       - name: Build, package and sign 0.99.0-rc.1, 0.99.0-rc.2 and 0.99.0
         shell: pwsh
         env:
@@ -214,13 +223,15 @@ jobs:
         run: |
           $tauri = "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js"
           $out = "$env:RUNNER_TEMP\updater-setups"
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          New-Item -ItemType Directory -Force -Path $out, "$out\mcp" | Out-Null
+          . ./native/installer/assistant.ps1
           foreach ($version in "0.99.0-rc.1", "0.99.0-rc.2", "0.99.0") {
             $env:SCRIBE_NATIVE_VERSION = $version
             cargo build --manifest-path native/Cargo.toml --locked --release -p scribe-native --bin scribe-native --features test-updates
             if ($LASTEXITCODE -ne 0) { throw "Building $version failed" }
             $bundle = "$env:RUNNER_TEMP\native-bundle"
-            ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources "$env:RUNNER_TEMP\engine" -Version $version -Out $bundle
+            Write-Marked "$env:GITHUB_WORKSPACE\target\scribe-mcp\release\scribe-mcp.exe" "$out\mcp\$version.exe" $version
+            ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Mcp "$out\mcp\$version.exe" -Resources "$env:RUNNER_TEMP\engine" -Version $version -Out $bundle
             # The release check must see this test input in the native exe
             # too, or it is blind.
             $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("$bundle\target\release\Scribe.exe"))
@@ -254,6 +265,7 @@ jobs:
             -OldVersion "${{ steps.old.outputs.version }}" `
             -PubKey "$env:RUNNER_TEMP\updater-keys\test.key.pub" `
             -ModelDir "$env:RUNNER_TEMP\parakeet-model" `
+            -McpDir "$setups\mcp" `
             -Port $env:FEED_PORT
 
       - name: Collect logs
