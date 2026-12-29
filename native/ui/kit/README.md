@@ -77,6 +77,8 @@ The `card` specimen's two Mores moved up that pixel; Developer's and Models and 
 Local AI (Stage 4) added `blocked` to `SettingBlock` (the amber "Not used while Use local AI is off." under a stacked row's words, as `SettingRow`'s, a `SpokenLabel` read by a screen reader as today's `role="note"`), the `wand` icon (Lucide's `wand-2`), and a `Badge` whose preferred height is its 18 px (a flexbox measuring a line of badges took 15 px), with the gallery's `setting-block` and `section-heading` specimens and their golden pictures; no existing golden picture changed.
 It also drew `Kbd`'s border, height, width and label offset as `Theme.hairline` (a literal 1 px, a device pixel too wide at 150 percent in the Windows look), so every key cap is smaller by 0.4 logical px at 125 percent and 0.67 at 150 percent, on Hotkeys, Home and Local AI alike; at 100 percent nothing moves and no golden picture changed.
 
+Assistants added the `plug` icon, its sidebar entry's; no golden picture changed.
+
 ## Pictures
 
 `native/gallery` draws every control in every state and theme headless and compares them with its golden pictures (`cargo test` there; see its `tests/golden.rs`).
