@@ -118,6 +118,24 @@ These are the Windows defaults; macOS uses `Control+Option` and Linux `Ctrl+Alt`
 
 If a hotkey conflicts with another app, rebind it on the **Hotkeys** page, where conflicts are reported inline. Each non-hold bind can fire on key **press** or **release**.
 
+### Connect an AI assistant (new Windows app)
+
+Claude, Codex and other assistants on your PC can use Scribe while it runs, if you connect them.
+Then you can ask things like "what did I dictate this morning?" or "save my last three dictations as a note".
+
+- **An assistant can** search your dictations and notes, save a note, look up your word lists, your numbers and whether Scribe is working, and suggest replacements for words Scribe gets wrong.
+- **It cannot** delete or edit anything, record, or paste.
+  A replacement it suggests changes nothing until you approve it on the **Words** page, and a note it saves can be undone.
+- **You choose what it reads.** Dictations and notes each have **Off**, **Today only** or **Everything**, and a new assistant starts with today only.
+  The **Assistants** page lists what each one read and saved.
+
+To connect one, open **Assistants**, click **Add assistant**, choose which one it is and click **Copy setup**.
+For Claude Code and Codex, paste the text into a terminal; for Claude Desktop, into its settings file.
+Start a new chat, and the page says **Connected**.
+If you use Claude Code inside WSL, choose **Claude Code in WSL**.
+The text holds a private key, so don't share it.
+**Disconnect** stops an assistant at once.
+
 ### Privacy
 
 Your audio is recorded and transcribed on your PC, and Scribe never uploads it.
@@ -143,6 +161,10 @@ Copy buttons and the **Copy only** setting still make a normal copy.
 The AI tools (selected-text transform and note analysis) are off by default.
 When you turn them on, the selected text or note is sent to the server address you set, which defaults to a local LM Studio server on this PC.
 While they are off, Scribe sends nothing to an AI server and the transform hotkey does nothing.
+
+No assistant can read anything until you connect it on the **Assistants** page.
+What a connected assistant reads goes to the company behind it, such as Anthropic or OpenAI, like everything else in that chat.
+Disconnecting it stops new reading, but does not take back what it already read.
 
 Scribe goes online only to download the models you choose, to check GitHub for updates, and, if you turn them on, for GitHub backup and an AI server that isn't on this PC.
 There is no telemetry and no account.

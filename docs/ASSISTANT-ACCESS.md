@@ -1,6 +1,8 @@
 # Assistant access: the design
 
-This is a design, not a description of the app: 1 to 5 of section 9 are built, and no page shows them yet.
+All 11 pull requests of section 9 are built, and the Assistants page is in the sidebar for everyone.
+This stays the design they were built from: where the app and this file differ, the app is right.
+No real assistant has been connected yet ("Only provable on Windows" in section 9).
 It lets Claude, Codex or any assistant that can start a local MCP server search dictations and notes, save a note, and suggest word replacements that the user approves in Scribe.
 The point is the last one: an assistant knows the project, so it can see that "nate bulds" should be "n8builds", and Scribe asks before it learns it.
 It covers "Assistant tools for dictations and notes" and "Fix a word where you see it" in [`ROADMAP.md`](ROADMAP.md).
@@ -378,7 +380,7 @@ After 378 and 384 (the local-day functions). Shared names are in 1, so the other
 | 11 | Show the page | `nav.rs`, `docs/PARITY.md`, `README.md` | All | Everything else |
 
 Side by side: 2 with 3 and 6; then 4 with 10; then 5 with 7; then 8 with 9. Only 3 changes the database. At most two wait for review at once.
-6 adds `Page::Assistants`, left out of `groups()` and without a route; only a test copy started with `--unfinished-pages` shows it. The Words card needs no switch: without the page nobody can connect, so nothing ever waits. 9 is visible as soon as it lands and is complete by itself, so it updates `docs/PARITY.md` too.
+6 added `Page::Assistants`, left out of `groups()` and without a route, so that only a test copy started with `--unfinished-pages` showed it. 11 took that switch away, because no other page used it. The Words card needs no switch: without the page nobody can connect, so nothing ever waits. 9 is visible as soon as it lands and is complete by itself, so it updates `docs/PARITY.md` too.
 
 ```rust
 // scribe-assistant-wire
@@ -426,12 +428,13 @@ pub fn put_back(core: &Core, transcript_id: &str, word: &WrittenBy, now: DateTim
 - The pipe's security (a second account is refused, a name taken first is noticed), its timeouts, and a clean exit with a connection open.
 - The installer. `scribe-mcp.exe` is often running during an update, and Windows won't overwrite a running program. So PREINSTALL first renames it to `scribe-mcp-old.exe`, and the new one is written beside it: open chats keep the old one, and the next install removes it. If the rename fails, it is stopped by its full path, as the engines are. An uninstall stops and deletes both.
 - Real setup in Claude Code, Claude Desktop and Codex, from PowerShell and from WSL: whether `--` and the key arrive as documented, whether Codex's sandbox lets the program open the pipe, and how each shows `isError` texts.
-- Nothing in this design has run on Windows yet. The rename, the MSI with a running program and Scribe started as administrator are reasoning, not results.
+- **Proven on GitHub's Windows machines:** the real `scribe-mcp.exe` against the real pipe, a second account and the network refused, a name taken first, and updates and uninstalls with the program open, from the setup and from the MSI.
+- **Still not tried:** the real setup above, and Scribe started as administrator.
 
 ## 10. Defaults the owner can change
 
-The build goes ahead with these.
-Each is small to change until the page is shown (pull request 11).
+The app is built with these.
+Each is still small to change, but people who have connected an assistant would notice.
 
 1. **One Notes level covers both reading and saving.** A third switch per assistant is more to understand, and every save has Undo.
 2. **A new assistant starts at Today only for both.** Starting at Off is stricter, but the first chat would then fail.
