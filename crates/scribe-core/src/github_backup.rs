@@ -33,7 +33,11 @@ use crate::day_file::{self, Place, Removed};
 use crate::error::CommandError;
 use crate::transcript::Transcript;
 
+mod blob_sha;
+mod note_requests;
 mod zones;
+pub use blob_sha::blob_sha;
+pub use note_requests::{ListedFile, Listing, NoteFileError, NotesSeen, Round, Written};
 pub(crate) use zones::{Zone, ZonesSeen};
 
 const API_BASE: &str = "https://api.github.com";
@@ -782,17 +786,22 @@ fn answer(
         .text()
         .map_err(|error| passing(format!("Could not read GitHub's response. {error}")))?;
     if let Some(wait) = refusal(status, &headers, &text) {
-        return Err(SyncError {
-            error: CommandError::new(
-                "github_rate_limited",
-                "GitHub is taking no more requests for now. \
-                 Scribe backs up the rest by itself in a while.",
-            ),
-            retry: Some(Retry::Refused(wait)),
-            rest: None,
-        });
+        return Err(refused(wait));
     }
     Ok((status, text))
+}
+
+/// GitHub takes no more requests, for `wait` when it says how long.
+fn refused(wait: Option<Duration>) -> SyncError {
+    SyncError {
+        error: CommandError::new(
+            "github_rate_limited",
+            "GitHub is taking no more requests for now. \
+             Scribe backs up the rest by itself in a while.",
+        ),
+        retry: Some(Retry::Refused(wait)),
+        rest: None,
+    }
 }
 
 /// Whether an answer turns down the one file asked for, and says nothing
