@@ -391,7 +391,8 @@ function Run-Proofs {
     $fixed = (Heard "fix fx00001 0+4") -and (Rows $h)[0].Current.Name -like "*Bring the Fernwick plans*"
     Click-El (Btn $h "Every time")
     $rule = (Heard "every-time fx00001") -and [bool](Wait-Until "the rule's line" { Find-El $h "Send is now written as Bring." "Text" } 5)
-    Click-El (Btn $h "Close"); $gone = Fix-Gone $h
+    # The title bar has a Close too, above the box's.
+    Click-El (@(Btns $h "Close")[-1]); $gone = Fix-Gone $h
     Check "F" "fix-mouse" "A click on a word opens the box; what is typed is fixed there, then asked about" (Verdict ($said -eq "Send" -and $f.type -eq "Edit" -and $asked -and $fixed -and $rule -and $gone)) "a click on the first word opened the box on '$said' with the focus on $(Short $f); Bring typed over it and a click on Fix changed the entry: $fixed, and asked: $asked; Every time made the rule and said so: $rule; Close closed the box: $gone"
   }
 

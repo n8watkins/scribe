@@ -613,9 +613,9 @@ component WordLine {
     // lines between, and the last.
     if root.placed: Rectangle {
         property <length> end: root.row2 > root.row1 ? root.edge : root.x2;
-        x: max(0px, root.x1 - 2px);
+        x: max(0px, root.x1 - 1px);
         y: root.first-row * root.line;
-        width: min(root.width, self.end + 2px) - self.x;
+        width: min(root.width, self.end + 1px) - self.x;
         height: root.line;
         border-radius: 3px;
         background: root.mark;
@@ -631,7 +631,7 @@ component WordLine {
     if root.placed && root.last-row > root.first-row: Rectangle {
         x: 0;
         y: root.last-row * root.line;
-        width: root.last-row < root.row2 ? root.width : min(root.width, root.x2 + 2px);
+        width: root.last-row < root.row2 ? root.width : min(root.width, root.x2 + 1px);
         height: root.line;
         border-radius: 3px;
         background: root.mark;

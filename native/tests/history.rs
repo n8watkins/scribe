@@ -528,7 +528,14 @@ fn the_history_page_works_on_the_fixture_engine() {
     settle(&main, &ui);
     assert!(words.calls().contains(&"every-time fx00001".to_string()));
     assert_eq!(data.get_fix_message(), "Send is now written as Bring.");
-    with_role(&ui, "Close", AccessibleRole::Button)
+    // The title bar has a Close too, above the box's.
+    all(&ui, "Close")
+        .into_iter()
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .max_by(|a, b| {
+            let (a, b) = (a.absolute_position().y, b.absolute_position().y);
+            a.total_cmp(&b)
+        })
         .unwrap()
         .invoke_accessible_default_action();
     settle(&main, &ui);
