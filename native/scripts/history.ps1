@@ -456,8 +456,9 @@ function Run-Proofs {
     $order = @(Rows $h | Select-Object -First 3 | ForEach-Object { $_.Current.Name })
     $listed = $order[0] -like "*Buy more birdseed*" -and $order[2] -like "*A brass lantern goes*"
     # An entry that changes elsewhere while its box is open.
+    # Its first word is "A" by now, under 8 px wide.
     $r = Rect-Of @(Text-Stops $h)[2]
-    Click-At ($r.x + 8) ($r.y + 8); [void](Fix-Field $h)
+    Click-At ($r.x + 4) ($r.y + 8); [void](Fix-Field $h)
     Request "history-change fx00002 Somebody wrote this instead."
     Type-Keys "The"; Press "Enter"
     $said = [bool](Wait-Until "the change to be said" { Find-El $h "This entry has changed. Choose the word again." "Text" } 5)
