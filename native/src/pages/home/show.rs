@@ -224,6 +224,7 @@ pub fn show(ui: &ScribeWindow, model: &HomeModel) {
                 keys: h.keys.into(),
                 failed: h.failed,
                 tip: h.tip.into(),
+                under: h.under,
             })
             .collect(),
         |h| h.label.clone(),

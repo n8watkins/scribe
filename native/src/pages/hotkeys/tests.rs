@@ -7,8 +7,8 @@ use scribe_core::{
 use super::HotkeysController;
 use super::fixtures::FixtureHotkeys;
 use super::model::{
-    HotkeysModel, KeyName, Keystroke, Modifier, NOT_REGISTERED, PRESS_KEYS, Recorded, error_text,
-    format_hotkey, name_of_text, toggle_hint, voice_line, voice_pastes,
+    HotkeysModel, KeyName, Keystroke, Modifier, NOT_REGISTERED, PRESS_KEYS, Recorded, audio_pastes,
+    error_text, format_hotkey, name_of_text, toggle_hint,
 };
 use super::show::key_name;
 use scribe_core::settings::{OutputMode, TriggerEdge};
@@ -304,8 +304,8 @@ fn rows_say_what_today_says() {
     assert_eq!(rows[0].line, "Hold to record, release to transcribe");
     assert_eq!(rows[0].trigger, None);
     assert_eq!(
-        rows[1].line,
-        "Acts on release. Hold it and tap Q to dictate a note"
+        rows[1].line, "Acts on release. While you talk: Q saves a note. Press again for text.",
+        "the settings, which say whether A works, are not read yet"
     );
     assert_eq!(rows[1].bind_text, "~ (tilde)");
     assert_eq!(
@@ -318,14 +318,16 @@ fn rows_say_what_today_says() {
     );
     assert!(!rows[5].failed && !rows[5].line_is_error);
     assert!(model.hold_note());
+    // Q and A switch what records however it was started.
     assert_eq!(
-        toggle_hint(Some(TriggerEdge::Press), false, true),
-        "Acts on press. The hold-and-tap-Q note chord is off in this mode"
+        toggle_hint(Some(TriggerEdge::Press), Some(true)),
+        "Acts on press. While you talk: Q saves a note, A pastes the audio. Press again for text."
     );
     assert_eq!(
-        toggle_hint(Some(TriggerEdge::Release), false, false),
+        toggle_hint(Some(TriggerEdge::Release), None),
         "Acts on release"
     );
+    assert_eq!(toggle_hint(Some(TriggerEdge::Press), None), "Acts on press");
 
     // Before the status, the stored hotkeys, nothing marked failed.
     let mut model = HotkeysModel::new();
@@ -341,147 +343,74 @@ fn rows_say_what_today_says() {
     assert!(model.rows().iter().all(|r| !r.failed));
 }
 
-/// "Paste your voice" says what Shift does with the settings as they are:
-/// what the engine does (`send_voice::began`, `NoVoice::NotKept`), or the
-/// setting to change first, by the name its page gives it.
+/// A pastes the recording where the text would go, if it is kept
+/// (`send_voice::can_send`). History off changes nothing.
 #[test]
-fn paste_your_voice_says_what_shift_does_now() {
-    let settings = AppSettings::default();
-    assert!(voice_pastes(&settings), "it works with the defaults");
-    assert_eq!(
-        voice_line(&settings),
-        "Tap it while you talk. The pill turns green and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
-    );
-    // No pill, no word of it.
-    let hidden = AppSettings {
-        show_floating_pill: false,
-        ..settings.clone()
-    };
-    assert!(voice_pastes(&hidden));
-    assert_eq!(
-        voice_line(&hidden),
-        "Tap it while you talk and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
-    );
-    let not_kept = AppSettings {
-        save_audio_clips: false,
-        ..settings.clone()
-    };
-    assert!(!voice_pastes(&not_kept));
-    assert_eq!(
-        voice_line(&not_kept),
-        "Off while Save audio clips is off. Turn it on in Your data to paste your voice as a .wav file."
-    );
-    // The recording of a dictation goes where its text would: with Copy
-    // only and Save only nothing is pasted. History off changes nothing.
-    for (mode, pastes) in [
+fn audio_is_pasted_only_where_a_kept_recording_can_go() {
+    assert!(audio_pastes(&AppSettings::default()));
+    for (output_mode, pastes) in [
         (OutputMode::AutoPaste, true),
         (OutputMode::CopyAndPaste, true),
         (OutputMode::CopyClipboard, false),
         (OutputMode::SaveOnly, false),
     ] {
-        for history_enabled in [true, false] {
-            let settings = AppSettings {
-                output_mode: mode.clone(),
-                history_enabled,
-                ..settings.clone()
-            };
-            assert_eq!(voice_pastes(&settings), pastes, "{mode:?}");
-            assert_eq!(
-                voice_line(&settings).starts_with(
-                    "Off unless After dictation is Insert at cursor. Choose that in Dictation"
-                ),
-                !pastes,
-                "{mode:?}"
-            );
+        for save_audio_clips in [true, false] {
+            for history_enabled in [true, false] {
+                let settings = AppSettings {
+                    output_mode: output_mode.clone(),
+                    save_audio_clips,
+                    history_enabled,
+                    ..AppSettings::default()
+                };
+                assert_eq!(
+                    audio_pastes(&settings),
+                    pastes && save_audio_clips,
+                    "{output_mode:?}, {save_audio_clips}"
+                );
+            }
         }
     }
 }
 
-/// "Take a note" says what its keys and a tap on Alt do, or who has the keys.
+/// Toggle dictation's line follows the settings while the page is open, and
+/// it is the only row that names Q or A: with Hold to talk's keys down
+/// Windows may keep a letter for itself.
 #[test]
-fn take_a_note_says_who_has_its_keys() {
-    use scribe_core::hotkeys::{NOTE_KEY, NoteKeyStatus};
-    let mut model = HotkeysModel::new();
-    assert_eq!(model.note_row(), None, "the status is not read yet");
-    let engine = FixtureHotkeys::new(None);
-    model = loaded(&engine);
-    let row = model.note_row().unwrap();
-    assert_eq!(
-        row.line,
-        "Starts a note, and saves it when pressed again. Or tap Alt while you dictate to save that as a note; tap again to undo."
-    );
-    assert_eq!(row.bind_text, "Alt + ~ (tilde)");
-    assert!(!row.failed && !row.line_is_error);
-
-    // Another program has the keys: as any other hotkey's row.
-    engine.refuse(NOTE_KEY);
-    model = loaded(&engine);
-    let taken = model.note_row().unwrap();
-    assert!(taken.failed && taken.line_is_error);
-    assert_eq!(
-        taken.line,
-        CommandError::note_key_registration_failed(NOTE_KEY).message
-    );
-    model.status.as_mut().unwrap().note_key = Some(NoteKeyStatus {
-        shortcut: NOTE_KEY.into(),
-        registered: false,
-        used_by: None,
-        error: None,
-    });
-    assert_eq!(model.note_row().unwrap().line, NOT_REGISTERED);
-    // A copy without hotkeys blames no other program.
-    model.hotkeys_off = true;
-    assert!(!model.note_row().unwrap().failed);
-
-    // The person's own hotkey keeps its keys: no failure, and Alt works.
-    engine.allow(NOTE_KEY);
-    let mut own = engine.stored_hotkeys();
-    own.open_dashboard = NOTE_KEY.into();
-    engine.set_hotkeys(own);
-    model = loaded(&engine);
-    let row = model.note_row().unwrap();
-    assert_eq!(
-        row.line,
-        "Alt + ~ (tilde) is your hotkey for Open Scribe. Tap Alt while you dictate to save that as a note; tap again to undo."
-    );
-    assert!(!row.failed && !row.line_is_error);
-
-    // An app without the key has no row.
-    model.status.as_mut().unwrap().note_key = None;
-    assert_eq!(model.note_row(), None);
-}
-
-/// The row is no action's: it is not among the rows the page's callbacks
-/// name by their place, and it follows the settings while the page is open.
-#[test]
-fn paste_your_voice_follows_the_settings_and_is_no_action() {
+fn only_toggle_dictation_names_the_letters() {
     let engine = Arc::new(FixtureHotkeys::new(None));
     let page = HotkeysController::new(engine.clone());
-    assert_eq!(page.model().voice_line, None, "no row before the settings");
     page.start();
     page.wait_idle();
-    let starts = |page: &HotkeysController, words: &str| {
-        page.model()
-            .voice_line
-            .is_some_and(|l| l.starts_with(words))
-    };
-    assert!(starts(&page, "Tap it while you talk"));
-    assert_eq!(page.model().rows().len(), 6);
+    let line = |page: &HotkeysController| page.model().rows()[1].line.clone();
+    let both = "Acts on release. While you talk: Q saves a note, A pastes the audio. Press again for text.";
+    let only_q = "Acts on release. While you talk: Q saves a note. Press again for text.";
+    assert_eq!(line(&page), both);
+    let others = page.model().rows();
+    for row in others.iter().filter(|r| r.label != "Toggle dictation") {
+        assert!(
+            !row.line.contains(" Q ") && !row.line.contains(" A "),
+            "{row:?}"
+        );
+    }
     let settings = engine.edit_settings(|s| s.save_audio_clips = false);
     page.on_event(&CoreEvent::SettingsChanged(settings));
-    assert!(starts(&page, "Off while Save audio clips is off."));
+    assert_eq!(line(&page), only_q);
     let settings = engine.edit_settings(|s| s.save_audio_clips = true);
     page.on_event(&CoreEvent::SettingsChanged(settings));
-    assert!(starts(&page, "Tap it while you talk"));
+    assert_eq!(line(&page), both);
 
-    // Settings that cannot be read: no row that might not be true.
+    // A copy without hotkeys takes no letters.
+    let mut model = page.model();
+    model.hotkeys_off = true;
+    assert_eq!(model.rows()[1].line, "Acts on release");
+
+    // Settings that cannot be read: nothing that might not be true.
     let engine = Arc::new(FixtureHotkeys::new(None));
     engine.fail_next("The settings could not be read.");
     let page = HotkeysController::new(engine);
     page.start();
     page.wait_idle();
-    assert_eq!(page.model().rows().len(), 6);
-    assert_eq!(page.model().voice_line, None);
+    assert_eq!(line(&page), only_q);
 }
 
 #[test]
@@ -775,7 +704,7 @@ fn triggers_reset_and_refresh_reach_the_engine() {
     page.wait_idle();
     assert_eq!(
         page.model().rows()[1].line,
-        "Acts on press. The hold-and-tap-Q note chord is off in this mode"
+        "Acts on press. While you talk: Q saves a note, A pastes the audio. Press again for text."
     );
     engine.fail_next("The trigger could not be saved.");
     page.set_trigger(HotkeyAction::ToggleDictation, TriggerEdge::Release);

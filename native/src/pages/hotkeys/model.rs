@@ -5,16 +5,14 @@
 //! the button that records a new one; how a combination is recorded from
 //! the keys pressed; and how each change is saved.
 //!
-//! Two rows more than today's, whose keys can't be changed: "Paste your
-//! voice", which is always Shift ([`voice_line`]), and "Take a note"
-//! ([`HotkeysModel::note_row`]). They are not among [`HotkeysModel::rows`],
-//! whose places the page's callbacks name.
+//! Toggle dictation's line says more than today's: what Q and A do while
+//! something records ([`toggle_hint`]).
 
 use std::collections::HashMap;
 
 use scribe_core::{
     error::CommandError,
-    hotkeys::{HotkeyAction, HotkeyBindingStatus, HotkeyStatus, NOTE_KEY},
+    hotkeys::{HotkeyAction, HotkeyBindingStatus, HotkeyStatus},
     settings::{AppSettings, HotkeySettings, OutputMode, TriggerEdge},
 };
 
@@ -37,7 +35,6 @@ pub fn label(action: HotkeyAction) -> &'static str {
         HotkeyAction::OpenDashboard => "Open Scribe",
         HotkeyAction::DiscardDictation => "Discard recording",
         HotkeyAction::TransformSelection => "Transform selection",
-        HotkeyAction::NoteDictation => "Take a note",
     }
 }
 
@@ -52,81 +49,41 @@ pub fn hint(action: HotkeyAction) -> &'static str {
         HotkeyAction::TransformSelection => {
             "Tap, say how to rewrite the selected text, then tap again. Or type the instruction on the Local AI page."
         }
-        HotkeyAction::NoteDictation => {
-            "Starts a note, and saves it when pressed again. Or tap Alt while you dictate to save that as a note; tap again to undo."
+    }
+}
+
+/// Toggle's line, where its edge is chosen (`toggleHint`), and what Q and A
+/// do while the dictation it started records (`scribe_core::letter_keys`).
+/// `letters`: whether A pastes the audio, or `None` where no letter does
+/// anything. Not said of Hold to talk, whose keys are down then: Windows
+/// keeps some letters with them for itself (Ctrl+Win+Q).
+pub fn toggle_hint(trigger: Option<TriggerEdge>, letters: Option<bool>) -> &'static str {
+    match (trigger == Some(TriggerEdge::Press), letters) {
+        (true, None) => "Acts on press",
+        (true, Some(false)) => {
+            "Acts on press. While you talk: Q saves a note. Press again for text."
+        }
+        (true, Some(true)) => {
+            "Acts on press. While you talk: Q saves a note, A pastes the audio. Press again for text."
+        }
+        (false, None) => "Acts on release",
+        (false, Some(false)) => {
+            "Acts on release. While you talk: Q saves a note. Press again for text."
+        }
+        (false, Some(true)) => {
+            "Acts on release. While you talk: Q saves a note, A pastes the audio. Press again for text."
         }
     }
 }
 
-/// Toggle's line explains the note chord where its edge is chosen
-/// (`toggleHint`).
-pub fn toggle_hint(trigger: Option<TriggerEdge>, active: bool, supported: bool) -> &'static str {
-    if !supported {
-        return if trigger == Some(TriggerEdge::Press) {
-            "Acts on press"
-        } else {
-            "Acts on release"
-        };
-    }
-    if trigger == Some(TriggerEdge::Press) {
-        return "Acts on press. The hold-and-tap-Q note chord is off in this mode";
-    }
-    if active {
-        "Acts on release. Hold it and tap Q to dictate a note"
-    } else {
-        "Acts on release"
-    }
-}
-
-/// The row for Shift during a dictation (`scribe_core::send_voice`), which
-/// Home's list has too.
-pub const VOICE_LABEL: &str = "Paste your voice";
-/// Its key. No setting changes it.
-pub const VOICE_KEY: &str = "Shift";
-/// The words under a key that no setting changes, while its row is hovered.
-pub const VOICE_HINT: &str = "can't be changed";
-/// What a screen reader says for the key.
-pub const VOICE_KEY_NAME: &str = "Paste your voice: Shift. This key can't be changed.";
-
-/// Whether a dictation is pasted at all (`send_voice::began`): with the text
-/// only copied or saved, Shift chooses nothing.
-fn pastes(settings: &AppSettings) -> bool {
+/// Whether A during a dictation pastes the recording with `settings`, as
+/// `send_voice::can_send` decides it: a dictation is pasted, not only copied
+/// or saved, and its recording is kept.
+pub fn audio_pastes(settings: &AppSettings) -> bool {
     matches!(
         settings.output_mode,
         OutputMode::AutoPaste | OutputMode::CopyAndPaste
-    )
-}
-
-/// Whether Shift during a dictation pastes the recording with `settings`: a
-/// dictation is pasted, and its recording is kept (`NoVoice::NotKept`).
-pub fn voice_pastes(settings: &AppSettings) -> bool {
-    pastes(settings) && settings.save_audio_clips
-}
-
-/// The line under "Paste your voice": what Shift does, or what to turn on
-/// first, named as its page names it.
-pub fn voice_line(settings: &AppSettings) -> &'static str {
-    if !pastes(settings) {
-        "Off unless After dictation is Insert at cursor. Choose that in Dictation to paste your voice as a .wav file."
-    } else if !settings.save_audio_clips {
-        "Off while Save audio clips is off. Turn it on in Your data to paste your voice as a .wav file."
-    } else if !settings.show_floating_pill {
-        "Tap it while you talk and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
-    } else {
-        "Tap it while you talk. The pill turns green and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
-    }
-}
-
-/// The row of the note key (`hotkeys::NOTE_KEY`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteRow {
-    pub line: String,
-    pub line_is_error: bool,
-    /// Another program has the key.
-    pub failed: bool,
-    pub bind_text: String,
-    /// What a screen reader says for the key.
-    pub bind_name: String,
+    ) && settings.save_audio_clips
 }
 
 /// A binding that the status says is not registered, with no reason of its
@@ -360,9 +317,9 @@ pub struct HotkeysModel {
     pub status: Option<HotkeyStatus>,
     /// The stored hotkeys, for rows before (or without) a status.
     pub stored: Option<HotkeySettings>,
-    /// The line of "Paste your voice" ([`voice_line`]); no row until the
+    /// Whether A pastes the audio ([`audio_pastes`]); not said until the
     /// settings are read.
-    pub voice_line: Option<&'static str>,
+    pub audio: bool,
     /// The status is being read (`statusLoading`); true until the first
     /// read ends.
     pub loading: bool,
@@ -419,7 +376,7 @@ impl HotkeysModel {
     /// The settings as they are stored now (the page opened, a change).
     pub fn set_settings(&mut self, settings: &AppSettings) {
         self.stored = Some(settings.hotkeys.clone());
-        self.voice_line = Some(voice_line(settings));
+        self.audio = audio_pastes(settings);
     }
 
     /// A status read starts (the page opened, Refresh).
@@ -459,34 +416,10 @@ impl HotkeysModel {
             .collect()
     }
 
-    /// "Take a note": no row before the status is read, nor in an app without
-    /// the key.
-    pub fn note_row(&self) -> Option<NoteRow> {
-        let key = self.status.as_ref()?.note_key.as_ref()?;
-        let failed = !self.hotkeys_off && !key.registered && key.used_by.is_none();
-        let shown = format_hotkey(NOTE_KEY);
-        let name = label(HotkeyAction::NoteDictation);
-        let line = match key.used_by {
-            _ if failed => key.error.clone().unwrap_or_else(|| NOT_REGISTERED.into()),
-            Some(action) => format!(
-                "{shown} is your hotkey for {}. Tap Alt while you dictate to save that as a note; tap again to undo.",
-                label(action)
-            ),
-            None => hint(HotkeyAction::NoteDictation).into(),
-        };
-        Some(NoteRow {
-            line,
-            line_is_error: failed,
-            failed,
-            bind_name: format!("{name}: {shown}. This key can't be changed."),
-            bind_text: shown,
-        })
-    }
-
     pub fn rows(&self) -> Vec<RowView> {
-        let note_active = self.status.as_ref().is_some_and(|s| s.note_chord_active);
         // Assume support until the status loads, so Windows never flickers.
-        let note_supported = self.status.as_ref().is_none_or(|s| s.note_chord_supported);
+        let supported = self.status.as_ref().is_none_or(|s| s.note_chord_supported);
+        let letters = (supported && !self.hotkeys_off).then_some(self.audio);
         let capturing = self.capture.action;
         self.bindings()
             .into_iter()
@@ -510,10 +443,7 @@ impl HotkeysModel {
                 } else if let Some(reason) = &binding.disabled_reason {
                     (reason.clone(), false)
                 } else if action == HotkeyAction::ToggleDictation {
-                    (
-                        toggle_hint(binding.trigger, note_active, note_supported).to_string(),
-                        false,
-                    )
+                    (toggle_hint(binding.trigger, letters).to_string(), false)
                 } else {
                     (hint(action).to_string(), false)
                 };

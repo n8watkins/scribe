@@ -5,11 +5,11 @@
 //! pattern and tolerance as the notices' (`tests/toasts_pictures.rs`), at
 //! twice the size, since the pill is small.
 //!
-//! Scenes: a text recording to compare with (`text`), the same as voice in
+//! Scenes: a text recording to compare with (`text`), the same as audio in
 //! each display mode (`voice-bar`, `voice-dot`, `voice-text`), what follows
 //! the stop (`sending`), and how it ended (`sent`, `sent-text`, and one
-//! `typed-*` for each reason text went out instead). `note-bar` and
-//! `note-dot` are a voice made a note with Alt.
+//! `typed-*` for each reason text went out instead). `note-bar`, `note-dot`
+//! and `note-text` are an audio made a note with Q.
 //!
 //! Refresh with `SCRIBE_PILL_GOLDENS=1 cargo test --test pill_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -27,6 +27,7 @@ use scribe_core::{
     dictation::{DictationResult, DictationStatus},
     events::{CoreEvent, RecordingNotePayload},
     incremental::PartialTranscriptEvent,
+    letter_keys::Works,
     send_voice::{NoVoice, VoiceSendEvent},
     settings::{AppSettings, PillDisplayMode},
     transcript::Transcript,
@@ -149,7 +150,7 @@ fn transcribed(text: &str) {
 
 const SAID: &str = "Can you check the login flow and tell me why it signs me out?";
 
-const SCENES: [&str; 14] = [
+const SCENES: [&str; 15] = [
     "text",
     "voice-bar",
     "voice-dot",
@@ -164,13 +165,14 @@ const SCENES: [&str; 14] = [
     "typed-unsure",
     "note-bar",
     "note-dot",
+    "note-text",
 ];
 
 /// Brings the pill to `name`. Microphone levels are fed through `advance`.
 fn scene(name: &str, advance: &dyn Fn(u64)) {
     let mode = match name {
         "voice-dot" | "note-dot" => PillDisplayMode::Dot,
-        "voice-text" | "sent-text" => PillDisplayMode::VisualizerWithText,
+        "voice-text" | "note-text" | "sent-text" => PillDisplayMode::VisualizerWithText,
         _ => PillDisplayMode::Visualizer,
     };
     send(CoreEvent::SettingsChanged(AppSettings {
@@ -192,6 +194,10 @@ fn scene(name: &str, advance: &dyn Fn(u64)) {
         microphone_fallback: false,
     }));
     status(AppStatus::Recording);
+    send(CoreEvent::LetterKeys(Works {
+        note: true,
+        voice: true,
+    }));
     if name != "text" {
         send(CoreEvent::VoiceSend(VoiceSendEvent::Recording {
             voice: true,
@@ -212,7 +218,7 @@ fn scene(name: &str, advance: &dyn Fn(u64)) {
         }));
         advance(40);
     }
-    if name == "voice-text" {
+    if name == "voice-text" || name == "note-text" {
         send(CoreEvent::PartialTranscript(PartialTranscriptEvent {
             session_id: "s".into(),
             text: SAID.into(),
@@ -222,7 +228,8 @@ fn scene(name: &str, advance: &dyn Fn(u64)) {
     }
     let transcript_id = "t1".to_string();
     let why = match name {
-        "text" | "voice-bar" | "voice-dot" | "voice-text" | "note-bar" | "note-dot" => return,
+        "text" | "voice-bar" | "voice-dot" | "voice-text" => return,
+        "note-bar" | "note-dot" | "note-text" => return,
         "sending" => {
             status(AppStatus::Pasting);
             return;

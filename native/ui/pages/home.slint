@@ -67,6 +67,9 @@ export struct HomeHotkey {
     failed: bool,
     // The row's `title` when it failed.
     tip: string,
+    // A line that belongs to the row above, with no keys: `label` is drawn,
+    // `tip` is what a screen reader says.
+    under: bool,
 }
 
 export global HomeData {
@@ -618,9 +621,8 @@ component HotkeysCard inherits Rectangle {
     in property <bool> compact;
     property <int> count: HomeData.hotkeys.length;
     property <length> row-min: root.compact ? 28px : 38px;
-    // The closest the rows stand: eight of them fit the Compact window under
-    // the banner that asks for a model.
-    property <length> row-least: 27px;
+    // The closest the rows stand: the Compact window's.
+    property <length> row-least: 28px;
     // The note wraps in a narrow card (two lines in the Compact window).
     property <length> note: HomeData.hotkey-note != "" ? 8px + note-text.preferred-height : 0px;
     property <length> inner-width: root.width - 2 * (12px + Theme.hairline);
@@ -660,7 +662,7 @@ component HotkeysCard inherits Rectangle {
         width: root.inner-width;
         height: root.pitch;
         accessible-role: AccessibleRole.text;
-        accessible-label: hotkey.label + ": " + hotkey.keys + (hotkey.failed ? ". " + hotkey.tip : "");
+        accessible-label: hotkey.under ? hotkey.tip : hotkey.label + ": " + hotkey.keys + (hotkey.failed ? ". " + hotkey.tip : "");
         if hotkey.failed: Icon {
             x: 0;
             y: (parent.height - self.height) / 2;
@@ -670,20 +672,22 @@ component HotkeysCard inherits Rectangle {
         }
         Label {
             x: hotkey.failed ? 18px : 0px;
-            y: (parent.height - self.height) / 2;
-            width: parent.width - self.x - keys.width - 10px;
+            // A line under a row stands closer to that row.
+            y: (parent.height - self.height) / (hotkey.under ? 4 : 2);
+            width: parent.width - self.x - (hotkey.under ? 0px : keys.width + 10px);
             text: hotkey.label;
-            font-size: 12px;
-            color: hotkey.failed ? Theme.p.danger : Theme.p.text-secondary;
+            font-size: hotkey.under ? 11.5px : 12px;
+            color: hotkey.failed ? Theme.p.danger : hotkey.under ? Theme.p.text-muted : Theme.p.text-secondary;
         }
         keys := Kbd {
+            visible: !hotkey.under;
             x: parent.width - self.width;
             y: (parent.height - self.height) / 2;
             width: self.preferred-width;
             text: hotkey.keys;
             failed: hotkey.failed;
         }
-        if i < root.count - 1: Rectangle {
+        if i < root.count - 1 && !HomeData.hotkeys[i + 1].under: Rectangle {
             y: parent.height - Theme.hairline;
             height: Theme.hairline;
             background: Theme.line(0.1);

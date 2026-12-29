@@ -10,7 +10,7 @@
 //! (Paste last transcript recording with Ctrl and Alt held), `error` (a
 //! binding Windows refused, a refused change on another row and a status
 //! that could not be read), `compact` (960 x 660) and `voice-off` (the same
-//! with "Save audio clips" off: "Paste your voice" says what to turn on).
+//! with "Save audio clips" off: Toggle dictation's line names no A).
 //!
 //! `default-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `default` scene with Local AI on (Transform selection's own hint wraps to

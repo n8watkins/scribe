@@ -12,7 +12,7 @@
 use scribe_core::{
     app_state::AppStatus,
     error::CommandError,
-    hotkeys::{HotkeyAction, NOTE_KEY},
+    hotkeys::HotkeyAction,
     models::{DEFAULT_MODEL_ID, PARAKEET_V3_ID},
     output::{ClipboardPreservation, OutputResult},
     settings::{AppSettings, GpuAcceleration, OutputMode, PasteMethod},
@@ -26,7 +26,7 @@ use crate::nav::Page;
 use crate::pages::history::model::{
     Zone, format_count, format_date_time, format_duration, format_number,
 };
-use crate::pages::hotkeys::model::{VOICE_LABEL, voice_pastes};
+use crate::pages::hotkeys::model::audio_pastes;
 
 /// `HINT_CHAR_LIMIT` (`app/src/lib/promptBudget.ts`): the custom words
 /// Whisper sees in full.
@@ -57,10 +57,18 @@ pub const HOTKEY_ORDER: [HotkeyAction; 6] = [
     HotkeyAction::TransformSelection,
 ];
 
-/// What "Paste your voice" shows as its keys: Home has no room for a line
-/// under a name, so they say when to press Shift. Short enough to stand
-/// beside the name in the card at its narrowest, 250 px.
-pub const VOICE_KEYS: &str = "Shift as you talk";
+/// The line under Toggle dictation: what Q and A do while it records, short
+/// enough for the card at its narrowest, 250 px, and what a screen reader
+/// says for it. The Hotkeys page's line has room for more.
+pub const LETTERS: [&str; 2] = [
+    "While you talk: Q note, A audio",
+    "In Toggle dictation, while you talk: Q saves a note, A pastes the audio. Press again for text.",
+];
+/// The same when no audio is pasted: A is an ordinary key then.
+pub const LETTER_Q: [&str; 2] = [
+    "While you talk: Q note",
+    "In Toggle dictation, while you talk: Q saves a note. Press again for text.",
+];
 
 pub fn hotkey_label(action: HotkeyAction) -> &'static str {
     match action {
@@ -70,7 +78,6 @@ pub fn hotkey_label(action: HotkeyAction) -> &'static str {
         HotkeyAction::OpenDashboard => "Open Scribe",
         HotkeyAction::DiscardDictation => "Discard recording",
         HotkeyAction::TransformSelection => "Transform selection",
-        HotkeyAction::NoteDictation => "Take a note",
     }
 }
 
@@ -83,7 +90,6 @@ fn hotkey_value(settings: &AppSettings, action: HotkeyAction) -> &str {
         HotkeyAction::OpenDashboard => &h.open_dashboard,
         HotkeyAction::DiscardDictation => &h.discard_dictation,
         HotkeyAction::TransformSelection => &h.transform_selection,
-        HotkeyAction::NoteDictation => NOTE_KEY,
     }
 }
 
@@ -331,6 +337,9 @@ pub struct HotkeyRow {
     pub failed: bool,
     /// The row's `title` when it failed, or empty.
     pub tip: &'static str,
+    /// Not a hotkey of its own but a line that belongs to the row above, with
+    /// no keys: `label` is drawn and `tip` is what a screen reader says.
+    pub under: bool,
 }
 
 /// An action on the last transcript, while it runs.
@@ -867,66 +876,71 @@ impl HomeModel {
         ]
     }
 
-    /// The hotkey rows Home lists, and the Hotkeys page's "Paste your voice"
-    /// and "Take a note" under the key that starts the dictation. The first is
-    /// there only while Shift does paste the recording, the second while its
-    /// keys are not another hotkey of the person's: the Hotkeys page says
-    /// more.
+    /// The hotkey rows Home lists, and what Q and A do under Toggle dictation,
+    /// which is the only one it is true of: with Hold to talk's keys down
+    /// Windows may keep a letter for itself. A copy without global hotkeys
+    /// takes no letters.
     pub fn hotkey_rows(&self) -> Vec<HotkeyRow> {
         let mut rows = self.action_rows();
         let toggle = hotkey_label(HotkeyAction::ToggleDictation);
-        if !self.hotkeys.managed_by_desktop
+        if !self.hotkeys.off
+            && !self.hotkeys.managed_by_desktop
             && let Some(at) = rows.iter().position(|r| r.label == toggle)
         {
-            let voice = voice_pastes(&self.settings).then(|| HotkeyRow {
-                label: VOICE_LABEL,
-                keys: VOICE_KEYS.into(),
-                failed: false,
-                tip: "",
-            });
-            let note = self
-                .hotkeys
-                .note_key
-                .then(|| self.action_row(HotkeyAction::NoteDictation));
-            rows.splice(at + 1..at + 1, voice.into_iter().chain(note));
+            let [label, tip] = if audio_pastes(&self.settings) {
+                LETTERS
+            } else {
+                LETTER_Q
+            };
+            rows.insert(
+                at + 1,
+                HotkeyRow {
+                    label,
+                    keys: String::new(),
+                    failed: false,
+                    tip,
+                    under: true,
+                },
+            );
         }
         rows
     }
 
     /// The rows of the engine's own hotkeys.
     fn action_rows(&self) -> Vec<HotkeyRow> {
-        let ai = self.settings.notes_analysis_enabled;
+        let s = &self.settings;
+        let desktop = self.hotkeys.managed_by_desktop;
         HOTKEY_ORDER
             .into_iter()
-            .filter(|a| *a != HotkeyAction::TransformSelection || ai)
+            .filter(|a| *a != HotkeyAction::TransformSelection || s.notes_analysis_enabled)
             .filter(|a| HOME_HOTKEYS.contains(a) || self.hotkey_failed(*a))
-            .map(|action| self.action_row(action))
+            .map(|action| {
+                let failed = self.hotkey_failed(action);
+                let keys = if desktop {
+                    self.hotkeys
+                        .system_triggers
+                        .iter()
+                        .find(|(a, _)| *a == action)
+                        .map(|(_, k)| k.clone())
+                        .unwrap_or_else(|| "Not set".into())
+                } else {
+                    format_hotkey(hotkey_value(s, action))
+                };
+                HotkeyRow {
+                    label: hotkey_label(action),
+                    keys,
+                    failed,
+                    tip: match (failed, desktop) {
+                        (false, _) => "",
+                        (true, true) => "Your desktop hasn't assigned keys to this yet.",
+                        (true, false) => {
+                            "Not registered. Another app may already use this shortcut."
+                        }
+                    },
+                    under: false,
+                }
+            })
             .collect()
-    }
-
-    fn action_row(&self, action: HotkeyAction) -> HotkeyRow {
-        let desktop = self.hotkeys.managed_by_desktop;
-        let failed = self.hotkey_failed(action);
-        let keys = if desktop {
-            self.hotkeys
-                .system_triggers
-                .iter()
-                .find(|(a, _)| *a == action)
-                .map(|(_, k)| k.clone())
-                .unwrap_or_else(|| "Not set".into())
-        } else {
-            format_hotkey(hotkey_value(&self.settings, action))
-        };
-        HotkeyRow {
-            label: hotkey_label(action),
-            keys,
-            failed,
-            tip: match (failed, desktop) {
-                (false, _) => "",
-                (true, true) => "Your desktop hasn't assigned keys to this yet.",
-                (true, false) => "Not registered. Another app may already use this shortcut.",
-            },
-        }
     }
 
     /// Whether `action`'s shortcut failed to register. In a copy that takes
