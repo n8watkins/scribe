@@ -3,7 +3,7 @@
 //! no sidebar entry, no search result, no navigation and no proof request,
 //! with developer settings on or off. A test copy started with
 //! `--unfinished-pages` has its entry under Connections, after GitHub
-//! backup, and an empty page under its title. Which copy may show it is
+//! backup, and the page under its title. Which copy may show it is
 //! tested in `src/this_copy.rs`, and that `main` asks there in
 //! `tests/start_and_exit.rs`. One test, so the testing backend is set up
 //! once.

@@ -388,7 +388,9 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
     // and publishes the engine's status either way.
     core.warm_transcriber().sync_with_settings(&settings);
     // The pipe opens only when the user has added an assistant.
-    core.assistants().start(&core, &name_of_this_copy(&host));
+    let copy = name_of_this_copy(&host);
+    core.assistants().start(&core, &copy);
+    host.state().set_assistant_copy(copy);
 
     log::info!("Scribe setup complete (native shell)");
     Ok(core)
