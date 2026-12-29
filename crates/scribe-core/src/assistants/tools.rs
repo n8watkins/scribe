@@ -20,6 +20,7 @@ use super::{
     activity::{record, Afterwards},
     input::Input,
     store::{Access, Action, Assistant, Count, Entry, Kind, Level, Position, Search},
+    suggestions::{Outcome, Proposal, MAX_HEARD, MAX_WRITTEN},
 };
 use crate::{
     core::Core,
@@ -33,6 +34,7 @@ use crate::{
     process_info::{self, ProcessMemory},
     settings::AppSettings,
     sync_history::SyncOutcome,
+    text_replace::TextReplacement,
     transcript::TranscriptOrigin,
 };
 
@@ -45,6 +47,11 @@ const MAX_COPIED: usize = 100_000;
 const MAX_NOTE_TEXT: usize = 20_000;
 const MAX_TITLE: usize = 100;
 const MAX_REPLACEMENTS: usize = 500;
+const PROPOSE: &str = "propose_replacements";
+const MAX_SUGGESTIONS: usize = 20;
+const MAX_REASON: usize = 200;
+/// Entries that one suggestion can name.
+const MAX_SEEN_IN: usize = 10;
 
 /// Answers one request, when it is `now` on a computer in `zone`.
 pub fn answer<Z: TimeZone>(
@@ -204,6 +211,11 @@ fn with_database<Z: TimeZone>(
         return Err(ToolError::no_key());
     }
     let memory = core.assistants().memory();
+    // Before the database is locked, because it can read the file.
+    let rules = match &request.call {
+        Call::Tool { name, .. } if name == PROPOSE => core.replacements().current().rows,
+        _ => Vec::new(),
+    };
     let db = core.backend().db().map_err(failed)?;
     if !wanted() {
         return Err(ToolError::busy());
@@ -245,10 +257,7 @@ fn with_database<Z: TimeZone>(
         "search_transcripts" => call.search_transcripts(arguments),
         "save_note" => call.save_note(arguments),
         "get_scribe_info" => call.get_scribe_info(arguments),
-        "propose_replacements" => {
-            log::warn!("An assistant suggested replacements, which this version can't take yet");
-            Err(ToolError::failed())
-        }
+        PROPOSE => call.propose_replacements(arguments, &rules),
         // The program knows the same tools, unless it is of another version.
         _ => Err(ToolError::version()),
     }
@@ -424,7 +433,7 @@ impl<Z: TimeZone> ToolCall<'_, Z> {
 
     fn save_note(&mut self, arguments: &Value) -> Result<Reply, ToolError> {
         let input = Input::new(arguments, &["transcript_ids", "text", "title"])?;
-        let ids = input.texts("transcript_ids", MAX_NOTE_IDS)?;
+        let ids = input.texts("transcript_ids", 1..=MAX_NOTE_IDS)?;
         let text = input.text("text", MAX_NOTE_TEXT)?;
         let title = input.text("title", MAX_TITLE)?.map(str::trim);
         if title.is_some_and(|title| {
@@ -557,6 +566,109 @@ impl<Z: TimeZone> ToolCall<'_, Z> {
         Ok(copies.join("\n\n"))
     }
 
+    /// Suggests replacements to the user. The answer never says how many
+    /// dictations one would change, nor anything else of the history.
+    fn propose_replacements(
+        &mut self,
+        arguments: &Value,
+        rules: &[TextReplacement],
+    ) -> Result<Reply, ToolError> {
+        let input = Input::new(arguments, &["suggestions"])?;
+        let given = input.objects(
+            "suggestions",
+            &["heard", "written", "reason", "transcript_ids"],
+            MAX_SUGGESTIONS,
+        )?;
+        let mut proposals = Vec::with_capacity(given.len());
+        for one in &given {
+            let reason = one.required_text("reason", MAX_REASON)?;
+            if reason.trim().is_empty() {
+                return Err(one.bad("reason", "must not be empty"));
+            }
+            proposals.push(Proposal {
+                heard: one.required_text("heard", MAX_HEARD)?,
+                written: one.required_text("written", MAX_WRITTEN)?,
+                reason,
+                transcript_ids: one
+                    .texts("transcript_ids", 0..=MAX_SEEN_IN)?
+                    .unwrap_or_default(),
+            });
+        }
+        let mut unreadable = Vec::new();
+        for id in proposals.iter().flat_map(|one| &one.transcript_ids) {
+            if !unreadable.contains(id) && self.access.entry(id).map_err(failed)?.is_none() {
+                unreadable.push(*id);
+            }
+        }
+        if !unreadable.is_empty() {
+            return Err(ToolError::not_found(&unreadable));
+        }
+        if !(self.wanted)() {
+            return Err(ToolError::busy());
+        }
+
+        let sql = |error| failed(CommandError::database(error));
+        let saving = self.db.conn.unchecked_transaction().map_err(sql)?;
+        let mut results = Vec::with_capacity(proposals.len());
+        let mut new = 0;
+        for proposal in &proposals {
+            let (outcome, is_new) = self
+                .db
+                .propose(
+                    self.assistant,
+                    self.sees_everything(),
+                    proposal,
+                    rules,
+                    self.now,
+                )
+                .map_err(failed)?;
+            new += u32::from(is_new);
+            let mut result = json!({ "heard": proposal.heard, "result": outcome.name() });
+            if let Outcome::Refused(why) = outcome {
+                result["why"] = why.into();
+            }
+            results.push(result);
+        }
+        if new > 0 {
+            let event = record(
+                self.db,
+                self.assistant,
+                self.now,
+                Action::Suggested,
+                new,
+                None,
+                None,
+            )
+            .map_err(failed)?;
+            let waiting = self.db.waiting_suggestions(None).map_err(failed)?;
+            saving.commit().map_err(sql)?;
+            self.afterwards.event(event);
+            self.afterwards
+                .event(CoreEvent::SuggestionsChanged { waiting });
+            // Also when the settings can't be read, as for a note.
+            if self
+                .db
+                .get_settings()
+                .map_or(true, |settings| settings.notifications_enabled)
+            {
+                self.afterwards.say_it_suggested(self.assistant, new);
+            }
+        }
+        let mut fields = self.fields();
+        fields.insert("suggestions".into(), results.into());
+        fields.insert(
+            "message".into(),
+            "The user can review this in Scribe, under Words.".into(),
+        );
+        Ok(Reply::Ready(fields.into()))
+    }
+
+    /// Whether it may read all dictations and all notes. What can be about
+    /// either is told in full only then.
+    fn sees_everything(&self) -> bool {
+        (self.assistant.dictations, self.assistant.notes) == (Level::Everything, Level::Everything)
+    }
+
     fn get_scribe_info(&self, arguments: &Value) -> Result<Reply, ToolError> {
         #[derive(Clone, Copy)]
         enum Subject {
@@ -581,8 +693,7 @@ impl<Z: TimeZone> ToolCall<'_, Z> {
         }
         // Problems and backups can be of dictations and of notes, so an
         // assistant sees more than today's only when it may read all of both.
-        let everything = (self.assistant.dictations, self.assistant.notes)
-            == (Level::Everything, Level::Everything);
+        let everything = self.sees_everything();
         match subject {
             Subject::Words => {
                 let settings = self.db.get_settings().map_err(failed)?;

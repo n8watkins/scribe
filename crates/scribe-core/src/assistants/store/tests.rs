@@ -329,6 +329,42 @@ fn what_is_more_than_30_days_old_is_forgotten() {
     assert_eq!(lines, 2);
 }
 
+/// The Words page says who suggested what.
+#[test]
+fn an_assistant_is_kept_while_its_suggestions_are_shown() {
+    let db = Database::in_memory().unwrap();
+    let (gone, kept) = ("2026-11-28T11:59:59Z", "2026-11-28T12:00:01Z");
+    for (name, state, decided) in [
+        ("still waits", "waiting", None),
+        ("just decided", "approved", Some(kept)),
+        ("long decided", "approved", Some(gone)),
+    ] {
+        let (assistant, _) = db.add_assistant(name, utc("2026-01-01T00:00:00Z")).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO suggestions (id, heard, heard_key, written, source, assistant_id,
+                                          state, created_at, decided_at)
+                 VALUES (?1, ?1, ?1, 'x', 'assistant', ?2, ?3, ?4, ?5)",
+                params![
+                    name,
+                    assistant.id,
+                    state,
+                    utc(gone).to_rfc3339(),
+                    decided.map(|at| utc(at).to_rfc3339())
+                ],
+            )
+            .unwrap();
+        db.disconnect_assistant(&assistant.id, utc(gone)).unwrap();
+    }
+    db.forget_old_assistants(utc(NOON)).unwrap();
+    let left = db.conn.query_row(
+        "SELECT group_concat(name, ', ') FROM (SELECT name FROM assistants ORDER BY name)",
+        [],
+        |row| row.get::<_, String>(0),
+    );
+    assert_eq!(left.unwrap(), "just decided, still waits");
+}
+
 #[test]
 fn a_search_finds_words_days_and_kinds() {
     let db = Database::in_memory().unwrap();

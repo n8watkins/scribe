@@ -291,8 +291,12 @@ fn a_real_assistant_reads_saves_and_is_disconnected() {
         error_text(&answer),
         ToolError::bad_input("text", "must not be empty").message
     );
-    let answer = assistant.call(4, "propose_replacements", json!({}));
-    assert_eq!(error_text(&answer), ToolError::failed().message);
+    let suggestion = json!({"heard": "nate bulds", "written": "n8builds", "reason": "Its name."});
+    let suggestions = json!({ "suggestions": [suggestion] });
+    let answer = assistant.call(4, "propose_replacements", suggestions);
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let review = assistants::suggestions::list(&scribe.core, Utc::now()).unwrap();
+    assert_eq!(review.waiting[0].suggestion.written, "n8builds");
 
     assistants::disconnect(&scribe.core, &id, Utc::now()).unwrap();
     let answer = assistant.call(5, "search_transcripts", json!({}));

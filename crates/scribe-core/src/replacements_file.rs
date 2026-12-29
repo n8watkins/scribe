@@ -128,7 +128,7 @@ pub fn parse(text: &str) -> (Vec<TextReplacement>, Vec<usize>) {
     (rows, skipped)
 }
 
-fn format_row(row: &TextReplacement) -> String {
+pub(crate) fn format_row(row: &TextReplacement) -> String {
     format!("{} -> {}", row.from.trim(), row.to.trim())
 }
 
