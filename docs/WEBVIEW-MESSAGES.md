@@ -144,7 +144,7 @@ Toasts and the page-level error lines.
 | Text | File:line | When it shows | Native on main |
 | --- | --- | --- | --- |
 | History is disabled. Existing records remain available until you delete them. | `History.tsx:711` | the "Keep history" setting is off | yes, `native/ui/pages/history.slint:888` |
-| No notes yet. Hold ~ and tap Q to dictate one. | `History.tsx:727` | the Notes tab has no entries | yes, `native/src/pages/history/model.rs:416` |
+| No notes yet. Hold ~ and tap Q to dictate one. | `History.tsx:727` | the Notes tab has no entries | yes, as "No notes yet. Tap ~, then Q, to dictate one.", `native/src/pages/history/model.rs:427` |
 | No local transcript records match this view yet. | `History.tsx:728` | the list is empty with a search, filter or no history | yes, `native/src/pages/history/model.rs:418` |
 | Still nothing heard in that recording. | `History.tsx:154` | "Transcribe anyway" found no words again | not in native |
 | History is off, so it is not saved there. Paste last has it: "${text}" | `nothingHeard.ts:46` | "Transcribe anyway" worked while History is off (notice, also the toast on Home) | not in native |

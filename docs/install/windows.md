@@ -53,7 +53,7 @@ If Windows privacy settings block microphone access for desktop apps, turn it on
 | Hold-to-talk hotkey | Yes. Default `Ctrl+Win`, a modifier-only chord. |
 | Toggle hotkey | Yes. Default `` ` `` on its own, acting on release. |
 | Modifier-only chords (such as `Ctrl+Win`) | Yes |
-| Dictate a note (hold the toggle key, tap `Q`) | Yes, Windows only |
+| Save a dictation as a note (tap `Q` while you talk) | Yes, Windows only |
 | Paste into the app in front | Yes; terminals get the right paste for a console. Apps running as administrator can't receive it, so the text is copied for you instead. |
 | Type it out (Direct Insert) | Yes |
 | Clipboard restored after a paste | Yes: text, images and files |
@@ -71,15 +71,21 @@ If Windows privacy settings block microphone access for desktop apps, turn it on
 |---|---|
 | Hold to talk | `Ctrl+Win` |
 | Toggle dictation | `` ` `` (left of `1`) |
-| Dictate a note | hold `` ` `` and tap `Q` |
-| Paste your voice (new Windows app) | tap `Shift` while you talk |
+| Save it as a note | tap `Q` while you talk in toggle mode |
+| Paste the audio (new Windows app) | tap `A` while you talk in toggle mode |
 | Paste last transcript | `Ctrl+Alt+V` |
 | Transform selection | `Ctrl+Alt+R` |
 | Discard recording | `Ctrl+Alt+X` |
 | Open dashboard | `Ctrl+Alt+F` |
 
 Rebind them on the **Hotkeys** page, which reports conflicts.
-The `Q` of a note and the `Shift` of **Paste your voice** can't be changed.
+
+`Q` and `A` can't be changed.
+Each is a switch: tap it again and you get text as usual, or tap the other one to change your mind.
+You keep recording until you stop as always, and the pill says what you will get.
+While you record, Scribe keeps the plain letters `q` and `a` for this, so the app in front doesn't get them; `Shift+A`, `Ctrl+A` and `Ctrl+Q` still reach it.
+`A` stays an ordinary key while **Save audio clips** is off or **After dictation** doesn't paste.
+With hold to talk on `Ctrl+Win`, only `A` works: Windows keeps `Ctrl+Win+Q` for Quick Assist, so start a note with `` ` ``.
 
 ## Where your data lives
 

@@ -55,18 +55,6 @@ impl CommandError {
         )
     }
 
-    /// The same for the note key, which can't be changed: it names the other
-    /// way to take a note.
-    pub fn note_key_registration_failed(shortcut: &str) -> Self {
-        Self::new(
-            "hotkey_registration_failed",
-            format!(
-                "Could not register {}. Another app may already be using this shortcut. Tap Alt while you dictate to save that as a note.",
-                shortcut
-            ),
-        )
-    }
-
     pub fn invalid_hotkey(shortcut: &str, error: impl std::fmt::Display) -> Self {
         Self::new(
             "invalid_hotkey",

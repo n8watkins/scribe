@@ -74,6 +74,7 @@ pub mod events {
         dictation::{DictationEmptyPayload, DictationResult, DictationSaveFailedPayload},
         hotkeys::HotkeyRegistrationFailure,
         incremental::PartialTranscriptEvent,
+        letter_keys::Works,
         mic_check::MicrophoneOffPayload,
         model_manager::ModelDownloadProgress,
         output::{OutputFailedPayload, OutputResult, OutputStartedPayload},
@@ -107,6 +108,11 @@ pub mod hotkeys {
 pub mod incremental {
     use serde::Serialize;
     include!(concat!(env!("OUT_DIR"), "/incremental.rs"));
+}
+
+pub mod letter_keys {
+    use serde::Serialize;
+    include!(concat!(env!("OUT_DIR"), "/letter_keys.rs"));
 }
 
 pub mod mic_check {
