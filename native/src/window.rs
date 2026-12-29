@@ -132,8 +132,10 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// colors>`, `developer on|off`, `dialog confirm|danger|info`, `size <w>
 /// <h>`, `page <name>`, and for the update screens `update <state>` (a
 /// name [`fixtures::engine_state`] knows) and `whats-new on|off`; for the
-/// History page `history empty|filled|fifty|long` (the fixture's
+/// History page `history empty|filled|fifty|long|words` (the fixture's
 /// transcripts), `history-fail <message>` (its next command fails),
+/// `history-dictated` (a dictation is saved), `history-change <id> <text>`
+/// (an entry changes elsewhere, unheard by the page),
 /// `history-analysis on|off`, `history-disabled on|off`, `history-player
 /// hold|run`, and for pictures `history-query <text>`, `history-open <id>`,
 /// `history-combine <id> <id>` and `history-delete <id>`; for the General
@@ -3214,6 +3216,21 @@ impl Inner {
                     }
                 }
                 // The History page's fixtures.
+                ("history", ["words"]) => {
+                    self.history_fixture_do(|engine, _| engine.set_words_scene());
+                    self.reload_history();
+                }
+                // A dictation is saved, as the engine's event says it.
+                ("history-dictated", []) => {
+                    self.history_fixture_do(|engine, _| engine.dictate());
+                    if let Some(page) = self.history.borrow().as_ref() {
+                        page.on_event(&pages::history::fixtures::dictated());
+                    }
+                }
+                ("history-change", [id, words @ ..]) => {
+                    let text = words.join(" ");
+                    self.history_fixture_do(|engine, _| engine.set_text(id, &text));
+                }
                 ("history", [scene]) => match pages::history::fixtures::scene_size(scene) {
                     Some(count) => {
                         self.history_fixture_do(|engine, _| engine.set_count(count));

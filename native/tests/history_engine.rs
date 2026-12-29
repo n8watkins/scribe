@@ -23,6 +23,7 @@ use scribe_native::{
         engine::{CoreHistory, HistoryEngine, SearchQuery},
         fixtures::FixturePlayer,
         player::tone_wav,
+        words,
     },
     shutdown::EngineShutdown,
     state::ShellState,
@@ -227,6 +228,50 @@ fn the_page_runs_on_the_real_engine() {
     let left = page.search(&query(None, true)).unwrap().transcripts;
     assert_eq!(left.len(), 1);
     assert_eq!((&left[0].id, &left[0].analysis), (&other, &None));
+
+    // A word fixed, made a rule, put back twice and turned on again.
+    let dictate = |text: &str, minutes: i64| {
+        let mut t = Transcript::new_last_buffer(text, Some(900), None, None).unwrap();
+        t.created_at = Utc::now() + Duration::minutes(minutes);
+        let db = core.backend().db().unwrap();
+        db.save_last_transcript_with_history(&t, true).unwrap();
+        t.id
+    };
+    let heard = "Ask Zo\u{eb} \u{1f33b} about the fern wick plans.";
+    let first = dictate(heard, -5);
+    let place = words::place(heard, 4, 5).unwrap();
+    let fixed = page.fix(&first, &place, "Fernwick").unwrap();
+    assert_eq!(
+        fixed.text,
+        "Ask Zo\u{eb} \u{1f33b} about the Fernwick plans."
+    );
+    let again = page.fix(&first, &place, "Fernwick").unwrap_err();
+    assert_eq!(again.code, "entry_changed", "the words are gone");
+    let effect = page.preview("fern wick", "Fernwick").unwrap();
+    assert!(!effect.is_rule && effect.of >= 1);
+    assert_eq!(
+        page.preview("fern", "fern").unwrap_err().code,
+        "not_a_replacement"
+    );
+    page.every_time(&first, "fern wick", "Fernwick").unwrap();
+    assert!(page.preview("fern wick", "Fernwick").unwrap().is_rule);
+    // The rule is newer than the first entry, so it can't have written it.
+    let at = "The ".len();
+    assert!(page.written_by(&first, place.start).unwrap().is_empty());
+    for (text, turns_off) in [("The Fernwick map.", false), ("The Fernwick gate.", true)] {
+        let id = dictate(text, 1);
+        let rules = page.written_by(&id, at).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].heard, "fern wick");
+        let (entry, is_off) = page.put_back(&id, &rules[0]).unwrap();
+        assert!(entry.text.starts_with("The fern wick "));
+        assert_eq!(is_off, turns_off);
+        if is_off {
+            assert!(!page.preview("fern wick", "Fernwick").unwrap().is_rule);
+            page.turn_on(&rules[0].suggestion_id).unwrap();
+            assert!(page.preview("fern wick", "Fernwick").unwrap().is_rule);
+        }
+    }
 
     let shutdown = EngineShutdown::new(move || core.shutdown());
     let _ = shutdown.run("test");

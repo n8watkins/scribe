@@ -10,6 +10,9 @@
 #      external editor, Insert, playback, delete and Clear all with their
 #      dialogs, the error line, the Notes tab and the Settings button, by
 #      keyboard and by mouse;
+#   F  fixing a word where it is: a click and a drag on the words, the same
+#      with the keyboard alone, a rule's word put back, and a dictation or a
+#      change that arrives while the box is open;
 #   K  every control reached by Tab in today's order, each one in view when
 #      it has the focus, and every control named for a screen reader;
 #   P  5,000 entries: opening, paging, scrolling and searching, timed, with
@@ -99,6 +102,12 @@ function Day-Point($fieldEdit, [int]$year, [int]$month, [int]$day) {
 function Search-Field($h) { Find-El $h "Search transcripts" "Edit" }
 function Clear-Search($h) { Click-El (Search-Field $h); Press "A" @("Ctrl"); Press "Back"; Start-Sleep -Milliseconds 400 }
 
+# Fixing a word: the entries' texts, from the top; the open box's field; and
+# whether the box went.
+function Text-Stops($h) { @(foreach ($e in (Find-All $h "Button")) { try { if ($e.Current.Name -like "Fix * word*: *") { $e } } catch {} }) | Sort-Object { (Rect-Of $_).y } }
+function Fix-Field($h) { Wait-Until "the box that fixes a word" { Find-El $h "What should this say?" "Edit" } 5 }
+function Fix-Gone($h) { try { [void](Wait-Until "the box to go" { -not (Find-El $h "Fix a word" "Group") } 5); $true } catch { $false } }
+
 # ---- the proofs ------------------------------------------------------------------
 function Run-Proofs {
   Start-Shell "history"
@@ -130,7 +139,8 @@ function Run-Proofs {
       if ($f.name -eq "Minimize" -or $f.type -eq "(none)") { [void]$stops.Add((Short $f)); break }
       [void]$stops.Add((Short $f))
       $r = [ordered]@{ x = $f.rect[0]; y = $f.rect[1]; w = $f.rect[2]; h = $f.rect[3] }
-      if ($f.name -in @("Select transcript for combine", "See more", "Play recording", "Copy audio", "Copy to clipboard", "Open in external editor", "Insert into focused app", "Delete transcript") -and -not (Inside $r $listBox)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
+      $inRow = $f.name -like "Fix a word: *" -or $f.name -in @("Select transcript for combine", "See more", "Play recording", "Copy audio", "Copy to clipboard", "Open in external editor", "Insert into focused app", "Delete transcript")
+      if ($inRow -and -not (Inside $r $listBox)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
     }
     $want = @("Edit 'Search transcripts'", "Button 'Clear all'", "Button 'Settings'", "Edit 'Filter from date'", "Edit 'Filter to date'", "ComboBox 'Sort transcripts'", "Button 'Select all'")
     $head = @($stops | Select-Object -First $want.Count)
@@ -139,9 +149,10 @@ function Run-Proofs {
     $plays = @($stops | Where-Object { $_ -eq "Button 'Play recording'" }).Count
     $audios = @($stops | Where-Object { $_ -eq "Button 'Copy audio'" }).Count
     $mores = @($stops | Where-Object { $_ -eq "Button 'See more'" }).Count
-    $ok = ($first.type -eq "TabItem" -and $first.name -eq "Dictations") -and (($head -join "|") -eq ($want -join "|")) -and $boxes -eq 12 -and $deletes -eq 12 -and $plays -eq 4 -and $audios -eq 4 -and $mores -eq 2 -and $outOfView.Count -eq 0 -and $stops[-1] -eq "Button 'Minimize'"
+    $texts = @($stops | Where-Object { $_ -like "Button 'Fix a word: *" }).Count
+    $ok = ($first.type -eq "TabItem" -and $first.name -eq "Dictations") -and (($head -join "|") -eq ($want -join "|")) -and $boxes -eq 12 -and $texts -eq 12 -and $deletes -eq 12 -and $plays -eq 4 -and $audios -eq 4 -and $mores -eq 2 -and $outOfView.Count -eq 0 -and $stops[-1] -eq "Button 'Minimize'"
     $report.timings.tabStops = $stops.Count
-    Check "K" "tab-order" "Tab reaches every control in today's order, and each one is in view" (Verdict $ok) "Shift+Tab from the search reached $(Short $first); then $($stops.Count) Tabs: $($head -join ', '), ...; 12 rows gave $boxes check boxes, $plays Play, $audios Copy audio, $mores See more and $deletes Delete buttons; the last Tab left the page for $($stops[-1]); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' })"
+    Check "K" "tab-order" "Tab reaches every control in today's order, and each one is in view" (Verdict $ok) "Shift+Tab from the search reached $(Short $first); then $($stops.Count) Tabs: $($head -join ', '), ...; 12 rows gave $boxes check boxes, $texts texts, $plays Play, $audios Copy audio, $mores See more and $deletes Delete buttons; the last Tab left the page for $($stops[-1]); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' })"
     Set-Content (Join-Path $out "tab-stops.txt") $stops -Encoding utf8
   }
 
@@ -287,11 +298,12 @@ function Run-Proofs {
     Click-El (Btns $h "Copy audio")[0]; $audio = Heard "copy-audio fx00001"
     Click-El (Btns $h "Copy to clipboard")[0]; $copy = Heard "copy fx00001"
     Click-El (Btns $h "Open in external editor")[0]; $open = Heard "open fx00001"
-    # From the first row's check box: Play, Copy audio, Copy, Open, Insert.
+    # From the first row's check box: its text, Play, Copy audio, Copy, Open,
+    # Insert.
     $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[0]
-    Click-El $box; Press "Tab" @() 5; $f = Focused; Press "Enter"; $paste = Heard "paste fx00001"
+    Click-El $box; Press "Tab" @() 6; $f = Focused; Press "Enter"; $paste = Heard "paste fx00001"
     Click-El $box
-    Check "H" "row-buttons" "Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($audio -and $copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Copy audio: $audio; Copy to clipboard: $copy; Open in external editor: $open; five Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
+    Check "H" "row-buttons" "Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($audio -and $copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Copy audio: $audio; Copy to clipboard: $copy; Open in external editor: $open; six Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
   }
 
   Try-Check "H" "playback" "Play plays the clip and goes back when it ends; Space plays and stops" {
@@ -359,6 +371,100 @@ function Run-Proofs {
     Open-Page $h "History"
     $fresh = Wait-Records $h "1-12 of 12 local records"; $value = (Describe (Search-Field $h)).value
     Check "H" "settings" "Settings opens Your data; History opens fresh again" (Verdict ($page -eq "Your data" -and $fresh -and -not $value)) "Settings opened '$page'; History again showed all 12: $fresh, its search '$value'"
+  }
+
+  # ---- fixing a word ----
+  # The `words` scene: the first entry begins "Send the Fernwick plans", the
+  # second "The brass lantern goes to fern wick". Texts are clicked near
+  # their left edge, which is their first word in any font.
+  Try-Check "F" "fix-mouse" "A click on a word opens the box; what is typed is fixed there, then asked about" {
+    Fresh-History $h "words"
+    $text = @(Text-Stops $h)[0]; $r = Rect-Of $text
+    Click-At ($r.x + 8) ($r.y + 8)
+    $field = Fix-Field $h; $said = (Describe $field).value; $f = Focused
+    Shot-Client $h "history-fix" | ForEach-Object { $_.Dispose() }
+    Dump-Tree $h "history-fix"
+    Type-Keys "Bring"; Click-El (Btn $h "Fix")
+    $question = "Fixed. Write Bring every time? It would have changed 1 of your last 12 dictations."
+    $asked = [bool](Wait-Until "the question" { Find-El $h $question "Text" } 5)
+    Shot-Client $h "history-fix-question" | ForEach-Object { $_.Dispose() }
+    $fixed = (Heard "fix fx00001 0+4") -and (Rows $h)[0].Current.Name -like "*Bring the Fernwick plans*"
+    Click-El (Btn $h "Every time")
+    $rule = (Heard "every-time fx00001") -and [bool](Wait-Until "the rule's line" { Find-El $h "Send is now written as Bring." "Text" } 5)
+    # The title bar has a Close too, above the box's.
+    Click-El (@(Btns $h "Close")[-1]); $gone = Fix-Gone $h
+    Check "F" "fix-mouse" "A click on a word opens the box; what is typed is fixed there, then asked about" (Verdict ($said -eq "Send" -and $f.type -eq "Edit" -and $asked -and $fixed -and $rule -and $gone)) "a click on the first word opened the box on '$said' with the focus on $(Short $f); Bring typed over it and a click on Fix changed the entry: $fixed, and asked: $asked; Every time made the rule and said so: $rule; Close closed the box: $gone"
+  }
+
+  Try-Check "F" "fix-drag" "A drag chooses several words, and a click beside the box changes nothing" {
+    Fresh-History $h "words"
+    $r = Rect-Of @(Text-Stops $h)[0]
+    Drag-From ($r.x + 8) ($r.y + 8) 90 0
+    $said = (Describe (Fix-Field $h)).value
+    Start-Sleep -Milliseconds 500
+    Click-At ($client.x + $client.w - 40) ($client.y + $client.h - 20); $gone = Fix-Gone $h
+    $none = (Rows $h)[0].Current.Name -like "*Send the Fernwick plans*"
+    Check "F" "fix-drag" "A drag chooses several words, and a click beside the box changes nothing" (Verdict ($said -like "Send the*" -and $gone -and $none)) "a 90 px drag from the first word opened the box on '$said'; a click beside it closed it: $gone and changed nothing: $none"
+  }
+
+  Try-Check "F" "fix-keyboard" "The keyboard alone chooses a word, fixes it and answers" {
+    Fresh-History $h "words"
+    $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[1]
+    Click-El $box; Press "Tab"; $first = Focused
+    Press "Right" @() 5; Press "Right" @("Shift"); $chosen = Focused
+    Press "Enter"; $said = (Describe (Fix-Field $h)).value; $f = Focused
+    $seen = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt 3; $i++) { Press "Tab"; [void]$seen.Add((Short (Focused))) }
+    $round = ($seen -join "|") -eq "Button 'Fix'|Button 'Cancel'|Edit 'What should this say?'"
+    # The field's text is chosen as the box opens; after the round, by hand.
+    Press "A" @("Ctrl"); Type-Keys "Fernhill"; Press "Enter"
+    [void](Wait-Until "the question" { Btn $h "Every time" } 5); $onSafe = Focused
+    Press "Escape"; $gone = Fix-Gone $h; $back = Focused
+    $fixed = (Rows $h)[1].Current.Name -like "*goes to Fernhill on Monday*"
+    $noRule = @(Calls | Where-Object { $_ -like "every-time *" }).Count
+    Check "F" "fix-keyboard" "The keyboard alone chooses a word, fixes it and answers" (Verdict ($first.name -eq "Fix a word: The" -and $chosen.name -eq "Fix these words: fern wick" -and $said -eq "fern wick" -and $f.type -eq "Edit" -and $round -and $onSafe.name -eq "Just this once" -and $gone -and $fixed -and $back.name -eq "Fix a word: Fernhill")) "Tab from the check box reached $(Short $first); Right five times and Shift+Right: $(Short $chosen); Enter opened the box on '$said' with the focus on $(Short $f); three Tabs went $($seen -join ', '); Fernhill and Enter fixed it: $fixed, and the question had the focus on $(Short $onSafe); Escape closed it: $gone (every-time calls so far: $noRule), and the focus went back to $(Short $back)"
+  }
+
+  Try-Check "F" "fix-rule" "A rule's word says which rule wrote it, and can be put back; the second time turns the rule off" {
+    Fresh-History $h "words"
+    $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[0]
+    Click-El $box; Press "Tab"; Press "Right" @() 2; Press "Enter"
+    [void](Fix-Field $h)
+    $two = (Has-Text $h "Written by your rule: fern wick -> Fernwick") -and (Has-Text $h "Written by your rule: burn wick -> Fernwick")
+    Shot-Client $h "history-fix-rules" | ForEach-Object { $_.Dispose() }
+    Click-El (Btn $h "Put back burn wick"); $first = (Heard "put-back fx00001 rule2") -and (Fix-Gone $h) -and (Rows $h)[0].Current.Name -like "*Send the burn wick plans*"
+    $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[1]
+    Click-El $box; Press "Tab"; Press "Right" @() 2; Press "Enter"
+    [void](Fix-Field $h); Click-El (Btn $h "Put back lan turn")
+    $off = [bool](Wait-Until "the rule turned off" { Find-El $h "You put this back twice, so the rule is off." "Text" } 5)
+    Click-El (Btn $h "Turn it back on")
+    $on = (Heard "turn-on rule3") -and [bool](Wait-Until "the rule turned on" { Find-El $h "lan turn is now written as lantern." "Text" } 5)
+    Press "Escape"; $gone = Fix-Gone $h
+    Check "F" "fix-rule" "A rule's word says which rule wrote it, and can be put back; the second time turns the rule off" (Verdict ($two -and $first -and $off -and $on -and $gone)) "Fernwick named both rules that write it: $two; Put back burn wick put it back in this entry: $first; lantern, put back once before, turned its rule off and said so: $off; Turn it back on did: $on; Escape closed the box: $gone"
+  }
+
+  Try-Check "F" "fix-races" "A dictation that arrives leaves the box and the list alone, and a changed entry is not touched" {
+    Fresh-History $h "words"
+    $r = Rect-Of @(Text-Stops $h)[1]
+    Click-At ($r.x + 8) ($r.y + 8); $field = Fix-Field $h; $at = Rect-Of $field
+    Type-Keys "A"
+    Request "history-dictated"; Start-Sleep -Milliseconds 800
+    $now = Fix-Field $h; $still = (Records $h) -eq "1-12 of 12 local records" -and (Describe $now).value -eq "A" -and ((Rect-Of $now) | ConvertTo-Json) -eq ($at | ConvertTo-Json)
+    Press "Enter"; [void](Wait-Until "the question" { Btn $h "Every time" } 5)
+    $right = Heard "fix fx00002 0+3"
+    Press "Escape"; $came = Wait-Records $h "1-13 of 13 local records"
+    $order = @(Rows $h | Select-Object -First 3 | ForEach-Object { $_.Current.Name })
+    $listed = $order[0] -like "*Buy more birdseed*" -and $order[2] -like "*A brass lantern goes*"
+    # An entry that changes elsewhere while its box is open.
+    # Its first word is "A" by now, under 8 px wide.
+    $r = Rect-Of @(Text-Stops $h)[2]
+    Click-At ($r.x + 4) ($r.y + 8); [void](Fix-Field $h)
+    Request "history-change fx00002 Somebody wrote this instead."
+    Type-Keys "The"; Press "Enter"
+    $said = [bool](Wait-Until "the change to be said" { Find-El $h "This entry has changed. Choose the word again." "Text" } 5)
+    Press "Escape"; Start-Sleep -Milliseconds 600
+    $kept = (Rows $h)[2].Current.Name -like "*Somebody wrote this instead.*"
+    Check "F" "fix-races" "A dictation that arrives leaves the box and the list alone, and a changed entry is not touched" (Verdict ($still -and $right -and $came -and $listed -and $said -and $kept)) "a dictation saved while the box was open moved nothing: $still; the fix went to the chosen word: $right; with the box closed the new entry was listed: $came, above the fixed one: $listed; an entry changed meanwhile said so: $said and was left as it is: $kept"
   }
 
   # ---- 5,000 entries ----
