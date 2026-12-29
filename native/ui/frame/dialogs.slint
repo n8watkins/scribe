@@ -5,7 +5,7 @@
 // Shift+Tab stay inside the dialog; Escape and a click on the scrim
 // cancel, as today. Pages ask for one through the shell
 // (`native/src/window.rs`, `Dialog`), which hears the answer.
-import { Theme, ModalScrim, Dialog, Button, ButtonKind, OutsetStopButton, FocusReturn } from "../kit/kit.slint";
+import { Theme, ModalScrim, Dialog, Button, ButtonKind, FocusReturn } from "../kit/kit.slint";
 
 // What a dialog says and offers.
 export struct DialogSpec {
@@ -75,8 +75,7 @@ component ConfirmActions {
     }
 }
 
-// Cancel and a red confirm. Today's danger confirm has `.stop-button` alone,
-// so it keeps the browser's own button shape (the kit's OutsetStopButton).
+// Cancel and a red confirm.
 component DangerActions {
     in property <DialogSpec> spec;
     callback answered(bool);
@@ -118,8 +117,9 @@ component DangerActions {
                     root.answered(false);
                 }
             }
-            confirm := OutsetStopButton {
+            confirm := Button {
                 text: root.spec.busy ? "Working…" : root.spec.confirm;
+                kind: ButtonKind.stop;
                 enabled: !root.spec.busy;
                 clicked => {
                     root.answered(true);

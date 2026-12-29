@@ -23,7 +23,7 @@ Pages build from these pieces only; a page that needs something new asks for it 
 |---|---|
 | `theme.slint` | `Theme`, `Presets`, `Palette`, `ThemeName`, `CustomColors` |
 | `base.slint` | `Label`, `WrapLabel`, `SpokenLabel`, `Icon` (Lucide, `icons/`), `FocusRing`, `FieldRing`, `Tip` and `TooltipLayer` |
-| `buttons.slint` | `Pressable`, `Button` (primary, secondary, ghost, compact, danger, stop, update), `IconButton`, `LinkButton`, `TextButton`, `OutsetStopButton` |
+| `buttons.slint` | `Pressable`, `Button` (primary, secondary, ghost, compact, danger, stop, update), `IconButton`, `LinkButton`, `TextButton` |
 | `choices.slint` | `Toggle`, `Checkbox`, `Radio`, `Segmented`, `Slider` |
 | `fields.slint` | `TextField`, `Editor`, `SearchField`, `SettingsSearch` |
 | `select.slint` | `DropDown` |
@@ -78,6 +78,9 @@ Local AI (Stage 4) added `blocked` to `SettingBlock` (the amber "Not used while 
 It also drew `Kbd`'s border, height, width and label offset as `Theme.hairline` (a literal 1 px, a device pixel too wide at 150 percent in the Windows look), so every key cap is smaller by 0.4 logical px at 125 percent and 0.67 at 150 percent, on Hotkeys, Home and Local AI alike; at 100 percent nothing moves and no golden picture changed.
 
 Assistants added the `plug` icon, its sidebar entry's; no golden picture changed.
+
+The red confirm button of a dialog is a `Button` of kind `stop` since 2026-12-28.
+It was a component of its own, with the square corners and thin text the Tauri app's window gives it.
 
 ## Pictures
 
