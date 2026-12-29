@@ -1,0 +1,538 @@
+// The Suggestions card at the top of Words (docs/ASSISTANT-ACCESS.md,
+// section 7): what assistants suggest, each with a check box, and what the
+// user decided in the last 30 days, quieter and shut at first. The page
+// shows it only while there is one of either.
+//
+// The phrases, names and reasons come from an assistant. They are drawn as
+// plain text, never as rich text or links, they wrap and are never cut off,
+// and a reason is quoted after the assistant's name.
+//
+// The rows are placed by hand: a row of a layout measures a text's height at
+// its preferred width, not at the width it is given, so long words would not
+// wrap.
+import {
+    Theme, Label, WrapLabel, SpokenLabel, Icon, IconName, Button, ButtonKind, Checkbox, Card,
+    SectionHeading, Disclosure,
+} from "../../kit/kit.slint";
+
+export struct WordsExample {
+    before: string,
+    after: string,
+}
+
+// One that waits, as `show.rs` hands it over. An empty text is not there.
+export struct WordsWaiting {
+    id: string,
+    heard: string,
+    written: string,
+    // "From Claude Code".
+    from: string,
+    // The reason, as the assistant's words.
+    says: string,
+    warnings: [string],
+    // "Would have changed 7 of your last 500 dictations."
+    count: string,
+    examples: [WordsExample],
+    examples-open: bool,
+    ticked: bool,
+}
+
+export struct WordsDecided {
+    id: string,
+    heard: string,
+    written: string,
+    // "From Codex. Turned down. It won't be suggested again."
+    note: string,
+    // It is off: "Turn it back on".
+    can-turn-on: bool,
+}
+
+export global WordsSuggestions {
+    // The card is there.
+    in property <bool> any;
+    // "3 waiting" (empty: none).
+    in property <string> count;
+    in property <[WordsWaiting]> waiting;
+    // "Show 4 more" (empty: all are shown).
+    in property <string> more;
+    // Not while a decision runs.
+    in property <bool> can-tick;
+    in property <bool> can-decide;
+    in property <bool> can-turn-on;
+    // What the last decision did, or why it did not work.
+    in property <string> said;
+    in property <string> error;
+    in property <string> decided-title;
+    in-out property <bool> decided-open;
+    in property <[WordsDecided]> decided;
+    // Counts the times the page should scroll to the card.
+    in property <int> reveal;
+    callback tick(string, bool);
+    callback show-examples(string, bool);
+    callback show-all();
+    callback turn-down();
+    callback approve();
+    callback open-decided(bool);
+    callback turn-back-on(string);
+
+    // The control the keyboard reached, in the window, for the page to
+    // scroll into view.
+    out property <length> focus-y;
+    out property <length> focus-height;
+    out property <int> focused;
+    public function reached(y: length, height: length) {
+        root.focus-y = y;
+        root.focus-height = height;
+        root.focused += 1;
+    }
+}
+
+// "nate bulds → n8builds" and whose it is: on one line when they fit, else
+// each on lines of its own.
+component Pair {
+    in property <string> heard;
+    in property <string> written;
+    in property <string> from;
+    property <length> gap: 6px;
+    property <length> line: Theme.text-body * Theme.line-height;
+    property <length> arrow-room: arrow.preferred-width + root.gap;
+    property <bool> one-line: heard-text.preferred-width + root.gap + root.arrow-room + written-text.preferred-width + 16px + from-text.preferred-width + 3px <= root.width;
+    preferred-height: root.one-line ? root.line : heard-text.height + 2px + written-text.height + 2px + from-text.height;
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    heard-text := WrapLabel {
+        x: 0;
+        y: 0;
+        width: root.one-line ? self.preferred-width + 1px : root.width;
+        height: self.preferred-height;
+        text: root.heard;
+        color: Theme.p.text-secondary;
+    }
+    arrow := Label {
+        x: root.one-line ? heard-text.width + root.gap : 0px;
+        y: root.one-line ? 0px : heard-text.height + 2px;
+        width: self.preferred-width;
+        text: "→";
+        color: Theme.p.text-muted;
+    }
+    written-text := WrapLabel {
+        x: arrow.x + root.arrow-room;
+        y: arrow.y;
+        width: root.one-line ? self.preferred-width + 1px : root.width - root.arrow-room;
+        height: self.preferred-height;
+        text: root.written;
+        font-weight: 650;
+        color: Theme.p.text;
+    }
+    from-text := WrapLabel {
+        x: root.one-line ? root.width - self.width : 0px;
+        // On the pair's baseline.
+        y: root.one-line ? Theme.css-baseline(Theme.text-body, root.line) - Theme.css-baseline(Theme.text-small, Theme.text-small * Theme.line-height) : written-text.y + written-text.height + 2px;
+        width: root.one-line ? self.preferred-width + 1px : root.width;
+        height: self.preferred-height;
+        text: root.from;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+}
+
+// The assistant's own words, behind a bar as a quotation.
+component Says {
+    in property <string> text;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    preferred-height: words.height;
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    Rectangle {
+        x: 0;
+        width: 2px;
+        height: 100%;
+        border-radius: 1px;
+        background: Theme.line(0.35);
+    }
+    words := WrapLabel {
+        x: 10px;
+        y: 0;
+        width: root.width - 10px;
+        height: self.preferred-height;
+        text: root.text;
+        font-size: Theme.text-small;
+        color: Theme.p.text-secondary;
+    }
+}
+
+component WarningLine {
+    in property <string> text;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    preferred-height: words.height;
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    Icon {
+        x: 0;
+        // Beside the first line.
+        y: (Theme.text-small * Theme.line-height - self.height) / 2;
+        name: IconName.alert;
+        size: 14px;
+        colorize: Theme.p.warning;
+    }
+    words := WrapLabel {
+        x: 20px;
+        y: 0;
+        width: root.width - 20px;
+        height: self.preferred-height;
+        text: root.text;
+        font-size: Theme.text-small;
+        color: Theme.p.warning;
+    }
+}
+
+// "Before" or "After" and the dictation's words.
+component ExampleLine {
+    in property <string> label;
+    in property <string> text;
+    in property <bool> strong;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label + ": " + root.text;
+    preferred-height: words.height;
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    Label {
+        x: 0;
+        y: 0;
+        width: 46px;
+        text: root.label;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+    words := WrapLabel {
+        x: 46px;
+        y: 0;
+        width: root.width - 46px;
+        height: self.preferred-height;
+        text: root.text;
+        font-size: Theme.text-small;
+        color: root.strong ? Theme.p.text : Theme.p.text-secondary;
+    }
+}
+
+// How often it would have applied, and the button for the examples.
+component Replay {
+    in property <WordsWaiting> item;
+    property <length> line: Theme.text-small * Theme.line-height;
+    property <bool> has-examples: root.item.examples.length > 0;
+    property <length> button-room: root.has-examples ? show.preferred-width + 12px : 0px;
+    preferred-height: max(words.height, root.has-examples ? show.min-height : 0px);
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    words := SpokenLabel {
+        x: 0;
+        y: (root.height - self.height) / 2;
+        width: root.width - root.button-room;
+        height: self.preferred-height;
+        visible: root.item.count != "";
+        text: root.item.count;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+    show := Button {
+        x: root.width - self.width;
+        y: (root.height - self.height) / 2;
+        width: self.preferred-width;
+        height: self.min-height;
+        visible: root.has-examples;
+        enabled: root.has-examples;
+        text: root.item.examples-open ? "Hide examples" : "Show examples";
+        kind: ButtonKind.compact;
+        accessible-label: self.text + ": " + root.item.heard;
+        accessible-expanded: root.item.examples-open;
+        clicked => {
+            WordsSuggestions.show-examples(root.item.id, !root.item.examples-open);
+        }
+        changed focus-visible => {
+            if self.focus-visible {
+                WordsSuggestions.reached(self.absolute-position.y, self.height);
+            }
+        }
+    }
+}
+
+component WaitingRow {
+    in property <WordsWaiting> item;
+    in property <int> index;
+    property <length> pad-x: 9px + Theme.hairline;
+    property <length> pad-y: 8px + Theme.hairline;
+    property <length> text-x: root.pad-x + tick.width + 9px;
+    preferred-height: body.preferred-height + 2 * root.pad-y;
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    accessible-role: list-item;
+    accessible-item-index: root.index;
+    accessible-label: root.item.heard + " → " + root.item.written;
+    // The kit's `ListRow`, whose layout would not let the texts wrap.
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: root.item.ticked ? Theme.p.accent-soft : Theme.line(0.13);
+        background: root.item.ticked ? Theme.p.accent-glow : Theme.inset(0.32);
+    }
+    // The pair ticks too, as a label does. Not the whole row: a click on
+    // the reason or an example is no answer.
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.pad-y + pair.height + 2px;
+        enabled: WordsSuggestions.can-tick;
+        mouse-cursor: pointer;
+        clicked => {
+            WordsSuggestions.tick(root.item.id, !root.item.ticked);
+        }
+    }
+    tick := Checkbox {
+        x: root.pad-x;
+        y: root.pad-y + (Theme.text-body * Theme.line-height - self.height) / 2;
+        controlled: true;
+        enabled: WordsSuggestions.can-tick;
+        checked: root.item.ticked;
+        label: root.item.heard + " → " + root.item.written;
+        toggled(on) => {
+            WordsSuggestions.tick(root.item.id, on);
+        }
+        changed has-focus => {
+            if self.has-focus {
+                WordsSuggestions.reached(self.absolute-position.y, self.height);
+            }
+        }
+    }
+    body := VerticalLayout {
+        x: root.text-x;
+        y: root.pad-y;
+        width: root.width - root.text-x - root.pad-x;
+        height: self.preferred-height;
+        spacing: 5px;
+        pair := Pair {
+            heard: root.item.heard;
+            written: root.item.written;
+            from: root.item.from;
+        }
+        if root.item.says != "": Says {
+            text: root.item.says;
+        }
+        for warning in root.item.warnings: WarningLine {
+            text: warning;
+        }
+        if root.item.count != "" || root.item.examples.length > 0: Replay {
+            item: root.item;
+        }
+        if root.item.examples-open: VerticalLayout {
+            spacing: 6px;
+            padding-top: 1px;
+            for example in root.item.examples: VerticalLayout {
+                spacing: 1px;
+                ExampleLine {
+                    label: "Before";
+                    text: example.before;
+                }
+                ExampleLine {
+                    label: "After";
+                    text: example.after;
+                    strong: true;
+                }
+            }
+        }
+    }
+}
+
+component DecidedRow {
+    in property <WordsDecided> item;
+    in property <int> index;
+    property <length> pad-y: 5px;
+    property <length> text-width: root.width - 2px - (root.item.can-turn-on ? on.preferred-width + 12px : 0px);
+    preferred-height: root.pad-y + pair.height + 1px + note.height + root.pad-y;
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    accessible-role: list-item;
+    accessible-item-index: root.index;
+    accessible-label: root.item.heard + " → " + root.item.written;
+    if root.index > 0: Rectangle {
+        y: 0;
+        height: Theme.hairline;
+        background: Theme.line(0.13);
+    }
+    pair := WrapLabel {
+        x: 2px;
+        y: root.pad-y;
+        width: root.text-width;
+        height: self.preferred-height;
+        text: root.item.heard + " → " + root.item.written;
+        font-size: Theme.text-small;
+        color: Theme.p.text-secondary;
+    }
+    note := SpokenLabel {
+        x: 2px;
+        y: root.pad-y + pair.height + 1px;
+        width: root.text-width;
+        height: self.preferred-height;
+        text: root.item.note;
+        font-size: Theme.text-button;
+        color: Theme.p.text-muted;
+    }
+    on := Button {
+        x: root.width - self.width;
+        y: (root.height - self.height) / 2;
+        width: self.preferred-width;
+        height: self.min-height;
+        visible: root.item.can-turn-on;
+        enabled: root.item.can-turn-on && WordsSuggestions.can-turn-on;
+        text: "Turn it back on";
+        kind: ButtonKind.compact;
+        accessible-label: self.text + ": " + root.item.heard;
+        clicked => {
+            WordsSuggestions.turn-back-on(root.item.id);
+        }
+        changed focus-visible => {
+            if self.focus-visible {
+                WordsSuggestions.reached(self.absolute-position.y, self.height);
+            }
+        }
+    }
+}
+
+export component SuggestionsCard inherits Card {
+    accessible-label: "Suggestions";
+    // The heading, with how many wait beside it.
+    Rectangle {
+        // The kit's 8 px (6 px in Compact) under a heading, with the
+        // card's own spacing.
+        height: 13px * 1.25 + 2px;
+        heading := SectionHeading {
+            x: 0;
+            y: 0;
+            width: self.preferred-width;
+            title: "Suggestions";
+            icon: IconName.sparkles;
+        }
+        if WordsSuggestions.count != "": Rectangle {
+            x: heading.width + 9px;
+            y: Theme.css-baseline(13px, 13px * 1.25) - Theme.css-baseline(Theme.text-button, Theme.text-button * 1.25);
+            width: count.preferred-width;
+            height: count.height;
+            // Read out when one comes in.
+            accessible-role: AccessibleRole.text;
+            accessible-live-region: polite;
+            accessible-label: WordsSuggestions.count;
+            count := Label {
+                x: 0;
+                y: 0;
+                width: self.preferred-width;
+                text: WordsSuggestions.count;
+                font-size: Theme.text-button;
+                line-height: 1.25;
+                color: Theme.p.text-muted;
+            }
+        }
+    }
+    if WordsSuggestions.waiting.length > 0: Rectangle {
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Waiting suggestions";
+        accessible-item-count: WordsSuggestions.waiting.length;
+        VerticalLayout {
+            spacing: 6px;
+            for item[i] in WordsSuggestions.waiting: WaitingRow {
+                item: item;
+                index: i;
+            }
+        }
+    }
+    // `role="alert"`, as the page's other errors.
+    if WordsSuggestions.error != "": Rectangle {
+        accessible-role: AccessibleRole.text;
+        accessible-live-region: assertive;
+        accessible-label: WordsSuggestions.error;
+        VerticalLayout {
+            WrapLabel {
+                text: WordsSuggestions.error;
+                font-size: Theme.text-button;
+                line-height: 1.4;
+                color: Theme.p.danger;
+            }
+        }
+    }
+    // `role="status"`.
+    if WordsSuggestions.said != "": Rectangle {
+        accessible-role: AccessibleRole.text;
+        accessible-live-region: polite;
+        accessible-label: WordsSuggestions.said;
+        VerticalLayout {
+            WrapLabel {
+                text: WordsSuggestions.said;
+                color: Theme.p.text-secondary;
+            }
+        }
+    }
+    if WordsSuggestions.waiting.length > 0: HorizontalLayout {
+        spacing: 6px;
+        if WordsSuggestions.more != "": Button {
+            text: WordsSuggestions.more;
+            kind: ButtonKind.ghost;
+            clicked => {
+                WordsSuggestions.show-all();
+            }
+            changed focus-visible => {
+                if self.focus-visible {
+                    WordsSuggestions.reached(self.absolute-position.y, self.height);
+                }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Turn down";
+            kind: ButtonKind.ghost;
+            enabled: WordsSuggestions.can-decide;
+            clicked => {
+                WordsSuggestions.turn-down();
+            }
+            changed focus-visible => {
+                if self.focus-visible {
+                    WordsSuggestions.reached(self.absolute-position.y, self.height);
+                }
+            }
+        }
+        Button {
+            text: "Approve";
+            kind: ButtonKind.primary;
+            enabled: WordsSuggestions.can-decide;
+            clicked => {
+                WordsSuggestions.approve();
+            }
+            changed focus-visible => {
+                if self.focus-visible {
+                    WordsSuggestions.reached(self.absolute-position.y, self.height);
+                }
+            }
+        }
+    }
+    if WordsSuggestions.decided.length > 0: Disclosure {
+        summary: WordsSuggestions.decided-title;
+        open <=> WordsSuggestions.decided-open;
+        changed open => {
+            WordsSuggestions.open-decided(self.open);
+        }
+        // Only while open, as Advanced's row.
+        if WordsSuggestions.decided-open: Rectangle {
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Decided suggestions";
+            accessible-item-count: WordsSuggestions.decided.length;
+            VerticalLayout {
+                for item[i] in WordsSuggestions.decided: DecidedRow {
+                    item: item;
+                    index: i;
+                }
+            }
+        }
+    }
+}

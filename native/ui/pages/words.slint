@@ -9,6 +9,9 @@
 // from the page's model and runs the engine. Nothing here keeps state of its
 // own beyond what the kit's controls keep while they have the focus.
 //
+// Above both, over the whole width, is the Suggestions card
+// (`words/suggestions.slint`) while an assistant suggested something.
+//
 // The columns are 1.08 and 0.92 parts of the width, the right one at least
 // 270 px, 8 px apart; each is as tall as its own cards (`align-items:
 // start`). A window 880 px wide or less puts them one under the other. When
@@ -19,6 +22,10 @@ import {
     NoticeKind, ScrollArea, ModalScrim, Dialog, FlowText,
 } from "../kit/kit.slint";
 import { FocusReturn } from "../kit/kit.slint";
+import {
+    SuggestionsCard, WordsSuggestions, WordsWaiting, WordsExample, WordsDecided,
+} from "words/suggestions.slint";
+export { WordsSuggestions, WordsWaiting, WordsExample, WordsDecided }
 
 // One replacement of the list, as `show.rs` hands it over.
 export struct WordsRow {
@@ -986,14 +993,33 @@ export component WordsPage {
     property <length> right-width: root.narrow ? root.width : max(270px, (root.width - 8px) * 0.46);
     property <length> left-width: root.narrow ? root.width : root.width - 8px - root.right-width;
     property <length> left-height: custom.preferred-height + root.gap + filler.preferred-height;
-    property <length> content: root.top + (root.narrow ? root.left-height + 8px + replacements.preferred-height : max(root.left-height, replacements.preferred-height));
+    // The Suggestions card, with its 8 px under it.
+    property <length> cards-top: root.top + (WordsSuggestions.any ? suggestions.preferred-height + 8px : 0px);
+    property <length> content: root.cards-top + (root.narrow ? root.left-height + 8px + replacements.preferred-height : max(root.left-height, replacements.preferred-height));
 
     // As General's: the scroll area reaches the window's edges past the
     // frame's padding, so the cards' shadows are cut where today's are.
     property <length> left: 16px;
     property <length> above: root.compact ? 8px : 10px;
     property <length> below: root.compact ? 10px : 14px;
-    ScrollArea {
+
+    // The Assistants page's Review button came here for the card.
+    property <int> reveal: WordsSuggestions.reveal;
+    changed reveal => {
+        area.scroll-y = 0px;
+    }
+    // A control of the card the keyboard reaches is scrolled into view.
+    property <int> focused: WordsSuggestions.focused;
+    changed focused => {
+        let top = area.absolute-position.y + root.above;
+        let bottom = area.absolute-position.y + area.visible-height - root.below;
+        if WordsSuggestions.focus-y < top {
+            area.scroll-y = min(0px, area.scroll-y + top - WordsSuggestions.focus-y);
+        } else if WordsSuggestions.focus-y + WordsSuggestions.focus-height > bottom {
+            area.scroll-y -= WordsSuggestions.focus-y + WordsSuggestions.focus-height - bottom;
+        }
+    }
+    area := ScrollArea {
         x: -root.left;
         y: -root.above;
         width: root.width + 2 * root.left;
@@ -1026,23 +1052,32 @@ export component WordsPage {
                 }
             }
         }
-        custom := CustomWordsCard {
+        suggestions := VerticalLayout {
             x: root.left;
             y: root.above + root.top;
+            width: root.width;
+            height: self.preferred-height;
+            if WordsSuggestions.any: SuggestionsCard {
+                compact: root.compact;
+            }
+        }
+        custom := CustomWordsCard {
+            x: root.left;
+            y: root.above + root.cards-top;
             width: root.left-width;
             height: self.preferred-height;
             compact: root.compact;
         }
         filler := FillerCard {
             x: root.left;
-            y: root.above + root.top + custom.preferred-height + root.gap;
+            y: root.above + root.cards-top + custom.preferred-height + root.gap;
             width: root.left-width;
             height: self.preferred-height;
             compact: root.compact;
         }
         replacements := ReplacementsCard {
             x: root.left + (root.narrow ? 0px : root.left-width + 8px);
-            y: root.above + root.top + (root.narrow ? root.left-height + 8px : 0px);
+            y: root.above + root.cards-top + (root.narrow ? root.left-height + 8px : 0px);
             width: root.right-width;
             height: self.preferred-height;
             compact: root.compact;

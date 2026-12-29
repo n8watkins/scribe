@@ -1160,6 +1160,11 @@ impl MainWindow {
         self.inner.words.borrow().clone()
     }
 
+    /// Opens Words at its Suggestions card.
+    pub fn review_suggestions(&self) {
+        self.inner.review_suggestions();
+    }
+
     /// The Appearance page runs on `engine` from its next opening on (a
     /// test's), instead of the real engine.
     pub fn use_appearance(&self, engine: Arc<dyn AppearanceEngine>) {
@@ -2011,6 +2016,16 @@ impl Inner {
             controller.start();
         } else if !wanted && open {
             self.drop_words();
+        }
+    }
+
+    /// Opens Words at its Suggestions card: for the Assistants page's Review
+    /// button (`with_frame(|inner| inner.review_suggestions())`). With
+    /// nothing waiting the card shows what was decided.
+    pub(crate) fn review_suggestions(&self) {
+        self.navigate(Page::Words);
+        if let Some(words) = self.words.borrow().as_ref() {
+            words.show_suggestions();
         }
     }
 
@@ -3306,7 +3321,9 @@ impl Inner {
                     }
                 }
                 // The Words page's fixture (`pages::words::proof_request`);
-                // a scene opens the page afresh on it.
+                // a scene opens the page afresh on it. And the Assistants
+                // page's Review button.
+                ("words", ["review"]) => self.review_suggestions(),
                 ("words", args) => {
                     let Some(fixture) = self.words_fixture() else {
                         continue;

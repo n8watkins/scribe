@@ -13,9 +13,13 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::WordsController;
 use super::model::{More, PARAKEET_NOTE, Paragraph, WordsView};
+use super::suggestions::{DecidedRow, SuggestionsView, WaitingRow};
 use crate::nav::Page;
 use crate::pages::history::show::PageShell;
-use crate::ui::{ScribeWindow, WordsData, WordsParagraph, WordsRow};
+use crate::ui::{
+    ScribeWindow, WordsData, WordsDecided, WordsExample, WordsParagraph, WordsRow,
+    WordsSuggestions, WordsWaiting,
+};
 
 fn set_text(get: SharedString, value: &str, set: impl FnOnce(SharedString)) {
     if get.as_str() != value {
@@ -61,6 +65,129 @@ fn update<T: Clone + PartialEq + 'static>(
         return;
     }
     set(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
+/// A list whose rows have an id: a row that stays keeps its element, and so
+/// the keyboard's focus, when others come before it or go.
+fn update_by_id<T: Clone + 'static>(
+    current: ModelRc<T>,
+    rows: Vec<T>,
+    id: impl Fn(&T) -> SharedString,
+    same: impl Fn(&T, &T) -> bool,
+    set: impl FnOnce(ModelRc<T>),
+) {
+    let Some(model) = current.as_any().downcast_ref::<VecModel<T>>() else {
+        set(ModelRc::from(Rc::new(VecModel::from(rows))));
+        return;
+    };
+    let stays: Vec<SharedString> = rows.iter().map(&id).collect();
+    for at in (0..model.row_count()).rev() {
+        if model
+            .row_data(at)
+            .is_some_and(|row| !stays.contains(&id(&row)))
+        {
+            model.remove(at);
+        }
+    }
+    for (at, row) in rows.into_iter().enumerate() {
+        match (at..model.row_count())
+            .find(|i| model.row_data(*i).is_some_and(|have| id(&have) == id(&row)))
+        {
+            Some(found) if found == at => {
+                if model.row_data(at).is_none_or(|have| !same(&have, &row)) {
+                    model.set_row_data(at, row);
+                }
+            }
+            found => {
+                if let Some(found) = found {
+                    model.remove(found);
+                }
+                model.insert(at, row);
+            }
+        }
+    }
+}
+
+fn same_items<T: PartialEq + 'static>(a: &ModelRc<T>, b: &ModelRc<T>) -> bool {
+    a.row_count() == b.row_count() && a.iter().zip(b.iter()).all(|(a, b)| a == b)
+}
+
+/// The struct's own `==` compares its lists by identity, and every redraw
+/// makes new ones.
+fn same_waiting(a: &WordsWaiting, b: &WordsWaiting) -> bool {
+    same_items(&a.warnings, &b.warnings)
+        && same_items(&a.examples, &b.examples)
+        && *a
+            == WordsWaiting {
+                warnings: a.warnings.clone(),
+                examples: a.examples.clone(),
+                ..b.clone()
+            }
+}
+
+fn waiting(row: &WaitingRow) -> WordsWaiting {
+    let warnings: Vec<SharedString> = row.warnings.iter().map(|w| w.as_str().into()).collect();
+    let examples: Vec<WordsExample> = row
+        .examples
+        .iter()
+        .map(|(before, after)| WordsExample {
+            before: before.as_str().into(),
+            after: after.as_str().into(),
+        })
+        .collect();
+    WordsWaiting {
+        id: row.id.as_str().into(),
+        heard: row.heard.as_str().into(),
+        written: row.written.as_str().into(),
+        from: row.from.as_str().into(),
+        says: row.says.as_str().into(),
+        warnings: ModelRc::from(Rc::new(VecModel::from(warnings))),
+        count: row.count.as_str().into(),
+        examples: ModelRc::from(Rc::new(VecModel::from(examples))),
+        examples_open: row.examples_open,
+        ticked: row.ticked,
+    }
+}
+
+fn decided(row: &DecidedRow) -> WordsDecided {
+    WordsDecided {
+        id: row.id.as_str().into(),
+        heard: row.heard.as_str().into(),
+        written: row.written.as_str().into(),
+        note: format!("{}. {}", row.from, row.state).into(),
+        can_turn_on: row.can_turn_on,
+    }
+}
+
+/// Draws the Suggestions card.
+fn show_suggestions(ui: &ScribeWindow, view: &SuggestionsView) {
+    let data = ui.global::<WordsSuggestions>();
+    data.set_count(view.count.as_str().into());
+    update_by_id(
+        data.get_waiting(),
+        view.waiting.iter().map(waiting).collect(),
+        |row| row.id.clone(),
+        same_waiting,
+        |m| data.set_waiting(m),
+    );
+    data.set_more(view.more.as_str().into());
+    data.set_can_tick(view.can_tick);
+    data.set_can_decide(view.can_decide);
+    data.set_can_turn_on(view.can_turn_on);
+    data.set_said(view.said.as_str().into());
+    data.set_error(view.error.as_str().into());
+    data.set_decided_title(view.decided_title.as_str().into());
+    data.set_decided_open(view.decided_open);
+    update_by_id(
+        data.get_decided(),
+        view.decided.iter().map(decided).collect(),
+        |row| row.id.clone(),
+        |a, b| a == b,
+        |m| data.set_decided(m),
+    );
+    data.set_reveal(view.reveal);
+    // Last, so the card appears with its rows.
+    data.set_any(view.any);
 }
 
 /// The main window's handle, for a dialog it owns (Windows only).
@@ -181,6 +308,7 @@ pub fn show(ui: &ScribeWindow, view: &WordsView) {
             .into(),
     );
     data.set_format_open(view.format_open);
+    show_suggestions(ui, &view.suggestions);
 }
 
 /// Wires the open page to `controller`: what it shows follows the model,
@@ -199,10 +327,14 @@ pub fn bind(ui: &ScribeWindow, controller: &WordsController, shell: Rc<dyn PageS
         });
     });
     let data = ui.global::<WordsData>();
+    let suggestions = ui.global::<WordsSuggestions>();
     macro_rules! on {
-        ($set:ident, |$c:ident $(, $arg:ident)*| $body:expr) => {{
+        ($set:ident, |$c:ident $(, $arg:ident)*| $body:expr) => {
+            on!(data, $set, |$c $(, $arg)*| $body)
+        };
+        ($on:ident, $set:ident, |$c:ident $(, $arg:ident)*| $body:expr) => {{
             let w = controller.downgrade();
-            data.$set(move |$($arg),*| {
+            $on.$set(move |$($arg),*| {
                 if let Some($c) = w.upgrade() {
                     $body;
                 }
@@ -254,4 +386,13 @@ pub fn bind(ui: &ScribeWindow, controller: &WordsController, shell: Rc<dyn PageS
     on!(on_paste_edited, |c, text| c.edit_paste(&text));
     on!(on_add_pasted_rows, |c| c.add_pasted());
     on!(on_cancel_paste, |c| c.cancel_paste());
+    // Suggestions.
+    on!(suggestions, on_tick, |c, id, on| c.tick_suggestion(&id, on));
+    on!(suggestions, on_show_examples, |c, id, on| c
+        .show_examples(&id, on));
+    on!(suggestions, on_show_all, |c| c.show_all_suggestions());
+    on!(suggestions, on_turn_down, |c| c.turn_down_ticked());
+    on!(suggestions, on_approve, |c| c.approve_ticked());
+    on!(suggestions, on_open_decided, |c, open| c.open_decided(open));
+    on!(suggestions, on_turn_back_on, |c, id| c.turn_back_on(&id));
 }
