@@ -528,8 +528,11 @@ fn the_words_page_works_on_the_fixture_engine() {
         .y;
     assert!(with_role(&ui, "Show examples: linden quest", AccessibleRole::Button).is_none());
     let first = with_role(&ui, "lark spur → Larkspur", AccessibleRole::Checkbox).unwrap();
-    click(&first);
-    click(&first);
+    // Ticked and unticked: it has the focus, and nothing is ticked.
+    for _ in 0..2 {
+        click(&first);
+        pump(&main);
+    }
     for _ in 0..8 {
         press(&ui, Key::Tab);
         pump(&main);
