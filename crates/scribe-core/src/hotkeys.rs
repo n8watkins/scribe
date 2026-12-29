@@ -7,8 +7,10 @@ use std::{
     },
 };
 
+#[cfg(any(windows, test))]
+use global_hotkey::hotkey::Code;
 use global_hotkey::{
-    hotkey::{Code, HotKey, Modifiers},
+    hotkey::{HotKey, Modifiers},
     GlobalHotKeyEvent, HotKeyState,
 };
 use serde::Serialize;
@@ -21,6 +23,7 @@ use crate::{
     events::{CoreEvent, HotkeyRegistrationFailedPayload},
     host::Host,
     hotkey_uses::{self, HotkeyUse},
+    letter_keys::{self, Letter, LetterKeys, Tap},
     settings::{HotkeySettings, TriggerEdge},
     settings_store,
 };
@@ -34,15 +37,7 @@ pub enum HotkeyAction {
     OpenDashboard,
     DiscardDictation,
     TransformSelection,
-    /// The note key ([`NOTE_KEY`]), in an app that has one
-    /// ([`Host::has_note_key`]). It can't be changed, so it is not among the
-    /// [`HOTKEY_ACTIONS`] and nothing about it is stored.
-    NoteDictation,
 }
-
-/// Starts a note, and saves it when pressed again. Not Ctrl+backquote, which
-/// opens the terminal in VS Code.
-pub const NOTE_KEY: &str = "Alt+Backquote";
 
 impl HotkeyAction {
     pub fn parse(value: &str) -> Result<Self, CommandError> {
@@ -76,7 +71,6 @@ impl HotkeyAction {
             Self::OpenDashboard => "open_dashboard",
             Self::DiscardDictation => "discard_dictation",
             Self::TransformSelection => "transform_selection",
-            Self::NoteDictation => NOTE_DICTATION,
         }
     }
 
@@ -88,11 +82,9 @@ impl HotkeyAction {
             Self::OpenDashboard => &hotkeys.open_dashboard,
             Self::DiscardDictation => &hotkeys.discard_dictation,
             Self::TransformSelection => &hotkeys.transform_selection,
-            Self::NoteDictation => NOTE_KEY,
         }
     }
 
-    /// Does nothing for the note key, which is always the same.
     pub fn set_shortcut(self, hotkeys: &mut HotkeySettings, shortcut: String) {
         match self {
             Self::HoldToTalk => hotkeys.hold_to_talk = shortcut,
@@ -101,17 +93,15 @@ impl HotkeyAction {
             Self::OpenDashboard => hotkeys.open_dashboard = shortcut,
             Self::DiscardDictation => hotkeys.discard_dictation = shortcut,
             Self::TransformSelection => hotkeys.transform_selection = shortcut,
-            Self::NoteDictation => {}
         }
     }
 
     /// The key edge this action acts on, or None for Hold-to-Talk, which is
     /// push-to-talk and inherently uses both edges (press starts, release
-    /// stops) rather than a single configurable edge, and for the note key,
-    /// which always acts on press.
+    /// stops) rather than a single configurable edge.
     pub fn trigger(self, hotkeys: &HotkeySettings) -> Option<TriggerEdge> {
         match self {
-            Self::HoldToTalk | Self::NoteDictation => None,
+            Self::HoldToTalk => None,
             Self::ToggleDictation => Some(hotkeys.toggle_dictation_trigger),
             Self::PasteLastTranscript => Some(hotkeys.paste_last_transcript_trigger),
             Self::OpenDashboard => Some(hotkeys.open_dashboard_trigger),
@@ -120,11 +110,11 @@ impl HotkeyAction {
         }
     }
 
-    /// Sets this action's trigger edge. Returns false for the ones without a
-    /// choice ([`HotkeyAction::trigger`]), without modifying anything.
+    /// Sets this action's trigger edge. Returns false for Hold-to-Talk, which
+    /// is push-to-talk and has no single-edge option, without modifying anything.
     pub fn set_trigger(self, hotkeys: &mut HotkeySettings, edge: TriggerEdge) -> bool {
         match self {
-            Self::HoldToTalk | Self::NoteDictation => false,
+            Self::HoldToTalk => false,
             Self::ToggleDictation => {
                 hotkeys.toggle_dictation_trigger = edge;
                 true
@@ -149,10 +139,6 @@ impl HotkeyAction {
     }
 }
 
-/// The event name of a note started or saved with either key.
-const NOTE_DICTATION: &str = "note_dictation";
-
-/// The hotkeys a person sets.
 const HOTKEY_ACTIONS: [HotkeyAction; 6] = [
     HotkeyAction::HoldToTalk,
     HotkeyAction::ToggleDictation,
@@ -188,20 +174,6 @@ pub struct HotkeyStatus {
     /// On Linux, the command a desktop keyboard shortcut can run to control
     /// Scribe, without the action (`<command> toggle`).
     pub control_command: Option<String>,
-    /// The note key, where the app has one.
-    pub note_key: Option<NoteKeyStatus>,
-}
-
-/// Where [`NOTE_KEY`] stands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NoteKeyStatus {
-    pub shortcut: String,
-    pub registered: bool,
-    /// The person's own hotkey on the same keys, which keeps them.
-    pub used_by: Option<HotkeyAction>,
-    /// Why it could not be registered.
-    pub error: Option<String>,
 }
 
 /// Where the desktop's GlobalShortcuts portal stands (Wayland).
@@ -245,12 +217,12 @@ pub struct HotkeyRegistrationFailure {
 }
 
 /// Notifies the frontend that one or more hotkey bindings could not be
-/// registered. No-op when there is none.
-///
-/// The note key is only logged: it can't be changed, so its notice would come
-/// back at every start with nothing to do about it. The Hotkeys page and Home
-/// say it.
+/// registered. No-op when `failures` is empty.
 pub fn emit_registration_failures(host: &dyn Host, failures: &[HotkeyRegistrationFailure]) {
+    if failures.is_empty() {
+        return;
+    }
+
     for failure in failures {
         log::error!(
             "Hotkey registration failed for {:?} ({}): {}",
@@ -260,16 +232,10 @@ pub fn emit_registration_failures(host: &dyn Host, failures: &[HotkeyRegistratio
         );
     }
 
-    let failures: Vec<_> = failures
-        .iter()
-        .filter(|failure| failure.action != HotkeyAction::NoteDictation)
-        .cloned()
-        .collect();
-    if failures.is_empty() {
-        return;
-    }
     host.emit(CoreEvent::HotkeyRegistrationFailed(
-        HotkeyRegistrationFailedPayload { failures },
+        HotkeyRegistrationFailedPayload {
+            failures: failures.to_vec(),
+        },
     ));
 }
 
@@ -311,6 +277,15 @@ impl ModifierChord {
             parts.push("Win");
         }
         parts.join("+")
+    }
+
+    fn modifiers(self) -> Modifiers {
+        let mut modifiers = Modifiers::empty();
+        modifiers.set(Modifiers::CONTROL, self.ctrl);
+        modifiers.set(Modifiers::SHIFT, self.shift);
+        modifiers.set(Modifiers::ALT, self.alt);
+        modifiers.set(Modifiers::SUPER, self.win);
+        modifiers
     }
 }
 
@@ -377,16 +352,8 @@ pub struct HotkeyRuntime {
     chord_bindings: Mutex<Vec<(ModifierChord, HotkeyAction)>>,
     chord_watcher: Mutex<Option<ChordWatcherHandle>>,
     registration_errors: Mutex<HashMap<HotkeyAction, String>>,
-    /// The note-chord key (Q), registered only while the toggle key is
-    /// physically held so it never interferes with normal typing.
-    note_key: Mutex<Option<HotKey>>,
-    /// Whether Q fired during the current toggle hold; a fired chord
-    /// suppresses the release-toggle.
-    note_chord_fired: AtomicBool,
-    /// Whether the toggle key is physically held right now. The async arm
-    /// thread checks it after registering so a tap that ended before the
-    /// registration completed never leaks the Q grab.
-    toggle_held: AtomicBool,
+    /// Q and A, registered only while they have something to say.
+    letters: LetterKeys,
     /// Native watcher that polls the toggle key (press AND release edges).
     /// The plugin's own release comes from a slower poll and says nothing of
     /// the note chord, so its events never toggle. The plugin registration is
@@ -489,38 +456,21 @@ impl HotkeyRuntime {
         }
     }
 
-    /// Stores the registered note key, unless the toggle hold already ended;
-    /// returns false in that case so the caller unregisters it again.
-    fn arm_note_key(&self, shortcut: HotKey) -> bool {
-        if let Ok(mut guard) = self.note_key.lock() {
-            if self.toggle_held.load(Ordering::SeqCst) {
-                *guard = Some(shortcut);
-                return true;
-            }
+    pub(crate) fn letters(&self) -> &LetterKeys {
+        &self.letters
+    }
+
+    /// The modifiers that are down for as long as Hold to talk records: all of
+    /// a chord like Ctrl+Win, or the ones with its key.
+    pub(crate) fn hold_to_talk_modifiers(&self) -> Modifiers {
+        let shortcut = lock_or_recover(&self.registered_set)
+            .as_ref()
+            .and_then(|hotkeys| parse_shortcut(&hotkeys.hold_to_talk).ok());
+        match shortcut {
+            Some(ParsedShortcut::Plugin(shortcut)) => shortcut.mods,
+            Some(ParsedShortcut::ModifierChord(chord)) => chord.modifiers(),
+            None => Modifiers::empty(),
         }
-        false
-    }
-
-    fn disarm_note_key(&self) -> Option<HotKey> {
-        self.note_key.lock().ok().and_then(|mut guard| guard.take())
-    }
-
-    fn is_note_key(&self, id: u32) -> bool {
-        self.note_key
-            .lock()
-            .ok()
-            .and_then(|guard| guard.map(|shortcut| shortcut.id() == id))
-            .unwrap_or(false)
-    }
-
-    /// Marks the chord as fired; returns true only for the first firing of
-    /// the current toggle hold (filters key autorepeat).
-    fn mark_note_chord_fired(&self) -> bool {
-        !self.note_chord_fired.swap(true, Ordering::SeqCst)
-    }
-
-    fn note_chord_fired(&self) -> bool {
-        self.note_chord_fired.load(Ordering::SeqCst)
     }
 
     fn registration_error_for(&self, action: HotkeyAction) -> Option<String> {
@@ -557,13 +507,9 @@ pub fn setup(
         .into_iter()
         .filter(|action| action_enabled(*action, transform_enabled))
         .count();
-    let failed = failures
-        .iter()
-        .filter(|failure| failure.action != HotkeyAction::NoteDictation)
-        .count();
     log::info!(
         "Registered {} of {} hotkey bindings",
-        active - failed,
+        active - failures.len(),
         active
     );
     emit_registration_failures(core.host().as_ref(), &failures);
@@ -576,10 +522,13 @@ pub fn setup(
 pub fn handle_shortcut(core: &Core, shortcut: &HotKey, event: GlobalHotKeyEvent) {
     let runtime = core.hotkey_runtime();
 
-    if runtime.is_note_key(shortcut.id()) {
-        #[cfg(windows)]
-        if event.state == HotKeyState::Pressed && runtime.mark_note_chord_fired() {
-            handle_note_chord(core);
+    if let Some(letter) = runtime.letters.letter(shortcut.id()) {
+        if event.state == HotKeyState::Pressed {
+            match runtime.letters.tap() {
+                Tap::Hold => handle_hold_letter(core, letter),
+                Tap::Switch => crate::send_voice::choose(core, letter),
+                Tap::Nothing => {}
+            }
         }
         return;
     }
@@ -609,11 +558,6 @@ pub fn handle_shortcut(core: &Core, shortcut: &HotKey, event: GlobalHotKeyEvent)
 
     match event.state {
         HotKeyState::Pressed => {
-            // First of all, while Alt is still down: the app in front was told
-            // of Alt but not of the key that came with it.
-            if action == HotkeyAction::NoteDictation {
-                core.backend().send_voice().keep_menu_shut();
-            }
             if !runtime.mark_pressed_once(action) {
                 return;
             }
@@ -630,9 +574,10 @@ pub fn handle_shortcut(core: &Core, shortcut: &HotKey, event: GlobalHotKeyEvent)
 
 /// Stops any running toggle-key watcher and starts a fresh one when the toggle
 /// binding maps to a pollable virtual key, in both modes (see
-/// `HotkeyRuntime::toggle_watcher`). In Release mode the watcher arms the Q note
-/// chord on key down and runs the toggle on key up (unless Q fired). In Press
-/// mode it runs the toggle on key down and skips the note chord entirely.
+/// `HotkeyRuntime::toggle_watcher`). In Release mode the watcher takes Q and A
+/// (`letter_keys`) on key down and runs the toggle on key up (unless one of
+/// them was tapped). In Press mode it runs the toggle on key down and takes
+/// none.
 fn configure_toggle_watcher(core: &Core, vk: Option<i32>, trigger: TriggerEdge) {
     let runtime = core.hotkey_runtime();
 
@@ -756,37 +701,37 @@ fn run_toggle_watcher(core: Core, vk: i32, trigger: TriggerEdge, stop: Arc<Atomi
         &stop,
         look,
     );
-    // Never leave a Q grab behind when the watcher is being replaced (only the
-    // Release path ever arms it).
+    // Never leave a letter taken when the watcher is being replaced (only the
+    // Release path ever takes them).
     if key.is_held() && trigger == TriggerEdge::Release {
-        disarm_note_chord(&core);
+        core.hotkey_runtime().letters.end_hold();
+        letter_keys::sync_soon(&core);
     }
 }
 
-/// Release-mode key down: arm the Q note chord and signal the frontend. The
-/// actual toggle waits for key up so a hold-and-tap-Q makes a note instead.
-#[cfg(windows)]
+/// Release-mode key down: take the letters and signal the frontend. The actual
+/// toggle waits for key up, so a letter tapped before that counts instead.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn on_toggle_key_down(core: &Core) {
-    let runtime = core.hotkey_runtime();
     core.emit(hotkey_action_event(
         HotkeyAction::ToggleDictation.event_name(),
     ));
-    runtime.toggle_held.store(true, Ordering::SeqCst);
-    runtime.note_chord_fired.store(false, Ordering::SeqCst);
-    let core = core.clone();
-    std::thread::spawn(move || arm_note_chord(&core));
+    core.hotkey_runtime().letters.begin_hold();
+    letter_keys::sync_soon(core);
 }
 
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn on_toggle_key_up(core: &Core) {
-    let fired = disarm_note_chord(core);
+    let fired = core.hotkey_runtime().letters.end_hold();
+    letter_keys::sync_soon(core);
+    // Q or A: the end-to-end tests look for these words.
     log::info!("Toggle key released (note chord fired: {})", fired);
     if !fired {
         ActionTarget::submit(core, Intent::Toggle);
     }
 }
 
-/// Press-mode key down: toggle immediately. No note chord (there is no hold
+/// Press-mode key down: toggle immediately. No letters (there is no hold
 /// window when the toggle fires on press).
 /// Compiled everywhere so its tests run on every platform; only the Windows
 /// toggle watcher calls it.
@@ -801,7 +746,7 @@ fn on_toggle_key_press(target: &(impl ActionTarget + ?Sized)) {
 
 /// Maps a shortcut key code to the Windows virtual key the toggle watcher
 /// polls. Covers the keys a toggle hotkey is realistically bound to; None
-/// falls back to toggle-on-press without the note chord.
+/// falls back to toggle-on-press without the letters.
 #[cfg(windows)]
 fn code_to_vk(code: Code) -> Option<i32> {
     let vk = match code {
@@ -1283,10 +1228,7 @@ fn register_bindings(
     }
 
     let transform_enabled = transform_enabled(runtime);
-    // The note key last: a hotkey the person chose always comes first.
-    let note_key = (host.has_note_key() && note_key_used_by(hotkeys).is_none())
-        .then_some(HotkeyAction::NoteDictation);
-    for action in HOTKEY_ACTIONS.into_iter().chain(note_key) {
+    for action in HOTKEY_ACTIONS {
         if !action_enabled(action, transform_enabled) {
             continue;
         }
@@ -1311,12 +1253,11 @@ fn register_bindings(
                         shortcut_text,
                         error
                     );
-                    let failed = if action == HotkeyAction::NoteDictation {
-                        CommandError::note_key_registration_failed(shortcut_text)
-                    } else {
-                        CommandError::hotkey_registration_failed(shortcut_text)
-                    };
-                    record_failure(action, shortcut_text, failed.message)
+                    record_failure(
+                        action,
+                        shortcut_text,
+                        CommandError::hotkey_registration_failed(shortcut_text).message,
+                    )
                 }
             },
             Ok(ParsedShortcut::ModifierChord(chord)) => {
@@ -1357,23 +1298,6 @@ fn register_bindings(
         chord_bindings,
         toggle_vk,
     }
-}
-
-/// The person's own hotkey on the keys of [`NOTE_KEY`], which keeps them.
-fn note_key_used_by(hotkeys: &HotkeySettings) -> Option<HotkeyAction> {
-    let key = |shortcut| parse_shortcut(shortcut).ok().map(|key| key.binding_key());
-    HOTKEY_ACTIONS
-        .into_iter()
-        .find(|action| key(action.shortcut(hotkeys)) == key(NOTE_KEY))
-}
-
-/// Whether Alt alone is no hotkey, and so means a note when it is tapped
-/// while a dictation records.
-pub(crate) fn alt_is_free(runtime: &HotkeyRuntime) -> bool {
-    !runtime.chord_is_registered(ModifierChord {
-        alt: true,
-        ..ModifierChord::default()
-    })
 }
 
 /// The toggle key and its virtual key, while its watcher acts on it (a key
@@ -1515,34 +1439,9 @@ fn status_in(host: &dyn Host, runtime: &HotkeyRuntime, hotkeys: &HotkeySettings)
     if portal_owns_hotkeys(runtime) {
         return wayland::status(runtime, hotkeys);
     }
-    let mut status = native_status(runtime, hotkeys, |shortcut| {
+    native_status(runtime, hotkeys, |shortcut| {
         host.is_shortcut_registered(shortcut)
-    });
-    status.note_key = host
-        .has_note_key()
-        .then(|| note_key_status(host, runtime, hotkeys));
-    status
-}
-
-fn note_key_status(
-    host: &dyn Host,
-    runtime: &HotkeyRuntime,
-    hotkeys: &HotkeySettings,
-) -> NoteKeyStatus {
-    let used_by = note_key_used_by(hotkeys);
-    let held = match parse_shortcut(NOTE_KEY) {
-        Ok(ParsedShortcut::Plugin(shortcut)) => host.is_shortcut_registered(shortcut),
-        _ => false,
-    };
-    let registered = used_by.is_none() && held;
-    NoteKeyStatus {
-        shortcut: NOTE_KEY.to_string(),
-        registered,
-        used_by,
-        error: runtime
-            .registration_error_for(HotkeyAction::NoteDictation)
-            .filter(|_| !registered),
-    }
+    })
 }
 
 /// The status of hotkeys the app grabs itself (not the portal's), given
@@ -1620,7 +1519,6 @@ fn native_status(
         portal_state: None,
         portal_configurable: false,
         control_command: control_command(),
-        note_key: None,
     }
 }
 
@@ -1653,10 +1551,10 @@ fn portal_owns_hotkeys(runtime: &HotkeyRuntime) -> bool {
     runtime.portal_owns_hotkeys.load(Ordering::SeqCst)
 }
 
-/// The hold-toggle-key + tap-Q note chord works only when the toggle acts on
-/// release (so the key can be held) AND its bind is a pollable single key (the
-/// watcher that arms Q polls a virtual key). Always false off Windows, where
-/// `toggle_vk_for` returns None.
+/// The hold-toggle-key + tap-Q note chord, and the same with A, work only when
+/// the toggle acts on release (so the key can be held) AND its bind is a
+/// pollable single key (the watcher that grabs the letters polls a virtual
+/// key). Always false off Windows, where `toggle_vk_for` returns None.
 fn note_chord_active(hotkeys: &HotkeySettings) -> bool {
     hotkeys.toggle_dictation_trigger == TriggerEdge::Release
         && matches!(
@@ -1677,8 +1575,6 @@ pub(crate) trait ActionTarget {
     fn submit(&self, intent: Intent);
     /// Counts a use of a hotkey that is not dictation work.
     fn count(&self, action: HotkeyUse);
-    /// Has the dictation that records, if one does, saved as a note.
-    fn make_note(&self);
     /// Whether the Open Dashboard hotkey hides a dashboard already in front
     /// (the setting; true when it can't be read).
     fn dashboard_hotkey_toggles(&self) -> bool;
@@ -1699,10 +1595,6 @@ impl ActionTarget for Core {
 
     fn count(&self, action: HotkeyUse) {
         hotkey_uses::count(self, action);
-    }
-
-    fn make_note(&self) {
-        crate::send_voice::make_note(self);
     }
 
     fn dashboard_hotkey_toggles(&self) -> bool {
@@ -1791,14 +1683,6 @@ pub(crate) fn run_action(target: &(impl ActionTarget + ?Sized), action: HotkeyAc
             target.submit(Intent::ToggleTransform);
             Ok(())
         }
-        // Starts a note, or stops what records. A dictation is saved as a
-        // note then, as Shift with the toggle key sends one as voice; Q stops
-        // one as the dictation it is.
-        HotkeyAction::NoteDictation => {
-            target.make_note();
-            target.submit(Intent::ToggleNote);
-            Ok(())
-        }
         HotkeyAction::HoldToTalk => return,
     };
 
@@ -1807,69 +1691,22 @@ pub(crate) fn run_action(target: &(impl ActionTarget + ?Sized), action: HotkeyAc
     }
 }
 
-/// The key grabbed while the toggle key is held; pressing it starts (or
-/// stops) a note dictation instead of the normal toggle.
-#[cfg_attr(not(windows), allow(dead_code))]
-const NOTE_CHORD_CODE: Code = Code::KeyQ;
-
-/// Grabs Q for the current toggle hold. Runs on its own thread (the host may
-/// wait for the shell's main thread to register).
-#[cfg(windows)]
-fn arm_note_chord(core: &Core) {
-    arm_note_chord_in(core.host().as_ref(), core.hotkey_runtime());
-}
-
-/// [`arm_note_chord`] over the parts it uses. Compiled everywhere so its
-/// tests run on every platform; only Windows calls it.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn arm_note_chord_in(host: &dyn Host, runtime: &HotkeyRuntime) {
-    let shortcut = HotKey::new(None, NOTE_CHORD_CODE);
-    match host.register_shortcut(shortcut) {
-        Ok(()) => {
-            log::debug!("Note chord key grabbed");
-            if !runtime.arm_note_key(shortcut) {
-                // The tap ended before registration finished: release the
-                // grab immediately so Q keeps typing normally.
-                release_note_key(host, shortcut);
-            }
+/// A letter was tapped while the toggle key is held: it starts a recording as
+/// a note (Q) or as one that goes out as audio (A), or stops the one that runs
+/// as that.
+fn handle_hold_letter(target: &(impl ActionTarget + ?Sized), letter: Letter) {
+    match letter {
+        Letter::Note => {
+            log::info!("Note chord (Q) pressed during toggle hold");
+            target.host().emit(hotkey_action_event("note_dictation"));
+            target.submit(Intent::ToggleNote);
         }
-        Err(error) => log::warn!(
-            "Note chord unavailable: could not grab Q during the toggle hold: {}",
-            error
-        ),
+        // Announced as the toggle key went down.
+        Letter::Voice => {
+            log::info!("Voice chord (A) pressed during toggle hold");
+            target.submit(Intent::ToggleVoice);
+        }
     }
-}
-
-/// Releases the Q grab, logging when the host refuses.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn release_note_key(host: &dyn Host, shortcut: HotKey) {
-    if let Err(error) = host.unregister_shortcut(shortcut) {
-        log::error!("Could not release the note-chord key grab: {}", error);
-    }
-}
-
-/// Ends the toggle hold and releases the Q grab on a background thread
-/// (plugin register/unregister deadlocks when run on the main thread, but
-/// is fine from worker threads - the rebind command path proves it);
-/// returns whether the note chord fired.
-#[cfg(windows)]
-fn disarm_note_chord(core: &Core) -> bool {
-    let runtime = core.hotkey_runtime();
-    runtime.toggle_held.store(false, Ordering::SeqCst);
-    if let Some(shortcut) = runtime.disarm_note_key() {
-        let host = Arc::clone(core.host());
-        std::thread::spawn(move || release_note_key(host.as_ref(), shortcut));
-    }
-    runtime.note_chord_fired()
-}
-
-/// The note chord fired: start (or stop) a note dictation. Compiled
-/// everywhere so its tests run on every platform; only Windows calls it.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn handle_note_chord(target: &(impl ActionTarget + ?Sized)) {
-    log::info!("Note chord (Q) pressed during toggle hold");
-    target.host().emit(hotkey_action_event(NOTE_DICTATION));
-    target.submit(Intent::ToggleNote);
 }
 
 /// Captures the focused app's current selection and starts a transform
@@ -1912,12 +1749,11 @@ pub(crate) fn start_transform(core: &Core) -> Result<(), CommandError> {
     Ok(())
 }
 
-/// Releases every shortcut with a key in `hotkeys` that the host holds, and
-/// the note key. Runs on an engine thread (see [`Host::unregister_shortcut`]).
+/// Releases every shortcut with a key in `hotkeys` that the host holds. Runs
+/// on an engine thread (see [`Host::unregister_shortcut`]).
 fn unregister_hotkey_set(host: &dyn Host, hotkeys: &HotkeySettings) {
     let shortcuts = HOTKEY_ACTIONS
         .into_iter()
-        .chain([HotkeyAction::NoteDictation])
         .filter_map(|action| match parse_shortcut(action.shortcut(hotkeys)) {
             Ok(ParsedShortcut::Plugin(shortcut)) => Some(shortcut),
             _ => None,
@@ -2236,8 +2072,6 @@ mod wayland {
             HotkeyAction::OpenDashboard => "Show Scribe",
             HotkeyAction::DiscardDictation => "Cancel the recording (Scribe)",
             HotkeyAction::TransformSelection => "Transform the selected text (Scribe)",
-            // Never listed: the note key is Windows only.
-            HotkeyAction::NoteDictation => "Start or save a note (Scribe)",
         }
     }
 
@@ -2362,7 +2196,6 @@ mod wayland {
             portal_state: Some(state),
             portal_configurable: portal.configurable,
             control_command: crate::platform::control_command(),
-            note_key: None,
         }
     }
 }
@@ -2388,8 +2221,6 @@ pub(crate) mod test_target {
         pub(crate) dashboard_toggles: bool,
         submitted: Mutex<Vec<(Intent, usize)>>,
         pub(crate) counted: Mutex<Vec<HotkeyUse>>,
-        /// How many intents were queued at each [`ActionTarget::make_note`].
-        pub(crate) made_note: Mutex<Vec<usize>>,
     }
 
     impl Recorder {
@@ -2403,7 +2234,6 @@ pub(crate) mod test_target {
                 dashboard_toggles: true,
                 submitted: Mutex::new(Vec::new()),
                 counted: Mutex::default(),
-                made_note: Mutex::default(),
             }
         }
 
@@ -2443,11 +2273,6 @@ pub(crate) mod test_target {
 
         fn count(&self, action: HotkeyUse) {
             self.counted.lock().unwrap().push(action);
-        }
-
-        fn make_note(&self) {
-            let queued = self.submitted.lock().unwrap().len();
-            self.made_note.lock().unwrap().push(queued);
         }
 
         fn dashboard_hotkey_toggles(&self) -> bool {
@@ -3115,13 +2940,22 @@ mod tests {
         );
     }
 
-    /// The note chord: `note_dictation`, then a note toggle.
     #[test]
-    fn the_note_chord_announces_then_toggles_a_note() {
+    fn q_with_the_toggle_key_announces_then_toggles_a_note() {
         let target = Recorder::new();
-        handle_note_chord(&target);
+        handle_hold_letter(&target, Letter::Note);
         assert_eq!(target.event_names(), ["note_dictation"]);
         assert_eq!(target.submitted(), [(Intent::ToggleNote, 1)]);
+        assert!(target.host.calls().is_empty());
+    }
+
+    /// A was announced as the toggle key went down.
+    #[test]
+    fn a_with_the_toggle_key_toggles_a_dictation_that_goes_out_as_audio() {
+        let target = Recorder::new();
+        handle_hold_letter(&target, Letter::Voice);
+        assert!(target.event_names().is_empty());
+        assert_eq!(target.submitted(), [(Intent::ToggleVoice, 0)]);
         assert!(target.host.calls().is_empty());
     }
 
@@ -3177,145 +3011,6 @@ mod tests {
                 &hotkeys.transform_selection
             )))
         );
-    }
-
-    /// The note key comes after the person's own hotkeys, and only in an app
-    /// that has it.
-    #[test]
-    fn the_note_key_is_registered_last_and_released_with_the_others() {
-        let host = recording_host();
-        host.turn_note_key_on();
-        let runtime = HotkeyRuntime::default();
-        let hotkeys = keyed_hotkeys();
-        let key = plugin_shortcut(NOTE_KEY);
-
-        let registration = register_bindings(&host, &runtime, &hotkeys);
-        assert!(registration.failures.is_empty());
-        assert_eq!(host.calls().last(), Some(&HostCall::RegisterShortcut(key)));
-        assert_eq!(runtime.action_for(&key), Some(HotkeyAction::NoteDictation));
-        assert_eq!(
-            status_in(&host, &runtime, &hotkeys).note_key,
-            Some(NoteKeyStatus {
-                shortcut: NOTE_KEY.into(),
-                registered: true,
-                used_by: None,
-                error: None,
-            })
-        );
-        unregister_hotkey_set(&host, &hotkeys);
-        assert!(!host.is_shortcut_registered(key));
-
-        let host = recording_host();
-        register_bindings(&host, &runtime, &hotkeys);
-        assert!(!host.is_shortcut_registered(key));
-        assert_eq!(status_in(&host, &runtime, &hotkeys).note_key, None);
-    }
-
-    /// Whoever chose Alt+backquote for something keeps it, however it is
-    /// spelled, and nothing is reported as failed.
-    #[test]
-    fn a_hotkey_the_person_set_keeps_the_note_keys_combination() {
-        for spelling in ["Alt+Backquote", "alt+~", "Alt+`"] {
-            for action in HOTKEY_ACTIONS {
-                let host = recording_host();
-                host.turn_note_key_on();
-                let runtime = HotkeyRuntime::default();
-                swap_transform_enabled(&runtime, true);
-                let mut hotkeys = keyed_hotkeys();
-                action.set_shortcut(&mut hotkeys, spelling.into());
-
-                let registration = register_bindings(&host, &runtime, &hotkeys);
-                assert!(registration.failures.is_empty(), "{action:?} {spelling}");
-                let key = plugin_shortcut(NOTE_KEY);
-                assert_eq!(runtime.action_for(&key), Some(action));
-                let status = status_in(&host, &runtime, &hotkeys);
-                let note = status.note_key.unwrap();
-                assert_eq!((note.registered, note.used_by), (false, Some(action)));
-                assert_eq!(note.error, None);
-                assert!(binding_registered(&status.bindings, action));
-            }
-        }
-    }
-
-    fn binding_registered(bindings: &[HotkeyBindingStatus], action: HotkeyAction) -> bool {
-        let mut bindings = bindings.iter();
-        bindings.any(|binding| binding.action == action && binding.registered)
-    }
-
-    /// Another program has it: the status says so, with no notice at every
-    /// start, and the rest works.
-    #[test]
-    fn a_taken_note_key_fails_alone() {
-        let host = recording_host();
-        host.turn_note_key_on();
-        let runtime = HotkeyRuntime::default();
-        let hotkeys = keyed_hotkeys();
-        let key = plugin_shortcut(NOTE_KEY);
-        host.take_shortcut(key);
-
-        let registration = register_bindings(&host, &runtime, &hotkeys);
-        assert_eq!(registration.failures.len(), 1);
-        let failure = &registration.failures[0];
-        assert_eq!(failure.action, HotkeyAction::NoteDictation);
-        assert_eq!(failure.shortcut, NOTE_KEY);
-        // The key can't be changed, so it asks for no other one.
-        assert_eq!(
-            failure.message,
-            "Could not register Alt+Backquote. Another app may already be using this shortcut. Tap Alt while you dictate to save that as a note."
-        );
-        let status = status_in(&host, &runtime, &hotkeys);
-        let note = status.note_key.unwrap();
-        assert!(!note.registered);
-        assert_eq!(note.error.as_ref(), Some(&failure.message));
-        assert!(binding_registered(
-            &status.bindings,
-            HotkeyAction::ToggleDictation
-        ));
-
-        emit_registration_failures(&host, &registration.failures);
-        assert!(host.events().is_empty(), "{:?}", host.events());
-        // Beside a hotkey that can be changed, only that one is told of.
-        let other = HotkeyRegistrationFailure {
-            action: HotkeyAction::PasteLastTranscript,
-            ..failure.clone()
-        };
-        emit_registration_failures(&host, &[failure.clone(), other]);
-        let events = host.events();
-        let [CoreEvent::HotkeyRegistrationFailed(told)] = events.as_slice() else {
-            panic!("{events:?}");
-        };
-        assert_eq!(told.failures.len(), 1);
-        assert_eq!(told.failures[0].action, HotkeyAction::PasteLastTranscript);
-    }
-
-    /// It is no setting: nothing a person or an old file can say changes it.
-    #[test]
-    fn the_note_key_can_not_be_set() {
-        let mut hotkeys = keyed_hotkeys();
-        let note = HotkeyAction::NoteDictation;
-        note.set_shortcut(&mut hotkeys, "F9".into());
-        assert!(!note.set_trigger(&mut hotkeys, TriggerEdge::Release));
-        assert_eq!(note.shortcut(&hotkeys), NOTE_KEY);
-        assert_eq!(note.trigger(&hotkeys), None);
-        let same = keyed_hotkeys();
-        for action in HOTKEY_ACTIONS {
-            assert_eq!(action.shortcut(&hotkeys), action.shortcut(&same));
-        }
-        for name in ["noteDictation", "note_dictation", "note-dictation"] {
-            assert!(HotkeyAction::parse(name).is_err());
-        }
-    }
-
-    /// The dictation that records is made a note before its stop is queued.
-    #[test]
-    fn the_note_key_announces_makes_a_note_then_toggles() {
-        let target = Recorder::new();
-        handle_press_edge(&target, HotkeyAction::NoteDictation);
-        assert_eq!(target.event_names(), ["note_dictation"]);
-        assert_eq!(*target.made_note.lock().unwrap(), [0]);
-        assert_eq!(target.submitted(), [(Intent::ToggleNote, 1)]);
-        handle_release_edge(&target, HotkeyAction::NoteDictation);
-        assert_eq!(target.submitted().len(), 1, "a press only");
     }
 
     /// A host that refuses every shortcut: each binding fails with today's
@@ -4099,69 +3794,124 @@ mod tests {
         assert_eq!(released, 5, "every held shortcut was asked for");
     }
 
-    // The note chord's grab of Q.
+    // Q and A with the toggle key held. The rest is in `letter_keys`.
 
-    fn note_key() -> HotKey {
-        HotKey::new(None, Code::KeyQ)
+    fn letter_key(letter: Letter) -> HotKey {
+        letter.key(Modifiers::empty())
     }
 
-    /// During a toggle hold Q is grabbed and kept as the note key.
+    /// The native app: Q and A choose, and it sends voice.
+    fn native_engine() -> crate::core::test_core::TestCore {
+        let test = crate::core::test_core::TestCore::new();
+        test.host.turn_voice(true);
+        test.host.turn_letters_on();
+        test
+    }
+
+    /// Which of the two letters the app holds.
+    fn grabbed(test: &crate::core::test_core::TestCore) -> [bool; 2] {
+        Letter::ALL.map(|letter| test.host.is_shortcut_registered(letter_key(letter)))
+    }
+
+    fn wait_for(what: &str, right: impl Fn() -> bool) {
+        let started = std::time::Instant::now();
+        while !right() {
+            let waited = started.elapsed();
+            assert!(waited < std::time::Duration::from_secs(10), "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// The letter's key goes down, as the system tells of it.
+    fn tap(core: &Core, letter: Letter) {
+        let shortcut = letter_key(letter);
+        for state in [HotKeyState::Pressed, HotKeyState::Released] {
+            let id = shortcut.id();
+            handle_shortcut(core, &shortcut, GlobalHotKeyEvent { id, state });
+        }
+    }
+
+    /// Whole holds of the toggle key: whichever letter comes first counts,
+    /// once, and the key's release then does nothing.
     #[test]
-    fn the_note_chord_grabs_q_during_a_hold() {
-        let host = recording_host();
+    fn the_first_letter_of_a_hold_counts() {
+        use Letter::{Note, Voice};
+        let toggled = "Start { request: None, allow_auto_stop: true }";
+        for (taps, ran) in [
+            (&[Note, Voice, Note] as &[Letter], "StartNote"),
+            (&[Voice, Note, Voice], toggled),
+            (&[], toggled),
+        ] {
+            let test = native_engine();
+            let core = &test.core;
+            on_toggle_key_down(core);
+            wait_for("the letters", || grabbed(&test) == [true, true]);
+            for letter in taps {
+                tap(core, *letter);
+            }
+            on_toggle_key_up(core);
+            wait_for("a start", || !test.ran.lock().unwrap().is_empty());
+            wait_for("the letters let go", || grabbed(&test) == [false, false]);
+            wait_for("the worker", || !core.dictation_worker().has_work());
+            assert_eq!(*test.ran.lock().unwrap(), [ran], "{taps:?}");
+            test.core.shutdown();
+        }
+    }
+
+    /// The Tauri app, whose pill shows neither: while something records Q and
+    /// A type, and Q with the toggle key held stops it as what it is.
+    #[test]
+    fn an_app_where_the_letters_dont_choose_has_only_the_toggle_keys_q() {
+        for is_note in [false, true] {
+            let test = crate::core::test_core::TestCore::new();
+            let core = &test.core;
+            *core.backend().send_voice().test_keys.lock().unwrap() = Some(Default::default());
+            core.backend()
+                .transition_app_state(crate::app_state::AppEvent::StartRecording)
+                .unwrap();
+            crate::send_voice::began(core, "one", is_note);
+            crate::send_voice::watch(core, "one");
+            assert!(test.host.calls().is_empty(), "nothing is taken");
+            tap(core, Letter::Note);
+
+            on_toggle_key_down(core);
+            wait_for("Q", || grabbed(&test) == [true, false]);
+            tap(core, Letter::Voice);
+            tap(core, Letter::Note);
+            on_toggle_key_up(core);
+            wait_for("the stop", || *test.ran.lock().unwrap() == ["Stop"]);
+            wait_for("Q let go", || grabbed(&test) == [false, false]);
+            let a = letter_key(Letter::Voice);
+            assert!(!test.host.calls().contains(&HostCall::RegisterShortcut(a)));
+            assert_eq!(core.backend().send_voice().is_note("one"), None);
+            assert!(!crate::send_voice::take(core, "one"));
+            let events = test.host.events();
+            let said: Vec<_> = events.iter().map(|event| event.payload()).collect();
+            assert_eq!(said, ["toggle_dictation", "note_dictation"]);
+            test.core.shutdown();
+        }
+    }
+
+    /// Q and A come with exactly the modifiers Hold to talk keeps down.
+    #[test]
+    fn the_modifiers_of_hold_to_talk_are_those_of_its_shortcut() {
         let runtime = HotkeyRuntime::default();
-        runtime.toggle_held.store(true, Ordering::SeqCst);
-
-        arm_note_chord_in(&host, &runtime);
-
-        assert_eq!(host.calls(), [HostCall::RegisterShortcut(note_key())]);
-        assert!(runtime.is_note_key(note_key().id()));
-        assert!(host.is_shortcut_registered(note_key()));
-        assert!(host.events().is_empty());
-    }
-
-    /// A tap that ended before the grab finished lets Q go at once.
-    #[test]
-    fn the_note_chord_lets_q_go_when_the_hold_already_ended() {
-        let host = recording_host();
-        let runtime = HotkeyRuntime::default();
-
-        arm_note_chord_in(&host, &runtime);
-
-        assert_eq!(
-            host.calls(),
-            [
-                HostCall::RegisterShortcut(note_key()),
-                HostCall::UnregisterShortcut(note_key())
-            ]
-        );
-        assert!(!runtime.is_note_key(note_key().id()));
-        assert!(!host.is_shortcut_registered(note_key()));
-    }
-
-    /// Q taken by another app: the note chord is unavailable for this hold,
-    /// nothing is kept and nothing is sent.
-    #[test]
-    fn a_refused_note_grab_leaves_no_note_key() {
-        let host = recording_host();
-        host.fail(Failing::RegisterShortcut);
-        let runtime = HotkeyRuntime::default();
-        runtime.toggle_held.store(true, Ordering::SeqCst);
-
-        arm_note_chord_in(&host, &runtime);
-
-        assert_eq!(host.calls(), [HostCall::RegisterShortcut(note_key())]);
-        assert!(!runtime.is_note_key(note_key().id()));
-        assert!(host.events().is_empty());
-    }
-
-    /// Releasing Q asks the host once, and a refusal is only logged.
-    #[test]
-    fn releasing_the_note_key_asks_the_host_once() {
-        let host = recording_host();
-        host.fail(Failing::UnregisterShortcut);
-        release_note_key(&host, note_key());
-        assert_eq!(host.calls(), [HostCall::UnregisterShortcut(note_key())]);
-        assert!(host.events().is_empty());
+        assert_eq!(runtime.hold_to_talk_modifiers(), Modifiers::empty());
+        for (hold_to_talk, modifiers) in [
+            ("Ctrl+Win", Modifiers::CONTROL | Modifiers::SUPER),
+            ("Alt+Shift", Modifiers::ALT | Modifiers::SHIFT),
+            ("Ctrl+Alt+Space", Modifiers::CONTROL | Modifiers::ALT),
+            ("F8", Modifiers::empty()),
+        ] {
+            *runtime.registered_set.lock().unwrap() = Some(HotkeySettings {
+                hold_to_talk: hold_to_talk.into(),
+                ..Default::default()
+            });
+            assert_eq!(
+                runtime.hold_to_talk_modifiers(),
+                modifiers,
+                "{hold_to_talk}"
+            );
+        }
     }
 }

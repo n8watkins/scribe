@@ -424,7 +424,7 @@ impl HistoryModel {
             loading_panel: self.loading && self.transcripts.is_empty(),
             empty_message: empty.then(|| {
                 if self.notes_only() {
-                    "No notes yet. Hold ~ and tap Q to dictate one.".into()
+                    "No notes yet. Tap ~, then Q, to dictate one.".into()
                 } else {
                     "No local transcript records match this view yet.".into()
                 }

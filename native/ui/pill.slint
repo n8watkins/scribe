@@ -128,8 +128,9 @@ export component PillWindow inherits Window {
     in property <bool> recording;
     in property <bool> dot-mode;
     in property <bool> with-text;
+    // Q: it is saved as a note.
     in property <bool> note-tone;
-    // Shift: the recording itself is sent, not its text.
+    // A or Shift: the recording itself is pasted, not its text.
     in property <bool> voice-tone;
     in property <string> label;
     in property <string> live-text: "Listening...";
@@ -215,7 +216,7 @@ export component PillWindow inherits Window {
         background: area.has-hover ? root.bg.with-alpha(0.94) : root.bg.with-alpha(0.84);
         animate background, border-color { duration: 140ms; easing: ease; }
         accessible-role: button;
-        accessible-label: root.recording && root.voice-tone ? "Stop and send your voice" : root.recording ? "Stop dictation" : root.confirming ? root.confirm-label : root.label;
+        accessible-label: root.recording && root.voice-tone ? "Stop and paste the audio" : root.recording && root.note-tone ? "Stop and save the note" : root.recording ? "Stop dictation" : root.confirming ? root.confirm-label : root.label;
         accessible-description: root.hint;
         accessible-action-default => {
             root.activate();
@@ -325,21 +326,22 @@ export component PillWindow inherits Window {
             Bars {
                 x: 0;
                 y: 0;
-                width: parent.width - (root.voice-tone ? voice-word.width + 8px : 0px);
+                width: parent.width - (root.voice-tone || root.note-tone ? outcome.width + 8px : 0px);
                 scales: root.bars;
                 tint: root.bars-tint;
             }
-            voice-word := Text {
-                visible: root.voice-tone;
+            // What the stop does, when it is not to paste the text.
+            outcome := Text {
+                visible: root.voice-tone || root.note-tone;
                 x: parent.width - self.width;
                 y: root.label-dy;
                 width: self.preferred-width;
                 height: 28px;
                 vertical-alignment: center;
-                text: "Voice";
+                text: root.voice-tone ? (root.is-text ? "Will paste audio" : "Audio") : (root.is-text ? "Will save a note" : "Note");
                 font-size: 11.5px;
                 font-weight: 600;
-                color: root.voice-color;
+                color: root.bars-tint;
                 accessible-role: none;
             }
         }

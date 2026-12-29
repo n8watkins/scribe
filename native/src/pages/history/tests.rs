@@ -186,7 +186,7 @@ fn an_empty_history_says_so_and_offers_nothing() {
     assert!(view.notes_hint && !view.clear_shown);
     assert_eq!(
         view.empty_message.as_deref(),
-        Some("No notes yet. Hold ~ and tap Q to dictate one.")
+        Some("No notes yet. Tap ~, then Q, to dictate one.")
     );
 }
 

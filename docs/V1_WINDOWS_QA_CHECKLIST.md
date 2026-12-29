@@ -57,7 +57,7 @@ Through the toggle-key watcher (each step waits for the watcher's own log line):
 
 - Loading the shipped defaults starts the watcher for Backquote on Release, and Backquote is held as a global hotkey.
 - Bare toggle key on Release: nothing starts while the key is still down; tap, speak, tap; the dictation is pasted, the key's own character never reaches the app, and Q is let go afterwards.
-- The note chord: hold the toggle key and tap Q (Q is grabbed through the global-shortcut plugin only while the toggle key is down); a note starts instead of a dictation, neither key types, the Q grab ends with the hold, the same chord ends the note, it is saved as a note and not pasted, and Q types normally again.
+- The note chord: hold the toggle key and tap Q (Q is grabbed through the global-shortcut plugin while the toggle key is down, and in the native app while something records); a note starts instead of a dictation, neither key types, the Q grab ends with the hold or the recording, the same chord ends the note, it is saved as a note and not pasted, and Q types normally again.
 - The toggle on the Press trigger: the watcher restarts on Press, each press logs "Toggle key pressed (trigger Press)", the recording starts while the key is still down, and Q is not grabbed; switching back to Release restarts the watcher again.
 - Rebinding the toggle to another bare key (K): the watcher restarts for K, Backquote is no longer held, types normally and starts nothing, and K toggles a dictation.
 
