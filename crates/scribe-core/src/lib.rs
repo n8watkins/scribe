@@ -71,6 +71,7 @@ pub mod speech_engine;
 pub mod state_server;
 pub mod stats;
 pub mod status_file;
+pub mod storage;
 pub mod sync_history;
 #[cfg(any(test, feature = "e2e-audio"))]
 pub mod test_audio;

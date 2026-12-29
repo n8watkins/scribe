@@ -1770,6 +1770,49 @@ impl Database {
         Ok(paths)
     }
 
+    /// The recordings the database points at, each with whether it is a
+    /// note's: the entries' first, then the Last Transcript Buffer's, which
+    /// is a dictation's and usually one of them again.
+    pub(crate) fn recordings(&self) -> Result<Vec<(String, bool)>, CommandError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT audio_path, is_note FROM transcripts WHERE audio_path IS NOT NULL")
+            .map_err(CommandError::database)?;
+        let mut recordings = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .map_err(CommandError::database)?;
+        if let Some(buffer) = self.buffer_transcript()? {
+            recordings.extend(buffer.audio_path.map(|path| (path, false)));
+        }
+        Ok(recordings)
+    }
+
+    /// Where the recording of each of `ids` is, in their order: None for one
+    /// without a recording and for one that is gone.
+    pub(crate) fn recording_paths(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<Option<String>>, CommandError> {
+        let buffer = self.buffer_transcript()?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT audio_path FROM transcripts WHERE id = ?1")
+            .map_err(CommandError::database)?;
+        ids.iter()
+            .map(|id| {
+                let saved: Option<Option<String>> = statement
+                    .query_row([id], |row| row.get(0))
+                    .optional()
+                    .map_err(CommandError::database)?;
+                Ok(saved.unwrap_or_else(|| {
+                    let last = buffer.as_ref().filter(|last| last.id == *id)?;
+                    last.audio_path.clone()
+                }))
+            })
+            .collect()
+    }
+
     /// The entries that still have a recording: History's, the notes' and
     /// the Last Transcript Buffer's.
     pub fn ids_with_recordings(&self) -> Result<Vec<String>, CommandError> {

@@ -99,6 +99,11 @@ impl Keeping {
     }
 }
 
+/// The folders a kept recording can be in.
+pub(crate) fn folders(dirs: &DataDirs) -> [PathBuf; 2] {
+    [Keeping::Saved, Keeping::ThisRunOnly].map(|keeping| keeping.folder(dirs))
+}
+
 /// Keeps `wav` where the settings `read_settings` answers allow (None, when
 /// they can't be read: this run only), then reads them again and moves a
 /// saved recording to this run only when they no longer allow saving it.

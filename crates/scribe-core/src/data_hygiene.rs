@@ -911,7 +911,7 @@ fn remove_files_matching(
 
 /// `path` relative to `dir`, compared case-insensitively because Windows
 /// paths are, and stored paths may differ from the current folder in case.
-fn relative_to(path: &Path, dir: &Path) -> Option<PathBuf> {
+pub(crate) fn relative_to(path: &Path, dir: &Path) -> Option<PathBuf> {
     if let Ok(relative) = path.strip_prefix(dir) {
         return (!relative.as_os_str().is_empty()).then(|| relative.to_path_buf());
     }
