@@ -1,0 +1,58 @@
+[
+  {
+    "in": "",
+    "out": ""
+  },
+  {
+    "in": " \t\r\n\u3000\u00a0\u2028",
+    "out": ""
+  },
+  {
+    "in": "as it is",
+    "out": "as it is"
+  },
+  {
+    "in": "a\nb\r\nc\rd\r\re\n\rf",
+    "out": "a\nb\nc\nd\n\ne\n\nf"
+  },
+  {
+    "in": "a\u000bb\fc\u0085d",
+    "out": "a\nb\nc\nd"
+  },
+  {
+    "in": "a\u2028b\u2029c",
+    "out": "a\u2028b\u2029c"
+  },
+  {
+    "in": "a\u0000b\u001bc\u007fd\u0080e\u009ff\tg",
+    "out": "abcdef\tg"
+  },
+  {
+    "in": "\u0000 a \u0007",
+    "out": "a"
+  },
+  {
+    "in": "\r\u0000\n x",
+    "out": "x"
+  },
+  {
+    "in": "a\r\u0000\nb",
+    "out": "a\n\nb"
+  },
+  {
+    "in": "\u1680\u2003a\u205f\u202f",
+    "out": "a"
+  },
+  {
+    "in": "\u200b\ufeffa\u200b\u180e",
+    "out": "\u200b\ufeffa\u200b\u180e"
+  },
+  {
+    "in": "\u001ca\u001fb\u001e",
+    "out": "ab"
+  },
+  {
+    "in": "  a  \n\n  b  ",
+    "out": "a  \n\n  b"
+  }
+]

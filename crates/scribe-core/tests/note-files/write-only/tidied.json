@@ -1,0 +1,120 @@
+{
+  "day": "2026-12-28",
+  "notes": [
+    {
+      "id": "tx_03030303030303030303030303030303",
+      "made": "2026-12-28T09:00:00Z",
+      "offset": 0,
+      "rev": 1,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "\u00a0\u0000\n one\r\ntwo\rth\u0007ree\u000b\ffour\u0085<!-- five\u0000 \u3000\r\n",
+      "summary": " \r\n\t\u0000"
+    },
+    {
+      "id": "tx_02020202020202020202020202020202",
+      "made": "2026-12-28T09:00:00Z",
+      "offset": 0,
+      "rev": 2,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "rev 2",
+      "summary": null
+    },
+    {
+      "id": "tx_02020202020202020202020202020202",
+      "made": "2026-12-28T09:00:00Z",
+      "offset": 0,
+      "rev": 3,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "the highest rev",
+      "summary": null
+    },
+    {
+      "id": "tx_02020202020202020202020202020202",
+      "made": "2026-12-28T09:00:00Z",
+      "offset": 0,
+      "rev": 3,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "the same rev, but later",
+      "summary": null
+    },
+    {
+      "id": "tx_01010101010101010101010101010101",
+      "made": "2026-12-28T08:00:00Z",
+      "offset": 841,
+      "rev": 1,
+      "from": null,
+      "saved_by": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "started": null,
+      "stopped": null,
+      "text": "An offset and a name that can't be right are left out.",
+      "summary": null
+    },
+    {
+      "id": "tx_04040404040404040404040404040404",
+      "made": "2026-12-28T10:00:00Z",
+      "offset": 0,
+      "rev": 1,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "removed, so its words are not written",
+      "summary": null
+    },
+    {
+      "id": "tx_06060606060606060606060606060606",
+      "made": "2026-12-28T10:00:00Z",
+      "offset": 0,
+      "rev": 0,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "rev starts at 1",
+      "summary": null
+    },
+    {
+      "id": "tx_07070707070707070707070707070707",
+      "made": "2026-12-28T10:00:00Z",
+      "offset": 0,
+      "rev": 1,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": " \u0000\r\n",
+      "summary": null
+    },
+    {
+      "id": "../../settings",
+      "made": "2026-12-28T10:00:00Z",
+      "offset": 0,
+      "rev": 1,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "no such id",
+      "summary": null
+    }
+  ],
+  "removed": [
+    "tx_05050505050505050505050505050505",
+    "tx_04040404040404040404040404040404",
+    "tx_05050505050505050505050505050505",
+    "tx_"
+  ],
+  "unread": 0
+}

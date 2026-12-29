@@ -1,0 +1,55 @@
+{
+  "day": "2026-06-12",
+  "notes": [
+    {
+      "id": "tx_01010101010101010101010101010101",
+      "made": "2026-06-11T18:30:00Z",
+      "offset": 330,
+      "rev": 1,
+      "from": "spoken",
+      "saved_by": null,
+      "started": "2026-06-11T18:29:01.250Z",
+      "stopped": "2026-06-11T18:29:58.000001Z",
+      "text": "Midnight in Kolkata, the day before in UTC.",
+      "summary": null
+    },
+    {
+      "id": "tx_02020202020202020202020202020202",
+      "made": "2026-06-12T00:05:00Z",
+      "offset": null,
+      "rev": 4294967295,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "No offset, so the time is in UTC.",
+      "summary": null
+    },
+    {
+      "id": "tx_03030303030303030303030303030303",
+      "made": "2026-06-12T12:05:00.123456789Z",
+      "offset": 0,
+      "rev": 7,
+      "from": "combined",
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "Two notes joined.",
+      "summary": null
+    },
+    {
+      "id": "tx_04040404040404040404040404040404",
+      "made": "2026-06-13T06:59:59.999Z",
+      "offset": -420,
+      "rev": 2,
+      "from": "assistant",
+      "saved_by": "A \"new\" <b> helper --> \\ \ud83d\ude00\u0085\n",
+      "started": null,
+      "stopped": null,
+      "text": "Saved by an assistant.",
+      "summary": null
+    }
+  ],
+  "removed": [],
+  "unread": 0
+}

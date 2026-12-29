@@ -52,8 +52,8 @@ Pull request 1 closes both for the old files too, because dictations stay in the
 ## 2. The files
 
 ```text
-notes/pc-k3v9x2qa/README.md
-notes/pc-k3v9x2qa/2026-12/2026-12-28.md
+notes/pc-k3v7x2qa/README.md
+notes/pc-k3v7x2qa/2026-12/2026-12-28.md
 notes/phone-7hd2mw4c/README.md
 notes/phone-7hd2mw4c/2026-12/2026-12-28.md
 ```
@@ -132,8 +132,8 @@ One worker does both, the one in `note_sync.rs`, under its present lock. A **rou
 1. **Ask what is new.** `GET /repos/{owner}/{repo}` says whether the repository is still private, and its number (`id`). `GET /repos/{owner}/{repo}/commits/HEAD` with the media type `application/vnd.github.sha` gives the newest commit [2]. Both are sent with `If-None-Match`, and a 304 answer doesn't count against the hourly limit [3].
 2. **Nothing new, nothing to send:** done.
 3. **List that commit's files once** (`git/trees/<commit>?recursive=1`) and compare each `sha` under `notes/` with the one kept from last time.
-4. **Read the changed files** by that `sha` (`git/blobs/<sha>` [14]), the newest day first, at most 500 in a round; if some are left, the next round follows at once. This device's own folder is included: a file there that changed since this device last sent it shows a restored copy, a crash or a change by hand (below, and section 4). Each file's notes and its `sha` are saved in one database transaction.
-5. **Send** this device's changed days, the newest first, one at a time. A day is read first: a note in it that an age limit or "Clear all notes" took off this PC stays in the file.
+4. **Read the changed files** by that `sha` (`git/blobs/<sha>` [14]), the newest day first, at most 500 in a round; if some are left, the next round follows at once. This device's own folder is included: a file there that changed since this device last sent it shows a restored copy, a crash or a change by hand (below, and section 4). What arrives must give the same `sha` when it is counted here, or it is not used: a file cut off or damaged on the way can look whole (`tests/note-files/README.md`). Each file's notes and its `sha` are saved in one database transaction.
+5. **Send** this device's changed days, the newest first, one at a time. A day is read first: a note in it that an age limit or "Clear all notes" took off this PC stays in the file. If it holds something this Scribe can't read (`DayNotes::unread`), the old words stay in the repository's history, and the page names the file.
 6. **Keep the commit** as seen, only if every file was read.
 
 Bringing in always comes first, so a device knows what the others hold before it writes.
@@ -330,7 +330,7 @@ Your other devices
 | Where | Text |
 | --- | --- |
 | Switch, "Back up notes" is off | "Turn on Back up notes first." |
-| "More" beside the switch | "This PC writes its notes to its own folder, notes/pc-k3v9x2qa. Files from earlier backups stay as they are. A deleted note goes from every device, but its words stay in the repository's history on GitHub." |
+| "More" beside the switch | "This PC writes its notes to its own folder, notes/pc-k3v7x2qa. Files from earlier backups stay as they are. A deleted note goes from every device, but its words stay in the repository's history on GitHub." |
 | Backup status, a fourth line "Other devices" | "Checked Dec 28, 2026, 2:38 PM", or "Nothing from another device yet" |
 | "Sync now" with news | "Backed up 2 items into 1 file. 3 notes came in." |
 | Public repository | "Your notes repository is not private, so others may read what is in it. Scribe has stopped sending and bringing in notes. Make it private on GitHub." |

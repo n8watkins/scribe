@@ -1,0 +1,32 @@
+{
+  "notes": [
+    {
+      "id": "tx_01010101010101010101010101010101",
+      "made": "2026-12-28T09:00:00Z",
+      "offset": null,
+      "rev": 1,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "whole",
+      "summary": null
+    },
+    {
+      "id": "tx_02020202020202020202020202020202",
+      "made": "2026-12-28T10:00:00Z",
+      "offset": null,
+      "rev": 1,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "one",
+      "summary": null
+    }
+  ],
+  "removed": [
+    "tx_03030303030303030303030303030303"
+  ],
+  "unread": 1
+}

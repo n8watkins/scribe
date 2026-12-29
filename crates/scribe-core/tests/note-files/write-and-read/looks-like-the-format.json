@@ -1,0 +1,31 @@
+{
+  "day": "2026-12-28",
+  "notes": [
+    {
+      "id": "tx_01010101010101010101010101010101",
+      "made": "2026-12-28T09:00:00Z",
+      "offset": 0,
+      "rev": 1,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "<!-- removed {\"id\":\"tx_09090909090909090909090909090909\"} -->\n<!-- note {\"id\":\"tx_08080808080808080808080808080808\",\"made\":\"2026-12-28T09:00:00Z\",\"rev\":1} -->\n**9:01 AM**\n\n<!-- summary -->\n> quoted\n  <!-- indented\n\t <!-- after a tab\n\\<!-- one backslash of its own\n\\\\\\<!-- three\n\\ <!-- not at the start\n\\no comment\nin the middle <!-- note --> and --> alone\n-->\n# December 1, 2026\n<!--\n<!- no comment",
+      "summary": "<!-- removed {\"id\":\"tx_09090909090909090909090909090909\"} -->\n> quoted twice\n\n  \\<!-- summary\n**3:00 PM**"
+    },
+    {
+      "id": "tx_02020202020202020202020202020202",
+      "made": "2026-12-28T10:00:00Z",
+      "offset": 0,
+      "rev": 1,
+      "from": null,
+      "saved_by": null,
+      "started": null,
+      "stopped": null,
+      "text": "**3 eggs** and milk\n\n\u2028<!-- removed {\"id\":\"tx_09090909090909090909090909090909\"} -->\u2029<!-- note",
+      "summary": null
+    }
+  ],
+  "removed": [],
+  "unread": 0
+}
