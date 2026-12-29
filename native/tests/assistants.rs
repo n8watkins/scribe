@@ -278,7 +278,26 @@ fn the_assistants_page_works_on_the_fixture_engine() {
     assert!(!ui.get_dialog_open());
     assert_eq!(level(&ui, "Claude Code: Notes"), "Today only");
     assert_eq!(engine.assistants()[0].notes, Level::Today);
-    // Allowed.
+    // It starts on Cancel: a stray Enter allows nothing.
+    press(&ui, Key::DownArrow);
+    pump(&main);
+    assert!(ui.get_dialog_open(), "asked again");
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert_eq!(level(&ui, "Claude Code: Notes"), "Today only");
+    assert_eq!(engine.assistants()[0].notes, Level::Today);
+    // Allowed, by keyboard: Tab, then Enter.
+    press(&ui, Key::DownArrow);
+    pump(&main);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(engine.assistants()[0].notes, Level::Everything);
+    data.invoke_notes_chosen("claude".into(), 1);
+    pump(&main);
+    assert_eq!(engine.assistants()[0].notes, Level::Today);
+    // And by mouse.
     data.invoke_notes_chosen("claude".into(), 2);
     pump(&main);
     click(&button(&ui, "Allow"));

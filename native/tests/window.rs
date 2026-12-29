@@ -88,6 +88,7 @@ fn combine() -> Dialog {
         confirm: "Combine".into(),
         cancel: "Cancel".into(),
         danger: false,
+        start_on_cancel: false,
     }
 }
 
@@ -260,6 +261,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
         confirm: "Delete".into(),
         cancel: "Cancel".into(),
         danger: true,
+        start_on_cancel: false,
     };
     ask(delete());
     press(&ui, Key::Return);
@@ -268,6 +270,18 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     assert_eq!(*answers.borrow(), [true, false, false, true]);
+    // So does a question that asks for it, without the red button.
+    let careful = || Dialog {
+        start_on_cancel: true,
+        ..combine()
+    };
+    ask(careful());
+    press(&ui, Key::Return);
+    assert_eq!(answers.borrow_mut().pop(), Some(false), "Enter cancels");
+    ask(careful());
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    assert_eq!(answers.borrow_mut().pop(), Some(true), "Tab, then Enter");
     // An information dialog: Close only, and Escape closes it.
     ask(Dialog {
         title: "About this".into(),

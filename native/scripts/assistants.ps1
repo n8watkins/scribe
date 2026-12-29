@@ -208,8 +208,14 @@ function Run-Proofs {
     $stored = Call-Count "set-level claude dictations everything"
     Press Down
     $asked = Wait-Shown $h { param($w) [bool](Has-Group $w "Let Claude Code read everything?") } "the question"
+    $start = Focused
     Picture $h "everything"
     $during = Level-Of $h "Claude Code: Dictations"
+    Press Enter
+    $entered = Wait-Shown $h { param($w) [bool](-not (Has-Group $w "Let Claude Code read everything?")) } "the question to go"
+    $refused = (Call-Count "set-level claude dictations everything") -eq $stored
+    Press Down
+    $second = Wait-Shown $h { param($w) [bool](Has-Group $w "Let Claude Code read everything?") } "the question a second time"
     Press Escape
     $gone = Wait-Shown $h { param($w) [bool](-not (Has-Group $w "Let Claude Code read everything?")) } "the question to go"
     $kept = Level-Of $h "Claude Code: Dictations"
@@ -223,6 +229,9 @@ function Run-Proofs {
     Check-All "everything" "Everything asks first: cancel puts the level back, Allow stores it" ([ordered]@{
       "Down on Today only asked" = $asked
       "and the level still said Today only" = @(($during -eq "Today only"), $during)
+      "it starts on Cancel" = @(($start.name -eq "Cancel"), (Short $start))
+      "so Enter closed it and stored nothing" = @(($entered -and $refused), "closed: $entered, nothing stored: $refused")
+      "Down asked once more" = $second
       "Escape closed the question" = $gone
       "the level is Today only" = @(($kept -eq "Today only"), $kept)
       "with the focus back on it" = @(($f.name -eq "Claude Code: Dictations"), (Short $f))

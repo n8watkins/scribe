@@ -35,7 +35,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::host::WindowPort;
 use crate::nav::{self, Page};
 use crate::pages::{
-    self,
+    self, CarefulShell,
     about::{AboutController, engine::AboutEngine, fixtures::FixtureAbout, model::Tab as AboutTab},
     appearance::{
         AppearanceController, WeakAppearance,
@@ -479,6 +479,9 @@ pub struct Dialog {
     /// Empty for an information dialog, which has only its confirm button.
     pub cancel: String,
     pub danger: bool,
+    /// Opens on Cancel, so a stray Enter allows nothing; a `danger` dialog
+    /// always does.
+    pub start_on_cancel: bool,
 }
 
 impl Dialog {
@@ -489,6 +492,7 @@ impl Dialog {
             confirm: self.confirm.as_str().into(),
             cancel: self.cancel.as_str().into(),
             danger: self.danger,
+            start_on_cancel: self.start_on_cancel,
             busy: false,
         }
     }
@@ -3582,6 +3586,7 @@ impl Inner {
                             confirm: "Delete".into(),
                             cancel: "Cancel".into(),
                             danger: true,
+                            start_on_cancel: false,
                         },
                         "info" => Dialog {
                             title: "Proof dialog".into(),
@@ -3589,6 +3594,7 @@ impl Inner {
                             confirm: "Close".into(),
                             cancel: String::new(),
                             danger: false,
+                            start_on_cancel: false,
                         },
                         _ => Dialog {
                             title: "Combine 2 dictations?".into(),
@@ -3596,6 +3602,7 @@ impl Inner {
                             confirm: "Combine".into(),
                             cancel: "Cancel".into(),
                             danger: false,
+                            start_on_cancel: false,
                         },
                     };
                     let answer_file = path.with_file_name(ANSWER_FILE);
@@ -3686,14 +3693,15 @@ impl Inner {
 /// The window as a page reaches it: the frame's dialogs and its pages.
 struct FramePageShell;
 
-impl PageShell for FramePageShell {
-    fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm) {
+impl FramePageShell {
+    fn ask(confirm: Confirm, danger: bool, start_on_cancel: bool, then: OnConfirm) {
         let dialog = Dialog {
             title: confirm.title,
             message: confirm.message,
             confirm: confirm.confirm,
             cancel: "Cancel".into(),
             danger,
+            start_on_cancel,
         };
         let mut then = Some(then);
         with_frame(|inner| {
@@ -3701,6 +3709,18 @@ impl PageShell for FramePageShell {
                 inner.ask_waiting(&dialog, then);
             }
         });
+    }
+}
+
+impl CarefulShell for FramePageShell {
+    fn confirm_carefully(&self, confirm: Confirm, then: OnConfirm) {
+        Self::ask(confirm, false, true, then);
+    }
+}
+
+impl PageShell for FramePageShell {
+    fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm) {
+        Self::ask(confirm, danger, false, then);
     }
 
     fn navigate(&self, page: Page) {
