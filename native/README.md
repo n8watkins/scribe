@@ -627,3 +627,6 @@ Build-time settings: `SCRIBE_NATIVE_FLAVOR` (`dev` or `stable`) and `SCRIBE_NATI
 
 No build feature decides where a copy runs: the installed copy, found at run time, runs in the installed Scribe's own folders (`src/this_copy.rs`, `src/data_folder.rs`, `docs/NATIVE-PHASE4.md`).
 The native installer's files are in `installer/`: the hooks the native setup adds to today's (`hooks.nsh`), the staging for `tauri bundle` (`stage.ps1`) and the scenarios over the published releases (`bridge.ps1`).
+`build-mcp.ps1` builds `scribe-mcp.exe`, the program assistants start, which ships beside `Scribe.exe`.
+An assistant can keep it open during an update, so the setup (`hooks.nsh`) and the MSI (`scribe-mcp.wxs`) rename the running one to `scribe-mcp-old.exe` (or `-old-2` to `-old-5` while that name is in use) and write the new one beside it.
+The next install deletes the old ones that ended, and an uninstall stops and deletes them all; `assistant-scenarios.ps1` runs these cases on Windows.

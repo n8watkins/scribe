@@ -40,6 +40,9 @@ The owner said "gate ok" on 2026-12-09 (`docs/NATIVE-PHASE3.md`, "The gates for 
   - A name a later build drops moves to the retired list, never out of the file; `native/installer/check-engine-lists.ps1` fails the job when the hooks' list, `stage.ps1`'s and `release.yml`'s (its build and its smoke test) differ.
   An install that fails or is cancelled leaves the old app's files where they were, as today's update does: nothing is deleted before this build's files are written.
   The job's shared-folder scenario installs the release with `/D=` into a folder holding another tool's files in `bin\` and `bin\windows\` and its program running from `bin\`; all of them must outlive the native update and the uninstall.
+- **`scribe-mcp.exe` ships beside `Scribe.exe`.**
+  Assistants keep that program open for hours, and Windows overwrites no running program, so an update renames the running one and writes the new one in its place (`native/README.md`, `native/installer/hooks.nsh`; `native/installer/scribe-mcp.wxs` for the MSI).
+  Only when no rename works is it stopped, by its full path.
 - **The leftover WebView2 data folder.**
   Tauri 2 gives WebView2 the app's local data folder, so today's app keeps its WebView data in `%LOCALAPPDATA%\com.natkins.scribe\EBWebView` (the job finds it there after starting the real release).
   The native setup's POSTINSTALL stops only the WebView2 processes whose `--user-data-dir` names that folder, then removes that one folder, for this build's identifier only; the app's cache and logs beside it stay, and Scribe Dev's folder is never named.

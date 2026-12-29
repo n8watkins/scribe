@@ -25,7 +25,8 @@ name: Native installer
 # starts on the real data and exits cleanly: the shell's own modules
 # (native/src/*.rs: start, arguments, data folder, host, engine, shutdown,
 # tray, windows), its build script and manifest, and scribe-core's paths.rs,
-# which picks the installed Scribe's folders. Left out, so this long
+# which picks the installed Scribe's folders; and scribe-mcp.exe, the
+# program assistants start, which the setup installs too. Left out, so this long
 # Windows job does not run on most native pull requests: the pages
 # (native/src/pages, native/src/update_view, native/ui), the goldens, and
 # native/Cargo.lock. A dependency bump or a page that breaks the start is
@@ -39,6 +40,8 @@ on:
       - "native/Cargo.toml"
       - "crates/scribe-core/src/paths.rs"
       - "crates/scribe-core/src/autostart.rs"
+      - "crates/scribe-mcp/src/**"
+      - "crates/scribe-mcp/Cargo.toml"
       - "app/src-tauri/installer-hooks.nsh"
       - "app/src-tauri/tauri.conf.json"
       - ".github/workflows/release.yml"
@@ -121,6 +124,11 @@ jobs:
           shared-key: native-fast
           workspaces: native
           save-if: false
+
+      # The program assistants start, as release.yml builds it.
+      - name: Build scribe-mcp.exe
+        shell: pwsh
+        run: ./native/installer/build-mcp.ps1
 
       # Only for the Tauri CLI the release uses (the version app/package-lock.json pins).
       - name: Install the Tauri CLI
@@ -208,7 +216,7 @@ jobs:
 
       - name: Stage the native exe for tauri bundle
         shell: pwsh
-        run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Resources "$env:RUNNER_TEMP\engine" -Version $env:TEST_VERSION -Out "$env:RUNNER_TEMP\native-bundle" -AllowMissing whisper-vad-speech-segments.exe
+        run: ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Mcp target/scribe-mcp/release/scribe-mcp.exe -Resources "$env:RUNNER_TEMP\engine" -Version $env:TEST_VERSION -Out "$env:RUNNER_TEMP\native-bundle" -AllowMissing whisper-vad-speech-segments.exe
 
       # The exe the setup and MSI carry (the bridge recognizes the installed
       # one by this file's hash): the stable flavor's version information
@@ -237,6 +245,53 @@ jobs:
           Copy-Item $setup[0].FullName, $msi[0].FullName "$env:RUNNER_TEMP\candidate\"
           "setup=$env:RUNNER_TEMP\candidate\$($setup[0].Name)" | Out-File $env:GITHUB_OUTPUT -Append
           "msi=$env:RUNNER_TEMP\candidate\$($msi[0].Name)" | Out-File $env:GITHUB_OUTPUT -Append
+
+      # What the MSI is updated from while an assistant keeps its program
+      # open: the same build as an older version, with a marked copy of
+      # scribe-mcp.exe (Write-Marked in native/installer/assistant.ps1), since
+      # no release has the program yet.
+      - name: An earlier MSI with scribe-mcp.exe
+        id: earlier
+        shell: pwsh
+        run: |
+          . ./native/installer/assistant.ps1
+          $mcp = "$env:RUNNER_TEMP\candidate\earlier-scribe-mcp.exe"
+          $out = "$env:RUNNER_TEMP\earlier-bundle"
+          Write-Marked "$env:GITHUB_WORKSPACE\target\scribe-mcp\release\scribe-mcp.exe" $mcp "earlier"
+          ./native/installer/stage.ps1 -Repo $env:GITHUB_WORKSPACE -Exe native/target/release/scribe-native.exe -Mcp $mcp -Resources "$env:RUNNER_TEMP\engine" -Version 0.98.0 -Out $out -AllowMissing whisper-vad-speech-segments.exe | Out-Null
+          Push-Location $out
+          try {
+            node "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles msi --no-sign
+            if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
+          } finally { Pop-Location }
+          $msi = @(Get-ChildItem "$out/target/release/bundle/msi" -Filter "*.msi")
+          if ($msi.Count -ne 1) { throw "Expected one MSI, found $($msi.Count)" }
+          "msi=$($msi[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+          "mcp=$mcp" | Out-File $env:GITHUB_OUTPUT -Append
+
+      # What scribe-mcp.exe adds to the download: the same setup compiled
+      # without its `File` line. In the log and the job summary only.
+      - name: The size scribe-mcp.exe adds to the setup
+        shell: pwsh
+        run: |
+          $nsiDir = "$env:RUNNER_TEMP\native-bundle\target\release\nsis\x64"
+          $lines = [IO.File]::ReadAllLines("$nsiDir\installer.nsi")
+          $without = @($lines | Where-Object { $_ -notmatch '^\s*File .*"/oname=scribe-mcp\.exe"' })
+          if ($lines.Count - $without.Count -ne 1) { throw "Expected one File line for scribe-mcp.exe, found $($lines.Count - $without.Count)" }
+          $script = "$nsiDir\installer-without-mcp.nsi"
+          [IO.File]::WriteAllLines($script, $without, [System.Text.UTF8Encoding]::new($true))
+          Push-Location $nsiDir
+          try {
+            & "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe" -INPUTCHARSET UTF8 -OUTPUTCHARSET UTF8 -V2 $script
+            if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+            $small = (Get-Item nsis-output.exe).Length
+            Remove-Item nsis-output.exe
+          } finally { Pop-Location }
+          $full = (Get-Item "${{ steps.bundle.outputs.setup }}").Length
+          $exe = (Get-Item target/scribe-mcp/release/scribe-mcp.exe).Length
+          $line = "scribe-mcp.exe: $exe bytes installed, $($full - $small) bytes in the setup ($full with it, $small without)"
+          Write-Host $line
+          $line | Add-Content $env:GITHUB_STEP_SUMMARY
 
       # The shared hooks file gained three `!ifmacrodef SCRIBE_NATIVE_*`
       # blocks. Today's Tauri build defines none of those macros, so
@@ -366,7 +421,7 @@ jobs:
       - name: Install over the old releases, launch, uninstall
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         # A setup that hangs ends here, not at the job's 90 minutes.
-        timeout-minutes: 15
+        timeout-minutes: 30
         shell: pwsh
         env:
           NATIVE_OLD_NOTE: ${{ steps.old.outputs.native_note }}
@@ -384,6 +439,8 @@ jobs:
           -Version $env:TEST_VERSION
           -ResultsPath "$env:RUNNER_TEMP\native-installer-results.md"
           -Staged "$env:RUNNER_TEMP\native-bundle"
+          -EarlierMsi "${{ steps.earlier.outputs.msi }}"
+          -EarlierMcp "${{ steps.earlier.outputs.mcp }}"
 
       - name: Collect logs
         if: ${{ !cancelled() }}

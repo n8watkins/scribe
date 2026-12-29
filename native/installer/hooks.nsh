@@ -40,6 +40,52 @@
   Delete "$INSTDIR\bin\windows\README.md"
 !macroend
 
+; scribe-mcp.exe, the program Claude, Codex and other assistants start to use
+; Scribe (docs/ASSISTANT-ACCESS.md). They keep it open for hours, and Windows
+; lets nobody overwrite or delete a running program, but it can be renamed. So
+; an update gives the old one a name from the list below and writes the new
+; one in its place: a chat that is open keeps the program it started. One that
+; still runs keeps its name, and the next takes the first free one. All of
+; them, and nothing else, are deleted by the next install that finds them no
+; longer running, and by an uninstall.
+; native/installer/scribe-mcp.wxs does the same in the MSI;
+; native/installer/check-engine-lists.ps1 fails when the names differ.
+!macro SCRIBE_NATIVE_MCP_DELETE_OLD
+  Delete "$INSTDIR\scribe-mcp-old.exe"
+  Delete "$INSTDIR\scribe-mcp-old-2.exe"
+  Delete "$INSTDIR\scribe-mcp-old-3.exe"
+  Delete "$INSTDIR\scribe-mcp-old-4.exe"
+  Delete "$INSTDIR\scribe-mcp-old-5.exe"
+!macroend
+
+!macro SCRIBE_NATIVE_MCP_RENAME NAME
+  ${If} ${FileExists} "$INSTDIR\scribe-mcp.exe"
+  ${AndIfNot} ${FileExists} "$INSTDIR\${NAME}"
+    Rename "$INSTDIR\scribe-mcp.exe" "$INSTDIR\${NAME}"
+  ${EndIf}
+!macroend
+
+; Leaves no scribe-mcp.exe, unless every old name is taken by one that still
+; runs, or Windows refuses the rename.
+!macro SCRIBE_NATIVE_MCP_SET_ASIDE
+  !insertmacro SCRIBE_NATIVE_MCP_DELETE_OLD
+  !insertmacro SCRIBE_NATIVE_MCP_RENAME "scribe-mcp-old.exe"
+  !insertmacro SCRIBE_NATIVE_MCP_RENAME "scribe-mcp-old-2.exe"
+  !insertmacro SCRIBE_NATIVE_MCP_RENAME "scribe-mcp-old-3.exe"
+  !insertmacro SCRIBE_NATIVE_MCP_RENAME "scribe-mcp-old-4.exe"
+  !insertmacro SCRIBE_NATIVE_MCP_RENAME "scribe-mcp-old-5.exe"
+!macroend
+
+; Stops the ones running from this folder, by full path, and waits for them to
+; end. Windows may still give a renamed one its first path, so each may have
+; any of the names. PowerShell reads what follows -Command as code and splits
+; it at spaces, so the folder stands behind a # and is read from the command
+; line itself.
+!macro SCRIBE_NATIVE_MCP_STOP
+  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [Environment]::GetCommandLineArgs()[-1]; $$paths = 'scribe-mcp', 'scribe-mcp-old', 'scribe-mcp-old-2', 'scribe-mcp-old-3', 'scribe-mcp-old-4', 'scribe-mcp-old-5' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $$dir ($$_ + '.exe'))) }; $$ids = @(Get-CimInstance Win32_Process | Where-Object { $$paths -contains $$_.ExecutablePath } | ForEach-Object { $$_.ProcessId }); if ($$ids) { Stop-Process -Id $$ids -Force -ErrorAction SilentlyContinue; Wait-Process -Id $$ids -Timeout 10 -ErrorAction SilentlyContinue } #" "$INSTDIR"`
+  Pop $0
+!macroend
+
 ; Leaves $0 > 3 when $INSTDIR is a folder below a drive root (NSIS keeps the
 ; trailing backslash only on a root, so "C:\" is 3 long).
 !macro SCRIBE_NATIVE_INSTDIR_LENGTH
@@ -55,6 +101,9 @@
 ; Nothing is deleted here: an install that fails or is cancelled from here on
 ; leaves the old app's files where they were (the ones this build ships are
 ; overwritten one by one, as in today's update).
+; Last, scribe-mcp.exe is moved out of the new one's way. Only when that fails
+; are the running ones stopped, and an assistant may start another at once, so
+; it is tried a few times. If all of it fails, the install goes on.
 !macro SCRIBE_NATIVE_PREINSTALL
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   Push $0
@@ -62,6 +111,16 @@
   ${If} $0 > 3
     nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$dir) $$names = ${SCRIBE_NATIVE_ENGINE_EXES}; Get-CimInstance Win32_Process | Where-Object { $$names -contains $$_.Name -and $$_.ExecutablePath -and [IO.Path]::GetFullPath($$_.ExecutablePath) -ieq [IO.Path]::GetFullPath((Join-Path $$dir $$_.Name)) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$INSTDIR\bin\windows"`
     Sleep 300
+    Push $1
+    ${For} $1 1 5
+      !insertmacro SCRIBE_NATIVE_MCP_SET_ASIDE
+      ${IfNot} ${FileExists} "$INSTDIR\scribe-mcp.exe"
+        ${ExitFor}
+      ${EndIf}
+      !insertmacro SCRIBE_NATIVE_MCP_STOP
+    ${Next}
+    Pop $1
+    ClearErrors
   ${EndIf}
   Pop $0
 !macroend
@@ -69,7 +128,8 @@
 ; POSTINSTALL, once this build's files are written:
 ; 1. The files an earlier build shipped and this one does not go (the update
 ;    never runs the old uninstaller, and the new one deletes only its own
-;    files, so nothing else would ever remove them).
+;    files, so nothing else would ever remove them), and so does the old
+;    scribe-mcp.exe, unless an assistant still runs it.
 ; 2. The Tauri build's WebView2 data folder is left over (N8 Tray's D47).
 ;    Tauri 2 gives WebView2 the app's local data folder,
 ;    %LOCALAPPDATA%\<identifier>, and WebView2 keeps its data in EBWebView
@@ -86,6 +146,7 @@
   !insertmacro SCRIBE_NATIVE_INSTDIR_LENGTH
   ${If} $0 > 3
     !insertmacro SCRIBE_NATIVE_DELETE_RETIRED
+    !insertmacro SCRIBE_NATIVE_MCP_DELETE_OLD
   ${EndIf}
   Pop $0
   nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { param([string] $$dir) $$want = [IO.Path]::GetFullPath($$dir).TrimEnd('\'); Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'msedgewebview2.exe' -and (($$_.CommandLine -replace [char]34, '') -match '--user-data-dir=(.+?)(\s--|$$)') -and [IO.Path]::GetFullPath($$Matches[1]).TrimEnd('\') -ieq $$want } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } }" "$LOCALAPPDATA\${BUNDLEID}\EBWebView"`
@@ -97,11 +158,29 @@
 ; every file any Scribe build shipped under bin\windows goes (an earlier
 ; build's, or one this build lacks), then bin\windows, bin and the install
 ; folder, each only if that leaves it empty.
+; Every scribe-mcp.exe goes too, stopped first if it runs. The template could
+; not delete one that runs, so it is renamed, and no assistant can start it
+; again between the stop and the delete.
 !macro SCRIBE_NATIVE_POSTUNINSTALL
   ${If} $UpdateMode <> 1
     Push $0
     !insertmacro SCRIBE_NATIVE_INSTDIR_LENGTH
     ${If} $0 > 3
+      Push $1
+      ${For} $1 1 5
+        !insertmacro SCRIBE_NATIVE_MCP_SET_ASIDE
+        !insertmacro SCRIBE_NATIVE_MCP_DELETE_OLD
+        ${IfNot} ${FileExists} "$INSTDIR\scribe-mcp.exe"
+        ${AndIfNot} ${FileExists} "$INSTDIR\scribe-mcp-old.exe"
+        ${AndIfNot} ${FileExists} "$INSTDIR\scribe-mcp-old-2.exe"
+        ${AndIfNot} ${FileExists} "$INSTDIR\scribe-mcp-old-3.exe"
+        ${AndIfNot} ${FileExists} "$INSTDIR\scribe-mcp-old-4.exe"
+        ${AndIfNot} ${FileExists} "$INSTDIR\scribe-mcp-old-5.exe"
+          ${ExitFor}
+        ${EndIf}
+        !insertmacro SCRIBE_NATIVE_MCP_STOP
+      ${Next}
+      Pop $1
       !insertmacro SCRIBE_NATIVE_DELETE_ENGINE_FILES
       !insertmacro SCRIBE_NATIVE_DELETE_RETIRED
       RMDir "$INSTDIR\bin\windows"

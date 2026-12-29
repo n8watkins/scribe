@@ -1,0 +1,187 @@
+# The scenarios of native/installer/bridge.ps1 for scribe-mcp.exe, the program
+# assistants start and keep open (docs/ASSISTANT-ACCESS.md). Dot-sourced by it
+# and run in its scope, after assistant.ps1.
+#
+# The setup, in a folder whose path has a space:
+#   a fresh install; two updates in a row while the program of each runs; an
+#   update after one of them ended; an update with every old name taken by a
+#   running one; an update while another program keeps the file from being
+#   renamed at all; an uninstall while two run. A scribe-mcp.exe that runs from
+#   another folder must live through all of it.
+# The MSI: an earlier MSI (only native-installer.yml builds one) updated while
+#   its program runs and the first old name is taken, then an uninstall while
+#   they all run. Exit code 0 each time: 3010 would be a restart of the PC.
+#
+# Before an update, Scribe.exe and scribe-mcp.exe are replaced by marked copies
+# (Write-Marked), so their hashes show whether the setup wrote its own.
+#
+# CI only, as bridge.ps1. Keep this file ASCII.
+
+$assistantParent = Join-Path $env:SystemDrive "Assistant Apps"
+$assistantDir = Join-Path $assistantParent "Scribe"
+$elsewhereDir = Join-Path $env:SystemDrive "Assistant Elsewhere"
+$oldNames = @("scribe-mcp-old.exe", "scribe-mcp-old-2.exe", "scribe-mcp-old-3.exe", "scribe-mcp-old-4.exe", "scribe-mcp-old-5.exe")
+foreach ($dir in $assistantParent, $elsewhereDir) {
+  if (Test-Path $dir) { throw "$dir exists on this runner; the scenarios need folders of their own" }
+}
+
+# Starts the program at $exe as an assistant would, and checks it greets.
+function Open-Checked([string] $exe, [string] $what) {
+  $assistant = Open-Assistant $exe
+  Check "$what answers initialize as scribe" (Test-Greeted $assistant) "(exited: $($assistant.Process.HasExited))"
+  $assistant
+}
+
+function Check-Still-Open($assistant, [string] $what) {
+  Check "$what is the same process and still answers (pid $($assistant.Process.Id))" (Test-Open $assistant) "(exited: $($assistant.Process.HasExited))"
+}
+
+function Check-Ended($assistant, [string] $what) {
+  Check "$what was stopped" ($assistant.Process.WaitForExit(5000))
+}
+
+# Puts an older build's files in the install folder and opens its program.
+function Open-Older([string] $folder, [string] $mark) {
+  Write-Marked $NativeExe (Join-Path $folder "Scribe.exe") $mark
+  Write-Marked $mcpExe (Join-Path $folder "scribe-mcp.exe") $mark
+  Open-Checked (Join-Path $folder "scribe-mcp.exe") "the older program ($mark)"
+}
+
+function Update-Setup([string] $what, [string] $folder) {
+  $since = Get-Date
+  $code = Run-Wait $Setup "/S /UPDATE"
+  Note "$what took $([int]((Get-Date) - $since).TotalSeconds) s"
+  Check "$what`: the setup's exit code is 0" ($code -eq 0) "(was $code)"
+  Check "$what`: Scribe.exe is this build's" ((Hash-Of (Join-Path $folder "Scribe.exe")) -eq $nativeHash)
+}
+
+function Check-Files([string] $what, [string] $folder, [string[]] $names) {
+  $want = Join-Names $names
+  $have = Assistant-Files $folder
+  Check "$what`: the assistant programs there are $want" ($have -eq $want) "(found: $have)"
+  $hash = Hash-Of (Join-Path $folder "scribe-mcp.exe")
+  Check "$what`: scribe-mcp.exe is this build's" ($hash -eq $mcpHash) "($hash)"
+}
+
+function Assistant-Setup-Scenario {
+  Scenario "Assistant program: the setup in '$assistantDir', fresh, updated while it runs, uninstalled while it runs"
+  Clean-All
+  New-Item -ItemType Directory -Force $elsewhereDir | Out-Null
+  Copy-Item $mcpExe (Join-Path $elsewhereDir "scribe-mcp.exe")
+  $elsewhere = Open-Checked (Join-Path $elsewhereDir "scribe-mcp.exe") "a scribe-mcp.exe in another folder"
+  $program = Join-Path $assistantDir "scribe-mcp.exe"
+
+  # A fresh install.
+  $code = Run-Wait $Setup "/S /D=$assistantDir"
+  Check "a fresh install: the setup's exit code is 0" ($code -eq 0) "(was $code)"
+  Check-Files "a fresh install" $assistantDir @("scribe-mcp.exe")
+  $fresh = Open-Checked $program "a fresh install: the program"
+  Check "a fresh install: the program ends by itself when the assistant leaves" (Close-Assistant $fresh)
+
+  # Two updates in a row, the program of each still open.
+  $one = Open-Older $assistantDir "one"
+  $oneHash = Hash-Of $program
+  Update-Setup "the first update" $assistantDir
+  Check-Files "the first update" $assistantDir @("scribe-mcp.exe", "scribe-mcp-old.exe")
+  Check "the first update: the running program has the old name" ((Hash-Of (Join-Path $assistantDir "scribe-mcp-old.exe")) -eq $oneHash)
+  Check-Still-Open $one "the first update: the older program"
+  $path = (Get-CimInstance Win32_Process -Filter "ProcessId = $($one.Process.Id)").ExecutablePath
+  Note "Windows gives the renamed one the path $path"
+  $new = Open-Checked $program "the first update: the new program"
+  [void](Close-Assistant $new)
+
+  $two = Open-Older $assistantDir "two"
+  $twoHash = Hash-Of $program
+  Update-Setup "the second update" $assistantDir
+  Check-Files "the second update" $assistantDir @("scribe-mcp.exe", "scribe-mcp-old.exe", "scribe-mcp-old-2.exe")
+  Check "the second update: each running program has its own old name" ((Hash-Of (Join-Path $assistantDir "scribe-mcp-old.exe")) -eq $oneHash -and (Hash-Of (Join-Path $assistantDir "scribe-mcp-old-2.exe")) -eq $twoHash)
+  Check-Still-Open $one "the second update: the first older program"
+  Check-Still-Open $two "the second update: the second older program"
+
+  # One assistant leaves; the next update removes its program.
+  Check "the first older program ends by itself when its assistant leaves" (Close-Assistant $one)
+  Update-Setup "an update after it ended" $assistantDir
+  Check-Files "an update after it ended" $assistantDir @("scribe-mcp.exe", "scribe-mcp-old-2.exe")
+  Check-Still-Open $two "an update after it ended: the second older program"
+
+  # Every old name taken by a program that runs: they are stopped.
+  $many = @($two)
+  foreach ($name in $oldNames | Where-Object { $_ -ne "scribe-mcp-old-2.exe" }) {
+    Copy-Item $mcpExe (Join-Path $assistantDir $name)
+    $many += Open-Checked (Join-Path $assistantDir $name) "$name"
+  }
+  $many += Open-Older $assistantDir "many"
+  Update-Setup "an update with every old name taken" $assistantDir
+  Check-Files "an update with every old name taken" $assistantDir @("scribe-mcp.exe")
+  foreach ($assistant in $many) { Check-Ended $assistant "an update with every old name taken: pid $($assistant.Process.Id)" }
+  Check-Still-Open $elsewhere "an update with every old name taken: the scribe-mcp.exe in another folder"
+
+  # Another program holds the file, so it can be neither renamed nor written:
+  # Scribe is updated all the same, and the older program stays.
+  Write-Marked $NativeExe (Join-Path $assistantDir "Scribe.exe") "held"
+  Write-Marked $mcpExe $program "held"
+  $heldHash = Hash-Of $program
+  $hold = [IO.File]::Open($program, "Open", "Read", "Read")
+  try { Update-Setup "an update while the file is held" $assistantDir } finally { $hold.Dispose() }
+  Check "an update while the file is held: the older program is still there, alone" ((Hash-Of $program) -eq $heldHash -and (Assistant-Files $assistantDir) -eq "scribe-mcp.exe") "(found: $(Assistant-Files $assistantDir))"
+
+  # An uninstall while two run, one of them renamed by an update.
+  $renamed = Open-Older $assistantDir "renamed"
+  Update-Setup "the update before the uninstall" $assistantDir
+  Check-Files "the update before the uninstall" $assistantDir @("scribe-mcp.exe", "scribe-mcp-old.exe")
+  Check-Still-Open $renamed "the update before the uninstall: the older program"
+  $current = Open-Checked $program "the program before the uninstall"
+  Uninstall-Nsis $assistantDir
+  Check "after the uninstall: '$assistantDir' is gone" (-not (Test-Path -LiteralPath $assistantDir)) "(left: $((Files-Under $assistantDir) -join ', '))"
+  Check "after the uninstall: no Scribe entry in Installed apps" ((Installed-Entries).Count -eq 0)
+  Check-Ended $renamed "the uninstall: the renamed program"
+  Check-Ended $current "the uninstall: the current program"
+  Check-Still-Open $elsewhere "the uninstall: the scribe-mcp.exe in another folder"
+  [void](Close-Assistant $elsewhere)
+  Clean-All
+}
+
+# msiexec, silent, with its log among the uploaded ones.
+function Run-Msi([string] $arguments, [string] $log) {
+  $logs = Join-Path $env:RUNNER_TEMP "logs"
+  New-Item -ItemType Directory -Force $logs | Out-Null
+  Run-Wait $msiexec "$arguments /qn /norestart /L*V `"$logs\$log.log`""
+}
+
+function Assistant-Msi-Scenario([string] $earlierMsi, [string] $earlierMcp) {
+  Scenario "Assistant program: an earlier MSI -> native $Version while it runs, uninstalled while it runs"
+  Clean-All
+  $program = Join-Path $programDir "scribe-mcp.exe"
+  $code = Run-Msi "/i `"$earlierMsi`"" "assistant-msi-1-earlier"
+  Check "the earlier MSI's exit code is 0" ($code -eq 0) "(was $code)"
+  $earlierHash = Hash-Of $earlierMcp
+  Check "the earlier MSI's program is installed, and is not this build's" ((Hash-Of $program) -eq $earlierHash -and $earlierHash -ne $mcpHash) "($(Hash-Of $program))"
+
+  $first = Open-Checked $program "the earlier MSI's program"
+  Copy-Item $mcpExe (Join-Path $programDir "scribe-mcp-old.exe")
+  $older = Open-Checked (Join-Path $programDir "scribe-mcp-old.exe") "one that already has the first old name"
+  $code = Run-Msi "/i `"$Msi`"" "assistant-msi-2-update"
+  Check "the update: the MSI's exit code is 0, so no restart" ($code -eq 0) "(was $code)"
+  $entries = Installed-Entries
+  Check "the update: Scribe is version $Version" ($entries.Count -eq 1 -and $entries[0].DisplayVersion -eq $Version) "(was '$($entries.DisplayVersion -join ', ')')"
+  Check "the update: Scribe.exe is this build's" ((Hash-Of (Join-Path $programDir "Scribe.exe")) -eq $nativeHash)
+  Check-Files "the update" $programDir @("scribe-mcp.exe", "scribe-mcp-old.exe", "scribe-mcp-old-2.exe")
+  Check "the update: the running program has the next old name" ((Hash-Of (Join-Path $programDir "scribe-mcp-old-2.exe")) -eq $earlierHash)
+  Check-Still-Open $first "the update: the earlier program"
+  Check-Still-Open $older "the update: the one with the first old name"
+
+  $current = Open-Checked $program "the update: the new program"
+  $entry = (Installed-Entries) | Select-Object -First 1
+  if ($entry -and $entry.UninstallString -match '(\{[0-9A-Fa-f-]+\})') {
+    $code = Run-Msi "/x $($Matches[1])" "assistant-msi-3-uninstall"
+    Check "the uninstall: the MSI's exit code is 0, so no restart" ($code -eq 0) "(was $code)"
+  }
+  Check "after the uninstall: '$programDir' is gone" (-not (Test-Path -LiteralPath $programDir)) "(left: $((Files-Under $programDir) -join ', '))"
+  Check "after the uninstall: no Scribe entry in Installed apps" ((Installed-Entries).Count -eq 0)
+  Check-Ended $first "the uninstall: the earlier program"
+  Check-Ended $older "the uninstall: the one with the first old name"
+  Check-Ended $current "the uninstall: the new program"
+  $pending = @((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations | Where-Object { $_ -like "*scribe-mcp*" })
+  Check "nothing of the program waits for a restart of the PC" ($pending.Count -eq 0) "($($pending -join ', '))"
+  Clean-All
+}

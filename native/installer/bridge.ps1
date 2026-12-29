@@ -36,6 +36,9 @@
 #                  its program running from bin\), updated by the native
 #                  setup and uninstalled: the other tool's files and process
 #                  must outlive both.
+#   assistant      scribe-mcp.exe, the program assistants keep open, during
+#                  updates and an uninstall (assistant-scenarios.ps1). Its
+#                  MSI half needs an earlier MSI (-EarlierMsi).
 #   msi            the release's MSI upgraded by the native MSI as the plugin
 #                  runs one (AUTOLAUNCHAPP, LAUNCHAPPARGS).
 #
@@ -66,7 +69,12 @@ param(
   [Parameter(Mandatory)] [string] $ResultsPath,
   # The staged bundle folder (native/installer/stage.ps1): what the native
   # build ships under resources\.
-  [Parameter(Mandatory)] [string] $Staged
+  [Parameter(Mandatory)] [string] $Staged,
+  # An MSI of an earlier version that has scribe-mcp.exe too, and the
+  # scribe-mcp.exe it carries. Without them the results say that case was
+  # not run.
+  [string] $EarlierMsi = "",
+  [string] $EarlierMcp = ""
 )
 
 if ($env:GITHUB_ACTIONS -ne "true" -or $env:RUNNER_ENVIRONMENT -ne "github-hosted") { throw "GitHub-hosted runner only: this script installs and uninstalls Scribe, deletes its data and edits the hosts file" }
@@ -74,7 +82,9 @@ if ($NoMsi -and $Msi) { throw "-Msi and -NoMsi together: give one" }
 if (-not $NativeOldSetup -and -not $NativeOldSkipped) { throw "No native release to install over: give -NativeOldSetup, or -NativeOldSkipped with the reason" }
 if ([bool]$NativeOldSetup -ne [bool]$NativeOldVersion) { throw "-NativeOldSetup and -NativeOldVersion go together" }
 if (-not $NoMsi -and -not $Msi) { throw "No native MSI: give -Msi, or -NoMsi for a build that has none (a beta)" }
+if ([bool]$EarlierMsi -ne [bool]$EarlierMcp) { throw "-EarlierMsi and -EarlierMcp go together" }
 . (Join-Path $PSScriptRoot "common.ps1")
+. (Join-Path $PSScriptRoot "assistant.ps1")
 
 $identifier = "com.natkins.scribe"
 $localData = Join-Path $env:LOCALAPPDATA $identifier
@@ -91,7 +101,9 @@ if (Test-Path $sharedDir) { throw "$sharedDir exists on this runner; the scenari
 $sharedTool = Join-Path $sharedDir "bin\other-tool.exe"
 $sharedFiles = @("bin\other-tool.exe", "bin\other.txt", "bin\windows\other.txt")
 $nativeHash = (Get-FileHash $NativeExe -Algorithm SHA256).Hash
-# What the native build installs besides Scribe.exe and uninstall.exe
+$mcpExe = (Resolve-Path (Join-Path $Staged "resources\scribe-mcp.exe")).Path
+$mcpHash = (Get-FileHash $mcpExe -Algorithm SHA256).Hash
+# What the native build installs besides those two and uninstall.exe
 # (native/installer/stage.ps1).
 $engineFiles = @(Get-ChildItem (Join-Path $Staged "resources\bin\windows") -File | ForEach-Object { "bin\windows\$($_.Name)" })
 if ($engineFiles.Count -lt 9) { throw "The staged bundle ships only $($engineFiles.Count) engine files" }
@@ -161,13 +173,14 @@ function Shared-Print {
 function Clean-All {
   Stop-All
   Shared-Tool-Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Get-Process -Name "scribe-mcp*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   foreach ($e in (Installed-Entries)) {
     if ($e.UninstallString -match '(\{[0-9A-Fa-f-]+\})') {
       Run-Wait $msiexec "/x $($Matches[1]) /quiet /norestart" | Out-Null
     }
   }
   Reset-Machine
-  foreach ($dir in @($programDir, $sharedDir, (Join-Path $env:LOCALAPPDATA "$identifier.dev"), (Split-Path $control))) {
+  foreach ($dir in @($programDir, $sharedDir, $assistantParent, $elsewhereDir, (Join-Path $env:LOCALAPPDATA "$identifier.dev"), (Split-Path $control))) {
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
   }
   foreach ($lnk in @((Join-Path $machineStartMenu "Scribe"))) {
@@ -400,6 +413,13 @@ function Check-NativeInstall([string] $folder, [string[]] $extraAllowed) {
   if (Test-Path $exe) {
     Check "Scribe.exe is the native build" ((Get-FileHash $exe -Algorithm SHA256).Hash -eq $nativeHash)
   }
+  $mcp = Join-Path $folder "scribe-mcp.exe"
+  Check "scribe-mcp.exe is this build's" ((Hash-Of $mcp) -eq $mcpHash) "($(Hash-Of $mcp))"
+  if (Test-Path $mcp) {
+    $assistant = Open-Assistant $mcp
+    Check "scribe-mcp.exe answers initialize as scribe" (Test-Greeted $assistant)
+    Check "scribe-mcp.exe ends by itself when the assistant leaves" (Close-Assistant $assistant)
+  }
   $entries = Installed-Entries
   Check "exactly one Scribe entry in Installed apps" ($entries.Count -eq 1) "(found $($entries.Count))"
   if ($entries.Count -ge 1) {
@@ -407,7 +427,7 @@ function Check-NativeInstall([string] $folder, [string[]] $extraAllowed) {
     Check "Installed apps publisher is n8builds.dev" ($entries[0].Publisher -eq "n8builds.dev") "(was '$($entries[0].Publisher)')"
   }
   $files = Files-Under $folder
-  $expected = @("Scribe.exe") + $engineFiles + @(Get-ChildItem "$folder\models" -File -ErrorAction SilentlyContinue | ForEach-Object { "models\$($_.Name)" }) + $extraAllowed
+  $expected = @("Scribe.exe", "scribe-mcp.exe") + $engineFiles + @(Get-ChildItem "$folder\models" -File -ErrorAction SilentlyContinue | ForEach-Object { "models\$($_.Name)" }) + $extraAllowed
   $unexpected = @($files | Where-Object { $_ -notin $expected })
   $missing = @(($engineFiles + "Scribe.exe" + "models\ggml-silero-v5.1.2.bin") | Where-Object { $_ -notin $files })
   Check "the install folder holds only the native build's files" ($unexpected.Count -eq 0) "(not the native build's: $($unexpected -join ', '))"
@@ -456,6 +476,8 @@ function Uninstall-Nsis([string] $folder) {
   $changed = @(Compare-Object @($dataBefore -split "`n") @($dataAfter -split "`n") | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" } | Select-Object -First 6)
   Check "the uninstall leaves the data folders byte for byte (but the WebView folder)" ($changed.Count -eq 0) "($($changed -join ' | '))"
 }
+
+. (Join-Path $PSScriptRoot "assistant-scenarios.ps1")
 
 $runner = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 Scenario "Runner"
@@ -615,6 +637,9 @@ Check "after uninstall, $sharedDir holds only the other tool's files" (($left -j
 Check "after uninstall, the other tool's files are byte for byte unchanged" ((Shared-Print) -eq $sharedBefore) "($((Shared-Print) -replace "`n", '; '))"
 Check "after uninstall, the other tool is still running (pid $($tool.Id))" (& $toolAlive)
 
+# ---- the program assistants keep open ----------------------------------------
+Assistant-Setup-Scenario
+
 # ---- MSI --------------------------------------------------------------------
 # A beta builds the setup only (WiX takes no pre-release version), so it has
 # no MSI scenario.
@@ -650,6 +675,13 @@ if ($NoMsi) {
   Check "the MSI uninstall leaves the data folders byte for byte (but the WebView folder)" ((Data-Print) -eq $dataBefore)
   Check "no Scribe entry in Installed apps" ((Installed-Entries).Count -eq 0)
   Check "the Program Files folder is gone" (-not (Test-Path $programDir)) "(left: $((Files-Under $programDir) -join ', '))"
+
+  if ($EarlierMsi) {
+    Assistant-Msi-Scenario $EarlierMsi $EarlierMcp
+  } else {
+    Scenario "NOT RUN: assistant program, an earlier MSI -> native $Version while it runs"
+    Note "NOT RUN, not passed: no earlier MSI was given; native-installer.yml builds one and runs it"
+  }
 }
 
 Clean-All

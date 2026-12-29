@@ -13,10 +13,13 @@
 # - resources: the speech engine files by name (the list release.yml copies
 #   and its smoke test checks) and the models folder, in today's layout.
 #   bin/windows/README.md, a repository placeholder, is not shipped.
+#   scribe-mcp.exe, the program assistants start, goes beside Scribe.exe.
 # - createUpdaterArtifacts: false; signing is its own step afterwards, with
 #   `tauri signer sign`, as in release.yml.
 # - nsis.installerHooks: native/installer/hooks.nsh, which adds the native
 #   steps and includes the real hooks file.
+# - wix.fragmentPaths: native/installer/scribe-mcp.wxs, the MSI's steps for
+#   a scribe-mcp.exe that runs during an update or an uninstall.
 # Paths become absolute, since the folder is elsewhere.
 #
 # Keep this file ASCII.
@@ -24,6 +27,8 @@ param(
   [Parameter(Mandatory)] [string] $Repo,
   # The built native exe (native/target/release/scribe-native.exe).
   [Parameter(Mandatory)] [string] $Exe,
+  # The built scribe-mcp.exe (native/installer/build-mcp.ps1).
+  [Parameter(Mandatory)] [string] $Mcp,
   # A folder with bin\windows\<engine files> and models\<files>.
   [Parameter(Mandatory)] [string] $Resources,
   [Parameter(Mandatory)] [string] $Version,
@@ -73,6 +78,11 @@ foreach ($model in $models) {
   $resourceMap["resources/models/$($model.Name)"] = "models/$($model.Name)"
 }
 
+# check-engine-lists.ps1 reads this name too.
+$mcpFile = "scribe-mcp.exe"
+Copy-Item $Mcp "$Out/resources/$mcpFile"
+$resourceMap["resources/$mcpFile"] = $mcpFile
+
 $config = Get-Content (Join-Path $tauriDir "tauri.conf.json") -Raw | ConvertFrom-Json
 $config.version = $Version
 $config.build = [pscustomobject]@{}
@@ -85,6 +95,9 @@ $nsis = $config.bundle.windows.nsis
 $nsis.installerIcon = & $abs $nsis.installerIcon
 $nsis.uninstallerIcon = & $abs $nsis.uninstallerIcon
 $nsis.installerHooks = (Resolve-Path (Join-Path $Repo "native/installer/hooks.nsh")).Path
+$wix = $config.bundle.windows.wix
+$wix | Add-Member -Force fragmentPaths @((Resolve-Path (Join-Path $Repo "native/installer/scribe-mcp.wxs")).Path)
+$wix | Add-Member -Force componentGroupRefs @("ScribeMcp")
 $config | ConvertTo-Json -Depth 20 | Set-Content "$Out/tauri.conf.json" -Encoding utf8
 Write-Host "Staged $Out; its tauri.conf.json:"
 Get-Content "$Out/tauri.conf.json"
