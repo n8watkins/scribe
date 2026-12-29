@@ -1,0 +1,27 @@
+[package]
+name = "scribe-mcp"
+version = "0.1.0"
+description = "Lets an assistant on this PC use Scribe: MCP on one side, Scribe's named pipe on the other."
+authors = ["Nat Atkins"]
+license = "MIT"
+edition = "2021"
+publish = false
+
+[dependencies]
+scribe-assistant-wire = { path = "../scribe-assistant-wire" }
+serde_json = "1"
+# The official MCP SDK, the server half over stdin and stdout.
+rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-io"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "rt", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+# The named pipe client.
+tokio = { version = "1", default-features = false, features = ["net"] }
+# This account's SID and the pipe's owner (src/windows_pipe.rs). The version
+# scribe-core uses.
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
