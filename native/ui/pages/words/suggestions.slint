@@ -74,17 +74,6 @@ export global WordsSuggestions {
     callback approve();
     callback open-decided(bool);
     callback turn-back-on(string);
-
-    // The control the keyboard reached, in the window, for the page to
-    // scroll into view.
-    out property <length> focus-y;
-    out property <length> focus-height;
-    out property <int> focused;
-    public function reached(y: length, height: length) {
-        root.focus-y = y;
-        root.focus-height = height;
-        root.focused += 1;
-    }
 }
 
 // "nate bulds → n8builds" and whose it is: on one line when they fit, else
@@ -250,11 +239,6 @@ component Replay {
         clicked => {
             WordsSuggestions.show-examples(root.item.id, !root.item.examples-open);
         }
-        changed focus-visible => {
-            if self.focus-visible {
-                WordsSuggestions.reached(self.absolute-position.y, self.height);
-            }
-        }
     }
 }
 
@@ -299,11 +283,6 @@ component WaitingRow {
         label: root.item.heard + " → " + root.item.written;
         toggled(on) => {
             WordsSuggestions.tick(root.item.id, on);
-        }
-        changed has-focus => {
-            if self.has-focus {
-                WordsSuggestions.reached(self.absolute-position.y, self.height);
-            }
         }
     }
     body := VerticalLayout {
@@ -392,11 +371,6 @@ component DecidedRow {
         clicked => {
             WordsSuggestions.turn-back-on(root.item.id);
         }
-        changed focus-visible => {
-            if self.focus-visible {
-                WordsSuggestions.reached(self.absolute-position.y, self.height);
-            }
-        }
     }
 }
 
@@ -480,11 +454,6 @@ export component SuggestionsCard inherits Card {
             clicked => {
                 WordsSuggestions.show-all();
             }
-            changed focus-visible => {
-                if self.focus-visible {
-                    WordsSuggestions.reached(self.absolute-position.y, self.height);
-                }
-            }
         }
         Rectangle {
             horizontal-stretch: 1;
@@ -496,11 +465,6 @@ export component SuggestionsCard inherits Card {
             clicked => {
                 WordsSuggestions.turn-down();
             }
-            changed focus-visible => {
-                if self.focus-visible {
-                    WordsSuggestions.reached(self.absolute-position.y, self.height);
-                }
-            }
         }
         Button {
             text: "Approve";
@@ -508,11 +472,6 @@ export component SuggestionsCard inherits Card {
             enabled: WordsSuggestions.can-decide;
             clicked => {
                 WordsSuggestions.approve();
-            }
-            changed focus-visible => {
-                if self.focus-visible {
-                    WordsSuggestions.reached(self.absolute-position.y, self.height);
-                }
             }
         }
     }

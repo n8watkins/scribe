@@ -534,13 +534,23 @@ fn the_words_page_works_on_the_fixture_engine() {
         press(&ui, Key::Tab);
         pump(&main);
     }
+    // Slint scrolls to the focused control with a spring; let it end.
+    let settle = || {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
+        slint::platform::update_timers_and_animations();
+        pump(&main);
+    };
+    settle();
     let last = button(&ui, "Show examples: linden quest");
     let bottom = last.absolute_position().y + last.size().height;
-    assert!(bottom <= 420.0, "its bottom is at {bottom}");
+    assert!(
+        bottom > 300.0 && bottom < 420.5,
+        "its bottom is at {bottom}"
+    );
     press(&ui, " ");
     pump(&main);
     press(&ui, Key::Tab);
-    pump(&main);
+    settle();
     assert!(
         with_role(&ui, "Show 2 more", AccessibleRole::Button).is_some(),
         "Space opened the examples and Tab went on under them"

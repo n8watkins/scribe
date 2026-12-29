@@ -1008,17 +1008,6 @@ export component WordsPage {
     changed reveal => {
         area.scroll-y = 0px;
     }
-    // A control of the card the keyboard reaches is scrolled into view.
-    property <int> focused: WordsSuggestions.focused;
-    changed focused => {
-        let top = area.absolute-position.y + root.above;
-        let bottom = area.absolute-position.y + area.visible-height - root.below;
-        if WordsSuggestions.focus-y < top {
-            area.scroll-y = min(0px, area.scroll-y + top - WordsSuggestions.focus-y);
-        } else if WordsSuggestions.focus-y + WordsSuggestions.focus-height > bottom {
-            area.scroll-y -= WordsSuggestions.focus-y + WordsSuggestions.focus-height - bottom;
-        }
-    }
     area := ScrollArea {
         x: -root.left;
         y: -root.above;
