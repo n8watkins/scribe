@@ -206,9 +206,9 @@ impl HistoryEngine for DemoHistory {
     }
     /// The demo keeps no recordings; its texts take next to nothing.
     fn space(&self) -> Result<Space, CommandError> {
-        let text = self.0.transcripts().iter().map(|t| t.text.len() as u64);
+        let all = self.0.transcripts();
         Ok(Space {
-            text: text.sum(),
+            text: all.iter().map(|t| t.text.len() as u64).sum(),
             ..Space::default()
         })
     }
