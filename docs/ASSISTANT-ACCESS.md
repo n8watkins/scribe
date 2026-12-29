@@ -204,7 +204,7 @@ Each gets a `result`: `waiting`, `already_waiting`, `already_a_rule`, `turned_do
 ## 5. Notes saved by an assistant
 
 - Saved at once through `save_note_transcript` (`db.rs:655`), which keeps notes even with History off, with `origin = 'assistant'` and `saved_by = <name>`.
-- History shows the badge "Saved by Claude" on the entry. The user can edit it like any note.
+- History shows the badge "Saved by Claude" on the entry (not built yet: only the activity list says so). The user can edit it like any note.
 - Kept out of `spoken` searches and out of the user's word counts: `get_basic_stats` (`db.rs:948`) counts notes today, so it gets a condition on `origin`.
 - **Undo** deletes the note through `delete_transcript` (`db.rs:1127`). It is in the activity list for as long as the note exists; History's own delete works too.
 - **GitHub backup waits 10 minutes**, because a deleted note stays in the repository's history. `backup_after` holds the time. `collect_notes` (`note_sync.rs:125`) skips a note until then, also on "Sync now", through a new `Database::notes_for_backup(now)`.

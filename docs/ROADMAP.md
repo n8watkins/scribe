@@ -728,6 +728,8 @@ This order comes from reading the code on December 28, 2026. The later steps may
 - [x] Build the assistant tools for dictations and notes, from [the design](ASSISTANT-ACCESS.md), and show their page
 - [x] Build the shared approval list and the [word fix in History](#fix-a-word-where-you-see-it) ([#393](https://github.com/n8watkins/scribe/pull/393), [#395](https://github.com/n8watkins/scribe/pull/395), [#396](https://github.com/n8watkins/scribe/pull/396)), and close pull request 322
 - [ ] Connect a real Claude Code (Windows and WSL), Claude Desktop and Codex, and go through [the checks](#checks)
+- [ ] Show in History which notes an assistant saved ("Saved by Claude"): the name is stored, but the badge is not built
+- [ ] Offer Codex in WSL on the Assistants page: its setup text is for Windows only, while Claude Code has one for WSL
 - [ ] Build two-way note syncing: [the design](NOTE-SYNC.md) splits it into 9 pull requests, and the Android app follows
 - [ ] Time both speech models on the real phone, then build the Android app for notes, starting with the record widget
 - [ ] Run the Windows trial of all-day recording on the owner's PC
