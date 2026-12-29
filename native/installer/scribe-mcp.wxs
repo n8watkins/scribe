@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The MSI's steps for scribe-mcp.exe, the program assistants start
+  (docs/ASSISTANT-ACCESS.md). It is often running during an update, and Windows
+  lets nobody overwrite or delete a running program, but it can be renamed.
+  These are the steps the setup takes in native/installer/hooks.nsh, with the
+  same old names (native/installer/check-engine-lists.ps1 compares them).
+  native/installer/stage.ps1 names this file in the bundle's configuration.
+
+  - Install and update: before Windows Installer looks for files in use
+    (InstallValidate, which would otherwise close programs, ask, or want a
+    restart), the program gets the first free old name. If that fails, the
+    ones running from this folder are stopped by their full path. Without
+    administrator rights at that point (a double click on the MSI), Windows
+    refuses the rename, so they are stopped.
+    Later, with the installer's own rights, the old ones no longer running go.
+  - Uninstall: renamed, so no assistant starts it again, then stopped by full
+    path, then deleted before the folder is.
+
+  No step can fail the install (Return="ignore"). The old names are not
+  RemoveFile entries: for a file in use that asks for a restart.
+
+  The scripts are properties because a custom action's own text gives [ ] and
+  { } a meaning. None of them may hold a square bracket, a double quote, two
+  braces in a row, or a dollar sign before a parenthesis (WiX reads that
+  itself).
+  PowerShell reads what follows -Command as code, so the folder stands behind
+  a # and is read from the command line itself. The dot after [INSTALLDIR]
+  keeps its last backslash away from the closing quote.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- Empty: the reference to it brings in this file. -->
+    <ComponentGroup Id="ScribeMcp" />
+
+    <Property Id="ScribeMcpCommon" Value="$ErrorActionPreference = 'SilentlyContinue';
+      $dir = ((Get-CimInstance Win32_Process -Filter ('ProcessId=' + $PID)).CommandLine -split '//dir:' | Select-Object -Last 1) -replace '\\\.\x22\s*$', '';
+      if ($dir.Length -le 3) { exit };
+      $new = Join-Path $dir 'scribe-mcp.exe';
+      $old = 'scribe-mcp-old.exe', 'scribe-mcp-old-2.exe', 'scribe-mcp-old-3.exe', 'scribe-mcp-old-4.exe', 'scribe-mcp-old-5.exe' | ForEach-Object { Join-Path $dir $_ };
+      function Remove-Old { $old | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Remove-Item -LiteralPath $_ -Force } };
+      function Set-Aside {
+        Remove-Old;
+        $free = $old | Where-Object { -not (Test-Path -LiteralPath $_) } | Select-Object -First 1;
+        if ($free -and (Test-Path -LiteralPath $new)) { Move-Item -LiteralPath $new -Destination $free }
+      };
+      function Stop-Running {
+        $ids = @(Get-CimInstance Win32_Process | Where-Object { (@($new) + $old) -contains $_.ExecutablePath } | ForEach-Object { $_.ProcessId });
+        if ($ids) { Stop-Process -Id $ids -Force; Wait-Process -Id $ids -Timeout 10 }
+      };" />
+    <Property Id="ScribeMcpInstallScript" Value="Set-Aside; if (Test-Path -LiteralPath $new) { Stop-Running; Set-Aside }" />
+    <Property Id="ScribeMcpUninstallScript" Value="Set-Aside; Stop-Running" />
+    <Property Id="ScribeMcpRemoveOldScript" Value="Remove-Old" />
+    <Property Id="ScribeMcpRemoveAllScript" Value="Stop-Running; Remove-Old" />
+
+    <CustomAction Id="ScribeMcpInstallCommand" Property="WixQuietExec64CmdLine" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -Command &quot;[ScribeMcpCommon] [ScribeMcpInstallScript] #&quot; &quot;//dir:[INSTALLDIR].&quot;" />
+    <CustomAction Id="ScribeMcpInstall" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="immediate" Return="ignore" />
+
+    <CustomAction Id="ScribeMcpUninstallCommand" Property="WixQuietExec64CmdLine" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -Command &quot;[ScribeMcpCommon] [ScribeMcpUninstallScript] #&quot; &quot;//dir:[INSTALLDIR].&quot;" />
+    <CustomAction Id="ScribeMcpUninstall" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="immediate" Return="ignore" />
+
+    <!-- A deferred action reads its command from the property of its own name. -->
+    <CustomAction Id="ScribeMcpRemoveOldCommand" Property="ScribeMcpRemoveOld" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -Command &quot;[ScribeMcpCommon] [ScribeMcpRemoveOldScript] #&quot; &quot;//dir:[INSTALLDIR].&quot;" />
+    <CustomAction Id="ScribeMcpRemoveOld" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <CustomAction Id="ScribeMcpRemoveAllCommand" Property="ScribeMcpRemoveAll" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -Command &quot;[ScribeMcpCommon] [ScribeMcpRemoveAllScript] #&quot; &quot;//dir:[INSTALLDIR].&quot;" />
+    <CustomAction Id="ScribeMcpRemoveAll" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- The old version's uninstall inside an update (UPGRADINGPRODUCTCODE)
+         takes none of them: the new version's have run. -->
+    <InstallExecuteSequence>
+      <Custom Action="ScribeMcpInstallCommand" Before="ScribeMcpInstall">NOT REMOVE</Custom>
+      <Custom Action="ScribeMcpInstall" Before="InstallValidate">NOT REMOVE</Custom>
+      <Custom Action="ScribeMcpRemoveOldCommand" Before="ScribeMcpRemoveOld">NOT REMOVE</Custom>
+      <Custom Action="ScribeMcpRemoveOld" Before="RemoveFolders">NOT REMOVE</Custom>
+
+      <Custom Action="ScribeMcpUninstallCommand" Before="ScribeMcpUninstall">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="ScribeMcpUninstall" Before="InstallValidate">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="ScribeMcpRemoveAllCommand" Before="ScribeMcpRemoveAll">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="ScribeMcpRemoveAll" Before="RemoveFolders">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

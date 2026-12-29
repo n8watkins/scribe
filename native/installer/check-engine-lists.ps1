@@ -5,6 +5,8 @@
 # - native/installer/stage.ps1, the files the native installer ships;
 # - native/installer/hooks.nsh, the engines its setup stops by full path and
 #   the files its uninstaller deletes by name (it never deletes by folder).
+# scribe-mcp.exe, the program assistants start, is checked on its own below:
+# the names hooks.nsh and scribe-mcp.wxs give one that runs during an update.
 # Fails with the differences; run by .github/workflows/native-installer.yml.
 #
 # Keep this file ASCII.
@@ -55,5 +57,30 @@ $wantExes = @($reference | Where-Object { $_ -like "*.exe" })
 if (Compare-Object $wantExes $exes) {
   $failures.Add("hooks.nsh SCRIBE_NATIVE_ENGINE_EXES is $($exes -join ', '), not stage.ps1's engines $($wantExes -join ', ')")
 }
-if ($failures.Count) { throw "The engine file lists differ: $($failures -join '; ')" }
+
+# scribe-mcp.exe and its old names: every place in the setup's hooks and in
+# the MSI's fragment must know the same ones, or one is left behind.
+$wxs = Get-Content (Join-Path $Repo "native/installer/scribe-mcp.wxs") -Raw
+$m = @(Only-Line $stage '(?m)^\$mcpFile = "([^"]+)\.exe"' 'stage.ps1 $mcpFile')
+$mcp = $m[0].Groups[1].Value
+$m = @(Only-Line $hooks '(?s)!macro SCRIBE_NATIVE_MCP_DELETE_OLD(.*?)!macroend' 'hooks.nsh SCRIBE_NATIVE_MCP_DELETE_OLD')
+$old = @([regex]::Matches($m[0].Groups[1].Value, 'Delete "\$INSTDIR\\([^"]+)\.exe"') | ForEach-Object { $_.Groups[1].Value })
+if ($old.Count -lt 2) { throw "hooks.nsh names only $($old.Count) old name(s) for $mcp.exe" }
+$mcpLists = [ordered]@{}
+$m = @(Only-Line $hooks '(?s)!macro SCRIBE_NATIVE_MCP_SET_ASIDE(.*?)!macroend' 'hooks.nsh SCRIBE_NATIVE_MCP_SET_ASIDE')
+$mcpLists["hooks.nsh SCRIBE_NATIVE_MCP_SET_ASIDE"] = @($mcp) + @(Quoted $m[0].Groups[1].Value '"' | ForEach-Object { $_ -replace '\.exe$', '' })
+$m = @(Only-Line $hooks "(?m)\`$\`$paths = ('.*?') \|" 'hooks.nsh SCRIBE_NATIVE_MCP_STOP')
+$mcpLists["hooks.nsh SCRIBE_NATIVE_MCP_STOP"] = Quoted $m[0].Groups[1].Value "'"
+$m = @(Only-Line $hooks '(?s)!macro SCRIBE_NATIVE_POSTUNINSTALL(.*?)!macroend' 'hooks.nsh SCRIBE_NATIVE_POSTUNINSTALL')
+$mcpLists["hooks.nsh SCRIBE_NATIVE_POSTUNINSTALL"] = @([regex]::Matches($m[0].Groups[1].Value, 'FileExists\} "\$INSTDIR\\([^"]+)\.exe"') | ForEach-Object { $_.Groups[1].Value })
+$m = @(Only-Line $wxs "(?m)\`$old = ('.*?') \|" 'scribe-mcp.wxs $old')
+$mcpLists["scribe-mcp.wxs"] = @($mcp) + @(Quoted $m[0].Groups[1].Value "'" | ForEach-Object { $_ -replace '\.exe$', '' })
+$wantMcp = (@($mcp) + $old) -join ", "
+foreach ($name in $mcpLists.Keys) {
+  # In the same order too: the first free name is taken.
+  $names = $mcpLists[$name] -join ", "
+  if ($names -cne $wantMcp) { $failures.Add("$name names $names, not $wantMcp") }
+}
+if ($failures.Count) { throw "The file lists differ: $($failures -join '; ')" }
 Write-Host "release.yml (build and smoke test), stage.ps1 and hooks.nsh name the same $($reference.Count) engine files: $($reference -join ', ')"
+Write-Host "hooks.nsh and scribe-mcp.wxs name the same assistant programs: $wantMcp"
