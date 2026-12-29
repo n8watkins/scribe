@@ -1,6 +1,8 @@
 //! Reads what an assistant gave a tool. A client may ignore the tool's
 //! schema, so every limit is checked here, and the error says what is wrong.
 
+use std::ops::RangeInclusive;
+
 use chrono::NaiveDate;
 use scribe_assistant_wire::ToolError;
 use serde_json::{Map, Value};
@@ -8,7 +10,11 @@ use serde_json::{Map, Value};
 /// How much of a field's name an error repeats.
 const NAME_SHOWN: usize = 60;
 
-pub(super) struct Input<'a>(Option<&'a Map<String, Value>>);
+pub(super) struct Input<'a> {
+    fields: Option<&'a Map<String, Value>>,
+    /// What an error puts before a field's name, as `suggestions[0].`.
+    within: String,
+}
 
 impl<'a> Input<'a> {
     /// `arguments` with no fields but `known`.
@@ -18,6 +24,14 @@ impl<'a> Input<'a> {
             Value::Object(fields) => Some(fields),
             _ => return Err(ToolError::bad_input("arguments", "must be an object")),
         };
+        Self::of(fields, known, String::new())
+    }
+
+    fn of(
+        fields: Option<&'a Map<String, Value>>,
+        known: &[&str],
+        within: String,
+    ) -> Result<Self, ToolError> {
         let unknown = fields
             .into_iter()
             .flat_map(Map::keys)
@@ -25,15 +39,58 @@ impl<'a> Input<'a> {
         if let Some(name) = unknown {
             let name: String = name.chars().take(NAME_SHOWN).collect();
             return Err(ToolError::bad_input(
-                &name,
+                &format!("{within}{name}"),
                 &format!("unknown, the inputs are {}", known.join(", ")),
             ));
         }
-        Ok(Self(fields))
+        Ok(Self { fields, within })
     }
 
     fn get(&self, field: &str) -> Option<&'a Value> {
-        self.0?.get(field)
+        self.fields?.get(field)
+    }
+
+    /// That `field` is `wrong`.
+    pub fn bad(&self, field: &str, wrong: &str) -> ToolError {
+        ToolError::bad_input(&format!("{}{field}", self.within), wrong)
+    }
+
+    /// From 1 to `most` objects, with no fields but `known`.
+    pub fn objects(
+        &self,
+        field: &str,
+        known: &[&str],
+        most: usize,
+    ) -> Result<Vec<Self>, ToolError> {
+        let given = self
+            .get(field)
+            .and_then(Value::as_array)
+            .filter(|objects| (1..=most).contains(&objects.len()))
+            .ok_or_else(|| self.bad(field, &format!("must be a list of 1 to {most} objects")))?;
+        given
+            .iter()
+            .enumerate()
+            .map(|(index, object)| {
+                let name = format!("{field}[{index}]");
+                let fields = object.as_object();
+                let fields = fields.ok_or_else(|| self.bad(&name, "must be an object"))?;
+                Self::of(Some(fields), known, format!("{}{name}.", self.within))
+            })
+            .collect()
+    }
+
+    /// As [`Self::text`], for a field that has to be there.
+    pub fn required_text(&self, field: &str, longest: usize) -> Result<&'a str, ToolError> {
+        self.text(field, longest)?
+            .ok_or_else(|| self.not_text(field, longest))
+    }
+
+    fn not_text(&self, field: &str, longest: usize) -> ToolError {
+        let longest = grouped(longest);
+        self.bad(
+            field,
+            &format!("must be text of up to {longest} characters"),
+        )
     }
 
     pub fn text(&self, field: &str, longest: usize) -> Result<Option<&'a str>, ToolError> {
@@ -42,10 +99,7 @@ impl<'a> Input<'a> {
         };
         match value.as_str() {
             Some(text) if text.chars().count() <= longest => Ok(Some(text)),
-            _ => Err(ToolError::bad_input(
-                field,
-                &format!("must be text of up to {} characters", grouped(longest)),
-            )),
+            _ => Err(self.not_text(field, longest)),
         }
     }
 
@@ -108,17 +162,22 @@ impl<'a> Input<'a> {
         ToolError::bad_input(field, &format!("must be one of {}", names.join(", ")))
     }
 
-    /// From 1 to `most` texts, each once and in the order they came.
-    pub fn texts(&self, field: &str, most: usize) -> Result<Option<Vec<&'a str>>, ToolError> {
+    /// As many texts as `count` says, each once and in the order they came.
+    pub fn texts(
+        &self,
+        field: &str,
+        count: RangeInclusive<usize>,
+    ) -> Result<Option<Vec<&'a str>>, ToolError> {
         let Some(value) = self.get(field) else {
             return Ok(None);
         };
         let given = value
             .as_array()
-            .filter(|texts| (1..=most).contains(&texts.len()))
+            .filter(|texts| count.contains(&texts.len()))
             .and_then(|texts| texts.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
             .ok_or_else(|| {
-                ToolError::bad_input(field, &format!("must be a list of 1 to {most} texts"))
+                let (from, to) = (count.start(), count.end());
+                self.bad(field, &format!("must be a list of {from} to {to} texts"))
             })?;
         let mut texts = Vec::with_capacity(given.len());
         for text in given {

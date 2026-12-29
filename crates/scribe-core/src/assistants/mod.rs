@@ -5,7 +5,7 @@
 //! To add, change or disconnect an assistant, use [`add`], [`set_levels`],
 //! [`new_key`] and [`disconnect`], not the functions of `Database` under
 //! them: these also open the pipe, drop the answers that are not yet written
-//! and tell the interface.
+//! and tell the interface. What assistants suggest is in [`suggestions`].
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -23,6 +23,7 @@ mod activity;
 mod input;
 mod pipe;
 mod store;
+pub mod suggestions;
 #[cfg(test)]
 mod tests;
 mod tools;

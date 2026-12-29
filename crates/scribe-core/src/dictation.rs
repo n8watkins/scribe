@@ -2834,7 +2834,7 @@ mod kept_recording_tests {
 /// comes from a finished incremental session (no speech model), the loudness
 /// gate passes, and the detector is held until the test releases it.
 #[cfg(test)]
-mod voice_wait_tests {
+pub(crate) mod voice_wait_tests {
     use super::*;
     use crate::core::{test_core::TestCore, CoreParts};
     use crate::dictation_worker::Intent;
@@ -3013,6 +3013,18 @@ mod voice_wait_tests {
             start_cue_played: true,
         };
         (test, recording)
+    }
+
+    /// What a whole dictation saves in History when the model wrote `text`
+    /// and replacements.txt has `rules`.
+    pub(crate) fn saved_text(text: &str, rules: &[crate::text_replace::TextReplacement]) -> String {
+        let (test, recording) = recorded(text, false, false, |_, _| {});
+        let core = &test.core;
+        core.replacements().add(rules).unwrap();
+        *core.backend().test_voice_detector.lock().unwrap() = Some(Ok(Duration::from_secs(1)));
+        let result = transcribe_recording(core, recording).unwrap();
+        core.shutdown();
+        result.expect("the dictation was saved").transcript.text
     }
 
     /// [`dictate_as`], with `prepare` given the settings to change and the

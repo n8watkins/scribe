@@ -122,6 +122,10 @@ pub enum CoreEvent {
     AssistantsChanged,
     /// `scribe:assistant-activity`: a new line in the activity list.
     AssistantActivity(Activity),
+    /// `scribe:suggestions-changed`: a replacement was suggested, approved,
+    /// turned down, turned off or turned on again. `waiting` is how many wait
+    /// for the user now.
+    SuggestionsChanged { waiting: u32 },
 }
 
 impl CoreEvent {
@@ -156,6 +160,7 @@ impl CoreEvent {
             Self::RecordingNote(_) => "scribe:recording-note",
             Self::AssistantsChanged => "scribe:assistants-changed",
             Self::AssistantActivity(_) => "scribe:assistant-activity",
+            Self::SuggestionsChanged { .. } => "scribe:suggestions-changed",
         }
     }
 
@@ -269,6 +274,7 @@ mod tests {
             CoreEvent::RecordingNote(_) => 25,
             CoreEvent::AssistantsChanged => 26,
             CoreEvent::AssistantActivity(_) => 27,
+            CoreEvent::SuggestionsChanged { .. } => 28,
         }
     }
 
@@ -675,13 +681,18 @@ mod tests {
                     "noteId": null
                 }),
             ),
+            (
+                CoreEvent::SuggestionsChanged { waiting: 3 },
+                "scribe:suggestions-changed",
+                json!({"waiting": 3}),
+            ),
         ]
     }
 
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 28);
+        assert_eq!(samples.len(), 29);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -696,7 +707,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 28);
+        assert_eq!(names.len(), 29);
     }
 
     /// The settings event carries the settings the windows read, key for key.

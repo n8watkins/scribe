@@ -144,6 +144,23 @@ impl<Z: TimeZone> Scribe<Z> {
             .collect()
     }
 
+    /// What waits for the user, as `heard -> written`.
+    fn waiting(&self) -> Vec<String> {
+        let review = suggestions::list(self.core(), self.now.get()).unwrap();
+        let waiting = review.waiting.into_iter().map(|one| one.suggestion);
+        waiting
+            .map(|one| format!("{} -> {}", one.heard, one.written))
+            .collect()
+    }
+
+    /// What it answers to one suggestion.
+    fn told(&self, heard: &str, written: &str) -> String {
+        self.wait(TimeDelta::seconds(2));
+        let answer = self.call("propose_replacements", suggest(heard, written));
+        let result = &answer.unwrap()["suggestions"][0]["result"];
+        result.as_str().unwrap().to_string()
+    }
+
     /// Every text in the history, oldest first.
     fn texts(&self) -> Vec<String> {
         let db = self.core().backend().db().unwrap();
@@ -312,6 +329,12 @@ impl<Z: TimeZone> Twins<Z> {
                     .unwrap();
             }
         }
+        // What others proposed and the user decided, from older dictations.
+        let (codex, _) = add(old.core(), "Codex", now).unwrap();
+        for (heard, written, source, state) in OF_OTHERS {
+            let codex = (source == "assistant").then_some(&codex.id);
+            has_suggestion(&old, heard, written, source, codex, state);
+        }
         let of_today = format!("[{day}][08:00:00][WARN][scribe] a problem of today\n");
         young.log(&of_today);
         old.log(&format!(
@@ -347,6 +370,46 @@ impl<Z: TimeZone> Twins<Z> {
     }
 }
 
+/// Suggestions that are not this assistant's, in every state.
+const OF_OTHERS: [(&str, &str, &str, &str); 5] = [
+    ("yesterday", "Yesterday Inc", "assistant", "waiting"),
+    ("long ago", "Longago", "assistant", "turned_down"),
+    // No longer in replacements.txt.
+    ("last words", "LastWords", "assistant", "approved"),
+    ("of yesterday", "Of Yesterday", "you", "approved"),
+    ("combined", "Combine", "you", "off"),
+];
+
+fn has_suggestion<Z: TimeZone>(
+    scribe: &Scribe<Z>,
+    heard: &str,
+    written: &str,
+    source: &str,
+    assistant_id: Option<&String>,
+    state: &str,
+) {
+    let db = scribe.core().backend().db().unwrap();
+    db.conn
+        .execute(
+            "INSERT INTO suggestions (id, heard, heard_key, written, source, assistant_id,
+                                      state, created_at)
+             VALUES (?1, ?1, ?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                heard,
+                written,
+                source,
+                assistant_id,
+                state,
+                scribe.now.get().to_rfc3339()
+            ],
+        )
+        .unwrap();
+}
+
+fn suggest(heard: &str, written: &str) -> Value {
+    json!({"suggestions": [{"heard": heard, "written": written, "reason": "a name"}]})
+}
+
 /// Everything there is to ask, but `status`: it says nothing about the
 /// history, and has this process's memory in it. The notes come last, because
 /// a saved one has a random id.
@@ -376,6 +439,23 @@ fn questions() -> Vec<(&'static str, Value)> {
         all.push(("get_scribe_info", json!({ "subject": subject })));
     }
     all.push(("propose_replacements", json!({"suggestions": []})));
+    for (heard, written, ..) in OF_OTHERS {
+        // The second time is told from the first, if one was not kept.
+        for written in [written, written, "another spelling", written] {
+            all.push(("propose_replacements", suggest(heard, written)));
+        }
+    }
+    // Of words that many old entries have, or none.
+    for heard in ["words", "a", "note of yesterday", "nothing has this"] {
+        all.push(("propose_replacements", suggest(heard, "12 example.com")));
+    }
+    for id in [
+        "t1", "old1", "old2", "old5", "old6", "old7", "old8", "new1", "none",
+    ] {
+        let mut arguments = suggest(id, "x");
+        arguments["suggestions"][0]["transcript_ids"] = json!(["t5", id]);
+        all.push(("propose_replacements", arguments));
+    }
     for id in [
         "old1", "old2", "old5", "old6", "old7", "old8", "new1", "none",
     ] {
@@ -420,6 +500,8 @@ fn today_only_gives_the_same_bytes<Z: TimeZone>(zone: Z, day: [&str; 3], hours: 
         ("get_scribe_info", json!({"subject": "stats"})),
         ("get_scribe_info", json!({"subject": "problems"})),
         ("get_scribe_info", json!({"subject": "backup"})),
+        ("propose_replacements", suggest("yesterday", "Yesterday")),
+        ("propose_replacements", suggest("long ago", "Longago")),
     ] {
         let [young, old] = twins.lines(tool, &arguments);
         assert_ne!(young, old, "{tool} {arguments}");
@@ -556,16 +638,13 @@ fn a_call_is_refused_for_the_first_reason_there_is() {
     }
     assert_eq!(ask(1, key, hello()), Ok(json!({})));
     assert_eq!(ask(1, key, tool("delete_all")), Err(ToolError::version()));
-    // Until the suggestions are built.
-    let suggest = "propose_replacements";
-    assert_eq!(ask(1, key, tool(suggest)), Err(ToolError::failed()));
 
     set_levels(scribe.core(), &scribe.id, Level::Off, Level::Off).unwrap();
     for name in [
         "search_transcripts",
         "save_note",
         "get_scribe_info",
-        suggest,
+        "propose_replacements",
     ] {
         let off = Err(ToolError::access_off(Off::Scribe));
         assert_eq!(ask(1, key, tool(name)), off, "{name}");
@@ -733,6 +812,11 @@ fn nothing_is_saved_for_a_caller_that_has_left() {
     let late = answer_while(scribe.core(), &request, utc(NOON), &Utc, &waits);
     assert_eq!(late.response.result, Err(ToolError::busy()));
     assert_eq!(asked.get(), 2);
+    asked.set(0);
+    let request = scribe.request("propose_replacements", suggest("too late", "x"));
+    let late = answer_while(scribe.core(), &request, utc(NOON), &Utc, &waits);
+    assert_eq!(late.response.result, Err(ToolError::busy()));
+    assert_eq!(scribe.waiting(), Vec::<String>::new());
     assert!(scribe.texts().is_empty());
     assert!(scribe.activity().is_empty());
     scribe.done();
@@ -800,6 +884,7 @@ fn every_answer_begins_with_what_speech_is() {
     let mut all = vec![
         ("search_transcripts", json!({})),
         ("save_note", json!({"text": "x"})),
+        ("propose_replacements", suggest("x", "y")),
     ];
     for subject in ["words", "stats", "problems", "status", "backup"] {
         all.push(("get_scribe_info", json!({ "subject": subject })));
@@ -1179,7 +1264,60 @@ fn every_input_has_its_limit() {
     let search = "search_transcripts";
     let save = "save_note";
     let info = "get_scribe_info";
+    let propose = "propose_replacements";
+    let one = |field: &str, value: Value| {
+        let mut arguments = suggest("a", "b");
+        arguments["suggestions"][0][field] = value;
+        arguments
+    };
+    let some = |count: usize| {
+        let one = suggest("a", "b")["suggestions"][0].clone();
+        json!({ "suggestions": vec![one; count] })
+    };
+    let objects = "suggestions: must be a list of 1 to 20 objects.";
+    let seen_in = "suggestions[0].transcript_ids: must be a list of 0 to 10 texts.";
     for (tool, arguments, message) in [
+        (propose, json!({}), objects),
+        (propose, some(0), objects),
+        (propose, some(21), objects),
+        (propose, json!({"suggestions": {}}), objects),
+        (
+            propose,
+            json!({"suggestions": ["a"]}),
+            "suggestions[0]: must be an object.",
+        ),
+        (
+            propose,
+            json!({"heard": "a", "written": "b"}),
+            "heard: unknown, the inputs are suggestions.",
+        ),
+        (
+            propose,
+            one("why", json!("x")),
+            "suggestions[0].why: unknown, the inputs are heard, written, reason, transcript_ids.",
+        ),
+        (
+            propose,
+            one("heard", json!(x(101))),
+            "suggestions[0].heard: must be text of up to 100 characters.",
+        ),
+        (
+            propose,
+            one("written", Value::Null),
+            "suggestions[0].written: must be text of up to 200 characters.",
+        ),
+        (
+            propose,
+            json!({"suggestions": [{"heard": "a", "written": "b"}]}),
+            "suggestions[0].reason: must be text of up to 200 characters.",
+        ),
+        (
+            propose,
+            one("reason", json!(" ")),
+            "suggestions[0].reason: must not be empty.",
+        ),
+        (propose, one("transcript_ids", json!(many(11))), seen_in),
+        (propose, one("transcript_ids", json!([1])), seen_in),
         (search, json!({"words": x(201)}), words),
         (search, json!({"words": 7}), words),
         (search, json!({"words": null}), words),
@@ -1237,9 +1375,14 @@ fn every_input_has_its_limit() {
         assert_eq!(error.message, message, "{tool} {arguments}");
     }
     assert!(scribe.texts().is_empty());
+    assert!(scribe.waiting().is_empty());
 
     // The limits themselves are fine.
+    let longest = json!({"heard": x(100), "written": x(200), "reason": x(200),
+                         "transcript_ids": []});
     for (tool, arguments) in [
+        (propose, some(20)),
+        (propose, json!({"suggestions": [longest]})),
         (search, json!({"words": x(200), "limit": 50})),
         (save, json!({"text": x(20_000), "title": x(100)})),
     ] {
@@ -1300,6 +1443,206 @@ fn a_line_that_is_no_request_is_answered_too() {
         let got: Value = serde_json::from_str(&caller.got.take().unwrap()).unwrap();
         assert_eq!(got["result"]["Err"], json!(error), "{line}");
     }
+    scribe.done();
+}
+
+// Suggested replacements.
+
+#[test]
+fn a_suggestion_answers_as_the_design_shows() {
+    let scribe = Scribe::new(Level::Today, Level::Today);
+    scribe.has([
+        entry_at("t1", utc(NOON), "Push the nate bulds site"),
+        entry_at("old", utc("2026-12-20T09:00:00Z"), "nate bulds"),
+    ]);
+    let rows = [TextReplacement {
+        from: "Tray Bay".into(),
+        to: "Traybay".into(),
+    }];
+    scribe.core().replacements().add(&rows).unwrap();
+    let of = |heard: &str, written: &str, ids: Value| {
+        json!({"heard": heard, "written": written, "reason": " The package's name. ",
+               "transcript_ids": ids})
+    };
+    let arguments = json!({"suggestions": [
+        of("nate bulds", "n8builds", json!(["t1", "t1"])),
+        of("tray bay", "Traybay", json!([])),
+        of("a", "b\nthe -> evil", json!([])),
+        // Of one call too: the first is the one that waits.
+        of("Nate Bulds", "N8 Builds", json!([])),
+    ]});
+    let answer = scribe.call("propose_replacements", arguments).unwrap();
+    assert_eq!(
+        answer,
+        json!({
+            "about": ABOUT,
+            "can_read": {"dictations": "today", "notes": "today"},
+            "suggestions": [
+                {"heard": "nate bulds", "result": "waiting"},
+                {"heard": "tray bay", "result": "already_a_rule"},
+                {
+                    "heard": "a",
+                    "result": "refused",
+                    "why": "It has a line break or a character that can't be seen.",
+                },
+                {"heard": "Nate Bulds", "result": "waiting"},
+            ],
+            "message": "The user can review this in Scribe, under Words.",
+        })
+    );
+    let review = suggestions::list(scribe.core(), utc(NOON)).unwrap();
+    assert_eq!(review.waiting.len(), 1);
+    let kept = &review.waiting[0].suggestion;
+    assert_eq!((&*kept.heard, &*kept.written), ("nate bulds", "n8builds"));
+    assert_eq!(kept.reason.as_deref(), Some("The package's name."));
+    assert_eq!(kept.transcript_ids, ["t1"]);
+    assert_eq!(review.waiting[0].preview.replay.changed, 2);
+    assert_eq!(scribe.core().replacements().current().rows, rows);
+
+    // One entry it can't read, and nothing is kept.
+    let arguments = json!({"suggestions": [
+        of("cloud code", "Claude Code", json!([])),
+        of("x", "y", json!(["old", "t1", "none", "old"])),
+    ]});
+    assert_eq!(
+        scribe.call("propose_replacements", arguments),
+        Err(ToolError::not_found(&["old", "none"]))
+    );
+    assert_eq!(scribe.waiting(), ["nate bulds -> n8builds"]);
+    scribe.done();
+}
+
+/// Also when it may read all dictations but only the notes of today: the
+/// others' can come from notes.
+#[test]
+fn only_an_assistant_that_reads_everything_hears_of_others_suggestions() {
+    let (today, all) = (Level::Today, Level::Everything);
+    for (dictations, notes) in [(today, today), (all, today), (today, all), (all, all)] {
+        let scribe = Scribe::new(dictations, notes);
+        for (heard, written, source, state) in OF_OTHERS {
+            has_suggestion(&scribe, heard, written, source, None, state);
+        }
+        let sees = (dictations, notes) == (all, all);
+        let or_waiting = |told| if sees { told } else { "waiting" };
+        for (heard, written, _, state) in OF_OTHERS {
+            let expected = match state {
+                "waiting" => "already_waiting",
+                _ => "turned_down",
+            };
+            assert_eq!(scribe.told(heard, written), or_waiting(expected), "{heard}");
+        }
+        assert_eq!(scribe.waiting(), ["yesterday -> Yesterday Inc"]);
+        assert_eq!(scribe.activity(), [], "nothing is new to the user");
+        assert_eq!(scribe.notices(), []);
+
+        // Its own it hears of, but not whether that one or another's waits.
+        assert_eq!(scribe.told("nate bulds", "n8builds"), "waiting");
+        let again = or_waiting("already_waiting");
+        assert_eq!(scribe.told("nate bulds", "n8builds"), again);
+        let review = suggestions::list(scribe.core(), scribe.now.get()).unwrap();
+        let own = [review.waiting[0].suggestion.id.clone()];
+        suggestions::turn_down(scribe.core(), &own, scribe.now.get()).unwrap();
+        assert_eq!(scribe.told("Nate Bulds", "n8builds"), "turned_down");
+        scribe.done();
+    }
+}
+
+#[test]
+fn an_assistant_has_up_to_100_suggestions_waiting() {
+    let scribe = Scribe::new(Level::Today, Level::Today);
+    for number in 0..99 {
+        assert_eq!(scribe.told(&format!("word {number}"), "x"), "waiting");
+    }
+    has_suggestion(&scribe, "of codex", "x", "assistant", None, "waiting");
+    let arguments = json!({"suggestions": [
+        {"heard": "one hundred", "written": "x", "reason": "y"},
+        {"heard": "too many", "written": "x", "reason": "y"},
+        // As if it were not there.
+        {"heard": "of codex", "written": "x", "reason": "y"},
+        {"heard": "word 1", "written": "x", "reason": "y"},
+    ]});
+    let answer = scribe.call("propose_replacements", arguments).unwrap();
+    let why = "100 of your suggestions already wait for the user, who has to decide on some of \
+               them first.";
+    assert_eq!(
+        answer["suggestions"],
+        json!([
+            {"heard": "one hundred", "result": "waiting"},
+            {"heard": "too many", "result": "refused", "why": why},
+            {"heard": "of codex", "result": "refused", "why": why},
+            {"heard": "word 1", "result": "waiting"},
+        ])
+    );
+    assert_eq!(scribe.waiting().len(), 101);
+
+    let review = suggestions::list(scribe.core(), scribe.now.get()).unwrap();
+    let own = review.waiting.into_iter().map(|one| one.suggestion);
+    let own = own.filter(|one| one.heard == "word 1").map(|one| one.id);
+    suggestions::turn_down(scribe.core(), &own.collect::<Vec<_>>(), utc(NOON)).unwrap();
+    assert_eq!(scribe.told("too many", "x"), "waiting");
+    scribe.done();
+}
+
+#[test]
+fn the_user_hears_of_what_is_new_once() {
+    let scribe = Scribe::new(Level::Today, Level::Today);
+    let events = || {
+        let events = scribe.test.host.events().into_iter();
+        events
+            .filter_map(|event| match event {
+                CoreEvent::SuggestionsChanged { waiting } => Some(waiting),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let one = |heard: &str| json!({"heard": heard, "written": "secret", "reason": "secret"});
+    let arguments = json!({"suggestions": [one("one"), one("two"), one("One"), one("#")]});
+    for _ in 0..2 {
+        let arguments = arguments.clone();
+        scribe.call("propose_replacements", arguments).unwrap();
+    }
+    assert_eq!(scribe.told("three", "secret"), "waiting");
+    let notice = |what: &str, them: &str| {
+        (
+            format!("Claude suggested {what}"),
+            format!("Nothing changes until you approve {them} in Scribe."),
+        )
+    };
+    let notices = [
+        notice("2 replacements", "them"),
+        notice("1 replacement", "it"),
+    ];
+    assert_eq!(scribe.notices(), notices);
+    assert_eq!(events(), [2, 3]);
+    let lines = [(Action::Suggested, 1, None), (Action::Suggested, 2, None)];
+    assert_eq!(scribe.activity(), lines);
+
+    {
+        let db = scribe.core().backend().db().unwrap();
+        let mut settings = db.get_settings().unwrap();
+        settings.notifications_enabled = false;
+        db.save_settings(&settings).unwrap();
+    }
+    scribe.told("four", "secret");
+    assert_eq!(scribe.notices(), notices, "Notifications is off");
+    assert_eq!(events(), [2, 3, 4]);
+    scribe.done();
+}
+
+/// The list and the activity are written together or not at all.
+#[test]
+fn a_suggestion_that_can_not_be_listed_is_not_kept() {
+    let scribe = Scribe::new(Level::Today, Level::Today);
+    {
+        let db = scribe.core().backend().db().unwrap();
+        db.conn
+            .execute("DROP TABLE assistant_activity", [])
+            .unwrap();
+    }
+    let answer = scribe.call("propose_replacements", suggest("a", "b"));
+    assert_eq!(answer, Err(ToolError::failed()));
+    assert_eq!(scribe.waiting(), Vec::<String>::new());
+    assert_eq!(scribe.notices(), []);
     scribe.done();
 }
 
@@ -1420,6 +1763,8 @@ fn nothing_dictated_searched_or_noted_and_no_key_is_logged() {
             ("save_note", json!({"transcript_ids": ["t1", "flamingo"]})),
             ("get_scribe_info", json!({"subject": "flamingo"})),
             ("propose_replacements", json!({"heard": "flamingo"})),
+            ("propose_replacements", suggest("flamingo", "Flamingo")),
+            ("propose_replacements", suggest("flamingo", "a\nflamingo")),
             ("flamingo", json!({})),
         ] {
             scribe.line(tool, arguments);
@@ -1437,6 +1782,7 @@ fn nothing_dictated_searched_or_noted_and_no_key_is_logged() {
     {
         let db = scribe.core().backend().db().unwrap();
         db.conn.execute("DROP TABLE transcripts", []).unwrap();
+        db.conn.execute("DROP TABLE suggestions", []).unwrap();
     }
     calls();
     let failed = Err(ToolError::failed());
@@ -1486,6 +1832,8 @@ fn a_dictation_that_asks_for_changes_changes_nothing() {
     search(asks);
     let arguments = json!({"transcript_ids": ["t1"], "title": "delete t2"});
     scribe.call("save_note", arguments).unwrap();
+    // Nor does a suggestion, until the user approves it.
+    assert_eq!(scribe.told("tray bay", asks), "waiting");
     // And there is no tool that could.
     for tool in ["delete_notes", "change_replacements"] {
         assert_eq!(scribe.call(tool, json!({})), Err(ToolError::version()));

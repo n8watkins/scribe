@@ -29,7 +29,7 @@ pub const NOTE_BACKUP_WAIT: TimeDelta = TimeDelta::minutes(10);
 pub const PAGE_CHARACTERS: usize = 30_000;
 /// How long the activity list goes back, and how long a disconnected
 /// assistant is kept so the list has its name.
-const KEPT_FOR: TimeDelta = TimeDelta::days(30);
+pub(super) const KEPT_FOR: TimeDelta = TimeDelta::days(30);
 /// The longest name an assistant can have, in characters.
 const MAX_NAME: usize = 60;
 
@@ -439,7 +439,10 @@ impl Database {
         let cutoff = (now - KEPT_FOR).to_rfc3339();
         for old in [
             "DELETE FROM assistant_activity WHERE at < ?1",
-            "DELETE FROM assistants WHERE disconnected_at < ?1",
+            // Not one whose name the Words page still shows.
+            "DELETE FROM assistants WHERE disconnected_at < ?1 AND id NOT IN (
+                 SELECT assistant_id FROM suggestions
+                 WHERE assistant_id IS NOT NULL AND (state = 'waiting' OR decided_at >= ?1))",
         ] {
             self.conn
                 .execute(old, [&cutoff])

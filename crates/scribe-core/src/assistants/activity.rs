@@ -44,6 +44,22 @@ impl Afterwards {
         });
     }
 
+    /// `count` replacements that are new to the user.
+    pub fn say_it_suggested(&mut self, assistant: &Assistant, count: u32) {
+        let name = &assistant.name;
+        self.notice = Some(if count == 1 {
+            Notice {
+                title: format!("{name} suggested 1 replacement"),
+                body: "Nothing changes until you approve it in Scribe.",
+            }
+        } else {
+            Notice {
+                title: format!("{name} suggested {count} replacements"),
+                body: "Nothing changes until you approve them in Scribe.",
+            }
+        });
+    }
+
     pub fn run(self, core: &Core) {
         if let Some(time) = self.backup_after {
             core.note_sync().notify_at(time);
