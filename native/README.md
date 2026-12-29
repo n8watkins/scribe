@@ -147,7 +147,7 @@ Stub means a clearly named function that does nothing or refuses.
 | 18 | `launch_at_login` | Real in the installed copy | Whether the `Run` value starts this exe and Windows' Startup apps switch is on (`SignInEntry`); `false` in any other copy. |
 | 19 | `set_launch_at_login` | Real in the installed copy | Writes this exe's `Run` value, or removes it when it starts this exe; any other copy refuses (`SIGN_IN_REFUSED`). |
 | 20 | `credential_service` | Real | The plain identifier in the installed copy (the sign-in entry is allowed: the exe is the installed Scribe and the run is not a test copy's, `sign_in_for`); `<identifier>.native` in every other copy, the GitHub sign-in's own entry, never the installed Scribe's. |
-| 21 | `show_file` | Real, used by no page yet | `scribe_desktop::open::show_file`: Explorer with the file selected. |
+| 21 | `show_file` | Real | `scribe_desktop::open::show_file`: Explorer with the file selected ("Show file" in History). |
 
 All twenty-one are real; three in a test copy only with `--hotkeys`, and two only in the installed copy.
 

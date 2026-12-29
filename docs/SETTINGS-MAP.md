@@ -199,7 +199,8 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Engine: both.
 - Off or unavailable: with Keep history off, new dictations aren't saved to history; notes and their clips still are.
 - Implications: both "Keep" settings are about the text; how long its audio stays is the next entry.
-- UI label: "Keep history is off: new dictations aren't saved, notes still are" under Keep dictations for and Save audio clips.
+- In the native app: Keep history, the Text column of "Keep for" (rows Dictations and Notes) and Save audio, on Your data.
+- UI label: "Keep history is off: new dictations aren't saved, notes still are", under Keep history in the native app and under Keep dictations for and Save audio clips in the Tauri app.
 
 ### How long audio is kept (`historyAudioRetentionDays`, `notesAudioRetentionDays`)
 
@@ -212,7 +213,11 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   - Audio never outlives its text: the shorter of the two windows counts (`AppSettings::retention_windows`), and the stored choice stays as it was made.
   - Failed recordings and the "Nothing heard" recording follow the dictations' audio.
   - A version from before these two drops them when it saves the settings; the audio then follows "Keep dictations for" again.
-- UI label: none yet; the pages come later.
+- In the native app: the Audio column of "Keep for" on Your data, with "Audio is never kept longer than its text."
+  It shows the time in force and offers no time longer than its text's.
+  While the stored value is `"history"`, the first change of a text time stores both audio times as they were shown, so the audio column never moves by itself.
+  History says the time in force beside its title: "1.8 GB audio, kept 30 days".
+- In the Tauri app: no control.
 
 ## Local AI
 
