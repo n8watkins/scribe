@@ -77,6 +77,7 @@ pub fn last_transcript() -> Transcript {
         stopped_at: None,
         utc_offset_minutes: None,
         origin: None,
+        saved_by: None,
     }
 }
 

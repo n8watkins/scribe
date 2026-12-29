@@ -9,6 +9,7 @@
 
 pub mod ai_address;
 pub mod app_state;
+pub mod assistants;
 pub mod audio;
 pub mod autostart;
 pub mod backend;

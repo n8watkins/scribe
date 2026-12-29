@@ -22,6 +22,7 @@ const AUDIO_CLIPS_MIGRATION: &str = include_str!("../migrations/002_audio_clips.
 const NOTES_MIGRATION: &str = include_str!("../migrations/003_notes.sql");
 const NOTE_ANALYSIS_MIGRATION: &str = include_str!("../migrations/004_note_analysis.sql");
 const RECORDING_TIMES_MIGRATION: &str = include_str!("../migrations/005_recording_times.sql");
+const ASSISTANTS_MIGRATION: &str = include_str!("../migrations/006_assistants.sql");
 const SETTINGS_KEY: &str = "app_settings";
 /// Where a corrupt `app_settings` value is preserved before self-healing to
 /// defaults. Fixed (not timestamped) so it can never accumulate without bound.
@@ -82,7 +83,8 @@ pub enum OlderEntries {
 }
 
 pub struct Database {
-    conn: Connection,
+    /// The assistants' tables are read and written in `crate::assistants`.
+    pub(crate) conn: Connection,
     /// The folder the database file is in, which holds the backup from
     /// before the native switch (`before_native`); `None` in memory.
     data_dir: Option<std::path::PathBuf>,
@@ -424,9 +426,12 @@ impl Database {
     /// The person deleted `item`, or replaced its words: this version of it
     /// leaves the GitHub backup too at the next sync. Nothing while no
     /// repository was ever set up. Entries that go by age or with "Clear
-    /// history" are not noted here: the backup is there to outlive them.
+    /// history" are not noted here: the backup is there to outlive them. Nor
+    /// is a note still held from the backup ([`Self::save_held_note`]).
     fn leaves_github_too(&self, item: &Transcript) -> Result<(), CommandError> {
-        if self.get_settings()?.github_repo.trim().is_empty() {
+        if self.get_settings()?.github_repo.trim().is_empty()
+            || self.is_held(&item.id, Utc::now())?
+        {
             return Ok(());
         }
         let mut removed = self.github_removed()?;
@@ -466,7 +471,7 @@ impl Database {
                 "SELECT id, text, created_at, duration_ms, word_count, character_count,
                         model_id, language, output_mode, paste_method, transcription_latency_ms,
                         audio_path, is_note, analysis, analysis_model, analysis_created_at,
-                        started_at, stopped_at, utc_offset_minutes, origin
+                        started_at, stopped_at, utc_offset_minutes, origin, saved_by
                  FROM transcripts
                  ORDER BY created_at DESC
                  LIMIT ?1",
@@ -550,7 +555,7 @@ impl Database {
             "SELECT id, text, created_at, duration_ms, word_count, character_count,
                     model_id, language, output_mode, paste_method, transcription_latency_ms,
                     audio_path, is_note, analysis, analysis_model, analysis_created_at,
-                    started_at, stopped_at, utc_offset_minutes, origin
+                    started_at, stopped_at, utc_offset_minutes, origin, saved_by
              FROM transcripts
              {}
              ORDER BY {}
@@ -608,7 +613,7 @@ impl Database {
                 "SELECT id, text, created_at, duration_ms, word_count, character_count,
                         model_id, language, output_mode, paste_method, transcription_latency_ms,
                         audio_path, is_note, analysis, analysis_model, analysis_created_at,
-                        started_at, stopped_at, utc_offset_minutes, origin
+                        started_at, stopped_at, utc_offset_minutes, origin, saved_by
                  FROM transcripts
                  WHERE COALESCE(is_note, 0) = 0
                  ORDER BY created_at DESC
@@ -737,6 +742,93 @@ impl Database {
     /// explicit ask to keep it.
     pub fn save_note_transcript(&self, transcript: &Transcript) -> Result<(), CommandError> {
         self.insert_transcript(transcript)
+    }
+
+    /// [`Self::save_note_transcript`] for a note an assistant saved, which
+    /// goes to the GitHub backup only from `backup_after` on: a deleted note
+    /// stays in the repository's history, so there is time to undo it first.
+    pub(crate) fn save_held_note(
+        &self,
+        note: &Transcript,
+        backup_after: DateTime<Utc>,
+    ) -> Result<(), CommandError> {
+        self.insert_held_transcript(note, Some(backup_after))
+    }
+
+    /// The notes the GitHub backup may have when it is `now`, newest first.
+    /// One that was held until now no longer is, from here on: it may be on
+    /// GitHub, so deleting it has to reach there too.
+    pub fn notes_for_backup(&self, now: DateTime<Utc>) -> Result<Vec<Transcript>, CommandError> {
+        let now = now.to_rfc3339();
+        let waited: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM transcripts WHERE backup_after <= ?1)",
+                [&now],
+                |row| row.get(0),
+            )
+            .map_err(CommandError::database)?;
+        // Asked first: an update that changes nothing still waits for others
+        // to be done writing.
+        if waited {
+            self.conn
+                .execute(
+                    "UPDATE transcripts SET backup_after = NULL WHERE backup_after <= ?1",
+                    [&now],
+                )
+                .map_err(CommandError::database)?;
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, text, created_at, duration_ms, word_count, character_count,
+                        model_id, language, output_mode, paste_method, transcription_latency_ms,
+                        audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                        started_at, stopped_at, utc_offset_minutes, origin, saved_by
+                 FROM transcripts
+                 WHERE is_note = 1 AND backup_after IS NULL
+                 ORDER BY created_at DESC
+                 LIMIT 100000",
+            )
+            .map_err(CommandError::database)?;
+        let rows = stmt
+            .query_map([], transcript_from_row)
+            .map_err(CommandError::database)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(CommandError::database)
+    }
+
+    /// When the notes still held from the GitHub backup may go there, the
+    /// earliest first.
+    pub fn held_backup_times(&self) -> Result<Vec<DateTime<Utc>>, CommandError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT backup_after FROM transcripts
+                 WHERE backup_after IS NOT NULL ORDER BY backup_after",
+            )
+            .map_err(CommandError::database)?;
+        let rows = stmt
+            .query_map([], |row| row.get(0).map(optional_date))
+            .map_err(CommandError::database)?;
+        let times = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(CommandError::database)?;
+        Ok(times.into_iter().flatten().collect())
+    }
+
+    /// Whether the note with this id is held from the GitHub backup at `now`,
+    /// so GitHub never had it.
+    fn is_held(&self, id: &str, now: DateTime<Utc>) -> Result<bool, CommandError> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(backup_after > ?2, 0) FROM transcripts WHERE id = ?1",
+                [id, &now.to_rfc3339()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|held| held.unwrap_or(false))
+            .map_err(CommandError::database)
     }
 
     pub fn save_last_transcript(&self, transcript: &Transcript) -> Result<(), CommandError> {
@@ -891,7 +983,7 @@ impl Database {
                         "SELECT id, text, created_at, duration_ms, word_count, character_count,
                                 model_id, language, output_mode, paste_method, transcription_latency_ms,
                                 audio_path, is_note, analysis, analysis_model, analysis_created_at,
-                                started_at, stopped_at, utc_offset_minutes, origin
+                                started_at, stopped_at, utc_offset_minutes, origin, saved_by
                          FROM transcripts
                          WHERE id = ?1",
                         [&transcript.id],
@@ -1029,7 +1121,8 @@ impl Database {
         Ok(())
     }
 
-    /// Home's numbers. "Today" is the computer's local day.
+    /// Home's numbers. "Today" is the computer's local day. Notes an
+    /// assistant saved are not the person's words and are not counted.
     pub fn get_basic_stats(&self) -> Result<BasicStats, CommandError> {
         self.basic_stats_at(Utc::now(), &chrono::Local)
     }
@@ -1056,7 +1149,7 @@ impl Database {
                     SUM(COALESCE(duration_ms, 0)),
                     SUM(COALESCE(transcription_latency_ms, 0))
                  FROM transcripts
-                 WHERE created_at >= ?1 AND created_at < ?2",
+                 WHERE created_at >= ?1 AND created_at < ?2 AND origin IS NOT 'assistant'",
                 [created_at_bound(from), created_at_bound(to)],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -1064,9 +1157,11 @@ impl Database {
 
         let total_words: Option<i64> = self
             .conn
-            .query_row("SELECT SUM(word_count) FROM transcripts", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT SUM(word_count) FROM transcripts WHERE origin IS NOT 'assistant'",
+                [],
+                |row| row.get(0),
+            )
             .map_err(CommandError::database)?;
 
         let most_used_model: Option<String> = self
@@ -1105,15 +1200,26 @@ impl Database {
     }
 
     fn insert_transcript(&self, transcript: &Transcript) -> Result<(), CommandError> {
+        self.insert_held_transcript(transcript, None)
+    }
+
+    /// Saves an entry that the GitHub backup leaves alone until
+    /// `backup_after`, when there is one.
+    fn insert_held_transcript(
+        &self,
+        transcript: &Transcript,
+        backup_after: Option<DateTime<Utc>>,
+    ) -> Result<(), CommandError> {
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO transcripts (
                     id, text, created_at, duration_ms, word_count, character_count,
                     model_id, language, output_mode, paste_method, transcription_latency_ms,
                     audio_path, is_note, analysis, analysis_model, analysis_created_at,
-                    started_at, stopped_at, utc_offset_minutes, origin
+                    started_at, stopped_at, utc_offset_minutes, origin, saved_by,
+                    backup_after
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                           ?17, ?18, ?19, ?20)",
+                           ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     transcript.id,
                     transcript.text,
@@ -1138,6 +1244,8 @@ impl Database {
                     transcript.stopped_at.map(|date| date.to_rfc3339()),
                     transcript.utc_offset_minutes,
                     transcript.origin.as_ref().map(enum_to_json_string),
+                    transcript.saved_by,
+                    backup_after.map(|time| time.to_rfc3339()),
                 ],
             )
             .map_err(CommandError::database)?;
@@ -1151,7 +1259,7 @@ impl Database {
                 "SELECT id, text, created_at, duration_ms, word_count, character_count,
                         model_id, language, output_mode, paste_method, transcription_latency_ms,
                         audio_path, is_note, analysis, analysis_model, analysis_created_at,
-                        started_at, stopped_at, utc_offset_minutes, origin
+                        started_at, stopped_at, utc_offset_minutes, origin, saved_by
                  FROM transcripts
                  WHERE id = ?1",
                 [id],
@@ -1575,12 +1683,13 @@ impl Database {
 /// The schema version this build writes, stored in `PRAGMA user_version`.
 /// Versions 1 to 4 are the four files in `migrations/`; a later migration gets
 /// the next number and an entry in [`LATER_MIGRATIONS`].
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 /// Migrations after the version-4 baseline, as `(version, sql)`. Each runs in
 /// its own transaction together with the `user_version` bump, so an
 /// interrupted migration rolls back and runs again on the next launch.
-const LATER_MIGRATIONS: &[(i32, &str)] = &[(5, RECORDING_TIMES_MIGRATION)];
+const LATER_MIGRATIONS: &[(i32, &str)] =
+    &[(5, RECORDING_TIMES_MIGRATION), (6, ASSISTANTS_MIGRATION)];
 
 /// Brings the database up to [`SCHEMA_VERSION`].
 ///
@@ -1875,10 +1984,11 @@ fn transcript_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Transcript> 
         stopped_at: optional_date(row.get(17)?),
         utc_offset_minutes: row.get(18)?,
         origin: optional_enum_from_json(row.get(19)?),
+        saved_by: row.get(20)?,
     })
 }
 
-fn optional_date(value: Option<String>) -> Option<DateTime<Utc>> {
+pub(crate) fn optional_date(value: Option<String>) -> Option<DateTime<Utc>> {
     let date = DateTime::parse_from_rfc3339(&value?).ok()?;
     Some(date.with_timezone(&Utc))
 }
@@ -1902,7 +2012,8 @@ fn write_restored_transcript(
             started_at = COALESCE(?16, started_at),
             stopped_at = COALESCE(?17, stopped_at),
             utc_offset_minutes = COALESCE(?18, utc_offset_minutes),
-            origin = COALESCE(?19, origin)
+            origin = COALESCE(?19, origin),
+            saved_by = COALESCE(?20, saved_by)
          WHERE id = ?1"
     } else {
         "INSERT INTO transcripts (
@@ -1910,10 +2021,10 @@ fn write_restored_transcript(
             character_count, model_id, language, output_mode,
             paste_method, transcription_latency_ms, audio_path,
             is_note, analysis, analysis_model, analysis_created_at,
-            started_at, stopped_at, utc_offset_minutes, origin
+            started_at, stopped_at, utc_offset_minutes, origin, saved_by
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-            NULL, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
+            NULL, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20
          )"
     };
     connection.execute(
@@ -1941,6 +2052,7 @@ fn write_restored_transcript(
             times.map(|times| times.stopped_at.to_rfc3339()),
             times.map(|times| times.utc_offset_minutes),
             transcript.origin.as_ref().map(enum_to_json_string),
+            transcript.saved_by.as_deref(),
         ],
     )
 }
@@ -1975,14 +2087,14 @@ fn enum_to_json_string<T: serde::Serialize>(value: &T) -> String {
         .unwrap_or_default()
 }
 
-fn optional_enum_from_json<T>(value: Option<String>) -> Option<T>
+pub(crate) fn optional_enum_from_json<T>(value: Option<String>) -> Option<T>
 where
     T: serde::de::DeserializeOwned,
 {
     value.and_then(|value| serde_json::from_value(serde_json::Value::String(value)).ok())
 }
 
-fn escape_like_query(query: &str) -> String {
+pub(crate) fn escape_like_query(query: &str) -> String {
     query
         .replace('\\', "\\\\")
         .replace('%', "\\%")
@@ -2663,6 +2775,8 @@ mod tests {
                 "stopped_at",
                 "utc_offset_minutes",
                 "origin",
+                "saved_by",
+                "backup_after",
             ] {
                 assert!(
                     transcript_columns(&db.conn)
@@ -2781,7 +2895,7 @@ mod tests {
 
         let db = Database::open(&path).unwrap();
 
-        assert_eq!(user_version(&db.conn), 5);
+        assert_eq!(user_version(&db.conn), SCHEMA_VERSION);
         assert!(db.get_transcript_by_id("old").unwrap().is_some());
         let uses = db.hotkey_uses(NaiveDate::MIN).unwrap();
         assert!(uses.days.is_empty());
@@ -2802,6 +2916,232 @@ mod tests {
             db.hotkey_uses(NaiveDate::MIN).unwrap().counted_since,
             Some(since)
         );
+    }
+
+    /// The history a version 5 Scribe leaves at `path`, with one entry that
+    /// has everything version 5 keeps.
+    fn version_5_history(path: &Path) -> Transcript {
+        historic_db(path, 4, false);
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(RECORDING_TIMES_MIGRATION).unwrap();
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        let entry = with_times("said on version 5");
+        version_5_insert(&conn, &entry);
+        entry
+    }
+
+    /// Saves an entry with the statement of version 5.
+    fn version_5_insert(conn: &Connection, entry: &Transcript) {
+        conn.execute(
+            "INSERT INTO transcripts (
+                id, text, created_at, duration_ms, word_count, character_count,
+                model_id, language, output_mode, paste_method, transcription_latency_ms,
+                audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                started_at, stopped_at, utc_offset_minutes, origin
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL, NULL, NULL, NULL, ?7, NULL, NULL,
+                     NULL, ?8, ?9, ?10, 'spoken')",
+            params![
+                entry.id,
+                entry.text,
+                entry.created_at.to_rfc3339(),
+                entry.duration_ms.map(|ms| ms as i64),
+                entry.word_count,
+                entry.character_count,
+                entry.is_note,
+                entry.started_at.map(|time| time.to_rfc3339()),
+                entry.stopped_at.map(|time| time.to_rfc3339()),
+                entry.utc_offset_minutes,
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_version_5_history_opens_with_every_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        let entry = version_5_history(&path);
+
+        let db = Database::open(&path).unwrap();
+
+        assert_eq!(user_version(&db.conn), SCHEMA_VERSION);
+        assert_eq!(db.get_transcript_by_id(&entry.id).unwrap(), Some(entry));
+        let old = db.get_transcript_by_id("old").unwrap().unwrap();
+        assert_eq!((old.text.as_str(), old.saved_by), ("kept text", None));
+        assert!(db.held_backup_times().unwrap().is_empty());
+        assert!(db.assistants().unwrap().is_empty());
+        let suggestions: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM suggestions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(suggestions, 0);
+    }
+
+    /// Going back from version 6 to 5: version 5 leaves the schema alone and
+    /// names its own columns, so its statements work, and nothing version 6
+    /// keeps is lost for the next update.
+    #[test]
+    fn a_version_5_scribe_works_on_this_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        let entry = version_5_history(&path);
+        let held = "2026-12-28T12:10:00Z".parse().unwrap();
+        let mut note = transcript_with_text("an assistant's note");
+        note.is_note = true;
+        note.origin = Some(TranscriptOrigin::Assistant);
+        note.saved_by = Some("Claude".into());
+        let db = Database::open(&path).unwrap();
+        db.save_held_note(&note, held).unwrap();
+        let (assistant, key) = db.add_assistant("Claude", Utc::now()).unwrap();
+        drop(db);
+
+        let conn = Connection::open(&path).unwrap();
+        let during = with_times("said after going back");
+        version_5_insert(&conn, &during);
+        let mut read = conn
+            .prepare(
+                "SELECT id, text, created_at, duration_ms, word_count, character_count,
+                        model_id, language, output_mode, paste_method, transcription_latency_ms,
+                        audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                        started_at, stopped_at, utc_offset_minutes, origin
+                 FROM transcripts ORDER BY created_at DESC",
+            )
+            .unwrap();
+        assert_eq!(read.column_count(), 20);
+        let ids: Vec<String> = read
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(ids.len(), 4);
+        drop(read);
+        conn.execute(
+            "UPDATE transcripts SET text = 'edited there' WHERE id = ?1",
+            [&note.id],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM transcripts WHERE id = 'old'", [])
+            .unwrap();
+        drop(conn);
+
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.get_transcript_by_id(&entry.id).unwrap(), Some(entry));
+        assert_eq!(db.get_transcript_by_id(&during.id).unwrap(), Some(during));
+        assert_eq!(db.get_transcript_by_id("old").unwrap(), None);
+        let back = db.get_transcript_by_id(&note.id).unwrap().unwrap();
+        assert_eq!(back.text, "edited there");
+        assert_eq!(back.saved_by.as_deref(), Some("Claude"));
+        assert_eq!(db.held_backup_times().unwrap(), [held]);
+        assert_eq!(db.assistant_by_key(&key).unwrap(), Some(assistant));
+    }
+
+    #[test]
+    fn who_saved_a_note_survives_an_export_and_a_restore() {
+        let mut db = Database::in_memory().unwrap();
+        let mut note = transcript_with_text("an assistant's note");
+        note.is_note = true;
+        note.origin = Some(TranscriptOrigin::Assistant);
+        note.saved_by = Some("Claude".into());
+        let exported = crate::export::to_json(std::slice::from_ref(&note));
+        let restore = |db: &mut Database, json: &str| {
+            let restored = crate::import::prepare_json(json.as_bytes()).unwrap();
+            db.restore_transcripts(&restored.transcripts, true).unwrap();
+        };
+        restore(&mut db, &exported);
+        let read = |db: &Database| db.get_transcript_by_id(&note.id).unwrap().unwrap();
+        assert_eq!(read(&db), note);
+        // It was restored by the person: nothing holds it from the backup.
+        assert_eq!(db.notes_for_backup(Utc::now()).unwrap(), [note.clone()]);
+
+        // An export from before there were assistants has no such field, and
+        // clears nothing.
+        let mut older: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        let mut left_out = 0;
+        let entries = match &mut older {
+            serde_json::Value::Array(entries) => entries,
+            other => other["transcripts"].as_array_mut().unwrap(),
+        };
+        for entry in entries {
+            let entry = entry.as_object_mut().unwrap();
+            left_out += usize::from(entry.remove("savedBy").is_some());
+            entry.remove("origin");
+        }
+        assert_eq!(left_out, 1);
+        restore(&mut db, &older.to_string());
+        assert_eq!(read(&db), note);
+        let mut empty = Database::in_memory().unwrap();
+        restore(&mut empty, &older.to_string());
+        assert_eq!(read(&empty).saved_by, None);
+    }
+
+    /// Up to its time a held note is neither collected nor, once deleted, to
+    /// be removed from GitHub; from then on it is like any other, whatever
+    /// the clock says later.
+    #[test]
+    fn a_held_note_is_collected_from_its_time_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        let mut db = Database::open(&path).unwrap();
+        let mut settings = db.get_settings().unwrap();
+        settings.github_repo = "alice/notes".into();
+        db.save_settings(&settings).unwrap();
+        let held = Utc::now() + Duration::minutes(10);
+        let note = |text: &str| {
+            let mut note = transcript_with_text(text);
+            note.is_note = true;
+            note
+        };
+        let (own, undone, kept) = (note("my own"), note("undone"), note("kept"));
+        db.save_note_transcript(&own).unwrap();
+        db.save_held_note(&undone, held).unwrap();
+        db.save_held_note(&kept, held).unwrap();
+        db.save_last_transcript(&transcript_with_text("a dictation"))
+            .unwrap();
+        let ids = |db: &Database, now| -> Vec<String> {
+            let notes = db.notes_for_backup(now).unwrap();
+            notes.into_iter().map(|note| note.id).collect()
+        };
+        let just_before = held - Duration::milliseconds(1);
+        for reopened in [false, true] {
+            if reopened {
+                db = Database::open(&path).unwrap();
+            }
+            assert_eq!(ids(&db, Utc::now()), [own.id.as_str()]);
+            assert_eq!(ids(&db, just_before), [own.id.as_str()]);
+            assert_eq!(db.held_backup_times().unwrap(), [held]);
+        }
+        // Editing one that is held says nothing to GitHub either.
+        db.update_transcript(&undone.id, "changed").unwrap();
+        db.delete_transcript(&undone.id).unwrap();
+        assert!(db.github_removed().unwrap().is_empty());
+
+        assert_eq!(ids(&db, held).len(), 2);
+        assert!(db.held_backup_times().unwrap().is_empty());
+        assert_eq!(ids(&db, just_before).len(), 2, "the clock was set back");
+        db.delete_transcript(&kept.id).unwrap();
+        assert_eq!(db.github_removed().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn homes_numbers_leave_out_what_assistants_saved() {
+        let db = Database::in_memory().unwrap();
+        let mut own = transcript_with_text("one two three");
+        own.duration_ms = Some(60_000);
+        let mut note = transcript_with_text("four five");
+        note.is_note = true;
+        db.save_last_transcript(&own).unwrap();
+        db.save_note_transcript(&note).unwrap();
+        let before = db.get_basic_stats().unwrap();
+        assert_eq!(before.total_words_transcribed, 5);
+        assert_eq!((before.words_today, before.dictations_today), (5, 2));
+
+        let mut saved = transcript_with_text("not the person's own words");
+        saved.is_note = true;
+        saved.origin = Some(TranscriptOrigin::Assistant);
+        saved.saved_by = Some("Claude".into());
+        db.save_held_note(&saved, Utc::now()).unwrap();
+        assert_eq!(db.get_basic_stats().unwrap(), before);
     }
 
     #[test]
@@ -2833,12 +3173,15 @@ mod tests {
     /// Two Scribes can start on the same history right after an update.
     #[test]
     fn a_history_opened_several_times_at_once_is_upgraded_once() {
-        for from in [0, 4].repeat(3) {
+        for from in [0, 4, 5].repeat(3) {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("scribe.sqlite3");
             historic_db(&path, 4, false);
             let conn = Connection::open(&path).unwrap();
             conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            if from == 5 {
+                conn.execute_batch(RECORDING_TIMES_MIGRATION).unwrap();
+            }
             conn.pragma_update(None, "user_version", from).unwrap();
 
             let together = std::sync::Barrier::new(6);

@@ -70,6 +70,7 @@ An **assistant** is one row: a name, a key, a level for dictations and a level f
 **Today only leaks nothing older**
 
 - The bounds come from `local_day::today_bounds(now, zone)` in `scribe-core` (pull request 384), written into the query with `local_day::created_at_bound`: the functions Home and History use. They are part of the SQL `WHERE`, not a filter afterwards, so counts and pages cannot see older rows.
+- Combined entries are left out at this level, whatever kind is asked for. One made today has today's date but can hold older words, and Scribe doesn't keep which entries it came from. Today's own dictations are there anyway.
 - An unknown id, a deleted one and one that is too old run the same query and give the same text. Asking for older dates gives the normal empty answer.
 - `can_read` in every answer comes from the level alone, never from what exists. Stats give today's numbers and leave the totals out. Problems list only today's lines. The backup says only whether it succeeded today.
 - How many old dictations a suggestion would change is shown in Scribe and never returned, at any level.

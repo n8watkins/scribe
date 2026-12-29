@@ -389,9 +389,10 @@ pub fn sweep_nothing_heard(state: &BackendState) {
     }
 }
 
-/// Runs once per launch on a background thread: rebrand repair, failed
-/// recordings past the retention window, orphaned clips, stale temp
-/// recordings and leftover editor copies.
+/// Runs once per launch on a background thread: rebrand repair, the
+/// assistants' activity of more than 30 days ago, failed recordings past the
+/// retention window, orphaned clips, stale temp recordings and leftover
+/// editor copies.
 pub fn run_startup_maintenance(
     state: &BackendState,
     pre_rebrand_dir: Option<PathBuf>,
@@ -437,6 +438,16 @@ pub fn run_startup_maintenance_logged(
         ) {
             log::warn!("Could not repair pre-rename paths: {}", error.message);
         }
+    }
+
+    let old_assistants = state
+        .db()
+        .and_then(|db| db.forget_old_assistants(Utc::now()));
+    if let Err(error) = old_assistants {
+        log::warn!(
+            "Could not remove the assistants' old activity: {}",
+            error.message
+        );
     }
 
     let now = SystemTime::now();
@@ -2055,6 +2066,30 @@ mod tests {
         );
         assert_eq!(host.calls().len(), 2);
         assert!(host.events().is_empty());
+    }
+
+    #[test]
+    fn a_start_forgets_assistants_of_more_than_30_days_ago() {
+        use crate::assistants::Action;
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let ago = |days| Utc::now() - chrono::Duration::days(days);
+        {
+            let db = state.db().unwrap();
+            for (name, days) in [("gone", 31), ("kept", 29)] {
+                let (assistant, _) = db.add_assistant(name, ago(90)).unwrap();
+                let read = Action::ReadNotes;
+                db.add_assistant_activity(&assistant.id, ago(days), read, 1, None, None)
+                    .unwrap();
+                db.disconnect_assistant(&assistant.id, ago(days)).unwrap();
+            }
+        }
+        run_startup_maintenance(&state, None, false);
+        let db = state.db().unwrap();
+        let assistants = db.assistants().unwrap();
+        assert_eq!(assistants.len(), 1);
+        assert_eq!(assistants[0].name, "kept");
+        assert_eq!(db.assistant_activity(10).unwrap().len(), 1);
     }
 
     /// A transcript that is missing, or whose copy cannot be written, is
