@@ -7,12 +7,11 @@
 
 use chrono::{DateTime, Utc};
 #[cfg(not(target_arch = "wasm32"))]
-use scribe_core::assistants::suggestions;
+use scribe_core::{assistants::suggestions, data_hygiene, output, storage};
 use scribe_core::{
     core::Core,
-    data_hygiene,
     error::CommandError,
-    output,
+    settings::{AppSettings, RetentionWindows},
     transcript::{Transcript, TranscriptSearchResult, TranscriptSort},
 };
 
@@ -31,11 +30,23 @@ pub struct SearchQuery {
     pub offset: u32,
 }
 
-/// The settings the page reads (`data.settings` in today's view).
+/// The settings the page reads (`data.settings` in today's view, and how
+/// long the audio and the text are kept, which it lacks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistorySettings {
     pub history_enabled: bool,
     pub notes_analysis_enabled: bool,
+    pub keep: RetentionWindows,
+}
+
+impl From<&AppSettings> for HistorySettings {
+    fn from(settings: &AppSettings) -> Self {
+        Self {
+            history_enabled: settings.history_enabled,
+            notes_analysis_enabled: settings.notes_analysis_enabled,
+            keep: settings.retention_windows(),
+        }
+    }
 }
 
 impl Default for HistorySettings {
@@ -43,8 +54,22 @@ impl Default for HistorySettings {
         Self {
             history_enabled: true,
             notes_analysis_enabled: false,
+            ..Self::from(&AppSettings::default())
         }
     }
+}
+
+/// The space History takes, in bytes (`scribe_core::storage`, which the web
+/// demo does not have).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Space {
+    pub dictation_audio: u64,
+    pub note_audio: u64,
+    /// Failed recordings and those that belong to no entry. "Clear all" on
+    /// Dictations takes them too.
+    pub loose_audio: u64,
+    /// Every text, dictations and notes: they are in one file.
+    pub text: u64,
 }
 
 // Fixing a word (`scribe_core::assistants::suggestions`), in types of the
@@ -93,13 +118,29 @@ pub trait HistoryEngine: Send + Sync + 'static {
     fn paste(&self, id: &str) -> Result<Option<String>, CommandError>;
     /// `open_transcript_externally` ("Open in external editor").
     fn open_externally(&self, id: &str) -> Result<(), CommandError>;
-    /// `delete_transcript`.
-    fn delete(&self, id: &str) -> Result<(), CommandError>;
+    /// `delete_transcript`, for one entry or several.
+    fn delete(&self, ids: &[String]) -> Result<(), CommandError>;
+    /// The recordings of these entries; every text is kept.
+    fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError>;
     /// `clear_transcript_history` ("Clear all" on Dictations): what was
     /// there when the user agreed to it, at `confirmed`.
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
     /// `clear_notes`, the same.
     fn clear_notes(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
+    /// The audio `clear_history` takes; every text is kept.
+    fn clear_history_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
+    /// The audio `clear_notes` takes, the same.
+    fn clear_notes_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
+    /// The space History takes. It reads whole folders, so the page asks on
+    /// a thread of its own.
+    fn space(&self) -> Result<Space, CommandError>;
+    /// The size of each entry's recording, in the order of `ids`: None when
+    /// it has none, or its file is gone.
+    fn recording_sizes(&self, ids: &[String]) -> Result<Vec<Option<u64>>, CommandError>;
+    /// The entry's recording, selected in the system's file manager.
+    fn show_file(&self, id: &str) -> Result<(), CommandError>;
+    /// The folder of the recordings in the system's file manager.
+    fn open_audio_folder(&self) -> Result<(), CommandError>;
     /// `get_transcript_audio`: the clip's WAV bytes (today's view gets them
     /// as base64 for the browser's player).
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError>;
@@ -138,11 +179,7 @@ pub struct CoreHistory(pub Core);
 #[cfg(not(target_arch = "wasm32"))]
 impl HistoryEngine for CoreHistory {
     fn settings(&self) -> Result<HistorySettings, CommandError> {
-        let settings = self.0.backend().db()?.get_settings()?;
-        Ok(HistorySettings {
-            history_enabled: settings.history_enabled,
-            notes_analysis_enabled: settings.notes_analysis_enabled,
-        })
+        Ok((&self.0.backend().db()?.get_settings()?).into())
     }
 
     fn search(&self, query: &SearchQuery) -> Result<TranscriptSearchResult, CommandError> {
@@ -169,8 +206,12 @@ impl HistoryEngine for CoreHistory {
         data_hygiene::open_transcript_externally(&self.0, id)
     }
 
-    fn delete(&self, id: &str) -> Result<(), CommandError> {
-        data_hygiene::delete_transcript(&self.0, id)
+    fn delete(&self, ids: &[String]) -> Result<(), CommandError> {
+        data_hygiene::delete_transcripts(&self.0, ids)
+    }
+
+    fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError> {
+        data_hygiene::delete_audio(self.0.backend(), ids).map(|_| ())
     }
 
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
@@ -179,6 +220,37 @@ impl HistoryEngine for CoreHistory {
 
     fn clear_notes(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         data_hygiene::clear_notes_confirmed(self.0.backend(), confirmed)
+    }
+
+    fn clear_history_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        data_hygiene::delete_dictation_audio_confirmed(self.0.backend(), confirmed)
+    }
+
+    fn clear_notes_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        data_hygiene::delete_notes_audio_confirmed(self.0.backend(), confirmed)
+    }
+
+    fn space(&self) -> Result<Space, CommandError> {
+        let sizes = storage::storage_sizes(&self.0)?;
+        Ok(Space {
+            dictation_audio: sizes.dictation_audio.bytes,
+            note_audio: sizes.note_audio.bytes,
+            loose_audio: sizes.other_audio.bytes + sizes.failed_recordings.bytes,
+            text: sizes.text.bytes,
+        })
+    }
+
+    fn recording_sizes(&self, ids: &[String]) -> Result<Vec<Option<u64>>, CommandError> {
+        storage::recording_sizes(self.0.backend(), ids)
+    }
+
+    fn show_file(&self, id: &str) -> Result<(), CommandError> {
+        output::show_transcript_audio(&self.0, id)
+    }
+
+    fn open_audio_folder(&self) -> Result<(), CommandError> {
+        let clips = self.0.backend().dirs().clips();
+        data_hygiene::open_folder(self.0.host().as_ref(), clips)
     }
 
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError> {

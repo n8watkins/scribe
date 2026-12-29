@@ -13,7 +13,7 @@
 // its dialogs and the update screen: Slint draws nothing of an element
 // outside its parent's box, so the page itself cannot.
 import { FocusReturn } from "../kit/kit.slint";
-import { HistoryPage, CombinePreview, FixWord, HistoryData } from "history.slint";
+import { HistoryPage, CombinePreview, FixWord, SpaceMenu, RemovalDialog, HistoryData } from "history.slint";
 export { HistoryData, HistoryRow, WordSpan, FixRule } from "history.slint";
 import { GeneralPage, GeneralData, GeneralSwitch } from "general.slint";
 export { GeneralData, GeneralSwitch }
@@ -169,7 +169,7 @@ export component PageOverlays {
     // An overlay keeps the control that had the focus as it opens
     // (`FocusReturn.remember` in its `init`) and gives it back as it closes;
     // a new overlay joins this line.
-    property <bool> open: (root.kind == PageKind.history && (HistoryData.combine-open || root.fixing)) || (root.kind == PageKind.words && WordsData.format-open) || (root.kind == PageKind.your-data && YourDataData.restore-open) || (root.kind == PageKind.assistants && AssistantsData.dialog-open);
+    property <bool> open: (root.kind == PageKind.history && (HistoryData.combine-open || root.fixing || HistoryData.space-open || HistoryData.removal-open)) || (root.kind == PageKind.words && WordsData.format-open) || (root.kind == PageKind.your-data && YourDataData.restore-open) || (root.kind == PageKind.assistants && AssistantsData.dialog-open);
     property <bool> fixing: HistoryData.fix-stage > 0 && HistoryData.fix-placed;
     changed open => {
         if !root.open {
@@ -181,6 +181,14 @@ export component PageOverlays {
         height: 100%;
     }
     if root.kind == PageKind.history && root.fixing: FixWord {
+        width: 100%;
+        height: 100%;
+    }
+    if root.kind == PageKind.history && HistoryData.space-open: SpaceMenu {
+        width: 100%;
+        height: 100%;
+    }
+    if root.kind == PageKind.history && HistoryData.removal-open: RemovalDialog {
         width: 100%;
         height: 100%;
     }

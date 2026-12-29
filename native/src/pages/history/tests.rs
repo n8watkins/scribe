@@ -5,13 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{FixedOffset, NaiveDate, TimeZone, Utc};
+use scribe_core::settings::{AppSettings, AudioRetention};
 use scribe_core::transcript::TranscriptSort;
 
-use super::engine::EveryTime;
+use super::engine::{EveryTime, Space};
 use super::fix::FixView;
-use super::fixtures::{FixtureHistory, FixturePlayer, dictated, fixed_now, transcript};
+use super::fixtures::{FixtureHistory, FixturePlayer, dictated, fixed_now, space, transcript};
 use super::model::*;
 use super::player::{Clip, tone_wav};
+use super::space::{Ask, RemovalView, SpaceRead};
 use super::*;
 
 fn utc() -> Zone {
@@ -80,20 +82,378 @@ fn see_more_is_offered_only_past_the_clamp() {
 }
 
 #[test]
-fn the_delete_dialog_says_what_goes() {
-    let mut t = transcript(0);
-    t.audio_path = Some("x.wav".into());
-    t.is_note = false;
+fn sizes_read_as_people_say_them() {
+    const MB: u64 = 1024 * 1024;
+    for (bytes, text) in [
+        (0, "0 MB"),
+        (1, "1 byte"),
+        (820, "820 bytes"),
+        (14 * 1024, "14 KB"),
+        (231_084, "0.2 MB"),
+        (2 * MB, "2 MB"),
+        (607 * MB, "607 MB"),
+        (1_000 * MB, "1 GB"),
+        (1_800 * MB, "1.8 GB"),
+        (8_888 * 1024 * MB, "8,888 GB"),
+    ] {
+        assert_eq!(size_text(bytes), text);
+    }
+}
+
+fn ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| id.to_string()).collect()
+}
+
+/// The two-choice question about these entries, as it is shown.
+fn question(page: &HistoryController, about: &[&str]) -> RemovalView {
+    match page.model().ask_delete(&ids(about)).unwrap() {
+        Ask::Choice(removal) => page.ask(removal),
+        Ask::Plain(confirm) => panic!("no choice: {confirm:?}"),
+    }
+    page.model().removal_view().unwrap()
+}
+
+fn plain(ask: Option<Ask>) -> Confirm {
+    match ask {
+        Some(Ask::Plain(confirm)) => confirm,
+        other => panic!("not the plain question: {other:?}"),
+    }
+}
+
+#[test]
+fn the_details_have_the_recordings_size() {
+    let (page, engine, _) = page(12);
+    let meta = |at: usize| page.model().view().rows[at].meta.clone();
+    assert_eq!(meta(0), "19 words | small.en-q5_1 | 7.2s audio | 0.2 MB");
+    assert_eq!(meta(1), "Note | 19 words | small.en-q5_1 | 7.2s audio");
+    // A file that is gone has no size, and Show file says what Play says.
+    engine.lose_file("fx00001");
+    page.retry();
+    page.wait_idle();
+    assert_eq!(meta(0), "19 words | small.en-q5_1 | 7.2s audio");
+    page.play("fx00001");
+    page.wait_idle();
+    let played = page.model().error;
+    assert!(played.is_some());
+    page.retry();
+    page.wait_idle();
+    assert_eq!(page.model().error, None);
+    page.show_file("fx00001");
+    page.wait_idle();
+    assert_eq!(page.model().error, played);
+    page.show_file("fx00004");
+    page.wait_idle();
+    assert_eq!(page.model().error, None);
+    assert!(engine.calls().contains(&"show-file fx00004".to_string()));
+}
+
+#[test]
+fn the_header_says_the_space_and_how_long_audio_is_kept() {
+    let mut model = HistoryModel::default();
+    let button = |model: &HistoryModel| {
+        let view = model.space_view();
+        format!("{}|{}", view.size, view.about)
+    };
+    // Nothing is said before it is read, or when it can't be.
+    assert_eq!(button(&model), "|Audio, kept 30 days");
+    assert_eq!(model.space_view().audio_size, "\u{2026}");
+    model.space = SpaceRead::Failed;
+    assert_eq!(button(&model), "|Audio, kept 30 days");
+    assert_eq!(model.space_view().text_size, "Unknown");
+    model.space = SpaceRead::Read(space());
+    assert_eq!(button(&model), "1.8 GB|audio, kept 30 days");
+    let view = model.space_view();
     assert_eq!(
-        delete_message(&t),
-        "Its text and audio clip are removed from this device. This transcript can't be recovered."
+        [
+            view.audio_size,
+            view.audio_rule,
+            view.text_size,
+            view.text_rule
+        ],
+        ["1.8 GB", "Deleted after 30 days", "3 MB", "Kept forever"]
     );
-    t.audio_path = None;
-    t.is_note = true;
+    model.settings.keep.dictation_audio = Some(1);
+    assert_eq!(button(&model), "1.8 GB|audio, kept 1 day");
+    assert_eq!(model.space_view().audio_rule, "Deleted after 1 day");
+    model.settings.keep.dictation_audio = None;
+    assert_eq!(button(&model), "1.8 GB|audio, kept forever");
+    // The Notes tab has the notes' own.
+    model.settings.keep.notes = Some(90);
+    model.reset_for(Tab::Notes);
+    assert_eq!(button(&model), "42 MB|audio, kept 30 days");
+    assert_eq!(model.space_view().text_rule, "Deleted after 90 days");
+}
+
+#[test]
+fn a_delete_with_audio_asks_what_goes() {
+    let (page, _, _) = page(12);
+    let one = question(&page, &["fx00001"]);
+    assert_eq!(one.title, "Delete this dictation?");
+    assert_eq!(one.audio_note, "Frees 0.2 MB. The text stays in History.");
     assert_eq!(
-        delete_message(&t),
+        one.text_note,
+        "The whole entry goes and can't be recovered."
+    );
+    assert_eq!(one.confirm, "Delete audio");
+    assert!(!one.with_text && !one.busy, "audio only is chosen first");
+    page.choose_removal(true);
+    let view = page.model().removal_view().unwrap();
+    assert_eq!(view.confirm, "Delete dictation");
+    page.cancel_removal();
+    assert_eq!(page.model().removal_view(), None);
+
+    // A note says so; the next question starts on audio only again.
+    let note = question(&page, &["fx00010"]);
+    assert_eq!(note.title, "Delete this note?");
+    assert!(!note.with_text);
+    // Several, and some of each. Entries without audio go along.
+    let two = question(&page, &["fx00001", "fx00004", "fx00003"]);
+    assert_eq!(two.title, "Delete 3 dictations?");
+    assert_eq!(two.audio_note, "Frees 0.7 MB. Every text stays in History.");
+    assert_eq!(two.text_note, "All 3 dictations go and can't be recovered.");
+    page.choose_removal(true);
+    let view = page.model().removal_view().unwrap();
+    assert_eq!(view.confirm, "Delete 3 dictations");
+    let mixed = question(&page, &["fx00001", "fx00002"]);
+    assert_eq!(mixed.title, "Delete 2 entries?");
+}
+
+#[test]
+fn a_recording_that_is_gone_frees_nothing() {
+    let (page, engine, _) = page(12);
+    engine.lose_file("fx00001");
+    engine.lose_file("fx00004");
+    page.retry();
+    page.wait_idle();
+    let one = question(&page, &["fx00001"]);
+    assert_eq!(
+        one.audio_note,
+        "The recording's file is already gone. The text stays in History."
+    );
+    let two = question(&page, &["fx00001", "fx00004"]);
+    assert_eq!(
+        two.audio_note,
+        "The recordings' files are already gone. Every text stays in History."
+    );
+    // Asked before the sizes are read, it says nothing about them.
+    let mut model = page.model();
+    model.seen.clear();
+    let shown = model.transcripts.clone();
+    model.see(&shown);
+    model.removal = None;
+    let Some(Ask::Choice(removal)) = model.ask_delete(&ids(&["fx00001"])) else {
+        panic!("it has a recording");
+    };
+    model.removal = Some(removal);
+    assert_eq!(
+        model.removal_view().unwrap().audio_note,
+        "The text stays in History."
+    );
+}
+
+#[test]
+fn a_delete_without_audio_asks_as_today() {
+    let (page, _, _) = page(12);
+    let model = page.model();
+    let one = plain(model.ask_delete(&ids(&["fx00003"])));
+    assert_eq!(one.title, "Delete this transcript?");
+    assert_eq!(
+        one.message,
+        "Its text is removed from this device. This transcript can't be recovered."
+    );
+    assert_eq!(one.confirm, "Delete transcript");
+    let note = plain(model.ask_delete(&ids(&["fx00002"])));
+    assert_eq!(note.title, "Delete this note?");
+    assert_eq!(
+        note.message,
         "Its text is removed from this device. This note can't be recovered."
     );
+    let two = plain(model.ask_delete(&ids(&["fx00002", "fx00006"])));
+    assert_eq!(two.title, "Delete 2 notes?");
+    assert_eq!(
+        two.message,
+        "Their text is removed from this device. These notes can't be recovered."
+    );
+    assert_eq!(two.confirm, "Delete notes");
+    assert_eq!(model.ask_delete(&[]), None);
+}
+
+#[test]
+fn clear_all_asks_what_goes() {
+    let ask = |model: &mut HistoryModel| match model.ask_clear() {
+        Ask::Choice(removal) => {
+            model.removal = Some(removal);
+            model.removal_view()
+        }
+        Ask::Plain(_) => None,
+    };
+    let mut model = HistoryModel {
+        space: SpaceRead::Read(space()),
+        ..HistoryModel::default()
+    };
+    let view = ask(&mut model).unwrap();
+    assert_eq!(view.title, "Clear all dictations?");
+    assert_eq!(
+        view.audio_note,
+        "Frees about 1.8 GB. The text of every dictation stays."
+    );
+    assert!(view.text_note.starts_with("Every dictation goes"));
+    assert!(view.text_note.contains("last transcript"));
+    assert_eq!(
+        view.foot,
+        "Recordings without a dictation, such as failed ones, go too. Your notes and their audio are kept either way."
+    );
+    assert_eq!(view.confirm, "Delete all audio");
+    model.removal.as_mut().unwrap().with_text = true;
+    assert_eq!(
+        model.removal_view().unwrap().confirm,
+        "Delete all dictations"
+    );
+    // Nothing loose: nothing is said about it. Only loose ones: they count.
+    model.space = SpaceRead::Read(Space {
+        loose_audio: 0,
+        ..space()
+    });
+    assert_eq!(
+        ask(&mut model).unwrap().foot,
+        "Your notes and their audio are kept either way."
+    );
+    model.space = SpaceRead::Read(Space {
+        loose_audio: 2 * 1024 * 1024,
+        ..Space::default()
+    });
+    let view = ask(&mut model).unwrap();
+    assert!(view.audio_note.starts_with("Frees about 2 MB."));
+    // Known to have none: as today. Not known: the choice, with no number.
+    model.space = SpaceRead::Read(Space::default());
+    assert_eq!(ask(&mut model), None);
+    model.space = SpaceRead::Failed;
+    let view = ask(&mut model).unwrap();
+    assert_eq!(view.audio_note, "The text of every dictation stays.");
+    assert!(view.foot.starts_with("Recordings without a dictation"));
+
+    model.reset_for(Tab::Notes);
+    model.space = SpaceRead::Read(space());
+    let view = ask(&mut model).unwrap();
+    assert_eq!(view.title, "Clear all notes?");
+    assert!(view.audio_note.starts_with("Frees about 42 MB."));
+    assert_eq!(
+        view.foot,
+        "Your dictations and their audio are kept either way."
+    );
+}
+
+/// Each answer to the question reaches the engine as what was chosen, and
+/// the page shows what is left.
+#[test]
+fn the_answer_deletes_what_was_chosen() {
+    let (page, engine, _) = page(12);
+    let answer = |about: &[&str], with_text: bool| {
+        question(&page, about);
+        page.choose_removal(with_text);
+        page.confirm_removal();
+        page.wait_idle();
+        assert_eq!(page.model().removal, None, "the question is closed");
+        engine
+            .calls()
+            .iter()
+            .rfind(|c| c.starts_with("delete"))
+            .cloned()
+    };
+    page.toggle_select("fx00001");
+    page.toggle_select("fx00004");
+    page.toggle_select("fx00005");
+    let call = answer(&["fx00001", "fx00004"], false);
+    assert_eq!(call.as_deref(), Some("delete-audio fx00001,fx00004"));
+    let m = page.model();
+    assert_eq!(m.total, 12, "every text stays");
+    assert_eq!(m.selected, ids(&["fx00005"]), "the others stay ticked");
+    assert!(!m.view().rows[0].has_audio);
+    assert_eq!(
+        m.view().rows[0].meta,
+        "19 words | small.en-q5_1 | 7.2s audio"
+    );
+    let SpaceRead::Read(left) = m.space else {
+        panic!("the space is measured again");
+    };
+    assert!(left.dictation_audio < space().dictation_audio);
+
+    let call = answer(&["fx00007", "fx00005"], true);
+    assert_eq!(call.as_deref(), Some("delete fx00007,fx00005"));
+    let m = page.model();
+    assert_eq!((m.total, m.selected.len()), (10, 0));
+
+    // Clear all, audio only: the notes keep theirs.
+    let Ask::Choice(removal) = page.model().ask_clear() else {
+        panic!("there is audio");
+    };
+    page.ask(removal);
+    page.confirm_removal();
+    page.wait_idle();
+    let m = page.model();
+    assert!(engine.calls().contains(&"clear-history-audio".to_string()));
+    assert_eq!(m.total, 10);
+    assert!(
+        m.transcripts
+            .iter()
+            .all(|t| t.audio_path.is_none() || t.is_note)
+    );
+    assert!(m.transcripts.iter().any(|t| t.audio_path.is_some()));
+    assert_eq!(m.view().space.size, "0 MB");
+    assert!(!m.clearing);
+}
+
+#[test]
+fn a_refused_delete_closes_the_question_and_says_why() {
+    let (page, engine, _) = page(12);
+    question(&page, &["fx00001"]);
+    engine.fail_next("The database is busy.");
+    page.confirm_removal();
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!(m.removal, None);
+    assert!(m.busy.is_none());
+    assert_eq!(
+        m.error.as_deref(),
+        Some("The audio could not be deleted. The database is busy.")
+    );
+    assert_eq!(m.total, 12);
+}
+
+/// A recording that plays stops before its file goes.
+#[test]
+fn deleting_the_audio_that_plays_stops_it() {
+    let (page, _, player) = page(12);
+    page.play("fx00001");
+    page.wait_idle();
+    assert!(page.model().playing.is_some());
+    page.delete_audio(&ids(&["fx00004"]), || ());
+    page.wait_idle();
+    assert!(page.model().playing.is_some(), "another row's plays on");
+    let stops = player.calls().iter().filter(|c| *c == "stop").count();
+    page.delete_audio(&ids(&["fx00001"]), || ());
+    page.wait_idle();
+    assert!(page.model().playing.is_none());
+    let now = player.calls().iter().filter(|c| *c == "stop").count();
+    assert!(now > stops);
+}
+
+#[test]
+fn new_times_show_at_once_and_a_dictation_is_measured() {
+    let (page, engine, _) = page(12);
+    let settings = AppSettings {
+        history_audio_retention_days: AudioRetention::Days(7),
+        ..AppSettings::default()
+    };
+    page.on_event(&CoreEvent::SettingsChanged(settings));
+    assert_eq!(page.model().view().space.about, "audio, kept 7 days");
+    engine.set_space(Some(Space {
+        dictation_audio: 5 * 1024 * 1024,
+        ..Space::default()
+    }));
+    page.on_event(&dictated());
+    page.wait_idle();
+    assert_eq!(page.model().view().space.size, "5 MB");
 }
 
 #[test]
@@ -348,11 +708,8 @@ fn row_buttons_reach_the_engine() {
     }
     assert!(page.model().busy.is_none());
 
-    let confirm = page.model().delete_confirm("fx00001").unwrap();
-    assert_eq!(confirm.title, "Delete this transcript?");
-    assert_eq!(confirm.confirm, "Delete transcript");
     let (done, heard) = std::sync::mpsc::channel();
-    page.delete("fx00001", move || done.send(()).unwrap());
+    page.delete(&ids(&["fx00001"]), move || done.send(()).unwrap());
     heard.recv_timeout(Duration::from_secs(5)).unwrap();
     let m = page.model();
     assert_eq!(m.total, 11);
@@ -366,8 +723,12 @@ fn row_buttons_reach_the_engine() {
         page.model().error.unwrap()
     };
     assert_eq!(
-        failed(&|| page.delete("fx00002", || ())),
+        failed(&|| page.delete(&ids(&["fx00002"]), || ())),
         "The entry could not be deleted. The database is busy."
+    );
+    assert_eq!(
+        failed(&|| page.delete(&ids(&["fx00002", "fx00003"]), || ())),
+        "Not every entry could be deleted. The database is busy."
     );
     assert_eq!(
         failed(&|| page.clear(|| ())),
@@ -870,18 +1231,18 @@ fn an_entry_that_changed_or_went_is_said_and_left_alone() {
 
     // Deleted while the box is open, and before it opened.
     choose(&page, "fx00001", 2, 2);
-    engine.delete("fx00001").unwrap();
+    engine.delete(&ids(&["fx00001"])).unwrap();
     page.put_back(0);
     page.wait_idle();
     assert_eq!(fix_view(&page), done(CHANGED));
-    engine.delete("fx00002").unwrap();
+    engine.delete(&ids(&["fx00002"])).unwrap();
     page.close_fix();
     page.wait_idle();
     assert_eq!(page.model().total, 10);
     assert!(fix_view(&page).is_none());
 
     let (page, engine) = words_page();
-    engine.delete("fx00003").unwrap();
+    engine.delete(&ids(&["fx00003"])).unwrap();
     choose(&page, "fx00003", 0, 0);
     assert_eq!(fix_view(&page), done(CHANGED));
 

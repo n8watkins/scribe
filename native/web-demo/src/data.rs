@@ -15,7 +15,7 @@ use scribe_core::text_replace::TextReplacement;
 use scribe_core::transcript::{Transcript, TranscriptSearchResult};
 
 use crate::pages::history::engine::{
-    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, WrittenBy,
+    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, WrittenBy,
 };
 use crate::pages::history::fixtures::{self as history, FixtureHistory};
 use crate::pages::home::fixtures as home;
@@ -186,14 +186,40 @@ impl HistoryEngine for DemoHistory {
     fn open_externally(&self, id: &str) -> Result<(), CommandError> {
         self.0.open_externally(id)
     }
-    fn delete(&self, id: &str) -> Result<(), CommandError> {
-        self.0.delete(id)
+    fn delete(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.0.delete(ids)
+    }
+    fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.0.delete_audio(ids)
     }
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.0.clear_history(confirmed)
     }
     fn clear_notes(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.0.clear_notes(confirmed)
+    }
+    fn clear_history_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        self.0.clear_history_audio(confirmed)
+    }
+    fn clear_notes_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        self.0.clear_notes_audio(confirmed)
+    }
+    /// The demo keeps no recordings; its texts take next to nothing.
+    fn space(&self) -> Result<Space, CommandError> {
+        let text = self.0.transcripts().iter().map(|t| t.text.len() as u64);
+        Ok(Space {
+            text: text.sum(),
+            ..Space::default()
+        })
+    }
+    fn recording_sizes(&self, ids: &[String]) -> Result<Vec<Option<u64>>, CommandError> {
+        self.0.recording_sizes(ids)
+    }
+    fn show_file(&self, id: &str) -> Result<(), CommandError> {
+        self.0.show_file(id)
+    }
+    fn open_audio_folder(&self) -> Result<(), CommandError> {
+        self.0.open_audio_folder()
     }
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError> {
         self.0.clip(id)
