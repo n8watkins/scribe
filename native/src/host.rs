@@ -430,8 +430,8 @@ impl Host for NativeHost {
         true
     }
 
-    /// And whether a note is recorded.
-    fn has_note_key(&self) -> bool {
+    /// And whether a note is recorded, so Q and A may switch what records.
+    fn letters_choose(&self) -> bool {
         true
     }
 

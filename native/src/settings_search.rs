@@ -202,12 +202,7 @@ pub const INDEX: &[Entry] = &[
     e(
         "Toggle dictation",
         Hotkeys,
-        "start stop hands-free hotkey shortcut backquote tilde",
-    ),
-    e(
-        "Take a note",
-        Hotkeys,
-        "notes note alt backquote tilde hotkey shortcut save dictation",
+        "start stop hands-free hotkey shortcut backquote tilde take a note paste audio voice wav",
     ),
     e(
         "Paste last transcript",
@@ -665,8 +660,8 @@ mod tests {
             ("how do I change my microphone?", "Microphone"),
             ("change hotkey", "Hotkeys"),
             ("change the hotkeys", "Hotkeys"),
-            ("take a note", "Take a note"),
-            ("note hotkey", "Take a note"),
+            ("take a note", "Toggle dictation"),
+            ("paste audio", "Toggle dictation"),
             ("mute", "Sounds"),
             ("turn off sounds", "Sounds"),
             ("turn off notifications", "Notifications"),

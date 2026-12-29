@@ -392,7 +392,7 @@ function Run-Proofs {
     Fresh-History $h
     Click-El (Find-El $h "Notes" "TabItem")
     $notes = Wait-Records $h "1-3 of 3 local records"
-    $hint = Has-Text $h "Dictate notes: hold ~ and tap Q"; $noClear = -not (Btn $h "Clear all")
+    $hint = Has-Text $h "Dictate notes: tap ~, then Q"; $noClear = -not (Btn $h "Clear all")
     Click-El (Btns $h "Analyze with local LLM")[0]; $analyzed = Heard-Like "analyze fx*"
     Click-El (Find-El $h "Notes" "TabItem"); Press "Left"
     $back = Wait-Records $h "1-12 of 12 local records"

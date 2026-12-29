@@ -87,7 +87,7 @@ Version 1 of all-day listening is stages 1 and 2 of the build plan: listen all d
 | Listening is its own mode, with its own microphone stream and database | A dictation has a time limit, saves its text at the end and must never be blocked | One very long dictation: it stops at 60 minutes, has no text until it ends, and the 30-day cleanup would apply |
 | Save phrases, not one all-day sound file | A crash loses about a second, silence costs nothing, and any minute can be deleted | One WAV a day, which is large and hard to delete from. An export can still join phrases into one file |
 | Notes come before all-day listening | They are smaller, useful every day, and don't depend on how well a room microphone works | Starting with the riskiest part |
-| `Alt` + `` ` `` is the note key | It sits beside the dictation key and leaves `Shift` for sending voice | `Ctrl` + `` ` ``, which is VS Code's terminal; dropping `Q`, which people already use |
+| One key starts a recording, and `Q` and `A` say what comes out | The owner wanted one key and two letters, because a key for each outcome was too many to remember: `Q` is a note, `A` is the audio, and the same letter again is text | `Alt` + `` ` `` and a tap on `Alt`, which were built and taken out before any release; naming `Shift` for the audio, which still works |
 | A private GitHub repo is the home for notes | Scribe already uploads notes there, it works while the PC is off, and other tools can read it | A new server or database to run and pay for; phone to PC only, which fails when the PC is off |
 | Each device writes only its own files | Neither can overwrite the other, so there are no conflicts to settle | Shared daily files that both devices edit |
 | The first Android version is a record widget | One tap starts it, and slow transcription doesn't matter because the sound is already safe | Starting with a voice keyboard, where the wait is felt every time |
@@ -378,12 +378,14 @@ Notes you speak on the PC or the phone end up in one private GitHub repo, and bo
 
 ### The note key
 
-Today a note means holding `` ` `` and tapping `Q`. The new key is `Alt` + `` ` ``: press it to start a note, and again to save it. `Q` keeps working.
+Start with `` ` `` and tap `Q` while you talk to make it a note, or `A` to paste the audio instead of the text.
+The same letter again brings the text back.
 
-- **Decide while talking.** Start with `` ` ``, then tap `Alt` to make it a note, the way tapping `Shift` sends your voice. The recording pill's waveform changes to your note color, light blue by default. Tap again to change it back.
-- **A note is saved, never pasted,** so it wins if you also tapped `Shift`.
-- **Check on the PC first:** that `Alt` + `` ` `` is free, and that tapping `Alt` alone doesn't open the menu of the app you're in. If it does, only the two-key version ships.
-- **Not `Ctrl` + `` ` ``,** because VS Code uses it for its terminal.
+- **Decide while talking.** The recording goes on, and what the pill says when you stop is what you get: "Will save a note" in your note color, "Will paste audio" in green, or the words as they come.
+- **A note is saved, never pasted.**
+- **Only while you record.** `Q` and `A` are ordinary keys the rest of the time, and `Ctrl+A`, `Ctrl+Q` and `Shift+A` always are.
+- **Only `A` with hold to talk.** Windows keeps `Ctrl+Win+Q` for Quick Assist, so there the Hotkeys page names `A` alone.
+- **No separate note key.** `Alt` + `` ` `` was built first and taken out before any release: the owner wanted one key and two letters.
 
 ### One home for notes
 
@@ -728,7 +730,7 @@ This order comes from reading the code on December 28, 2026. The later steps may
 
 - [ ] Merge pull request 378 (0.22.0 is out, so nothing holds it back): mark it ready, let the slower Windows checks run, and try it on a copy of the Scribe data folder
 - [ ] Make "today" on Home follow the local day: [cause, fix and checks](#count-today-by-the-local-day)
-- [ ] Build the note key
+- [x] Build the note key: `Q` and `A` while you talk
 - [ ] Build the assistant tools for dictations and notes: [the design](ASSISTANT-ACCESS.md) splits them into 11 pull requests
 - [ ] Build the shared approval list and the [word fix in History](#fix-a-word-where-you-see-it), then close pull request 322
 - [ ] Build two-way note syncing: [the design](NOTE-SYNC.md) splits it into 9 pull requests, and the Android app follows
@@ -742,7 +744,7 @@ This order comes from reading the code on December 28, 2026. The later steps may
 Paths are from the repository root. Check them against the code, because it moves on.
 
 - **Rules:** read [`AGENTS.md`](../AGENTS.md) first. One branch and one draft pull request per piece; never push to main, release or approve a release.
-- **Hotkeys:** `crates/scribe-core/src/hotkeys.rs` holds the `Q` note key. `send_voice.rs` watches `Shift` during a recording and is the model for `Alt`.
+- **Hotkeys:** `crates/scribe-core/src/hotkeys.rs` holds the toggle key, `letter_keys.rs` its two letters, `Q` and `A`, and `send_voice.rs` what a recording becomes.
 - **Notes and GitHub:** `note_sync.rs` and `github_backup.rs`, in the same folder, upload today and read nothing back into Scribe.
 - **Assistant connection:** `integrations/mcp-server` is today's version, which only reports dictation status.
 - **Screens:** `native` is the Windows app that ships. `docs/PARITY.md` must be updated with any new feature.
@@ -774,7 +776,7 @@ Paths are from the repository root. Check them against the code, because it move
 
 The facts about Scribe come from reading its code on GitHub as of December 25, 2026. The build order and the local-day section come from reading it again on December 28, 2026; the local-day fix has not been built or tested. The voice detector and audio compression were tried on Linux. Nothing has run on Windows, and phone and legal facts come from research, not tests.
 
-Added on December 28, 2026: Earshot's code was read but not run. The note key, note syncing and speech to text on a phone have not been tried.
+Added on December 28, 2026: Earshot's code was read but not run. Note syncing and speech to text on a phone have not been tried.
 
 The first phone's Android limit and Samsung's Android 15 requirement come from search summaries, not from the pages themselves. Confirm both on a test device.
 

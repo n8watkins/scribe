@@ -638,7 +638,7 @@ fn the_history_page_works_on_the_fixture_engine() {
         .unwrap()
         .invoke_accessible_default_action();
     pump(&main);
-    assert!(find(&ui, "Dictate notes: hold ~ and tap Q").is_some());
+    assert!(find(&ui, "Dictate notes: tap ~, then Q").is_some());
     assert_eq!(records(&ui), "1-3 of 3 local records");
     assert!(with_role(&ui, "Clear all", AccessibleRole::Button).is_none());
     assert!(with_role(&ui, "Analyze with local LLM", AccessibleRole::Button).is_some());
