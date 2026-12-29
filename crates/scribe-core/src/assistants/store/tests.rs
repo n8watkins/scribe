@@ -624,10 +624,6 @@ fn nothing_older_shows<Z: TimeZone + Clone>(name: &str, now: &str, zone: Z, hour
         note_at("tx_last", &at(last), "nate at the last instant"),
         entry_at("tx_long", &at(first + TimeDelta::hours(2)), &long),
         from(
-            entry_at("tx_joined", &at(first + TimeDelta::hours(3)), "nate joined"),
-            TranscriptOrigin::Combined,
-        ),
-        from(
             note_at("tx_saved", &at(first + TimeDelta::hours(4)), "nate saved"),
             TranscriptOrigin::Assistant,
         ),
@@ -647,6 +643,11 @@ fn nothing_older_shows<Z: TimeZone + Clone>(name: &str, now: &str, zone: Z, hour
             TranscriptOrigin::Assistant,
         ),
         entry_at("tx_older", "2026-01-01T00:00:00Z", "older nate"),
+        // Made today, of words that may be older.
+        from(
+            entry_at("tx_joined", &at(first + TimeDelta::hours(3)), "older nate"),
+            TranscriptOrigin::Combined,
+        ),
     ];
     let unknown = entry_at("tx_never", &at(first), "never saved");
     let entries: Vec<_> = today

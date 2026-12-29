@@ -36,7 +36,8 @@ const MAX_NAME: usize = 60;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Off,
-    /// The PC's local day.
+    /// The PC's local day, without combined entries: one made today can hold
+    /// older words, and nothing says which.
     Today,
     /// All that Scribe still keeps.
     Everything,
@@ -491,7 +492,10 @@ impl<Z: TimeZone> Access<'_, Z> {
             Level::Today => {
                 readable.values.push(Box::new(self.today.0.clone()));
                 readable.values.push(Box::new(self.today.1.clone()));
-                format!("({kind} AND created_at >= ? AND created_at < ?)")
+                format!(
+                    "({kind} AND origin IS NOT 'combined' \
+                     AND created_at >= ? AND created_at < ?)"
+                )
             }
         };
         let dictations = of_kind("COALESCE(is_note, 0) = 0", self.assistant.dictations);

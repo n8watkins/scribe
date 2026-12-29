@@ -390,8 +390,9 @@ pub fn sweep_nothing_heard(state: &BackendState) {
 }
 
 /// Runs once per launch on a background thread: rebrand repair, the
-/// assistants' activity of more than 30 days ago, failed recordings past the retention window, orphaned clips, stale temp
-/// recordings and leftover editor copies.
+/// assistants' activity of more than 30 days ago, failed recordings past the
+/// retention window, orphaned clips, stale temp recordings and leftover
+/// editor copies.
 pub fn run_startup_maintenance(
     state: &BackendState,
     pre_rebrand_dir: Option<PathBuf>,
