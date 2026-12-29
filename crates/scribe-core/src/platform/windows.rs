@@ -4,6 +4,8 @@
 mod clipboard_loan;
 mod foreground;
 mod key_events;
+#[cfg(test)]
+mod letter_keys_proof;
 mod mic_state;
 
 pub use self::clipboard_loan::{lend_clipboard_file, lend_clipboard_text, ClipboardLoan};

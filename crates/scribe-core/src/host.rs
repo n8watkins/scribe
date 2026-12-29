@@ -252,8 +252,9 @@ pub const RECORDING_HOST_VERSION: &str = "0.0.0-recording-host";
 /// A host with no windows and no tray that keeps every event it is sent and
 /// every call it gets, for tests (in this crate and in the shell). Window
 /// calls are recorded and answer as they do with no main window; nothing it
-/// is asked to do reaches the system (no exit, no opened file, no shortcut,
-/// no startup entry). [`RecordingHost::events`] and
+/// is asked to do reaches the system (no exit, no opened file, no startup
+/// entry, no shortcut without [`RecordingHost::register_really`]).
+/// [`RecordingHost::events`] and
 /// [`RecordingHost::calls`] are the two lists; [`RecordingHost::sequence`]
 /// is both in one list, in arrival order.
 pub struct RecordingHost {
@@ -267,11 +268,15 @@ pub struct RecordingHost {
     launch_at_login: Mutex<bool>,
     failing: Mutex<HashSet<Failing>>,
     taken: Mutex<HashSet<HotKey>>,
+    system: Mutex<Option<Box<SystemShortcuts>>>,
     hotkeys_off: std::sync::atomic::AtomicBool,
     voice_on: std::sync::atomic::AtomicBool,
     letters_on: std::sync::atomic::AtomicBool,
     levels_off: std::sync::atomic::AtomicBool,
 }
+
+/// Registers a shortcut with the system (true), or releases it.
+type SystemShortcuts = dyn Fn(HotKey, bool) -> Result<(), String> + Send;
 
 /// Locks `mutex`, carrying on through a poisoned lock (a test that panicked
 /// must not hide what was recorded).
@@ -294,6 +299,7 @@ impl RecordingHost {
             launch_at_login: Mutex::new(false),
             failing: Mutex::new(HashSet::new()),
             taken: Mutex::new(HashSet::new()),
+            system: Mutex::new(None),
             hotkeys_off: std::sync::atomic::AtomicBool::new(false),
             voice_on: std::sync::atomic::AtomicBool::new(false),
             letters_on: std::sync::atomic::AtomicBool::new(false),
@@ -361,6 +367,22 @@ impl RecordingHost {
     /// Another program has `shortcut`: registering it is refused.
     pub fn take_shortcut(&self, shortcut: HotKey) {
         lock(&self.taken).insert(shortcut);
+    }
+
+    /// From now on shortcuts are registered with the system too, by `system`,
+    /// whose refusal is the host's. For a proof on a real keyboard.
+    pub fn register_really(
+        &self,
+        system: impl Fn(HotKey, bool) -> Result<(), String> + Send + 'static,
+    ) {
+        *lock(&self.system) = Some(Box::new(system));
+    }
+
+    fn ask_the_system(&self, shortcut: HotKey, take: bool) -> Result<(), String> {
+        match &*lock(&self.system) {
+            Some(system) => system(shortcut, take),
+            None => Ok(()),
+        }
     }
 
     /// Sets whether the startup entry exists, as if the user changed it
@@ -471,16 +493,18 @@ impl Host for RecordingHost {
         if lock(&self.taken).contains(&shortcut) {
             return Err(format!("{shortcut} is taken"));
         }
-        if lock(&self.shortcuts).insert(shortcut) {
-            Ok(())
-        } else {
-            Err(format!("{shortcut} is already registered"))
+        if self.is_shortcut_registered(shortcut) {
+            return Err(format!("{shortcut} is already registered"));
         }
+        self.ask_the_system(shortcut, true)?;
+        lock(&self.shortcuts).insert(shortcut);
+        Ok(())
     }
 
     fn unregister_shortcut(&self, shortcut: HotKey) -> Result<(), String> {
         self.record(HostCall::UnregisterShortcut(shortcut));
         self.check(Failing::UnregisterShortcut)?;
+        self.ask_the_system(shortcut, false)?;
         lock(&self.shortcuts).remove(&shortcut);
         Ok(())
     }
@@ -545,6 +569,35 @@ mod tests {
             assert_eq!(config["identifier"], flavor.identifier());
             assert_eq!(config["productName"], flavor.product_name());
         }
+    }
+
+    /// What the system refuses is not registered.
+    #[test]
+    fn a_recording_host_can_ask_the_system_for_its_shortcuts() {
+        use global_hotkey::hotkey::Code;
+        let host = recording_host();
+        let given = HotKey::new(None, Code::KeyA);
+        let refused = HotKey::new(None, Code::KeyQ);
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let asks = asked.clone();
+        host.register_really(move |key, take| {
+            asks.lock().unwrap().push((key, take));
+            if key == refused {
+                Err("Windows has it".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(host.register_shortcut(given), Ok(()));
+        assert!(host.register_shortcut(refused).is_err());
+        assert!(host.is_shortcut_registered(given));
+        assert!(!host.is_shortcut_registered(refused));
+        assert_eq!(host.unregister_shortcut(given), Ok(()));
+        assert!(!host.is_shortcut_registered(given));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [(given, true), (refused, true), (given, false)]
+        );
     }
 
     #[test]
