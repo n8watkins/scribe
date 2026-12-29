@@ -337,7 +337,7 @@ The native boxes in `L`'s box check come from that headless layout, laid out at 
 | A change shows at once and saves only that setting (`patch_settings`); every setting waits while a save runs | Done | headless, unit, D settings |
 | A refused save puts the setting back and shows the error line with Refresh, until the next save | Done | headless, unit |
 | That error line's place | Different, as General's: on the page, above the cards; today's sits under the top bar for every page | not pictured |
-| "Keep history is off: new dictations aren't saved, notes still are." under Keep dictations for and Save audio clips while Keep history is off | Done, once, under Keep history (said to a screen reader as a text: the kit's `SpokenLabel`) | headless, D settings, pictures (`history-off`) |
+| "Keep history is off: new dictations aren't saved, notes still are." under Keep dictations for and Save audio clips while Keep history is off | Done, once, under "Keep for" (said to a screen reader as a text: the kit's `SpokenLabel`) | headless, D settings, pictures (`history-off`) |
 | "More" after Save audio clips' sentence opens "Clips go when their dictation does." | Left out: it is no longer true, since audio has times of its own | |
 | A change made elsewhere moves the settings | Done (the engine's `SettingsChanged`) | headless, unit |
 | A change made elsewhere while a setting's save or a read (the page opening, Refresh, the reload after "Clear history" or a restore) is out | Different, a fix, as General's: the last settings event wins over an older answer or read (`native/src/pages/settings_sync.rs`); today's window shows whichever reaches it last (Tauri app not changed) | unit (the engine stopped after its answer, the other change made in between) |

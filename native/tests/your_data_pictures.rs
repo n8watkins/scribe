@@ -312,7 +312,11 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
     }
     let golden = match Picture::read(&path) {
         Ok(golden) => golden,
-        Err(e) => return Some(format!("{name}: {e}")),
+        Err(e) => {
+            // A new scene: its picture, to look at and keep.
+            actual.write(&diffs().join(format!("{name}-actual.png")));
+            return Some(format!("{name}: {e}"));
+        }
     };
     if (golden.width, golden.height) != (actual.width, actual.height) {
         actual.write(&diffs().join(format!("{name}-actual.png")));

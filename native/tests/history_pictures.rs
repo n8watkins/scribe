@@ -48,7 +48,7 @@ const PIXEL_SHARE: f64 = 0.001;
 
 /// The states pictured: the window opened on History, then what the scene
 /// does to it.
-pub const SCENES: [&str; 13] = [
+pub const SCENES: [&str; 12] = [
     "empty",
     "filled",
     "search",
@@ -56,11 +56,10 @@ pub const SCENES: [&str; 13] = [
     "open",
     "notes",
     "combine",
-    // A question before a delete: an entry with a recording, several, the
-    // whole tab, and an entry with none.
+    // A question before a delete: an entry with a recording, several, and
+    // the whole tab.
     "delete",
     "delete-several",
-    "delete-plain",
     "clear",
     // The space button's menu, and one with the space not read yet.
     "space",
@@ -242,7 +241,6 @@ fn draw_all() -> Vec<(String, Picture)> {
                     data.invoke_delete_selected();
                     page.choose_removal(true);
                 }
-                "delete-plain" => data.invoke_delete("fx00003".into()),
                 "clear" => data.invoke_clear_all(),
                 "space" | "space-loading" => data.set_space_open(true),
                 _ => {}

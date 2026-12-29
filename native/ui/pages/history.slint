@@ -249,6 +249,7 @@ component SelectAll {
     property <float> keep: root.enabled ? 1 : 0.45;
     height: Theme.text-compact * Theme.line-height + 6px + 2 * Theme.hairline;
     preferred-width: 2 * Theme.hairline + 8px + 14px + 5px + label.preferred-width + 8px;
+    min-width: self.preferred-width;
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
@@ -293,9 +294,10 @@ component SelectAll {
 
 // The space the tab's recordings take, and how long they are kept: a small
 // button that opens the menu with the details (`SpaceMenu`). As tall as
-// Select all beside it. In a small window its words end in dots. Not in
-// today's app.
+// Select all beside it. `short` leaves how long to the menu and to a screen
+// reader. Not in today's app.
 component SpaceButton {
+    in property <bool> short;
     property <string> words: (HistoryData.space-size != "" ? HistoryData.space-size + " " : "") + HistoryData.space-about;
     property <bool> lit: press.hovered || press.pressed;
     property <length> around: 2 * (8px + Theme.hairline) + 14px + 5px + 5px + 12px;
@@ -362,7 +364,7 @@ component SpaceButton {
                 x: size.x + size.width + root.gap;
                 y: (parent.height - self.height) / 2;
                 width: max(0px, root.width - self.x - 5px - 12px - 8px - Theme.hairline);
-                text: HistoryData.space-about;
+                text: !root.short ? HistoryData.space-about : HistoryData.space-size != "" ? "audio" : "Audio";
                 font-size: Theme.text-compact;
                 color: Theme.p.text-secondary;
             }
@@ -2061,7 +2063,6 @@ component RemovalChoice {
         x: root.text-x;
         y: root.pad;
         width: root.width - root.text-x - root.pad;
-        height: self.preferred-height;
         text: root.title;
         font-size: Theme.text-small;
         font-weight: Theme.weight-strong;
@@ -2402,7 +2403,6 @@ export component HistoryPage {
                 }
                 SectionHeading {
                     y: (parent.height - self.height) / 2;
-                    // The space button gives way in a small window.
                     min-width: self.preferred-width;
                     title: HistoryData.heading;
                     icon: HistoryData.tab == 1 ? IconName.notebook-pen : IconName.archive;
@@ -2412,6 +2412,8 @@ export component HistoryPage {
                 SpaceButton {
                     y: (parent.height - self.height) / 2;
                     horizontal-stretch: 0;
+                    // The longest numbers need 673 px of page.
+                    short: root.width < 680px;
                 }
                 Rectangle {
                     horizontal-stretch: 1;

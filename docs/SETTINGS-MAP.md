@@ -200,7 +200,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Off or unavailable: with Keep history off, new dictations aren't saved to history; notes and their clips still are.
 - Implications: both "Keep" settings are about the text; how long its audio stays is the next entry.
 - In the native app: Keep history, the Text column of "Keep for" (rows Dictations and Notes) and Save audio, on Your data.
-- UI label: "Keep history is off: new dictations aren't saved, notes still are", under Keep history in the native app and under Keep dictations for and Save audio clips in the Tauri app.
+- UI label: "Keep history is off: new dictations aren't saved, notes still are", under "Keep for" in the native app and under Keep dictations for and Save audio clips in the Tauri app.
 
 ### How long audio is kept (`historyAudioRetentionDays`, `notesAudioRetentionDays`)
 
