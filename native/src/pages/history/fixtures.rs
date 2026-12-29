@@ -6,9 +6,10 @@
 //! A proof run (`--frame-proof`) gets these instead of the real engine, and
 //! its requests pick a scene (`history <scene>`, `window.rs`): `empty`,
 //! `filled` (twelve entries, as many as today's gallery shows), `fifty` or
-//! `long` (5,000). Every command the engine and the player hear is written, one
-//! per line, to their journal (`history-calls.txt` in the data folder), so
-//! a proof can tell that a button reached the engine.
+//! `long` (5,000), and `words` (twelve, for fixing a word). Every command
+//! the engine and the player hear is written, one per line, to their
+//! journal (`history-calls.txt` in the data folder), so a proof can tell
+//! that a button reached the engine.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -17,11 +18,16 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use scribe_core::{
+    dictation::{DictationResult, DictationStatus},
     error::CommandError,
+    events::CoreEvent,
     transcript::{Transcript, TranscriptSearchResult, TranscriptSort},
 };
 
-use super::engine::{HistoryEngine, HistorySettings, SearchQuery, transcript_audio_missing};
+use super::engine::{
+    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, WrittenBy,
+    transcript_audio_missing,
+};
 use super::player::{ClipPlayer, tone_wav};
 use crate::demo_text::not_in_demo;
 
@@ -140,6 +146,74 @@ fn capitalized(text: &str) -> String {
     }
 }
 
+/// The newest entries of the `words` scene: accents, an emoji, several lines,
+/// and words that the fixture's rules wrote ([`rules`]).
+const WORDS: [&str; 3] = [
+    "Send the Fernwick plans to Zo\u{eb} \u{1f33b} before lunch. She'll bring the well-known map, and the caf\u{e9} opens at ten.",
+    "The brass lantern goes to fern wick on Monday, not to the harbor.",
+    "Trip list\nRope, lamp and two maps.\nAsk Ren\u{e9} \u{1f6a3} about the boat for Sunday.",
+];
+
+/// A replacement the user approved, as the engine keeps it.
+struct Rule {
+    id: &'static str,
+    heard: &'static str,
+    written: &'static str,
+    /// How often its words were put back; the second time turns it off.
+    undos: u32,
+    on: bool,
+}
+
+/// The `words` scene's rules. Two of them write the same name, and the
+/// third was put back once before.
+fn rules() -> Vec<Rule> {
+    let rule = |id, heard, written, undos| Rule {
+        id,
+        heard,
+        written,
+        undos,
+        on: true,
+    };
+    vec![
+        rule("rule1", "fern wick", "Fernwick", 0),
+        rule("rule2", "burn wick", "Fernwick", 0),
+        rule("rule3", "lan turn", "lantern", 1),
+    ]
+}
+
+/// The `words` scene: its own entries, then the ordinary ones.
+fn words_scene() -> Vec<Transcript> {
+    let mut all = history(12);
+    for (t, text) in all.iter_mut().zip(WORDS) {
+        t.text = text.into();
+        t.word_count = text.split_whitespace().count() as u32;
+        t.character_count = text.chars().count() as u32;
+        t.duration_ms = Some(t.word_count * 380);
+    }
+    all
+}
+
+/// A dictation newer than all others.
+fn newest() -> Transcript {
+    let mut entry = transcript(0);
+    entry.id = "fx-new".into();
+    entry.text = "Buy more birdseed on the way home.".into();
+    entry.created_at = fixed_now();
+    entry
+}
+
+/// The engine's event for it.
+pub fn dictated() -> CoreEvent {
+    CoreEvent::DictationTranscribed(DictationResult {
+        session_id: "fixture".into(),
+        status: DictationStatus::Saved,
+        transcript: newest(),
+        model_id: "small.en-q5_1".into(),
+        duration_ms: 2_000,
+        transcription_latency_ms: 300,
+    })
+}
+
 /// The scenes a proof can ask for, and how many entries each has.
 pub fn scene_size(name: &str) -> Option<usize> {
     match name {
@@ -171,6 +245,7 @@ pub fn scenes_json() -> serde_json::Value {
 pub struct FixtureHistory {
     transcripts: Mutex<Vec<Transcript>>,
     settings: Mutex<HistorySettings>,
+    rules: Mutex<Vec<Rule>>,
     /// The next call fails with this message (a proof of the error line).
     fail_next: Mutex<Option<String>>,
     calls: Mutex<Vec<String>>,
@@ -185,6 +260,7 @@ impl FixtureHistory {
                 history_enabled: true,
                 notes_analysis_enabled: true,
             }),
+            rules: Mutex::new(Vec::new()),
             fail_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,
@@ -194,6 +270,40 @@ impl FixtureHistory {
     /// Another scene's transcripts from now on.
     pub fn set_count(&self, count: usize) {
         *lock(&self.transcripts) = history(count);
+    }
+
+    /// The scene for fixing a word, with its rules as they were at first.
+    pub fn set_words_scene(&self) {
+        *lock(&self.transcripts) = words_scene();
+        *lock(&self.rules) = rules();
+    }
+
+    /// A dictation is saved while the page is open; [`dictated`] says so.
+    pub fn dictate(&self) {
+        self.add(newest());
+    }
+
+    /// An entry says something else from now on, as when another window or
+    /// an assistant changed it.
+    pub fn set_text(&self, id: &str, text: &str) {
+        for t in lock(&self.transcripts).iter_mut().filter(|t| t.id == id) {
+            t.text = text.into();
+        }
+    }
+
+    /// `new` in place of these words of an entry.
+    fn change_words(&self, id: &str, place: &Place, new: &str) -> Result<Transcript, CommandError> {
+        let mut all = lock(&self.transcripts);
+        let entry = all.iter_mut().find(|t| t.id == id);
+        let entry = entry.ok_or_else(entry_changed)?;
+        let end = place.start + place.text.len();
+        if entry.text.get(place.start..end) != Some(place.text.as_str()) {
+            return Err(entry_changed());
+        }
+        entry.text.replace_range(place.start..end, new);
+        entry.word_count = entry.text.split_whitespace().count() as u32;
+        entry.character_count = entry.text.chars().count() as u32;
+        Ok(entry.clone())
     }
 
     pub fn set_settings(&self, settings: HistorySettings) {
@@ -260,6 +370,14 @@ fn not_found(id: &str) -> CommandError {
     CommandError::new(
         "transcript_not_found",
         format!("Transcript {id} was not found in local history."),
+    )
+}
+
+/// The engine's own words for it.
+fn entry_changed() -> CommandError {
+    CommandError::new(
+        "entry_changed",
+        "This entry has changed. Choose the word again.",
     )
 }
 
@@ -421,6 +539,97 @@ impl HistoryEngine for FixtureHistory {
 
     fn copy_text(&self, text: &str) -> Result<(), CommandError> {
         self.record(format!("copy-text {}", text.chars().count()))
+    }
+
+    // Fixing a word. The journal has places and lengths, never the words.
+
+    fn fix(&self, id: &str, place: &Place, written: &str) -> Result<Transcript, CommandError> {
+        self.record(format!("fix {id} {}+{}", place.start, place.text.len()))?;
+        if written.trim().is_empty() {
+            return Err(CommandError::new("empty_fix", "Type what this should say."));
+        }
+        self.change_words(id, place, written.trim())
+    }
+
+    fn preview(&self, heard: &str, written: &str) -> Result<EveryTime, CommandError> {
+        self.record("preview".into())?;
+        if heard == written || !heard.contains(char::is_alphanumeric) {
+            return Err(CommandError::new(
+                "not_a_replacement",
+                "What was heard needs a letter or a digit.",
+            ));
+        }
+        let heard = heard.to_lowercase();
+        let is_rule = lock(&self.rules)
+            .iter()
+            .any(|rule| rule.on && rule.heard == heard && rule.written == written);
+        // The fixed entry said it too.
+        let all = lock(&self.transcripts);
+        let said = |t: &&Transcript| t.text.to_lowercase().contains(&heard);
+        let warnings = written.contains(|c: char| c.is_ascii_digit());
+        Ok(EveryTime {
+            is_rule,
+            changed: all.iter().filter(said).count() as u32 + 1,
+            of: all.len() as u32,
+            warnings: warnings
+                .then(|| "Contains a number.".to_string())
+                .into_iter()
+                .collect(),
+        })
+    }
+
+    fn every_time(&self, id: &str, _heard: &str, _written: &str) -> Result<(), CommandError> {
+        self.record(format!("every-time {id}"))
+    }
+
+    fn written_by(&self, id: &str, at: usize) -> Result<Vec<WrittenBy>, CommandError> {
+        self.record(format!("written-by {id} {at}"))?;
+        let all = lock(&self.transcripts);
+        let entry = all.iter().find(|t| t.id == id).ok_or_else(entry_changed)?;
+        let found = lock(&self.rules)
+            .iter()
+            .filter(|rule| rule.on)
+            .filter_map(|rule| {
+                let (start, text) = entry
+                    .text
+                    .match_indices(rule.written)
+                    .find(|(start, text)| (*start..start + text.len()).contains(&at))?;
+                Some(WrittenBy {
+                    suggestion_id: rule.id.into(),
+                    heard: rule.heard.into(),
+                    written: rule.written.into(),
+                    place: Place {
+                        start,
+                        text: text.into(),
+                    },
+                })
+            })
+            .collect();
+        Ok(found)
+    }
+
+    fn put_back(&self, id: &str, word: &WrittenBy) -> Result<(Transcript, bool), CommandError> {
+        self.record(format!("put-back {id} {}", word.suggestion_id))?;
+        let entry = self.change_words(id, &word.place, &word.heard)?;
+        let mut rules = lock(&self.rules);
+        let rule = rules.iter_mut().find(|rule| rule.id == word.suggestion_id);
+        let is_off = rule.is_some_and(|rule| {
+            rule.undos += 1;
+            rule.on = rule.undos < 2;
+            !rule.on
+        });
+        Ok((entry, is_off))
+    }
+
+    fn turn_on(&self, suggestion_id: &str) -> Result<(), CommandError> {
+        self.record(format!("turn-on {suggestion_id}"))?;
+        for rule in lock(&self.rules).iter_mut() {
+            if rule.id == suggestion_id {
+                rule.on = true;
+                rule.undos = 0;
+            }
+        }
+        Ok(())
     }
 }
 

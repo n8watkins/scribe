@@ -7,7 +7,9 @@ use std::time::Duration;
 use chrono::{FixedOffset, NaiveDate, TimeZone, Utc};
 use scribe_core::transcript::TranscriptSort;
 
-use super::fixtures::{FixtureHistory, FixturePlayer, fixed_now, transcript};
+use super::engine::EveryTime;
+use super::fix::FixView;
+use super::fixtures::{FixtureHistory, FixturePlayer, dictated, fixed_now, transcript};
 use super::model::*;
 use super::player::{Clip, tone_wav};
 use super::*;
@@ -557,6 +559,418 @@ fn see_more_opens_and_closes_a_row() {
     assert!(page.model().view().rows[3].expanded);
     page.toggle_expanded("fx00004");
     assert!(!page.model().view().rows[3].expanded);
+}
+
+// ---- fixing a word ----------------------------------------------------------
+
+fn said(text: &str) -> Vec<&str> {
+    words::words(text)
+        .into_iter()
+        .map(|word| &text[word])
+        .collect()
+}
+
+#[test]
+fn a_word_is_found_without_the_marks_around_it() {
+    assert_eq!(
+        said("\"Well,\" she said (twice): stop!"),
+        ["Well", "she", "said", "twice", "stop"]
+    );
+    // What joins a word stays in it.
+    assert_eq!(
+        said("Don't use the well-known 3.5 mm jack; mail kim@example.com."),
+        [
+            "Don't",
+            "use",
+            "the",
+            "well-known",
+            "3.5",
+            "mm",
+            "jack",
+            "mail",
+            "kim@example.com"
+        ]
+    );
+    assert_eq!(
+        said("the clubs\u{2019} rock\u{2019}n\u{2019}roll night").len(),
+        4
+    );
+    // A dash with room around it joins nothing.
+    assert_eq!(said("one - two -three"), ["one", "two", "three"]);
+    // Accents, whole or put together, and emoji between and on words.
+    assert_eq!(
+        said("Zo\u{eb} \u{1f33b} cafe\u{301} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}ok"),
+        ["Zo\u{eb}", "cafe\u{301}", "ok"]
+    );
+    assert_eq!(said("one\ntwo\r\n\r\n  three"), ["one", "two", "three"]);
+    assert!(said("").is_empty());
+    assert!(said(" ... \u{1f33b} - \n").is_empty());
+}
+
+#[test]
+fn a_word_on_the_screen_is_that_word_of_the_entry() {
+    // The closed row runs white space together, the open one draws lines.
+    let text = "  Trip   list\n\n\u{1f6a3} Ask Ren\u{e9},\r\nthen well-\nknown Sunday \n";
+    let shown = clamp_text(text);
+    assert_eq!(said(&shown), said(text));
+    let lines = lines(text);
+    let before = words::before_each(&lines);
+    for (line, before) in lines.iter().zip(before) {
+        for (i, word) in said(line).into_iter().enumerate() {
+            assert_eq!(said(text)[before + i], word);
+        }
+    }
+}
+
+#[test]
+fn chosen_words_are_a_place_in_the_text() {
+    let text = "Caf\u{e9} \u{1f33b} \"open late\", they say.\nAsk Zo\u{eb}.";
+    let place = |from, to| words::place(text, from, to).map(|p| (p.start, p.text));
+    assert_eq!(place(0, 0), Some((0, "Caf\u{e9}".into())));
+    assert_eq!(place(1, 2), Some((12, "open late".into())));
+    // What stands between the words comes along; a line break never does.
+    assert_eq!(place(2, 4), Some((17, "late\", they say".into())));
+    assert_eq!(place(4, 6).unwrap().1, "say");
+    assert_eq!(place(5, 6).unwrap().1, "Ask Zo\u{eb}");
+    assert_eq!(place(7, 7), None);
+    assert_eq!(words::reach(text, 4, 6), 4);
+    assert_eq!(words::reach(text, 6, 0), 5);
+    assert_eq!(words::reach(text, 3, 1), 1);
+    assert_eq!(words::reach(text, 6, 40), 6);
+    // Back from a place to its words.
+    assert_eq!(words::words_in(text, 12, 9), Some((1, 2)));
+    assert_eq!(words::words_in(text, 6, 4), None);
+}
+
+/// The `words` scene: entry 2 says "The brass lantern goes to fern wick on
+/// Monday, not to the harbor.", and a rule wrote "lantern".
+fn words_page() -> (HistoryController, Arc<FixtureHistory>) {
+    let (page, engine, _) = page(0);
+    engine.set_words_scene();
+    page.load(0);
+    page.wait_idle();
+    (page, engine)
+}
+
+/// Words `from` to `to` of an entry chosen, as a click does.
+fn choose(page: &HistoryController, id: &str, from: usize, to: usize) {
+    let text = page.model().transcript(id).unwrap().text.clone();
+    page.choose_words(id, &text, from, to);
+    page.wait_idle();
+}
+
+fn text_of(page: &HistoryController, id: &str) -> String {
+    page.model().transcript(id).unwrap().text.clone()
+}
+
+fn fix_view(page: &HistoryController) -> Option<FixView> {
+    page.model().view().fix
+}
+
+const CHANGED: &str = "This entry has changed. Choose the word again.";
+
+fn done(message: &str) -> Option<FixView> {
+    Some(FixView::Done {
+        message: message.into(),
+        turn_on: false,
+        error: None,
+    })
+}
+
+#[test]
+fn a_fix_changes_the_entry_and_then_asks() {
+    let (page, engine) = words_page();
+    choose(&page, "fx00002", 1, 1);
+    assert_eq!(
+        fix_view(&page),
+        Some(FixView::Asking {
+            text: "brass".into(),
+            rules: vec![],
+            error: None
+        })
+    );
+    assert_eq!(page.model().view().rows[1].fixing, Some((1, 1)));
+    // Nothing typed: the box says so and stays.
+    page.fix("  ");
+    page.wait_idle();
+    assert!(matches!(
+        fix_view(&page),
+        Some(FixView::Asking { error: Some(error), .. }) if error == "Type what this should say."
+    ));
+    page.fix(" old bronze ");
+    page.wait_idle();
+    assert!(text_of(&page, "fx00002").starts_with("The old bronze lantern goes"));
+    assert_eq!(
+        fix_view(&page),
+        Some(FixView::Question {
+            text: "Fixed. Write old bronze every time? It would have changed 1 of your last 12 dictations."
+                .into(),
+            warnings: vec![],
+            error: None
+        })
+    );
+    // Both new words are marked.
+    assert_eq!(page.model().view().rows[1].fixing, Some((1, 2)));
+    page.fix_every_time();
+    page.wait_idle();
+    assert_eq!(fix_view(&page), done("brass is now written as old bronze."));
+    assert!(engine.calls().contains(&"every-time fx00002".to_string()));
+    page.close_fix();
+    assert!(fix_view(&page).is_none());
+    // The journal never has the words.
+    assert!(!engine.calls().iter().any(|call| call.contains("bronze")));
+}
+
+#[test]
+fn just_this_once_makes_no_rule_and_warnings_are_shown() {
+    let (page, engine) = words_page();
+    choose(&page, "fx00002", 5, 6);
+    page.fix("Fernwick 2");
+    page.wait_idle();
+    assert!(matches!(
+        fix_view(&page),
+        Some(FixView::Question { warnings, .. }) if warnings == ["Contains a number."]
+    ));
+    page.close_fix();
+    page.wait_idle();
+    assert!(fix_view(&page).is_none());
+    assert!(text_of(&page, "fx00002").contains("to Fernwick 2 on Monday"));
+    assert!(!engine.calls().iter().any(|c| c.starts_with("every-time")));
+}
+
+#[test]
+fn a_question_that_says_nothing_is_not_asked() {
+    // What is a rule already, and what can't be one.
+    let (page, engine) = words_page();
+    choose(&page, "fx00002", 5, 6);
+    page.fix("Fernwick");
+    page.wait_idle();
+    assert!(fix_view(&page).is_none());
+    assert!(text_of(&page, "fx00002").contains("to Fernwick on"));
+    // The same words again: nothing to fix.
+    let calls = engine.calls().len();
+    choose(&page, "fx00002", 1, 1);
+    page.fix("brass");
+    page.wait_idle();
+    assert!(fix_view(&page).is_none());
+    assert!(!engine.calls()[calls..].iter().any(|c| c.starts_with("fix")));
+    // No dictations to look at: only the half that says something.
+    let effect = EveryTime::default();
+    assert_eq!(
+        fix::question("Fernwick", &effect),
+        "Fixed. Write Fernwick every time?"
+    );
+}
+
+#[test]
+fn words_with_accents_emoji_and_line_breaks_are_fixed_in_place() {
+    let (page, _) = words_page();
+    choose(&page, "fx00001", 5, 5);
+    page.fix("Zoey");
+    page.wait_idle();
+    page.close_fix();
+    assert!(text_of(&page, "fx00001").contains("to Zoey \u{1f33b} before"));
+    choose(&page, "fx00001", 8, 8);
+    assert!(matches!(fix_view(&page), Some(FixView::Asking { text, .. }) if text == "She'll"));
+    page.close_fix();
+    choose(&page, "fx00003", 8, 8);
+    page.fix("Ren\u{e9}e");
+    page.wait_idle();
+    page.close_fix();
+    assert_eq!(
+        text_of(&page, "fx00003"),
+        "Trip list\nRope, lamp and two maps.\nAsk Ren\u{e9}e \u{1f6a3} about the boat for Sunday."
+    );
+    // From one line into the next: the first line's words only.
+    choose(&page, "fx00003", 0, 3);
+    assert!(matches!(fix_view(&page), Some(FixView::Asking { text, .. }) if text == "Trip list"));
+}
+
+#[test]
+fn a_rule_s_word_can_be_put_back_and_the_second_time_turns_it_off() {
+    let (page, engine) = words_page();
+    // Two rules write this word: the user picks.
+    choose(&page, "fx00001", 2, 2);
+    let line = |heard| {
+        (
+            format!("Written by your rule: {heard} -> Fernwick"),
+            format!("Put back {heard}"),
+        )
+    };
+    assert_eq!(
+        fix_view(&page),
+        Some(FixView::Asking {
+            text: "Fernwick".into(),
+            rules: vec![line("fern wick"), line("burn wick")],
+            error: None
+        })
+    );
+    page.put_back(1);
+    page.wait_idle();
+    assert!(text_of(&page, "fx00001").starts_with("Send the burn wick plans"));
+    assert!(fix_view(&page).is_none(), "the first time needs no words");
+
+    // This one was put back once before.
+    choose(&page, "fx00002", 2, 2);
+    page.put_back(0);
+    page.wait_idle();
+    assert!(text_of(&page, "fx00002").starts_with("The brass lan turn goes"));
+    assert_eq!(
+        fix_view(&page),
+        Some(FixView::Done {
+            message: "You put this back twice, so the rule is off.".into(),
+            turn_on: true,
+            error: None
+        })
+    );
+    engine.fail_next("The database is busy.");
+    page.turn_rule_on();
+    page.wait_idle();
+    assert!(matches!(
+        fix_view(&page),
+        Some(FixView::Done { turn_on: true, error: Some(error), .. }) if error == "The database is busy."
+    ));
+    page.turn_rule_on();
+    page.wait_idle();
+    assert_eq!(fix_view(&page), done("lan turn is now written as lantern."));
+    assert!(engine.calls().contains(&"turn-on rule3".to_string()));
+}
+
+#[test]
+fn a_rule_s_word_can_still_be_fixed() {
+    let (page, _) = words_page();
+    choose(&page, "fx00002", 2, 2);
+    page.fix("lamp");
+    page.wait_idle();
+    assert!(text_of(&page, "fx00002").starts_with("The brass lamp goes"));
+    assert!(matches!(fix_view(&page), Some(FixView::Question { .. })));
+}
+
+#[test]
+fn an_entry_that_changed_or_went_is_said_and_left_alone() {
+    // Changed while the box is open.
+    let (page, engine) = words_page();
+    choose(&page, "fx00002", 1, 1);
+    engine.set_text("fx00002", "Something else by now.");
+    page.fix("bronze");
+    page.wait_idle();
+    assert_eq!(fix_view(&page), done(CHANGED));
+    page.close_fix();
+    page.wait_idle();
+    // Closing reads the list again, and the words are the new ones.
+    assert_eq!(text_of(&page, "fx00002"), "Something else by now.");
+    // Changed before the click, and the page has not heard.
+    engine.set_text("fx00002", "And again.");
+    choose(&page, "fx00002", 0, 0);
+    page.fix("Nothing");
+    page.wait_idle();
+    assert_eq!(fix_view(&page), done(CHANGED));
+    page.close_fix();
+    page.wait_idle();
+
+    // Deleted while the box is open, and before it opened.
+    choose(&page, "fx00001", 2, 2);
+    engine.delete("fx00001").unwrap();
+    page.put_back(0);
+    page.wait_idle();
+    assert_eq!(fix_view(&page), done(CHANGED));
+    engine.delete("fx00002").unwrap();
+    page.close_fix();
+    page.wait_idle();
+    assert_eq!(page.model().total, 10);
+    assert!(fix_view(&page).is_none());
+
+    let (page, engine) = words_page();
+    engine.delete("fx00003").unwrap();
+    choose(&page, "fx00003", 0, 0);
+    assert_eq!(fix_view(&page), done(CHANGED));
+
+    // Words the page itself does not show any more are not chosen.
+    let (page, _) = words_page();
+    page.choose_words("fx00002", "An older text.", 0, 0);
+    page.choose_words("nobody", "An older text.", 0, 0);
+    page.wait_idle();
+    assert!(page.model().fix.is_none());
+}
+
+#[test]
+fn a_dictation_waits_until_the_box_closes() {
+    let (page, engine) = words_page();
+    choose(&page, "fx00002", 1, 1);
+    engine.dictate();
+    page.on_event(&dictated());
+    page.wait_idle();
+    let model = page.model();
+    assert_eq!(model.transcripts[0].id, "fx00001", "the list stands still");
+    assert!(!model.loading);
+    assert!(matches!(fix_view(&page), Some(FixView::Asking { .. })));
+    page.fix("bronze");
+    page.wait_idle();
+    assert!(text_of(&page, "fx00002").starts_with("The bronze lantern"));
+    assert_eq!(page.model().transcripts[0].id, "fx00001");
+    page.close_fix();
+    page.wait_idle();
+    let model = page.model();
+    assert_eq!(model.transcripts[0].id, "fx-new", "and then it comes");
+    assert_eq!((model.total, model.stale), (13, None));
+
+    // The same when the answer itself closes the box.
+    choose(&page, "fx00002", 5, 6);
+    page.on_event(&dictated());
+    page.fix("Fernwick");
+    page.wait_idle();
+    assert!(fix_view(&page).is_none());
+    assert_eq!(page.model().stale, None);
+}
+
+#[test]
+fn a_closed_box_is_over_and_a_second_answer_does_nothing() {
+    let (page, engine) = words_page();
+    // Closed while the fix is on its way: it was asked for, so it is made,
+    // and nothing opens again.
+    choose(&page, "fx00002", 1, 1);
+    page.fix("bronze");
+    page.close_fix();
+    page.wait_idle();
+    assert!(fix_view(&page).is_none());
+    assert!(text_of(&page, "fx00002").contains("bronze"));
+    // Enter twice fixes once.
+    choose(&page, "fx00002", 2, 2);
+    page.fix("lamp");
+    page.fix("lamp");
+    page.wait_idle();
+    let fixes = engine.calls();
+    let fixes = fixes.iter().filter(|c| c.starts_with("fix ")).count();
+    assert_eq!(fixes, 2, "one for each word");
+    // An open box keeps its words whatever else is clicked.
+    choose(&page, "fx00001", 0, 0);
+    assert_eq!(page.model().fix.unwrap().id, "fx00002");
+    // Another tab starts over.
+    page.set_tab(Tab::Notes);
+    page.wait_idle();
+    assert!(page.model().fix.is_none());
+    // An answer with no box does nothing.
+    page.fix("x");
+    page.fix_every_time();
+    page.put_back(0);
+    page.turn_rule_on();
+    page.close_fix();
+    page.wait_idle();
+    assert!(page.model().fix.is_none());
+}
+
+#[test]
+fn a_note_is_fixed_like_a_dictation() {
+    let (page, _) = words_page();
+    page.set_tab(Tab::Notes);
+    page.wait_idle();
+    assert!(page.model().transcript("fx00002").unwrap().is_note);
+    choose(&page, "fx00002", 1, 1);
+    page.fix("bronze");
+    page.wait_idle();
+    let model = page.model();
+    let note = model.transcript("fx00002").unwrap();
+    assert!(note.is_note && note.text.contains("bronze"));
 }
 
 #[test]

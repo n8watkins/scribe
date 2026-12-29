@@ -4,6 +4,7 @@
 //!
 //! - `engine`: what the page asks of the engine, the trait and the real one.
 //! - `model`: what the page shows, decided as today's view decides it.
+//! - `words`, `fix`: a word clicked in an entry, and the box that fixes it.
 //! - `player`: clip playback.
 //! - `fixtures`: invented transcripts and a fixture engine and player for
 //!   the proofs; no real history is ever read.
@@ -26,6 +27,7 @@
 //! the page closes, and never late, when it could meet newer dictations.
 
 pub mod engine;
+pub mod fix;
 pub mod fixtures;
 pub mod model;
 pub mod outstanding;
@@ -33,6 +35,7 @@ pub mod player;
 pub mod show;
 #[cfg(test)]
 mod tests;
+pub mod words;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
@@ -64,6 +67,8 @@ struct Inner {
     /// Which play is current, so a clip that ended after another started
     /// does not reset the row.
     play_token: AtomicU64,
+    /// Which opening of the fix box is current (`fix`).
+    fix_token: AtomicU64,
     jobs: Mutex<crate::jobs::Sender<Job>>,
     /// The analyses' own queue, one after another.
     analyses: Mutex<crate::jobs::Sender<Job>>,
@@ -147,6 +152,7 @@ impl HistoryController {
                 changed: Mutex::new(None),
                 generation: AtomicU64::new(0),
                 play_token: AtomicU64::new(0),
+                fix_token: AtomicU64::new(0),
                 jobs: queue("history"),
                 analyses: queue("history-analysis"),
                 analyzing: Outstanding::default(),
@@ -351,7 +357,7 @@ impl HistoryController {
     }
 
     fn load_now(&self, generation: u64, offset: u32) {
-        if !self.current(generation) {
+        if !self.current(generation) || self.waits_for_fix(offset) {
             return;
         }
         self.change(|m| {
@@ -387,11 +393,24 @@ impl HistoryController {
         }
         self.change(|m| {
             match result {
+                // A word was chosen meanwhile: the list stands still.
+                _ if m.fix.is_some() => m.stale = Some(offset),
                 Ok(found) => m.loaded(found),
                 Err(error) => m.error = Some(error_text(&error)),
             }
             m.loading = false;
         });
+    }
+
+    /// While a word is being fixed no load moves the list: it is made when
+    /// the box closes.
+    fn waits_for_fix(&self, offset: u32) -> bool {
+        let mut m = lock(&self.inner.model);
+        let waits = m.fix.is_some();
+        if waits {
+            m.stale = Some(offset);
+        }
+        waits
     }
 
     fn reload(&self) {

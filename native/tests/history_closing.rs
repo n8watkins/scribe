@@ -22,7 +22,7 @@ use scribe_core::{
 use scribe_native::{
     nav::Page,
     pages::history::{
-        engine::{HistoryEngine, HistorySettings, SearchQuery},
+        engine::{EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, WrittenBy},
         fixtures::{FixtureHistory, FixturePlayer},
     },
     shutdown::{EngineShutdown, Outcome, QUIT_WAIT, quit_wait},
@@ -133,6 +133,24 @@ impl HistoryEngine for Slow {
     }
     fn copy_text(&self, text: &str) -> Result<(), CommandError> {
         self.fixture.copy_text(text)
+    }
+    fn fix(&self, id: &str, place: &Place, written: &str) -> Result<Transcript, CommandError> {
+        self.fixture.fix(id, place, written)
+    }
+    fn preview(&self, heard: &str, written: &str) -> Result<EveryTime, CommandError> {
+        self.fixture.preview(heard, written)
+    }
+    fn every_time(&self, id: &str, heard: &str, written: &str) -> Result<(), CommandError> {
+        self.fixture.every_time(id, heard, written)
+    }
+    fn written_by(&self, id: &str, at: usize) -> Result<Vec<WrittenBy>, CommandError> {
+        self.fixture.written_by(id, at)
+    }
+    fn put_back(&self, id: &str, word: &WrittenBy) -> Result<(Transcript, bool), CommandError> {
+        self.fixture.put_back(id, word)
+    }
+    fn turn_on(&self, suggestion_id: &str) -> Result<(), CommandError> {
+        self.fixture.turn_on(suggestion_id)
     }
 }
 

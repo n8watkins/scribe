@@ -13,10 +13,11 @@ use chrono::{Datelike, NaiveDate};
 use scribe_core::transcript::TranscriptSort;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
+use super::fix::FixView;
 use super::model::{Confirm, HistoryView, RowView, Tab};
-use super::{HistoryController, WeakHistory};
+use super::{HistoryController, WeakHistory, words};
 use crate::nav::Page;
-use crate::ui::{Day, HistoryData, HistoryRow, ScribeWindow};
+use crate::ui::{Day, FixRule, HistoryData, HistoryRow, ScribeWindow, WordSpan};
 
 /// Closes a confirm dialog that stayed open, busy, after its confirm (from
 /// any thread).
@@ -86,7 +87,23 @@ fn row(view: &RowView) -> HistoryRow {
         analysis_model: view.analysis_model.to_uppercase().into(),
         paragraphs: strings(&view.paragraphs),
         analysis_lines: strings(&view.analysis_lines),
+        words_before: ModelRc::new(VecModel::from(
+            view.words_before
+                .iter()
+                .map(|&n| int(n))
+                .collect::<Vec<_>>(),
+        )),
+        fix_from: view.fixing.map_or(-1, |(from, _)| int(from)),
+        fix_to: view.fixing.map_or(-1, |(_, to)| int(to)),
     }
+}
+
+fn int(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+fn index(n: i32) -> usize {
+    usize::try_from(n).unwrap_or(0)
 }
 
 fn strings(lines: &[String]) -> ModelRc<slint::SharedString> {
@@ -98,13 +115,20 @@ fn strings(lines: &[String]) -> ModelRc<slint::SharedString> {
     ))
 }
 
-/// Whether two rows show the same: the line lists are models (compared by
-/// identity), and follow `text` and `analysis`, which are compared.
-fn same_row(old: &HistoryRow, new: &HistoryRow) -> bool {
-    let mut probe = new.clone();
-    probe.paragraphs = old.paragraphs.clone();
-    probe.analysis_lines = old.analysis_lines.clone();
-    probe == *old
+/// `new` with the line lists `old` has where they say the same. The lists
+/// are models, compared by identity: a new one would make its lines' elements
+/// again, under a pointer that is just choosing a word there.
+fn keeping_lines(old: &HistoryRow, mut new: HistoryRow) -> HistoryRow {
+    if old.text == new.text {
+        new.paragraphs = old.paragraphs.clone();
+        if old.expanded == new.expanded {
+            new.words_before = old.words_before.clone();
+        }
+    }
+    if old.analysis == new.analysis {
+        new.analysis_lines = old.analysis_lines.clone();
+    }
+    new
 }
 
 /// Brings the list's rows to `rows`, keeping every row element whose
@@ -117,13 +141,60 @@ fn sync_rows(model: &VecModel<HistoryRow>, rows: Vec<HistoryRow>) {
             .all(|(i, r)| model.row_data(i).is_some_and(|old| old.id == r.id));
     if same_ids {
         for (i, r) in rows.into_iter().enumerate() {
-            if !model.row_data(i).is_some_and(|old| same_row(&old, &r)) {
+            let Some(old) = model.row_data(i) else {
+                continue;
+            };
+            let r = keeping_lines(&old, r);
+            if r != old {
                 model.set_row_data(i, r);
             }
         }
     } else {
         model.set_vec(rows);
     }
+}
+
+/// The box that fixes a word (`fix-stage` numbers what it asks).
+fn show_fix(data: &HistoryData, fix: Option<&FixView>) {
+    let (stage, error) = match fix {
+        None => (0, &None),
+        Some(FixView::Asking { text, rules, error }) => {
+            data.set_fix_text(text.as_str().into());
+            let rules = rules.iter().map(|(line, put_back)| FixRule {
+                line: line.as_str().into(),
+                put_back: put_back.as_str().into(),
+            });
+            let rules = rules.collect::<Vec<_>>();
+            // The same rules keep their buttons, and with them the focus.
+            if !data.get_fix_rules().iter().eq(rules.iter().cloned()) {
+                data.set_fix_rules(ModelRc::new(VecModel::from(rules)));
+            }
+            (1, error)
+        }
+        Some(FixView::Question {
+            text,
+            warnings,
+            error,
+        }) => {
+            data.set_fix_message(text.as_str().into());
+            data.set_fix_warnings(strings(warnings));
+            (2, error)
+        }
+        Some(FixView::Done {
+            message,
+            turn_on,
+            error,
+        }) => {
+            data.set_fix_message(message.as_str().into());
+            data.set_fix_turn_on(*turn_on);
+            (3, error)
+        }
+    };
+    if stage != 3 {
+        data.set_fix_turn_on(false);
+    }
+    data.set_fix_error(error.clone().unwrap_or_default().into());
+    data.set_fix_stage(stage);
 }
 
 /// Draws `view` on the window.
@@ -159,6 +230,10 @@ pub fn show(ui: &ScribeWindow, view: &HistoryView) {
         }
         None => data.set_combine_open(false),
     }
+    if view.rows.iter().all(|row| row.fixing.is_none()) {
+        data.set_fix_placed(false);
+    }
+    show_fix(&data, view.fix.as_ref());
     let rows: Vec<HistoryRow> = view.rows.iter().map(row).collect();
     let current = data.get_rows();
     match current.as_any().downcast_ref::<VecModel<HistoryRow>>() {
@@ -192,6 +267,20 @@ pub fn bind_with(
     data.set_sort(0);
     data.set_today(day(Some(controller.model().zone.today())));
     data.set_rows(ModelRc::new(VecModel::<HistoryRow>::default()));
+    data.on_words(|text| {
+        let spans = words::words(&text).into_iter().map(|word| WordSpan {
+            start: int(word.start),
+            end: int(word.end),
+        });
+        ModelRc::new(VecModel::from(spans.collect::<Vec<_>>()))
+    });
+    data.on_reach(|text, from, to| int(words::reach(&text, index(from), index(to))));
+    data.on_said(|text, from, to| {
+        words::place(&text, index(from), index(to))
+            .map(|place| place.text)
+            .unwrap_or_default()
+            .into()
+    });
     show(ui, &controller.model().view());
 
     let weak_ui = ui.as_weak();
@@ -381,6 +470,42 @@ pub fn bind_with(
     data.on_close_combine(move || {
         if let Some(c) = with(&w) {
             c.close_combine();
+        }
+    });
+    let w = controller.downgrade();
+    data.on_choose_words(move |id, text, from, to| {
+        if let Some(c) = with(&w) {
+            c.choose_words(&id, &text, index(from), index(to));
+        }
+    });
+    let w = controller.downgrade();
+    data.on_fix(move |written| {
+        if let Some(c) = with(&w) {
+            c.fix(&written);
+        }
+    });
+    let w = controller.downgrade();
+    data.on_fix_every_time(move || {
+        if let Some(c) = with(&w) {
+            c.fix_every_time();
+        }
+    });
+    let w = controller.downgrade();
+    data.on_put_back(move |rule| {
+        if let Some(c) = with(&w) {
+            c.put_back(index(rule));
+        }
+    });
+    let w = controller.downgrade();
+    data.on_turn_rule_on(move || {
+        if let Some(c) = with(&w) {
+            c.turn_rule_on();
+        }
+    });
+    let w = controller.downgrade();
+    data.on_close_fix(move || {
+        if let Some(c) = with(&w) {
+            c.close_fix();
         }
     });
 }
