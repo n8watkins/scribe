@@ -121,7 +121,7 @@ pub async fn update_transcript(
     text: String,
 ) -> Result<Transcript, CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        data_hygiene::update_transcript(core.backend(), &id, &text)
+        data_hygiene::update_transcript(core, &id, &text)
     })
     .await
 }
@@ -129,7 +129,7 @@ pub async fn update_transcript(
 #[tauri::command]
 pub async fn delete_transcript(core: State<'_, Core>, id: String) -> Result<(), CommandError> {
     off_main_core(core.inner().clone(), move |core| {
-        data_hygiene::delete_transcript(core.backend(), &id)
+        data_hygiene::delete_transcript(core, &id)
     })
     .await
 }
@@ -497,9 +497,13 @@ pub async fn restore_transcript_import(
     off_main_core(core.inner().clone(), move |core| {
         let loaded = load_transcript_import(std::path::Path::new(&path))?;
         crate::import::verify_fingerprint(&loaded.fingerprint, &expected_fingerprint)?;
-        core.backend()
+        let report = core
+            .backend()
             .db()?
-            .restore_transcripts(&loaded.prepared.transcripts, replace_existing)
+            .restore_transcripts(&loaded.prepared.transcripts, replace_existing)?;
+        // Replaced words leave the GitHub backup, and restored ones go there.
+        notify_backup(core);
+        Ok(report)
     })
     .await
 }

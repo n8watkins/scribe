@@ -129,8 +129,25 @@ impl NotesHere {
         Ok(Self {
             // The daily GitHub file is a clean notes-only log.
             notes: db.notes_for_backup(Utc::now())?,
-            removed: removed_of(db, true)?,
+            removed: removed_of(db, &repo, true)?,
             uploaded: db.github_replacements(&repo)?,
+            repo,
+        })
+    }
+}
+
+/// What the dictations' backup sends, as it is on this computer.
+struct DictationsHere {
+    repo: String,
+    dictations: Vec<Transcript>,
+    removed: Vec<Removed>,
+}
+
+impl DictationsHere {
+    fn read(db: &crate::db::Database, repo: String) -> Result<Self, CommandError> {
+        Ok(Self {
+            dictations: db.search_dictation_transcripts(100_000, 0)?.transcripts,
+            removed: removed_of(db, &repo, false)?,
             repo,
         })
     }
@@ -202,7 +219,7 @@ fn send_notes(
         (SyncReport::default(), None)
     } else {
         let result = backup.sync_notes(&here.notes, &here.removed, seen);
-        settle(state, &here.removed, result)?
+        settle(state, &here.repo, &here.removed, result)?
     };
     if let Some((text, hash)) = replacements {
         match sync_replacements(backup, &text, &here.uploaded, seen) {
@@ -227,20 +244,20 @@ fn send_notes(
 fn send_transcripts(
     state: &BackendState,
     backup: &GitHubBackup,
-    dictations: &[Transcript],
-    removed: &[Removed],
+    here: &DictationsHere,
     seen: &mut DaysSeen,
 ) -> Result<SyncReport, SyncError> {
-    let result = backup.sync_all_transcripts(dictations, removed, seen);
-    let (report, failed) = settle(state, removed, result)?;
+    let result = backup.sync_all_transcripts(&here.dictations, &here.removed, seen);
+    let (report, failed) = settle(state, &here.repo, &here.removed, result)?;
     finish(report, failed)
 }
 
-/// After the daily files were sent: what was `removed` here is gone there too
-/// and needs no keeping, but for the days whose file was not backed up.
-/// Answers what was done, and the error that names those.
+/// After the daily files were sent to `repo`: what was `removed` here is gone
+/// there too and needs no keeping, but for the days whose file was not backed
+/// up. Answers what was done, and the error that names those.
 fn settle(
     state: &BackendState,
+    repo: &str,
     removed: &[Removed],
     result: Result<SyncReport, SyncError>,
 ) -> Result<(SyncReport, Option<SyncError>), SyncError> {
@@ -257,9 +274,9 @@ fn settle(
             None => return Err(error),
         },
     };
-    let mut done = removed.to_vec();
-    done.retain(|gone| !rest.days_left.contains(&gone.day));
-    state.db()?.forget_github_removed(&done)?;
+    state
+        .db()?
+        .forget_github_removed(repo, removed, &rest.days_left)?;
     Ok((rest.report, failed))
 }
 
@@ -277,9 +294,17 @@ fn finish(report: SyncReport, failed: Option<SyncError>) -> Result<SyncReport, S
     }
 }
 
-/// What was deleted or edited here among the notes, or the dictations.
-fn removed_of(db: &crate::db::Database, note: bool) -> Result<Vec<Removed>, CommandError> {
-    let mut removed = db.github_removed()?;
+/// What was deleted or edited here among the notes, or the dictations, and is
+/// to leave `repo` with the backup that begins. Where and in which time zone
+/// it backs up is remembered first, for what is deleted later.
+fn removed_of(
+    db: &crate::db::Database,
+    repo: &str,
+    note: bool,
+) -> Result<Vec<Removed>, CommandError> {
+    db.remember_github_repo(repo)?;
+    db.remember_github_zone()?;
+    let mut removed = db.github_removed_from(repo)?;
     removed.retain(|entry| entry.note == note);
     Ok(removed)
 }
@@ -371,7 +396,7 @@ fn collect_transcripts(
     was_on: bool,
     seen: &mut DaysSeen,
 ) -> Result<SyncReport, SyncError> {
-    let (repo, dictations, removed) = {
+    let here = {
         let db = state.db()?;
         let settings = db.get_settings()?;
         if !settings.github_sync_all_transcripts {
@@ -394,21 +419,19 @@ fn collect_transcripts(
             )
             .into());
         }
-        let dictations = db.search_dictation_transcripts(100_000, 0)?.transcripts;
-        let removed = removed_of(&db, false)?;
-        (settings.github_repo, dictations, removed)
+        DictationsHere::read(&db, settings.github_repo)?
     };
 
-    if dictations.is_empty() && removed.is_empty() {
+    if here.dictations.is_empty() && here.removed.is_empty() {
         return Ok(SyncReport::default());
     }
 
     let result = while_on(
         state,
-        &repo,
+        &here.repo,
         |settings| settings.github_sync_all_transcripts,
-        || connect(&repo, || crate::github_oauth::access_token(service)),
-        |backup| send_transcripts(state, backup, &dictations, &removed, seen),
+        || connect(&here.repo, || crate::github_oauth::access_token(service)),
+        |backup| send_transcripts(state, backup, &here, seen),
     );
     clear_token_if_unauthorized(service, result)
 }
@@ -627,7 +650,8 @@ pub struct NoteSyncWorker {
 
 /// What the worker is told.
 enum Signal {
-    /// Something was saved that the backup does not have yet.
+    /// Something was saved that the backup does not have yet, or deleted that
+    /// it still has.
     Saved,
     /// "Sync now" ran.
     Synced(Ended),
@@ -724,8 +748,9 @@ impl NoteSyncWorker {
         }
     }
 
-    /// Signals that a note was saved. The worker debounces, then syncs. Cheap
-    /// and non-blocking; safe to call from the dictation path.
+    /// Signals that something was saved, changed or deleted that the backup
+    /// holds another way. The worker debounces, then syncs, when a backup is
+    /// on. Cheap and non-blocking; safe to call from the dictation path.
     pub fn notify(&self) {
         let _ = self.tx.send(Signal::Saved);
     }
@@ -740,8 +765,17 @@ impl NoteSyncWorker {
 
     /// [`Self::notify_at`] for every note still held when Scribe starts, so a
     /// restart doesn't lose the wait. One whose time came while Scribe was
-    /// closed goes at once, when notes are backed up.
+    /// closed goes at once, when notes are backed up. So does what was deleted
+    /// or corrected while GitHub could not be reached.
     pub(crate) fn wait_for_held_notes(&self, state: &BackendState) {
+        match state.db().and_then(|db| removals_wait(&db)) {
+            Ok(true) => self.notify(),
+            Ok(false) => {}
+            Err(error) => log::warn!(
+                "Deleted entries leave the GitHub backup with the next one: {}",
+                error.message
+            ),
+        }
         let held = state.db().and_then(|db| {
             let on = db.get_settings()?.github_sync_enabled;
             let mut times = db.held_backup_times()?;
@@ -770,6 +804,25 @@ impl NoteSyncWorker {
     pub fn switched(&self) {
         let _ = self.tx.send(Signal::Switched(Instant::now()));
     }
+}
+
+/// Whether a backup that is on has something to take out of its repository.
+/// Remembers that one: it can be from before this version kept a list.
+fn removals_wait(db: &crate::db::Database) -> Result<bool, CommandError> {
+    let settings = db.get_settings()?;
+    db.remember_github_repo(&settings.github_repo)?;
+    let on = Backups::on(&settings);
+    if on == Backups::default() {
+        return Ok(false);
+    }
+    let removed = db.github_removed_from(&settings.github_repo)?;
+    Ok(removed.iter().any(|gone| {
+        if gone.note {
+            on.notes
+        } else {
+            on.all_transcripts
+        }
+    }))
 }
 
 /// How often the worker looks for the engine while it is not managed yet.
@@ -979,6 +1032,9 @@ fn log_automatic_attempt(attempt: &SyncAttempt) {
         );
     }
 }
+
+#[cfg(test)]
+mod deletion_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1830,7 +1886,7 @@ mod tests {
         let here = |notes: Vec<u32>| NotesHere {
             repo: "alice/notes".into(),
             notes: notes.into_iter().map(note_of).collect(),
-            removed: removed_of(&state.db().unwrap(), true).unwrap(),
+            removed: removed_of(&state.db().unwrap(), "alice/notes", true).unwrap(),
             uploaded: Vec::new(),
         };
         send_notes(&state, &backup, &here(vec![1, 2, 3, 4]), None, seen).unwrap();
@@ -1852,7 +1908,7 @@ mod tests {
             .text("2026-06/2026-06-01.md")
             .unwrap()
             .contains("said"));
-        let left = removed_of(&state.db().unwrap(), true).unwrap();
+        let left = removed_of(&state.db().unwrap(), "alice/notes", true).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].day, "2026-06-03");
 
@@ -1860,7 +1916,9 @@ mod tests {
         seen.try_rejected_again();
         send_notes(&state, &backup, &here(vec![2, 4]), None, seen).unwrap();
         assert!(!github.text(rejected).unwrap().contains("said"));
-        assert!(removed_of(&state.db().unwrap(), true).unwrap().is_empty());
+        assert!(removed_of(&state.db().unwrap(), "alice/notes", true)
+            .unwrap()
+            .is_empty());
 
         // The same with replacements.txt as the one not taken.
         github.reject("PUT", REPLACEMENTS_PATH, 422, "{}");
@@ -1992,6 +2050,11 @@ mod tests {
             removed: Vec::new(),
             uploaded: Vec::new(),
         };
+        let dictations = DictationsHere {
+            repo: here.repo.clone(),
+            dictations,
+            removed: Vec::new(),
+        };
         let sent = while_on(
             state,
             &here.repo,
@@ -2005,7 +2068,7 @@ mod tests {
                 &here.repo,
                 |settings| settings.github_sync_all_transcripts,
                 connect,
-                |backup| send_transcripts(state, backup, &dictations, &[], seen),
+                |backup| send_transcripts(state, backup, &dictations, seen),
             )
         })
     }

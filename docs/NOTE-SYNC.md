@@ -26,28 +26,29 @@ All of it is in `crates/scribe-core/src`.
 | Format | `# June 12, 2026`, then for each entry `**3:51 PM**`, the text, and a note's summary as `>` lines. No id, seconds, time zone or device. `render_daily` |
 | Which day | The PC's time zone at the moment of the backup, not of the recording. `day_of`, `format_time` |
 | Rebuilding a day | Every entry here is written, and one that only the file has stays. They are matched by time and words, then by words alone. `day_file.rs`: `merge` |
-| Editing and deleting | `update_transcript` and `delete_transcript` keep the day, time and a hash of the old words, 10,000 at most. The next backup takes that entry out of the file. `db.rs`: `leaves_github_too`; `day_file.rs`: `Removed` |
+| Editing and deleting | `update_transcript` and `delete_transcript` keep the day, time and a hash of the old words, 10,000 at most, for every repository this computer was connected to. The next backup takes that entry out of the file, and it is kept until the file is known not to hold it. `db.rs`: `leaves_github_too`; `day_file.rs`: `Removed` |
 | Clearing and age limits | Not recorded, on purpose: the backup outlives them. `db.rs`: `clear_confirmed`, `enforce_notes_retention` |
 | Conflicts | Each file is read, then written with its `sha`. If it changed in between, it is read and merged once more, then left for later. `update_file` |
 | Cost | The first backup after a start reads every day's file. After that, one listing shows which files changed. The listing's `truncated` is not looked at; a file it doesn't name is simply read. `DaysSeen`, `file_shas` |
 | Limits | Files over 1 MB are read as raw text, and an unreadable file is never overwritten. A file GitHub refuses waits an hour and holds up no other. `get_file`, `LEAVE_REJECTED` |
-| When | 3 seconds after a dictation, a note, a changed replacement or a connection, and with "Sync now". After a failure 1 minute later, then longer, up to 30, or when GitHub says. There is no timer. `DEBOUNCE`, `WAITS`, `worker_loop` |
+| When | 3 seconds after a dictation, a note, a deletion, a correction, a changed replacement or a connection, at the start when a deletion still waits, and with "Sync now". After a failure 1 minute later, then longer, up to 30, or when GitHub says. There is no timer. `DEBOUNCE`, `WAITS`, `worker_loop` |
 | Repository | Must exist and be private, checked before every backup. A public or internal one is refused. `ensure_repo`, `repo_is_private` |
 | Sign-in | A GitHub App with the device flow, no client secret, tokens in the system's credential store. No scope is asked for: the app's permissions and the repositories it is installed on decide. `github_oauth.rs` |
 | Disconnect | Signs out, empties the repository's name and turns both switches off. `disconnect`, `reset_after` |
 
 **A corrected note.** Pull request 396 lets the user fix a word in History, in notes too.
 It goes through `assistants/suggestions.rs`: `fix`, `change_words`, `update_transcript`, so the old words leave the file and the new ones are written, like any edit.
-Nothing tells the backup, though: `fix` and `data_hygiene::delete_transcript` never call `notify`, so the change waits for the next dictation, note or "Sync now".
-Pull request 1 of section 8 closes that gap.
+Until pull request 1 of section 8 nothing told the backup, so the change waited for the next dictation, note or "Sync now".
+Now an edit, a word fix, a deletion and a restore that replaces entries each call `notify`.
 
-**Two more gaps**, found by reading and not tried:
+**Two more gaps** that pull request 1 closed:
 
-- After a change of time zone, a deleted entry's day and time no longer match the file, so its words stay on GitHub (`removal_of`, `merge`).
-- An entry deleted while no repository is set is not recorded, so it stays on GitHub after connecting again (`leaves_github_too`).
+- After a change of time zone, a deleted entry's day and time no longer matched the file, so its words stayed on GitHub.
+  Scribe now remembers the time zones it backed up in, and looks for the entry on the day and at the time it has in each, and in the one it was recorded in (`github_backup/zones.rs`, `removal_of`, `merge`).
+- An entry deleted while no repository was set was not recorded, so it stayed on GitHub after connecting again.
+  Scribe now remembers the repositories it was connected to, and what is still to leave each of them (`leaves_github_too`, `remember_github_repo`).
 
-The new files have neither, because a deletion goes by the note's id and is always recorded.
-Pull request 1 closes both for the old files too, because dictations stay in them.
+The new files need neither, because a deletion goes by the note's id and is always recorded.
 
 ## 2. The files
 

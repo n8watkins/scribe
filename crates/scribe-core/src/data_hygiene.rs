@@ -556,9 +556,20 @@ pub(crate) fn sweep_voice_files(state: &BackendState) {
     }
 }
 
-/// Changes one entry's text. A voice file named after the old text goes, at
-/// once or when it is no longer just copied.
+/// Changes one entry's text, and has the old words leave the GitHub backup. A
+/// voice file named after the old text goes, at once or when it is no longer
+/// just copied.
 pub fn update_transcript(
+    core: &Core,
+    id: &str,
+    text: &str,
+) -> Result<crate::transcript::Transcript, CommandError> {
+    let updated = change_entry(core.backend(), id, text)?;
+    core.note_sync().notify();
+    Ok(updated)
+}
+
+fn change_entry(
     state: &BackendState,
     id: &str,
     text: &str,
@@ -569,8 +580,15 @@ pub fn update_transcript(
 }
 
 /// Deletes one entry with its recording, and what other apps were given of
-/// it: the plain-text copy "Open in editor" made, and its voice files.
-pub fn delete_transcript(state: &BackendState, id: &str) -> Result<(), CommandError> {
+/// it: the plain-text copy "Open in editor" made, and its voice files. It
+/// leaves the GitHub backup too.
+pub fn delete_transcript(core: &Core, id: &str) -> Result<(), CommandError> {
+    delete_entry(core.backend(), id)?;
+    core.note_sync().notify();
+    Ok(())
+}
+
+fn delete_entry(state: &BackendState, id: &str) -> Result<(), CommandError> {
     state.db()?.delete_transcript(id)?;
     let _ = fs::remove_file(state.dirs().editor_copy(id));
     crate::voice_files::forget(state.dirs(), id);
@@ -676,6 +694,7 @@ pub fn clear_notes_confirmed(
 
 /// Restores a backup's entries, doing with those older than their window as
 /// `older` says, and tells every window when a window became Forever for it.
+/// The words they replaced leave the GitHub backup, and they go there.
 /// Blocks; call it off the main thread.
 pub fn restore_backup(
     core: &Core,
@@ -694,6 +713,9 @@ pub fn restore_backup(
     };
     if before != after {
         crate::settings_store::emit_changed(core.host().as_ref(), &after);
+    }
+    if report.imported + report.replaced > 0 {
+        core.note_sync().notify();
     }
     Ok(report)
 }
@@ -1297,7 +1319,7 @@ mod tests {
         let (_, other_file) = saved(false);
         let (note, note_file) = saved(true);
         write(&state.dirs().editor_copy(&one.id), b"text");
-        delete_transcript(&state, &one.id).unwrap();
+        delete_entry(&state, &one.id).unwrap();
         assert!(!one_file.exists() && !state.dirs().editor_copy(&one.id).exists());
         assert!(other_file.exists() && note_file.exists());
 
@@ -1305,7 +1327,7 @@ mod tests {
         assert!(!other_file.exists() && note_file.exists());
 
         let (_, second_note) = saved(true);
-        delete_transcript(&state, &note.id).unwrap();
+        delete_entry(&state, &note.id).unwrap();
         assert!(!note_file.exists() && second_note.exists());
         let (_, dictation) = saved(false);
         clear_notes(&state).unwrap();
@@ -1403,9 +1425,9 @@ mod tests {
         let (entry, file) = copied(&state, true);
         state.db().unwrap().save_note_transcript(&entry).unwrap();
         date_back(&file, 2);
-        update_transcript(&state, &entry.id, "  ").unwrap_err();
+        change_entry(&state, &entry.id, "  ").unwrap_err();
         assert!(file.exists());
-        let updated = update_transcript(&state, &entry.id, "other words").unwrap();
+        let updated = change_entry(&state, &entry.id, "other words").unwrap();
         assert_eq!(updated.text, "other words");
         assert!(!file.exists());
 
