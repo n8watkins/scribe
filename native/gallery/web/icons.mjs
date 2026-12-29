@@ -39,6 +39,8 @@ const NAMES = [
   "languages", "cpu",
   // Local AI (Stage 4).
   "wand-2",
+  // Assistants.
+  "plug",
 ];
 
 mkdirSync(out, { recursive: true });

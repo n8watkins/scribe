@@ -26,7 +26,8 @@ pub mod your_data;
 use crate::nav::Page;
 use crate::ui::PageKind;
 
-/// What the frame draws for a page: every page is built now.
+/// What the frame draws for a page. Every page is built but Assistants,
+/// whose place in `ui/pages/host.slint` is still empty (`nav::unfinished`).
 pub fn kind(page: Page) -> PageKind {
     match page {
         Page::Home => PageKind::Home,
@@ -36,6 +37,7 @@ pub fn kind(page: Page) -> PageKind {
         Page::Words => PageKind::Words,
         Page::Appearance => PageKind::Appearance,
         Page::GitHubBackup => PageKind::GithubBackup,
+        Page::Assistants => PageKind::Assistants,
         Page::TranscribeFile => PageKind::Transcribe,
         Page::Hotkeys => PageKind::Hotkeys,
         Page::Dictation => PageKind::Dictation,
