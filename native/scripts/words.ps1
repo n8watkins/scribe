@@ -12,7 +12,9 @@
 #      pause; a refused save and Refresh; adding a replacement by keyboard and
 #      by mouse, Find, remove, Copy all, Open file, the format guide, Paste a
 #      list, Import file, replacements.txt edited elsewhere, Parakeet's note
-#      and Change model; by keyboard and by mouse;
+#      and Change model; an assistant's suggestions: ticked, approved,
+#      turned down, their examples, one that arrives while the page is open,
+#      and a rule turned back on; by keyboard and by mouse;
 #   K  every control reached by Tab in today's order, each one in view when
 #      it has the focus, and every control named for a screen reader;
 #   M  memory: Words open, left, and the window closed.
@@ -107,9 +109,14 @@ function Scene-Shown($h, [string]$scene) {
   $keep = [bool](Btn $h "Keep what fits")
   $parakeet = Says $h $PARAKEET_NOTE
   $count = switch ($scene) { "busy" { 9 } "parakeet" { 0 } default { 6 } }
+  if ($scene -in @("suggestions", "decided")) { $count = 7 }
   $read = Says $h "$count replacements in replacements.txt"
+  $card = [bool](Find-El $h "Suggestions" "Group")
   switch ($scene) {
-    "default" { $read -and -not ($paste -or $format -or $keep -or $parakeet) -and [bool](Btn $h "Write it as a sentence") }
+    "suggested" { $read -and $card -and (Says $h "1 waiting") }
+    "suggestions" { $read -and $card -and (Says $h "7 waiting") }
+    "decided" { $read -and $card -and [bool](Find-El $h "Decided suggestions" "List") }
+    "default" { $read -and -not ($card -or $paste -or $format -or $keep -or $parakeet) -and [bool](Btn $h "Write it as a sentence") }
     "busy" { $read -and $keep -and -not ($paste -or $format -or $parakeet) -and [bool](Edit-Of $h "Pause length before removing a filler, in milliseconds") }
     "parakeet" { $read -and $parakeet -and -not ($paste -or $format -or $keep) }
     "paste" { $read -and $paste -and -not ($format -or $keep -or $parakeet) }
@@ -124,6 +131,11 @@ function Fresh-Words($h, [string]$scene = "default") {
   if (-not (Waited "the $scene scene" { Scene-Shown $h $scene } 10)) { throw "Words did not show the $scene scene" }
   Mouse-Away
 }
+# A suggestion's name in the card, and its check box. The arrow is no ASCII,
+# and Windows PowerShell reads this file as ANSI.
+$ARROW = [string][char]0x2192
+function Pair-Name([string]$heard, [string]$written) { "$heard $ARROW $written" }
+function Tick-Of($h, [string]$heard, [string]$written) { Find-El $h (Pair-Name $heard $written) "CheckBox" }
 function Inside($r, $box) { $r.x -ge $box.x - 1 -and $r.y -ge $box.y - 1 -and ($r.x + $r.w) -le ($box.x + $box.w + 1) -and ($r.y + $r.h) -le ($box.y + $box.h + 1) }
 
 # ---- the proofs ------------------------------------------------------------------
@@ -354,6 +366,70 @@ function Run-Proofs {
     $page = Page-Title $h
     Request "words parakeet off"
     Check "W" "parakeet" "With Parakeet the note shows and Change model opens Models & language" (Verdict ($note -and $noButtons -and $page -eq "Models & language")) "the note: $note; no helpers: $noButtons; Change model opened '$page'"
+  }
+
+  Try-Check "W" "suggestions" "Suggestions: nothing ticked, examples, one approved and one turned down, by mouse" {
+    $title = "Suggestions: nothing ticked, examples, one approved and one turned down, by mouse"
+    Fresh-Words $h "suggested"
+    $tick = Tick-Of $h "lark spur" "Larkspur"
+    $state = Toggle-State $tick
+    $off = -not (Btn $h "Approve").Current.IsEnabled -and -not (Btn $h "Turn down").Current.IsEnabled
+    $count = Says $h "Would have changed 7 of your last 500 dictations."
+    Click-El (Btn $h "Show examples: lark spur")
+    $examples = (Wait-Says $h "Before: Open the lark spur repo and run the tests.") -and (Says $h "After: Open the Larkspur repo and run the tests.")
+    Shot-Client $h "words-suggestion" | ForEach-Object { $_.Dispose() }
+    Click-El (Btn $h "Hide examples: lark spur")
+    $hidden = Waited "the examples to go" { -not (Says $h "Before: Open the lark spur repo and run the tests.") }
+    Click-El (Tick-Of $h "lark spur" "Larkspur")
+    $on = Waited "Approve on" { (Btn $h "Approve").Current.IsEnabled }
+    $m = Mark; Click-El (Btn $h "Approve")
+    $approved = (Heard "approve s-larkspur" $m) -and (Wait-Says $h "lark spur is now written as Larkspur.") -and (Wait-Says $h "7 replacements in replacements.txt")
+    # Another one comes in while the page is open, and is turned down.
+    Request "words suggest"
+    $arrived = Wait-Says $h "1 waiting"
+    $fresh = Toggle-State (Tick-Of $h "rose berry" "Roseberry")
+    Click-El (Tick-Of $h "rose berry" "Roseberry")
+    [void](Waited "Turn down on" { (Btn $h "Turn down").Current.IsEnabled })
+    $m = Mark; Click-El (Btn $h "Turn down")
+    $down = (Heard "turn-down s-rose" $m) -and (Wait-Says $h "Turned down. It won't be suggested again.")
+    Check "W" "suggestions" $title (Verdict ($state -eq "Off" -and $off -and $count -and $examples -and $hidden -and $on -and $approved -and $arrived -and $fresh -eq "Off" -and $down)) "the check box starts $state, with both buttons off: $off; the count: $count; the examples show: $examples and hide: $hidden; a tick turns Approve on: $on; approved, said and in the list: $approved; one that arrives shows: $arrived, ticked $fresh; turned down and said: $down"
+  }
+
+  Try-Check "K" "suggestions-keys" "Suggestions by keyboard: Tab reaches each control in view, Space ticks, Enter approves" {
+    $title = "Suggestions by keyboard: Tab reaches each control in view, Space ticks, Enter approves"
+    Fresh-Words $h "suggestions"
+    # Two are ticked in the scene: the first is unticked and ticked again.
+    Click-El (Edit-Of $h "Custom words")
+    $stops = New-Object System.Collections.ArrayList; $outOfView = New-Object System.Collections.ArrayList
+    $page = [ordered]@{ x = $client.x + 190; y = $client.y + 32; w = $client.w - 190; h = $client.h - 32 }
+    for ($i = 0; $i -lt 20; $i++) {
+      Press "Tab" @("Shift"); Start-Sleep -Milliseconds 150; $f = Focused
+      [void]$stops.Add($f.name)
+      $r = [ordered]@{ x = $f.rect[0]; y = $f.rect[1]; w = $f.rect[2]; h = $f.rect[3] }
+      if (-not (Inside $r $page)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
+      if ($f.name -eq (Pair-Name "lark spur" "Larkspur")) { break }
+    }
+    $names = @("Decided in the last 30 days: 2", "Approve", "Turn down", "Show 2 more", "Show examples: linden quest", (Pair-Name "linden quest" "Lindqvist"), "Show examples: otter mill", (Pair-Name "otter mill" "Ottermill"),
+      "Show examples: fig jam board", (Pair-Name "fig jam board" "FigJam board"), (Pair-Name "main street" "12 Main Street"), "Show examples: lark spur", (Pair-Name "lark spur" "Larkspur"))
+    $order = ($stops -join "|") -eq ($names -join "|")
+    Press "Space"; $unticked = Waited "unticked" { (Toggle-State (Tick-Of $h "lark spur" "Larkspur")) -eq "Off" }
+    Press "Space"; $ticked = Waited "ticked" { (Toggle-State (Tick-Of $h "lark spur" "Larkspur")) -eq "On" }
+    for ($i = 0; $i -lt 20 -and (Focused).name -ne "Approve"; $i++) { Press "Tab" }
+    $m = Mark; Press "Enter"
+    $approved = (Heard "approve s-larkspur s-fig" $m) -and (Wait-Says $h "2 replacements added.") -and (Wait-Says $h "5 waiting")
+    Shot-Client $h "words-suggestions" | ForEach-Object { $_.Dispose() }
+    Check "K" "suggestions-keys" $title (Verdict ($order -and $outOfView.Count -eq 0 -and $unticked -and $ticked -and $approved)) "Shift+Tab from Custom words: $($stops -join ', '); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' }); Space unticked: $unticked and ticked: $ticked; Enter on Approve approved both: $approved"
+  }
+
+  Try-Check "W" "suggestions-decided" "A rule that is off is turned back on, and Review opens Words at the card" {
+    Fresh-Words $h "decided"
+    $said = Says $h "From Claude Code. You put this back twice, so the rule is off."
+    $m = Mark; Click-El (Btn $h "Turn it back on: will oh")
+    $on = (Heard "approve s-willow" $m) -and (Wait-Says $h "will oh is now written as Willow.")
+    Open-Page $h "Home"
+    Request "words review"
+    $review = (Waited "Words" { (Page-Title $h) -eq "Words" }) -and (Waited "the decided ones" { Find-El $h "Decided suggestions" "List" })
+    Check "W" "suggestions-decided" "A rule that is off is turned back on, and Review opens Words at the card" (Verdict ($said -and $on -and $review)) "it says that it is off: $said; the button turned it on: $on; Review opened Words with the decided ones open: $review"
   }
 
   Try-Check "W" "leave" "What was typed is saved when the page is left" {

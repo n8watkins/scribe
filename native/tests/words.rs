@@ -3,7 +3,8 @@
 //! keyboard (keys sent to the window) and through the accessibility tree,
 //! each reaching the engine with the right command; a refused save; the
 //! engine's events (replacements.txt edited elsewhere, the model changed);
-//! the format guide's dialog; and the page's state going, with what was
+//! the format guide's dialog; an assistant's suggestions ticked, approved and
+//! turned down; and the page's state going, with what was
 //! typed saved, when the page closes. The same with real keys and mouse on a
 //! real window is `scripts/words.ps1`, on a Windows runner. One test, so the
 //! testing backend (with its event loop) is set up once.
@@ -15,7 +16,10 @@ use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use scribe_core::events::CoreEvent;
 use scribe_native::{
     nav::Page,
-    pages::words::fixtures::{self, FixtureWords},
+    pages::words::{
+        engine::Review,
+        fixtures::{self, FixtureWords, reviews},
+    },
     state::ShellState,
     window::MainWindow,
 };
@@ -497,6 +501,136 @@ fn the_words_page_works_on_the_fixture_engine() {
         main.words().is_none(),
         "the page's state goes with the page"
     );
+
+    // ---- suggestions: Review opens Words at the card ----
+    let mut review = reviews::many();
+    review.decided = reviews::decisions().decided;
+    engine.set_review(review);
+    main.review_suggestions();
+    pump(&main);
+    assert_eq!(ui.get_page_title(), "Words");
+    assert!(with_role(&ui, "Suggestions", AccessibleRole::Groupbox).is_some());
+    assert!(says(&ui, "7 waiting"));
+    let waiting = || with_role(&ui, "Waiting suggestions", AccessibleRole::List).unwrap();
+    assert_eq!(waiting().accessible_item_count(), Some(5));
+    // Nothing is ticked, and the buttons are off.
+    let tick = |pair: &str| {
+        with_role(&ui, pair, AccessibleRole::Checkbox).unwrap_or_else(|| panic!("{pair}'s box"))
+    };
+    const LARK: &str = "lark spur → Larkspur";
+    const STREET: &str = "main street → 12 Main Street";
+    const FIG: &str = "fig jam board → FigJam board";
+    for pair in [LARK, STREET, FIG] {
+        assert_eq!(tick(pair).accessible_checked(), Some(false), "{pair}");
+        assert!(with_role(&ui, pair, AccessibleRole::ListItem).is_some());
+    }
+    assert_eq!(button(&ui, "Approve").accessible_enabled(), Some(false));
+    assert_eq!(button(&ui, "Turn down").accessible_enabled(), Some(false));
+    // What a screen reader hears of a row.
+    assert!(says(
+        &ui,
+        "Claude Code says: \u{201c}The project's package and domain are named Larkspur.\u{201d}"
+    ));
+    assert!(says(
+        &ui,
+        "Would have changed 7 of your last 500 dictations."
+    ));
+    assert!(says(&ui, "Contains a number."));
+    // The examples, by mouse, on this row only.
+    const BEFORE: &str = "Before: Open the lark spur repo and run the tests.";
+    assert!(!says(&ui, BEFORE));
+    click(&button(&ui, "Show examples: lark spur"));
+    pump(&main);
+    assert!(says(&ui, BEFORE));
+    assert!(says(
+        &ui,
+        "After: Open the Larkspur repo and run the tests."
+    ));
+    assert!(with_role(&ui, "Show examples: fig jam board", AccessibleRole::Button).is_some());
+    click(&button(&ui, "Hide examples: lark spur"));
+    pump(&main);
+    assert!(!says(&ui, BEFORE));
+    // Ticked by mouse, and by keyboard: Space on the focused box.
+    click(&tick(LARK));
+    pump(&main);
+    assert_eq!(tick(LARK).accessible_checked(), Some(true));
+    assert_eq!(button(&ui, "Approve").accessible_enabled(), Some(true));
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(tick(LARK).accessible_checked(), Some(false));
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(tick(LARK).accessible_checked(), Some(true));
+    // One comes in above: the tick stays with its row, and so does the
+    // keyboard's focus.
+    let page = main.words().unwrap();
+    let count = engine.suggest(reviews::newcomer());
+    page.on_event(&CoreEvent::SuggestionsChanged { waiting: count });
+    pump(&main);
+    assert!(says(&ui, "8 waiting"));
+    assert_eq!(
+        tick("rose berry → Roseberry").accessible_checked(),
+        Some(false)
+    );
+    assert_eq!(tick(LARK).accessible_checked(), Some(true));
+    press(&ui, " ");
+    pump(&main);
+    assert_eq!(
+        tick(LARK).accessible_checked(),
+        Some(false),
+        "the focus stayed on its row"
+    );
+    press(&ui, " ");
+    pump(&main);
+    // Approve, by mouse: the rule is made, said, and in the list below.
+    let rules = engine.info().rows.len();
+    click(&button(&ui, "Approve"));
+    pump(&main);
+    assert!(heard(&engine, "approve s-larkspur"), "{:?}", engine.calls());
+    assert!(says(&ui, "lark spur is now written as Larkspur."));
+    assert!(says(
+        &ui,
+        &format!("{} replacements in replacements.txt", rules + 1)
+    ));
+    assert!(with_role(&ui, LARK, AccessibleRole::Checkbox).is_none());
+    // A refused one says why, and stays ticked.
+    engine.fail_next("Could not save replacements.txt.");
+    tick(FIG).invoke_accessible_default_action();
+    pump(&main);
+    button(&ui, "Approve").invoke_accessible_default_action();
+    pump(&main);
+    assert!(says(&ui, "Could not save replacements.txt."));
+    assert_eq!(tick(FIG).accessible_checked(), Some(true));
+    // Turn down.
+    button(&ui, "Turn down").invoke_accessible_default_action();
+    pump(&main);
+    assert!(heard(&engine, "turn-down s-fig"), "{:?}", engine.calls());
+    assert!(says(&ui, "Turned down. It won't be suggested again."));
+    assert!(!says(&ui, "Could not save replacements.txt."));
+    // All of them.
+    button(&ui, "Show 1 more").invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(waiting().accessible_item_count(), Some(6));
+    // The decided ones, shut at first; the one that is off comes back on.
+    assert!(with_role(&ui, "Decided suggestions", AccessibleRole::List).is_none());
+    button(&ui, "Decided in the last 30 days: 9").invoke_accessible_default_action();
+    pump(&main);
+    assert!(with_role(&ui, "Decided suggestions", AccessibleRole::List).is_some());
+    assert!(says(
+        &ui,
+        "From Claude Code. You put this back twice, so the rule is off."
+    ));
+    button(&ui, "Turn it back on: will oh").invoke_accessible_default_action();
+    pump(&main);
+    assert!(heard(&engine, "approve s-willow"), "{:?}", engine.calls());
+    assert!(says(&ui, "will oh is now written as Willow."));
+    // Without any, no card.
+    engine.set_review(Review::default());
+    page.on_event(&CoreEvent::SuggestionsChanged { waiting: 0 });
+    pump(&main);
+    assert!(with_role(&ui, "Suggestions", AccessibleRole::Groupbox).is_none());
+    main.navigate(Page::ModelsLanguage);
+    pump(&main);
 
     // ---- what was typed is saved when the page closes ----
     main.navigate(Page::Words);
