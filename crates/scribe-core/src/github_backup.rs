@@ -24,14 +24,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use chrono::{Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, FixedOffset, Local, TimeZone, Timelike};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::day_file::{self, Removed};
+use crate::day_file::{self, Place, Removed};
 use crate::error::CommandError;
 use crate::transcript::Transcript;
+
+mod zones;
+pub(crate) use zones::{Zone, ZonesSeen};
 
 const API_BASE: &str = "https://api.github.com";
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -399,8 +402,9 @@ impl<'a> GitHubBackup<'a> {
             by_day.entry(day_of(item)).or_default().push(item);
         }
         // A day whose last entry here was deleted has a file to change too.
-        for gone in removed.iter().filter(|gone| gone.note == note) {
-            by_day.entry(gone.day.clone()).or_default();
+        let removed = || removed.iter().filter(|gone| gone.note == note);
+        for day in removed().flat_map(Removed::days) {
+            by_day.entry(day.to_string()).or_default();
         }
 
         let mut days = Vec::new();
@@ -411,10 +415,8 @@ impl<'a> GitHubBackup<'a> {
             } else {
                 render_day(&day, &day_items, note)
             };
-            let gone: Vec<Removed> = removed
-                .iter()
-                .filter(|gone| gone.note == note && gone.day == day)
-                .cloned()
+            let gone = removed()
+                .filter_map(|gone| gone.only_on(|other| other == day))
                 .collect();
             let folder = if note { "" } else { "transcripts/" };
             days.push(Day {
@@ -896,10 +898,11 @@ struct RemoteFile {
 /// The local calendar day an entry is filed under, so the file names match
 /// what the owner sees on his clock, not UTC.
 fn day_of(item: &Transcript) -> String {
-    item.created_at
-        .with_timezone(&Local)
-        .format("%Y-%m-%d")
-        .to_string()
+    day_at(&item.created_at.with_timezone(&Local))
+}
+
+fn day_at<Tz: TimeZone>(at: &DateTime<Tz>) -> String {
+    at.date_naive().format("%Y-%m-%d").to_string()
 }
 
 /// One day's file from the notes, or the dictations, of that day alone.
@@ -912,11 +915,25 @@ fn render_day(day: &str, items: &[&Transcript], note: bool) -> String {
 }
 
 /// What the next sync takes out of the backup when `item`, as it is now, is
-/// deleted or its words are replaced.
-pub(crate) fn removal_of(item: &Transcript) -> Vec<Removed> {
-    let day = day_of(item);
-    let rendered = render_day(&day, &[item], item.is_note);
-    day_file::removed(&day, item.is_note, &rendered)
+/// deleted or its words are replaced: from the file of the day it has in each
+/// time zone the backup may have been written in.
+pub(crate) fn removal_of(item: &Transcript, zones: &ZonesSeen) -> Vec<Removed> {
+    let offsets = zones.offsets_of(item).into_iter();
+    let places: Vec<Place> = offsets
+        .filter_map(|offset| {
+            let there = FixedOffset::east_opt(offset * 60)?;
+            let at = item.created_at.with_timezone(&there);
+            Some(Place {
+                day: day_at(&at),
+                time: format_time(&at),
+            })
+        })
+        .collect();
+    let Some((first, also)) = places.split_first() else {
+        return Vec::new();
+    };
+    let rendered = render_day(&first.day, &[item], item.is_note);
+    day_file::removed(first, also, item.is_note, &rendered)
 }
 
 /// The day component of a daily file path (the file stem), used in the commit
@@ -937,7 +954,7 @@ fn render_daily(day: &str, notes: &[&Transcript]) -> String {
         .unwrap_or_else(|_| day.to_string());
     let mut out = format!("# {heading}\n\n");
     for note in notes {
-        out.push_str(&format!("**{}**\n\n", format_time(note.created_at)));
+        out.push_str(&format!("**{}**\n\n", local_time(note)));
         out.push_str(note.text.trim());
         out.push('\n');
         // Show a summary only when the note has actually been analyzed — no
@@ -969,7 +986,7 @@ fn render_transcripts_daily(day: &str, transcripts: &[&Transcript]) -> String {
         .unwrap_or_else(|_| day.to_string());
     let mut out = format!("# {heading}\n\n");
     for transcript in transcripts {
-        out.push_str(&format!("**{}**\n\n", format_time(transcript.created_at)));
+        out.push_str(&format!("**{}**\n\n", local_time(transcript)));
         out.push_str(transcript.text.trim());
         out.push('\n');
         out.push('\n');
@@ -977,16 +994,20 @@ fn render_transcripts_daily(day: &str, transcripts: &[&Transcript]) -> String {
     out
 }
 
-/// 12-hour local time like "3:51 PM" (no leading zero on the hour).
-fn format_time(at: chrono::DateTime<chrono::Utc>) -> String {
-    let local = at.with_timezone(&Local);
-    let (hour12, meridiem) = match local.hour() {
+/// The time an entry is written with, on the PC's clock.
+fn local_time(item: &Transcript) -> String {
+    format_time(&item.created_at.with_timezone(&Local))
+}
+
+/// 12-hour time like "3:51 PM" (no leading zero on the hour).
+fn format_time(at: &impl Timelike) -> String {
+    let (hour12, meridiem) = match at.hour() {
         0 => (12, "AM"),
         hour @ 1..=11 => (hour, "AM"),
         12 => (12, "PM"),
         hour => (hour - 12, "PM"),
     };
-    format!("{}:{:02} {}", hour12, local.minute(), meridiem)
+    format!("{}:{:02} {}", hour12, at.minute(), meridiem)
 }
 
 /// Percent-encodes a Contents-API path, keeping '/' as the segment separator
@@ -1144,11 +1165,12 @@ mod tests {
     /// many files it wrote.
     fn sync_db(db: &crate::db::Database, github: &FakeGitHub, seen: &mut DaysSeen) -> u32 {
         let rows = db.search_dictation_transcripts(100, 0).unwrap().transcripts;
-        let removed = db.github_removed().unwrap();
+        let removed = db.github_removed_from("alice/notes").unwrap();
         let report = backup_to(github)
             .sync_all_transcripts(&rows, &removed, seen)
             .unwrap();
-        db.forget_github_removed(&removed).unwrap();
+        db.forget_github_removed("alice/notes", &removed, &[])
+            .unwrap();
         report.files_written
     }
 

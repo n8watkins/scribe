@@ -328,6 +328,7 @@ pub fn fix(
         .db()?
         .change_words(transcript_id, place, written)?;
     crate::voice_files::text_changed(core.backend().dirs(), &fixed);
+    notify_backup(core);
     Ok(fixed)
 }
 
@@ -436,6 +437,7 @@ pub fn put_back(
     }
     let transcript = transcript?;
     crate::voice_files::text_changed(core.backend().dirs(), &transcript);
+    notify_backup(core);
     Ok(PutBack {
         transcript,
         rule_is_off,

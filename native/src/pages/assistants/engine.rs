@@ -240,7 +240,7 @@ impl AssistantsEngine for CoreAssistants {
                 Undone::Removed
             }
         };
-        data_hygiene::delete_transcript(self.core.backend(), id)?;
+        data_hygiene::delete_transcript(&self.core, id)?;
         Ok(undone)
     }
 }

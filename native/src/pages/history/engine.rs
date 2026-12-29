@@ -170,7 +170,7 @@ impl HistoryEngine for CoreHistory {
     }
 
     fn delete(&self, id: &str) -> Result<(), CommandError> {
-        data_hygiene::delete_transcript(self.0.backend(), id)
+        data_hygiene::delete_transcript(&self.0, id)
     }
 
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {

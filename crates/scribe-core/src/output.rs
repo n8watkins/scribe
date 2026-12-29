@@ -3904,7 +3904,7 @@ mod tests {
             }
             let clip = entry.audio_path.clone().unwrap();
             let copied = voice_file_of(state, &entry.id, || {
-                crate::data_hygiene::delete_transcript(state, &entry.id).unwrap();
+                crate::data_hygiene::delete_transcript(&test.core, &entry.id).unwrap();
                 std::fs::write(&clip, b"RIFF still open").unwrap();
             });
             assert_eq!(copied.unwrap_err().code, "transcript_audio_missing");

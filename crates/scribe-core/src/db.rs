@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
@@ -6,6 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::{
     day_file::Removed,
     error::CommandError,
+    github_backup::{Zone, ZonesSeen},
     hotkey_uses::{HotkeyUse, HotkeyUseCount, HotkeyUses},
     import::ImportReport,
     local_day::{created_at_bound, today_bounds},
@@ -42,9 +44,17 @@ const COUNT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis
 /// The entries deleted or edited here that the next sync takes out of the
 /// GitHub backup (`day_file::Removed`), as JSON. No text, only hashes.
 const GITHUB_REMOVED_KEY: &str = "github_removed_entries";
-/// The most entries [`GITHUB_REMOVED_KEY`] holds: past it the oldest go,
-/// should a backup that was set up once never sync again.
+/// The most entries [`GITHUB_REMOVED_KEY`] holds, for all repositories: past
+/// it the oldest go, should a backup that was set up once never sync again.
 const GITHUB_REMOVED_LIMIT: usize = 10_000;
+/// The repositories this computer was connected to for its backup, the last
+/// one last, as JSON. It stays when GitHub is disconnected, and is not there
+/// for someone who never used the backup.
+const GITHUB_REPOS_KEY: &str = "github_backup_repos";
+/// The time zones it backed up in, the last one last, as JSON.
+const GITHUB_ZONES_KEY: &str = "github_backup_zones";
+/// The most of either that is remembered.
+const GITHUB_PLACES_LIMIT: usize = 8;
 /// The replacements this computer last put in the GitHub backup, with their
 /// repository, as JSON (`note_sync`).
 const GITHUB_REPLACEMENTS_KEY: &str = "github_replacements_uploaded";
@@ -399,43 +409,174 @@ impl Database {
         Ok(())
     }
 
+    /// A list stored as JSON under `key`; an empty one when it cannot be read.
+    fn stored_list<T: serde::de::DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> Result<Option<Vec<T>>, CommandError> {
+        let value = self.get_setting_value(key)?;
+        Ok(value.map(|value| serde_json::from_str(&value).unwrap_or_default()))
+    }
+
     /// The entries deleted or edited here since they were last taken out of
     /// the GitHub backup.
     pub fn github_removed(&self) -> Result<Vec<Removed>, CommandError> {
-        let value = self.get_setting_value(GITHUB_REMOVED_KEY)?;
-        Ok(value
-            .and_then(|value| serde_json::from_str(&value).ok())
-            .unwrap_or_default())
+        Ok(self.stored_list(GITHUB_REMOVED_KEY)?.unwrap_or_default())
     }
 
-    /// `done` were taken out of the backup: only what was removed since is
-    /// still to do.
-    pub fn forget_github_removed(&self, done: &[Removed]) -> Result<(), CommandError> {
+    /// Those of them still to be taken out of `repo`.
+    pub fn github_removed_from(&self, repo: &str) -> Result<Vec<Removed>, CommandError> {
+        let mut removed = self.github_removed()?;
+        removed.retain(|entry| entry.repos.is_empty() || is_among(&entry.repos, repo));
+        Ok(removed)
+    }
+
+    /// `done` are known not to be in `repo` any more, but for the files of
+    /// the days in `days_left`. What was removed since, and what is still in
+    /// another repository, stays to do.
+    pub fn forget_github_removed(
+        &self,
+        repo: &str,
+        done: &[Removed],
+        days_left: &[String],
+    ) -> Result<(), CommandError> {
         if done.is_empty() {
             return Ok(());
         }
-        let mut left = self.github_removed()?;
+        let mut counts: HashMap<&Removed, usize> = HashMap::new();
         for entry in done {
-            if let Some(at) = left.iter().position(|other| other == entry) {
-                left.remove(at);
+            *counts.entry(entry).or_default() += 1;
+        }
+        let known = self.github_repos()?;
+        let mut left = Vec::new();
+        for mut entry in self.github_removed()? {
+            match counts.get_mut(&entry) {
+                Some(count) if *count > 0 => *count -= 1,
+                _ => {
+                    left.push(entry);
+                    continue;
+                }
+            }
+            // Only the files not reached are looked in again: in one that was,
+            // the same words at another place would be another entry.
+            let unreached = |day: &str| days_left.iter().any(|left| left == day);
+            if let Some(mut rest) = entry.only_on(unreached) {
+                rest.repos = vec![repo.to_string()];
+                left.push(rest);
+            }
+            if entry.repos.is_empty() {
+                entry.repos.clone_from(&known);
+            }
+            entry.repos.retain(|other| !same_repo(other, repo));
+            if !entry.repos.is_empty() {
+                left.push(entry);
             }
         }
         self.upsert_setting(GITHUB_REMOVED_KEY, &serde_json::to_string(&left)?)
     }
 
-    /// The person deleted `item`, or replaced its words: this version of it
-    /// leaves the GitHub backup too at the next sync. Nothing while no
-    /// repository was ever set up. Entries that go by age or with "Clear
-    /// history" are not noted here: the backup is there to outlive them. Nor
-    /// is a note still held from the backup ([`Self::save_held_note`]).
-    fn leaves_github_too(&self, item: &Transcript) -> Result<(), CommandError> {
-        if self.get_settings()?.github_repo.trim().is_empty()
-            || self.is_held(&item.id, Utc::now())?
-        {
+    /// The repositories this computer was ever connected to, as far as it
+    /// knows. Before it kept the list, the one its replacements went to.
+    fn github_repos(&self) -> Result<Vec<String>, CommandError> {
+        let mut repos = match self.stored_list(GITHUB_REPOS_KEY)? {
+            Some(repos) => repos,
+            None => {
+                let uploaded = self.uploaded_replacements()?;
+                uploaded.map(|(repo, _)| repo).into_iter().collect()
+            }
+        };
+        let now = self.get_settings()?.github_repo;
+        if !now.trim().is_empty() && !is_among(&repos, &now) {
+            repos.push(now);
+        }
+        Ok(repos)
+    }
+
+    /// Remembers that the backup goes to `repo`, for what is deleted once it
+    /// is disconnected. What was deleted before is looked for there too: it
+    /// can be the old repository under a new name, or a copy of it.
+    pub fn remember_github_repo(&self, repo: &str) -> Result<(), CommandError> {
+        let stored: Option<Vec<String>> = self.stored_list(GITHUB_REPOS_KEY)?;
+        let last = stored.as_ref().and_then(|repos| repos.last());
+        if repo.trim().is_empty() || last.is_some_and(|last| last == repo) {
+            return Ok(());
+        }
+        let mut repos = self.github_repos()?;
+        if !stored.is_some_and(|stored| is_among(&stored, repo)) {
+            let mut removed = self.github_removed()?;
+            for entry in &mut removed {
+                // None named is every one, this one included.
+                if !entry.repos.is_empty() && !is_among(&entry.repos, repo) {
+                    entry.repos.push(repo.to_string());
+                }
+            }
+            if !removed.is_empty() {
+                self.upsert_setting(GITHUB_REMOVED_KEY, &serde_json::to_string(&removed)?)?;
+            }
+        }
+        repos.retain(|other| !same_repo(other, repo));
+        repos.push(repo.to_string());
+        let extra = repos.len().saturating_sub(GITHUB_PLACES_LIMIT);
+        repos.drain(..extra);
+        self.upsert_setting(GITHUB_REPOS_KEY, &serde_json::to_string(&repos)?)
+    }
+
+    /// Remembers the time zone the PC is in: the files of a backup that
+    /// begins are named and timed by it.
+    pub fn remember_github_zone(&self) -> Result<(), CommandError> {
+        let here = Zone::here();
+        let mut zones: Vec<Zone> = self.stored_list(GITHUB_ZONES_KEY)?.unwrap_or_default();
+        if zones.last() == Some(&here) {
+            return Ok(());
+        }
+        zones.retain(|zone| *zone != here);
+        zones.push(here);
+        let extra = zones.len().saturating_sub(GITHUB_PLACES_LIMIT);
+        zones.drain(..extra);
+        self.upsert_setting(GITHUB_ZONES_KEY, &serde_json::to_string(&zones)?)
+    }
+
+    /// The time zones the backup's files may have been written in.
+    fn github_zones(&self) -> Result<ZonesSeen, CommandError> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT utc_offset_minutes, MAX(created_at) FROM transcripts
+                 WHERE utc_offset_minutes IS NOT NULL GROUP BY utc_offset_minutes",
+            )
+            .map_err(CommandError::database)?;
+        let recorded_at = statement
+            .query_map([], |row| Ok((row.get(0)?, optional_date(row.get(1)?))))
+            .map_err(CommandError::database)?
+            .collect::<Result<Vec<(i32, Option<DateTime<Utc>>)>, _>>()
+            .map_err(CommandError::database)?
+            .into_iter()
+            .filter_map(|(offset, at)| Some((offset, at?)))
+            .collect();
+        Ok(ZonesSeen {
+            backed_up_in: self.stored_list(GITHUB_ZONES_KEY)?.unwrap_or_default(),
+            recorded_at,
+        })
+    }
+
+    /// The person deleted `items`, or replaced their words: this version of
+    /// them leaves the GitHub backup too at the next sync, also when GitHub is
+    /// disconnected now and connected again later. Nothing is noted for
+    /// someone who never connected a repository. Entries that go by age or
+    /// with "Clear history" are not noted here: the backup is there to
+    /// outlive them. Nor is a note still held from the backup
+    /// ([`Self::save_held_note`]).
+    fn leaves_github_too(&self, items: &[Transcript]) -> Result<(), CommandError> {
+        if items.is_empty() || self.github_repos()?.is_empty() {
             return Ok(());
         }
         let mut removed = self.github_removed()?;
-        removed.extend(crate::github_backup::removal_of(item));
+        let zones = self.github_zones()?;
+        for item in items {
+            if !self.is_held(&item.id, Utc::now())? {
+                removed.extend(crate::github_backup::removal_of(item, &zones));
+            }
+        }
         let extra = removed.len().saturating_sub(GITHUB_REMOVED_LIMIT);
         removed.drain(..extra);
         self.upsert_setting(GITHUB_REMOVED_KEY, &serde_json::to_string(&removed)?)
@@ -444,13 +585,19 @@ impl Database {
     /// The replacements this computer last uploaded to `repo`; none when it
     /// never did.
     pub fn github_replacements(&self, repo: &str) -> Result<Vec<TextReplacement>, CommandError> {
-        let value = self.get_setting_value(GITHUB_REPLACEMENTS_KEY)?;
-        let stored: Option<(String, Vec<TextReplacement>)> =
-            value.and_then(|value| serde_json::from_str(&value).ok());
-        Ok(stored
+        Ok(self
+            .uploaded_replacements()?
             .filter(|(stored_repo, _)| stored_repo == repo)
             .map(|(_, rows)| rows)
             .unwrap_or_default())
+    }
+
+    /// The replacements last uploaded, and the repository they went to.
+    fn uploaded_replacements(
+        &self,
+    ) -> Result<Option<(String, Vec<TextReplacement>)>, CommandError> {
+        let value = self.get_setting_value(GITHUB_REPLACEMENTS_KEY)?;
+        Ok(value.and_then(|value| serde_json::from_str(&value).ok()))
     }
 
     pub fn save_github_replacements(
@@ -1031,13 +1178,11 @@ impl Database {
         }
         // Nor in the one on GitHub. The restore is done: a note that cannot
         // be made leaves the old words there, and fails nothing here.
-        for before in &replaced_entries {
-            if let Err(error) = self.leaves_github_too(before) {
-                log::warn!(
-                    "A replaced entry stays in the GitHub backup: {}",
-                    error.message
-                );
-            }
+        if let Err(error) = self.leaves_github_too(&replaced_entries) {
+            log::warn!(
+                "Replaced entries stay in the GitHub backup: {}",
+                error.message
+            );
         }
         Ok(ImportReport {
             imported,
@@ -1283,7 +1428,7 @@ impl Database {
         };
 
         if transcript.text.trim() != text {
-            self.leaves_github_too(&transcript)?;
+            self.leaves_github_too(std::slice::from_ref(&transcript))?;
         }
         let metadata = metadata_for_text(text);
         transcript.text = text.to_string();
@@ -1335,7 +1480,7 @@ impl Database {
 
     pub fn delete_transcript(&self, id: &str) -> Result<(), CommandError> {
         if let Some(transcript) = self.get_transcript_by_id(id)? {
-            self.leaves_github_too(&transcript)?;
+            self.leaves_github_too(std::slice::from_ref(&transcript))?;
         }
         let clips = self.clip_paths(
             "SELECT audio_path FROM transcripts WHERE id = ?1 AND audio_path IS NOT NULL",
@@ -1986,6 +2131,15 @@ fn transcript_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Transcript> 
         origin: optional_enum_from_json(row.get(19)?),
         saved_by: row.get(20)?,
     })
+}
+
+/// GitHub takes `Alice/Notes` and `alice/notes` for one repository.
+fn same_repo(one: &str, other: &str) -> bool {
+    one.trim().eq_ignore_ascii_case(other.trim())
+}
+
+fn is_among(repos: &[String], repo: &str) -> bool {
+    repos.iter().any(|other| same_repo(other, repo))
 }
 
 pub(crate) fn optional_date(value: Option<String>) -> Option<DateTime<Utc>> {

@@ -22,7 +22,10 @@ use sha2::{Digest, Sha256};
 
 /// An entry the person deleted here, or the words an edit replaced, for the
 /// next sync to take out of the backup. Its text is not kept: only a hash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Scribe up to 0.22.0 reads and writes the first four fields only, and drops
+/// the others when it changes the list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Removed {
     /// The day's file, `2026-06-12`.
@@ -32,6 +35,51 @@ pub struct Removed {
     /// The entry's time as the file writes it, `3:51 PM`.
     pub time: String,
     hash: String,
+    /// Where else it can be: the same moment in the other time zones a backup
+    /// may have been written in, the likelier first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also: Vec<Place>,
+    /// The repositories it is still to be taken out of; none named is every
+    /// one this computer backed up to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
+}
+
+/// A day's file and a time in it, as in [`Removed`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Place {
+    pub day: String,
+    pub time: String,
+}
+
+impl Removed {
+    fn places(&self) -> impl Iterator<Item = (&str, &str)> {
+        let first = (self.day.as_str(), self.time.as_str());
+        let also = self.also.iter();
+        std::iter::once(first).chain(also.map(|place| (place.day.as_str(), place.time.as_str())))
+    }
+
+    /// The days whose files can hold it.
+    pub fn days(&self) -> impl Iterator<Item = &str> {
+        self.places().map(|(day, _)| day)
+    }
+
+    /// The same, only in the files of these days. `None` when it is in none.
+    pub fn only_on(&self, wanted: impl Fn(&str) -> bool) -> Option<Self> {
+        let mut places = self.places().filter(|(day, _)| wanted(day));
+        let (day, time) = places.next()?;
+        Some(Self {
+            day: day.to_string(),
+            time: time.to_string(),
+            also: places
+                .map(|(day, time)| Place {
+                    day: day.to_string(),
+                    time: time.to_string(),
+                })
+                .collect(),
+            ..self.clone()
+        })
+    }
 }
 
 /// An entry as a file holds it: its time line and what is under it.
@@ -134,25 +182,43 @@ fn render(top: &str, entries: &[Entry]) -> String {
     out
 }
 
-/// What an entry written as `rendered` in `day`'s file leaves behind when it
-/// is deleted here (more than one when its text holds a time line itself).
-pub fn removed(day: &str, note: bool, rendered: &str) -> Vec<Removed> {
+/// What an entry written as `rendered` leaves behind when it is deleted here
+/// (more than one when its text holds a time line itself). `first` is where
+/// the files have it, and `also` where else they can.
+pub fn removed(first: &Place, also: &[Place], note: bool, rendered: &str) -> Vec<Removed> {
     parse(rendered)
         .entries
         .iter()
-        .map(|entry| Removed {
-            day: day.to_string(),
-            note,
-            time: entry.time.clone(),
-            hash: entry.hash(note),
+        .enumerate()
+        .map(|(at, entry)| {
+            // Only the entry's own time line is another in another time zone.
+            let time_in = |place: &Place| match at {
+                0 => place.time.clone(),
+                _ => entry.time.clone(),
+            };
+            Removed {
+                day: first.day.clone(),
+                note,
+                time: time_in(first),
+                hash: entry.hash(note),
+                also: also
+                    .iter()
+                    .map(|place| Place {
+                        day: place.day.clone(),
+                        time: time_in(place),
+                    })
+                    .collect(),
+                repos: Vec::new(),
+            }
         })
         .collect()
 }
 
 /// The day's file to write: `here`, the entries on this computer as a file
 /// of their own, together with what only `there`, the backup's file, has,
-/// less what was `removed` here. In the order of the day. `None` when there
-/// is nothing to write: no entry here, and nothing to take out there.
+/// less what was `removed` here and can be in this file. In the order of the
+/// day. `None` when there is nothing to write: no entry here, and nothing to
+/// take out there.
 pub fn merge(here: &str, there: Option<&str>, removed: &[Removed], note: bool) -> Option<String> {
     let Some(there) = there.map(parse) else {
         return (!here.is_empty()).then(|| here.to_string());
@@ -160,7 +226,9 @@ pub fn merge(here: &str, there: Option<&str>, removed: &[Removed], note: bool) -
     let here = parse(here);
     let mut only_there = there.entries;
     // Entries here are matched by time and words first, then by words alone
-    // (the computer's time zone changed since the file was written).
+    // (the computer's time zone changed since the file was written). What was
+    // removed goes in between: another entry here with the same words must
+    // not be taken for it, and be written again beside it.
     let mut unmatched = Vec::new();
     for entry in &here.entries {
         let same = only_there
@@ -173,22 +241,25 @@ pub fn merge(here: &str, there: Option<&str>, removed: &[Removed], note: bool) -
             None => unmatched.push(entry),
         }
     }
+    let mut taken_out = false;
+    for gone in removed {
+        // One entry at most, in the likeliest place that has it.
+        let at = gone.places().find_map(|(_, time)| {
+            only_there
+                .iter()
+                .position(|other| other.time == time && other.hash(note) == gone.hash)
+        });
+        if let Some(at) = at {
+            only_there.remove(at);
+            taken_out = true;
+        }
+    }
     for entry in unmatched {
         if let Some(at) = only_there
             .iter()
             .position(|other| other.words(note) == entry.words(note))
         {
             only_there.remove(at);
-        }
-    }
-    let mut taken_out = false;
-    for gone in removed {
-        if let Some(at) = only_there
-            .iter()
-            .position(|other| other.time == gone.time && other.hash(note) == gone.hash)
-        {
-            only_there.remove(at);
-            taken_out = true;
         }
     }
     if here.entries.is_empty() && !taken_out {
@@ -210,6 +281,13 @@ pub fn merge(here: &str, there: Option<&str>, removed: &[Removed], note: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn place(day: &str, time: &str) -> Place {
+        Place {
+            day: day.into(),
+            time: time.into(),
+        }
+    }
 
     fn file(entries: &[(&str, &str)]) -> String {
         let entries: Vec<Entry> = entries
@@ -247,7 +325,8 @@ mod tests {
     #[test]
     fn a_deleted_entry_leaves_and_an_identical_one_stays() {
         let there = file(&[("9:00 AM", "yes"), ("9:30 AM", "yes"), ("9:40 AM", "no")]);
-        let gone = removed("2026-06-12", false, &file(&[("9:30 AM", "yes")]));
+        let at = place("2026-06-12", "9:30 AM");
+        let gone = removed(&at, &[], false, &file(&[("9:30 AM", "yes")]));
         // The day's other entries are still here ...
         assert_eq!(
             merge(
@@ -286,11 +365,83 @@ mod tests {
             merge(
                 "",
                 Some(&other),
-                &removed("2026-06-12", false, &here),
+                &removed(&place("2026-06-12", "2:00 PM"), &[], false, &here),
                 false
             )
             .unwrap(),
             file(&[("1:00 PM", "other")])
+        );
+        // Written in another time zone, only its own time line differs.
+        let there = other.replace("2:00 PM", "5:00 PM");
+        let also = [place("2026-06-12", "5:00 PM")];
+        let gone = removed(&place("2026-06-12", "2:00 PM"), &also, false, &here);
+        assert_eq!(
+            merge("", Some(&there), &gone, false).unwrap(),
+            file(&[("1:00 PM", "other")])
+        );
+    }
+
+    /// Both places hold the same words: only the likelier one is the entry.
+    #[test]
+    fn a_removed_entry_takes_one_line_of_a_file_at_most() {
+        let there = file(&[("9:00 AM", "yes"), ("12:00 PM", "yes")]);
+        let also = [
+            place("2026-06-12", "9:00 AM"),
+            place("2026-06-13", "9:00 AM"),
+        ];
+        let at = place("2026-06-12", "12:00 PM");
+        let gone = removed(&at, &also, false, &file(&[("12:00 PM", "yes")]));
+        assert_eq!(
+            merge("", Some(&there), &gone, false).unwrap(),
+            file(&[("9:00 AM", "yes")])
+        );
+        assert_eq!(
+            gone[0].days().collect::<Vec<_>>(),
+            ["2026-06-12", "2026-06-12", "2026-06-13"]
+        );
+        let next_day = gone[0].only_on(|day| day == "2026-06-13").unwrap();
+        assert_eq!((&*next_day.time, next_day.also.len()), ("9:00 AM", 0));
+        assert_eq!(gone[0].only_on(|_| false), None);
+    }
+
+    /// The PC moved three hours: the entry still here must not be taken for
+    /// the deleted one, whose words it shares.
+    #[test]
+    fn a_deleted_entry_goes_though_another_here_has_its_words() {
+        let there = file(&[("6:00 AM", "yes"), ("9:00 AM", "yes")]);
+        let also = [place("2026-06-12", "6:00 AM")];
+        let deleted = file(&[("9:00 AM", "yes")]);
+        // In the new zone the deleted one is at 9:00 AM, as the other was.
+        let gone = removed(&place("2026-06-12", "9:00 AM"), &also, false, &deleted);
+        let here = file(&[("12:00 PM", "yes")]);
+        assert_eq!(merge(&here, Some(&there), &gone, false).unwrap(), here);
+    }
+
+    /// What Scribe 0.22.0 stored is read, and what it can use looks the same.
+    #[test]
+    fn the_stored_form_is_the_one_scribe_0_22_0_reads() {
+        let text = r#"{"day":"2026-06-12","note":true,"time":"3:51 PM","hash":"ab"}"#;
+        let old: Removed = serde_json::from_str(text).unwrap();
+        assert!(old.also.is_empty() && old.repos.is_empty());
+        assert_eq!(serde_json::to_string(&old).unwrap(), text);
+        // Its own struct, which skips what it does not know.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Before {
+            day: String,
+            note: bool,
+            time: String,
+            hash: String,
+        }
+        let new = Removed {
+            also: vec![place("2026-06-13", "1:51 AM")],
+            repos: vec!["alice/notes".into()],
+            ..old.clone()
+        };
+        let read: Before = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!(
+            (read.day, read.note, read.time, read.hash),
+            (old.day, old.note, old.time, old.hash)
         );
     }
 
