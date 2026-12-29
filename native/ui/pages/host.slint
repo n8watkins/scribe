@@ -45,7 +45,7 @@ import { LocalAiPage, LocalAiData, LocalAiField, LocalAiMore, LocalAiHead, Local
 export { LocalAiData, LocalAiField, LocalAiMore, LocalAiHead, LocalAiPill }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance, about, hotkeys, github-backup, your-data, words, transcribe, dictation, developer, microphone, home, models, local-ai }
+export enum PageKind { none, history, general, appearance, about, hotkeys, github-backup, your-data, words, transcribe, dictation, developer, microphone, home, models, local-ai, assistants }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -148,6 +148,9 @@ export component PageHost {
         compact: root.compact;
         narrow: root.narrow;
     }
+    // `PageKind.assistants`: its `AssistantsPage` goes here. Until then the
+    // page is empty under its title, and only a test copy started with
+    // `--unfinished-pages` can open it (`nav::unfinished`).
 }
 
 export component PageOverlays {

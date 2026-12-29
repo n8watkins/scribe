@@ -2,7 +2,8 @@
 //! fourteen pages, plus the opt-in Developer page just before About. Also
 //! the routes the engine asks for (the tray's "Open History", the hotkeys),
 //! mapped to pages. Plain data with no toolkit in it, tested on every
-//! system: every page is in the sidebar and has a route. It began as a copy
+//! system: every page is in the sidebar and has a route, except one still
+//! being built ([`unfinished`]), which has neither. It began as a copy
 //! of the Tauri app's `app/src/lib/navigation.ts`, which may differ.
 #![forbid(unsafe_code)]
 
@@ -19,6 +20,7 @@ pub enum Page {
     Hotkeys,
     LocalAi,
     GitHubBackup,
+    Assistants,
     YourData,
     Appearance,
     General,
@@ -33,7 +35,8 @@ pub struct Group {
     pub pages: Vec<Page>,
 }
 
-/// The sidebar without the Developer page (`NAV_GROUPS`).
+/// The sidebar without the Developer page (`NAV_GROUPS`) and without a page
+/// still being built ([`unfinished`]).
 const GROUPS: [(&str, &[Page]); 4] = [
     ("Use", &[Page::Home, Page::History, Page::TranscribeFile]),
     (
@@ -54,8 +57,9 @@ const GROUPS: [(&str, &[Page]); 4] = [
 ];
 
 impl Page {
-    /// Every page, Developer included, in the sidebar's order.
-    pub const ALL: [Page; 15] = [
+    /// Every page, Developer and the unfinished ones included, in the
+    /// sidebar's order.
+    pub const ALL: [Page; 16] = [
         Page::Home,
         Page::History,
         Page::TranscribeFile,
@@ -66,6 +70,7 @@ impl Page {
         Page::Hotkeys,
         Page::LocalAi,
         Page::GitHubBackup,
+        Page::Assistants,
         Page::YourData,
         Page::Appearance,
         Page::General,
@@ -86,6 +91,7 @@ impl Page {
             Page::Hotkeys => "Hotkeys",
             Page::LocalAi => "Local AI",
             Page::GitHubBackup => "GitHub backup",
+            Page::Assistants => "Assistants",
             Page::YourData => "Your data",
             Page::Appearance => "Appearance",
             Page::General => "General",
@@ -125,6 +131,7 @@ impl Page {
             Page::Hotkeys => "keyboard",
             Page::LocalAi => "sparkles",
             Page::GitHubBackup => "cloud",
+            Page::Assistants => "plug",
             Page::YourData => "shield-check",
             Page::Appearance => "palette",
             Page::General => "sliders",
@@ -149,10 +156,31 @@ pub fn groups(developer: bool) -> Vec<Group> {
         .collect()
 }
 
-/// Whether the sidebar shows `page`: every page but Developer, and
-/// Developer while developer settings are on.
+/// Whether `page` is still being built: in no group and without a route, so
+/// no user can open it. Only a test copy started with `--unfinished-pages`
+/// shows it (`this_copy::ThisCopy::unfinished_pages`). A finished page goes
+/// into `GROUPS`, gets its route and is no longer named here or in
+/// [`groups_with_unfinished`].
+pub fn unfinished(page: Page) -> bool {
+    page == Page::Assistants
+}
+
+/// [`groups`] with the unfinished pages where they will stand: Assistants
+/// under Connections, after GitHub backup.
+pub fn groups_with_unfinished(developer: bool) -> Vec<Group> {
+    let mut groups = groups(developer);
+    for group in &mut groups {
+        if group.title == "Connections" {
+            group.pages.push(Page::Assistants);
+        }
+    }
+    groups
+}
+
+/// Whether the sidebar shows `page` to a user: every finished page but
+/// Developer, and Developer while developer settings are on.
 pub fn shown(page: Page, developer: bool) -> bool {
-    page != Page::Developer || developer
+    !unfinished(page) && (page != Page::Developer || developer)
 }
 
 /// The page a route names (`routeToView`): the tray, the hotkeys and the
@@ -216,11 +244,15 @@ mod tests {
     ];
 
     /// The sidebar lists every page once, in the order of [`Page::ALL`], so
-    /// a page added there and to no group cannot go unreached. That each
-    /// entry opens its page is `tests/window.rs`.
+    /// a page added there and to no group cannot go unreached; an unfinished
+    /// one only in the sidebar that has those. That each entry opens its
+    /// page is `tests/window.rs`.
     #[test]
     fn every_page_is_in_the_sidebar() {
-        let listed: Vec<Page> = groups(true).into_iter().flat_map(|g| g.pages).collect();
+        let listed: Vec<Page> = groups_with_unfinished(true)
+            .into_iter()
+            .flat_map(|g| g.pages)
+            .collect();
         assert_eq!(listed, Page::ALL);
         for developer in [false, true] {
             for page in Page::ALL {
@@ -238,6 +270,33 @@ mod tests {
             }
         }
         assert!(groups(true).iter().all(|g| !g.title.is_empty()));
+    }
+
+    /// Assistants is still being built: no user's sidebar has it, with or
+    /// without developer settings, and no route leads to it.
+    #[test]
+    fn assistants_is_hidden_and_stands_after_github_backup() {
+        assert!(unfinished(Page::Assistants));
+        for developer in [false, true] {
+            assert!(!shown(Page::Assistants, developer));
+            assert!(
+                !groups(developer)
+                    .iter()
+                    .any(|g| g.pages.contains(&Page::Assistants))
+            );
+            // With it, the sidebar is the user's own but for that entry.
+            let mut with = groups_with_unfinished(developer);
+            assert_eq!(with[2].title, "Connections");
+            assert_eq!(
+                with[2].pages,
+                [Page::LocalAi, Page::GitHubBackup, Page::Assistants]
+            );
+            with[2].pages.pop();
+            assert_eq!(with, groups(developer));
+        }
+        for route in ["assistants", "assistant", "Assistants", "mcp", "plug"] {
+            assert_eq!(route_to_page(route), None, "route {route}");
+        }
     }
 
     #[test]
@@ -272,11 +331,11 @@ mod tests {
             assert_eq!(route_to_page(route), Some(page), "route {route}");
         }
         // Every page has a route but Developer, which is only shown while
-        // developer settings are on.
+        // developer settings are on, and a page still being built.
         for page in Page::ALL {
             assert_eq!(
                 ROUTES.iter().any(|(_, to)| *to == page),
-                page != Page::Developer,
+                page != Page::Developer && !unfinished(page),
                 "{}",
                 page.label()
             );
@@ -292,6 +351,6 @@ mod tests {
             assert_eq!(Page::from_label(page.label()), Some(page));
             assert_eq!(Page::from_index(page.index()), Some(page));
         }
-        assert_eq!(Page::from_index(15), None);
+        assert_eq!(Page::from_index(Page::ALL.len()), None);
     }
 }

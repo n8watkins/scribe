@@ -417,6 +417,7 @@ fn icon(name: &str) -> IconName {
         "keyboard" => IconName::Keyboard,
         "sparkles" => IconName::Sparkles,
         "cloud" => IconName::Cloud,
+        "plug" => IconName::Plug,
         "shield-check" => IconName::ShieldCheck,
         "palette" => IconName::Palette,
         "sliders" => IconName::Sliders,
@@ -428,8 +429,8 @@ fn icon(name: &str) -> IconName {
 
 /// The sidebar's groups as the window shows them: their headings in
 /// capitals (`.nav-group-label { text-transform: uppercase }`).
-pub fn nav_model(developer: bool) -> ModelRc<NavGroup> {
-    let groups: Vec<NavGroup> = nav::groups(developer)
+fn nav_model(groups: Vec<nav::Group>) -> ModelRc<NavGroup> {
+    let groups: Vec<NavGroup> = groups
         .into_iter()
         .map(|group| NavGroup {
             title: group.title.to_uppercase().into(),
@@ -508,6 +509,9 @@ pub struct MainWindow {
 struct Inner {
     window: RefCell<Option<ScribeWindow>>,
     dev: bool,
+    /// The sidebar also has the pages still being built
+    /// ([`MainWindow::show_unfinished_pages`]).
+    unfinished_pages: Cell<bool>,
     page: Cell<Page>,
     landed_on: RefCell<String>,
     hits: RefCell<Vec<&'static Entry>>,
@@ -691,6 +695,7 @@ impl MainWindow {
         let inner = Rc::new(Inner {
             window: RefCell::new(None),
             dev,
+            unfinished_pages: Cell::new(false),
             page: Cell::new(Page::Home),
             landed_on: RefCell::default(),
             hits: RefCell::default(),
@@ -950,6 +955,13 @@ impl MainWindow {
             );
         }
         Self { inner }
+    }
+
+    /// The sidebar also has the pages still being built, from the window's
+    /// next opening on: a test copy started with `--unfinished-pages`
+    /// (`ThisCopy::unfinished_pages`). Without this call nothing opens one.
+    pub fn show_unfinished_pages(&self) {
+        self.inner.unfinished_pages.set(true);
     }
 
     /// The window as the host reaches it from any thread.
@@ -1339,19 +1351,35 @@ impl Inner {
         }
     }
 
+    /// The sidebar's groups in this copy.
+    fn groups(&self) -> ModelRc<NavGroup> {
+        let developer = self.look.borrow().developer;
+        nav_model(if self.unfinished_pages.get() {
+            nav::groups_with_unfinished(developer)
+        } else {
+            nav::groups(developer)
+        })
+    }
+
+    /// Whether this copy's sidebar has `page`; no other page opens.
+    fn in_sidebar(&self, page: Page) -> bool {
+        nav::shown(page, self.look.borrow().developer)
+            || (self.unfinished_pages.get() && nav::unfinished(page))
+    }
+
     fn set_look(&self, look: Look) {
         let developer_changed = self.look.borrow().developer != look.developer;
         *self.look.borrow_mut() = look;
         let look = self.look.borrow().clone();
         // Developer turned off while its page is open: back to Home, as
         // today.
-        if !nav::shown(self.page.get(), look.developer) {
+        if !self.in_sidebar(self.page.get()) {
             self.page.set(Page::Home);
         }
         if let Some(ui) = self.window.borrow().as_ref() {
             apply_look(ui, &look);
             if developer_changed {
-                ui.set_groups(nav_model(look.developer));
+                ui.set_groups(self.groups());
             }
             self.show_page(ui);
         }
@@ -2374,7 +2402,7 @@ impl Inner {
     }
 
     fn navigate(&self, page: Page) {
-        if !nav::shown(page, self.look.borrow().developer) {
+        if !self.in_sidebar(page) {
             log::warn!(
                 "The {} page is not in the sidebar; staying put",
                 page.label()
@@ -2436,7 +2464,7 @@ impl Inner {
         let look = self.look.borrow().clone();
         apply_look(&ui, &look);
         ui.set_dev(self.dev);
-        ui.set_groups(nav_model(look.developer));
+        ui.set_groups(self.groups());
         self.show_page(&ui);
         let (dictation, can_start) = dictation_of(&self.state.view().status);
         ui.set_dictation(dictation);

@@ -470,6 +470,8 @@ mod tests {
             Hotkeys => &["ui/pages/hotkeys.slint", "src/pages/hotkeys/model.rs"],
             LocalAi => &["ui/pages/local_ai.slint"],
             GitHubBackup => &["ui/pages/github_backup.slint"],
+            // Its file goes here with the page (`nav::unfinished`).
+            Assistants => &[],
             YourData => &["ui/pages/your_data.slint"],
             Appearance => &["ui/pages/appearance.slint"],
             // Its Updates card is the update screens'.
@@ -544,11 +546,15 @@ mod tests {
 
     /// Every setting is found by typing its name, on the page that has it.
     /// The Developer page's rows are left out: it is for working on Scribe.
+    /// So are an unfinished page's, until users see the page.
     #[test]
     fn every_setting_is_found_by_its_name() {
         let mut count = 0;
         let mut missed = Vec::new();
-        for page in Page::ALL.into_iter().filter(|p| *p != Developer) {
+        for page in Page::ALL
+            .into_iter()
+            .filter(|p| crate::nav::shown(*p, false))
+        {
             for name in setting_names(page) {
                 if NOT_SETTINGS.contains(&name.as_str()) {
                     continue;
@@ -566,6 +572,22 @@ mod tests {
         // The rows are read from the pages' files: far fewer means the
         // reading broke, not that the settings went.
         assert!(count >= 40, "only {count} settings were read");
+    }
+
+    /// No search leads to a page still being built, whatever is typed.
+    #[test]
+    fn an_unfinished_page_is_never_found() {
+        let queries = INDEX.iter().map(|entry| entry.label);
+        for query in queries.chain(["assistants", "assistant", "claude", "codex", "mcp"]) {
+            for developer in [false, true] {
+                assert!(
+                    !search(query, developer)
+                        .iter()
+                        .any(|entry| crate::nav::unfinished(entry.page)),
+                    "{query:?}"
+                );
+            }
+        }
     }
 
     fn labels(query: &str) -> Vec<&'static str> {
