@@ -2,27 +2,25 @@
 //! the way the design says (`docs/ASSISTANT-ACCESS.md`, "The pipe"). Each
 //! test has a pipe of its own, so none of them reaches an installed Scribe.
 //!
-//! What this can't show is a second Windows account: the runner has one. The
-//! nearest thing is a pipe owned by the Administrators group, which is an
-//! owner other than this account.
+//! What this can't show is a pipe of a second Windows account: the runner has
+//! one. The nearest thing is a pipe owned by the Administrators group, which
+//! is an owner other than this account. The real Scribe is in `scribe.rs`.
 #![cfg(windows)]
 
 mod common;
+#[path = "common/pipe.rs"]
+mod pipe;
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use common::{error_text, unused_copy, Assistant};
+use pipe::{scribes_descriptor, this_account};
 use scribe_assistant_wire::{pipe_name, to_line, ToolError, ANSWER_TIMEOUT, SEND_TIMEOUT};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows::core::HSTRING;
-use windows::Win32::Foundation::{LocalFree, ERROR_INVALID_OWNER, HLOCAL};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Foundation::ERROR_INVALID_OWNER;
 
 const PATIENCE: Duration = Duration::from_secs(40);
 
@@ -52,45 +50,8 @@ struct StandIn {
     seen: Receiver<Seen>,
 }
 
-/// This account's SID, from Windows' own tool and not from the code under
-/// test.
-fn this_account() -> String {
-    let output = std::process::Command::new(r"C:\Windows\System32\whoami.exe")
-        .args(["/user", "/fo", "csv", "/nh"])
-        .output()
-        .unwrap();
-    let line = String::from_utf8_lossy(&output.stdout);
-    let sid = line.trim().rsplit(',').next().unwrap().trim_matches('"');
-    assert!(sid.starts_with("S-1-"), "{line}");
-    sid.to_string()
-}
-
-/// The descriptor the design gives Scribe's pipe.
-fn scribes_descriptor(account: &str) -> String {
-    format!("O:{account}D:P(A;;GA;;;{account})(A;;GA;;;SY)")
-}
-
 fn create(name: &str, sddl: &str, first: bool) -> std::io::Result<NamedPipeServer> {
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            &HSTRING::from(sddl),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            None,
-        )
-        .unwrap();
-        let mut attributes = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
-            bInheritHandle: false.into(),
-        };
-        let server = ServerOptions::new()
-            .first_pipe_instance(first)
-            .create_with_security_attributes_raw(name, (&raw mut attributes).cast());
-        let _ = LocalFree(HLOCAL(descriptor.0));
-        server
-    }
+    pipe::create(ServerOptions::new().first_pipe_instance(first), name, sddl)
 }
 
 impl StandIn {

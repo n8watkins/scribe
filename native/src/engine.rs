@@ -48,6 +48,7 @@ use scribe_core::{
 };
 
 use crate::host::NativeHost;
+use crate::this_copy::ThisCopy;
 
 /// Why the engine did not start.
 #[derive(Debug)]
@@ -126,6 +127,20 @@ pub fn stop(core: &Core) {
         log::warn!("{left} model download(s) did not stop before quitting");
     }
     core.shutdown();
+}
+
+/// The name assistants find this copy by: the one `main.rs` gives the
+/// single-copy guard, so a test copy's assistants never reach the installed
+/// Scribe.
+fn name_of_this_copy(host: &NativeHost) -> String {
+    let copy = if host.notification_sender().installed() {
+        ThisCopy::Installed
+    } else {
+        ThisCopy::Test
+    };
+    // A test copy's data is in `data`, in the folder it was given.
+    let data = host.paths().data_dir();
+    copy.single_copy_name(host.flavor(), data.parent().unwrap_or(data))
 }
 
 /// Builds the engine on `host` and returns it running: the database open,
@@ -372,7 +387,35 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
     // Loads the speech model now when "Keep the speech model loaded" is on,
     // and publishes the engine's status either way.
     core.warm_transcriber().sync_with_settings(&settings);
+    // The pipe opens only when the user has added an assistant.
+    core.assistants().start(&core, &name_of_this_copy(&host));
 
     log::info!("Scribe setup complete (native shell)");
     Ok(core)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{data_folder::Folders, host::NoWindow, state::ShellState};
+    use scribe_core::host::Flavor;
+
+    /// `main.rs` gives the guard `single_copy_name(flavor, folders.root())`.
+    #[test]
+    fn assistants_find_a_copy_by_the_name_of_its_guard() {
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let folders = Folders::under("/tmp/scribe-native-engine-test");
+            let state = Arc::new(ShellState::new());
+            let host =
+                NativeHost::new(folders.paths(), flavor, state, Box::new(NoWindow), false).unwrap();
+            assert_eq!(
+                name_of_this_copy(&host),
+                ThisCopy::Test.single_copy_name(flavor, folders.root())
+            );
+            assert_eq!(
+                name_of_this_copy(&host.for_copy(ThisCopy::Installed)),
+                flavor.identifier()
+            );
+        }
+    }
 }

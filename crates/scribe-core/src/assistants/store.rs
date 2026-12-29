@@ -11,6 +11,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Days, NaiveDate, TimeDelta, TimeZone, Utc};
 use rusqlite::{params, types::ToSql, OptionalExtension, Row};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -80,7 +81,8 @@ pub struct Assistant {
 }
 
 /// What an assistant did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Action {
     ReadDictations,
     ReadNotes,
@@ -112,7 +114,8 @@ impl Action {
 }
 
 /// A line of the activity list. It holds no search words and no text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Activity {
     pub id: i64,
     pub assistant_id: String,

@@ -64,7 +64,7 @@ An **assistant** is one row: a name, a key, a level for dictations and a level f
 - **Keys:** `scribe_` plus 32 random bytes in base64url. Scribe stores only the SHA-256; a random key needs no slow hash. The key itself goes into the assistant's own settings, as the environment variable `SCRIBE_ASSISTANT_KEY`, never as an argument, because command lines end up in logs.
 - **Own table, not `app_settings`:** damaged settings can fall back to defaults, and access must never come back by accident. A level this version doesn't know reads as Off.
 - **Checked in Scribe, on every call:** key, levels and data are read under one database lock. Nothing is remembered between calls.
-- **Disconnect** clears the hash and raises a counter; an answer not yet written is dropped. Others are not touched. The row stays, so the activity list still has a name.
+- **Disconnect** clears the hash and raises a counter; an answer not yet written is dropped. A changed level and a new key drop it too. Others are not touched. The row stays, so the activity list still has a name.
 - **Limits:** 60 calls a minute, 20 saved notes an hour and 100 waiting suggestions per assistant. These are guesses.
 
 **Today only leaks nothing older**
@@ -380,7 +380,12 @@ pub fn tool_definitions() -> Vec<ToolDefinition>;      // names, texts and schem
 pub enum Level { Off, Today, Everything }
 pub struct Assistant { /* section 8, without the hash */ }
 pub fn answer(core: &Core, request: &Request, now: DateTime<Utc>, zone: Zone) -> Response;
-pub struct AssistantServer;                            // Option in CoreParts; stops before the state server
+pub struct AssistantServer;                            // in Core::assistants(), as it can open later; stops before the state server
+// For the page: they also open the pipe, drop unwritten answers and send AssistantsChanged
+pub fn add(core: &Core, name: &str, now: DateTime<Utc>) -> Result<(Assistant, String), CommandError>;  // and its key
+pub fn set_levels(core: &Core, id: &str, dictations: Level, notes: Level) -> Result<(), CommandError>;
+pub fn new_key(core: &Core, id: &str) -> Result<String, CommandError>;
+pub fn disconnect(core: &Core, id: &str, now: DateTime<Utc>) -> Result<(), CommandError>;
 // CoreEvent: AssistantsChanged, AssistantActivity(Activity), SuggestionsChanged { waiting: u32 }
 ```
 

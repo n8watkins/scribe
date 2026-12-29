@@ -13,6 +13,7 @@
 use std::sync::{Arc, OnceLock, Weak};
 
 use crate::{
+    assistants::Connections,
     backend::BackendState,
     dictation_worker::DictationWorker,
     events::CoreEvent,
@@ -50,6 +51,9 @@ struct Inner {
     /// The update state: what the interface shows, and the setup the shell
     /// starts on its way out (`updates.rs`).
     updates: Updater,
+    /// The assistants' way in. Not one of the parts: its pipe opens when the
+    /// user adds the first assistant, which can be long after the start.
+    assistants: Connections,
 }
 
 impl Core {
@@ -66,6 +70,7 @@ impl Core {
             host,
             parts,
             updates: Updater::default(),
+            assistants: Connections::default(),
         }))
     }
 
@@ -133,6 +138,12 @@ impl Core {
         &self.0.updates
     }
 
+    /// The assistants that are connected to this Scribe, and their pipe. The
+    /// shell starts it (`Connections::start`); [`Core::shutdown`] stops it.
+    pub fn assistants(&self) -> &Connections {
+        &self.0.assistants
+    }
+
     /// replacements.txt.
     pub fn replacements(&self) -> &Arc<ReplacementStore> {
         &self.0.parts.replacements
@@ -143,8 +154,9 @@ impl Core {
     /// shared, and Tauri never drops its managed state at exit).
     ///
     /// In order: the status file says Scribe is idle (so a reader is not
-    /// stranded on Recording), the dictation-state server closes its streams
-    /// and removes its discovery file, and the speech engine process stops.
+    /// stranded on Recording), the assistants' connections end, the
+    /// dictation-state server closes its streams and removes its discovery
+    /// file, and the speech engine process stops.
     /// A "Nothing heard" recording kept for this run only (History or audio
     /// saving is off) is removed too. A recording still being made is
     /// discarded first, as a cancel does but quietly (no stop cue, no event
@@ -177,6 +189,7 @@ impl Core {
         crate::before_native::settle();
         shutdown_in_order(
             self.0.host.as_ref(),
+            &self.0.assistants,
             self.0
                 .parts
                 .dictation_server
@@ -322,9 +335,21 @@ impl Stop for WarmTranscriber {
     }
 }
 
-fn shutdown_in_order(host: &dyn Host, dictation_server: Option<&dyn Stop>, warm: &dyn Stop) {
+impl Stop for Connections {
+    fn stop(&self) {
+        Connections::stop(self);
+    }
+}
+
+fn shutdown_in_order(
+    host: &dyn Host,
+    assistants: &dyn Stop,
+    dictation_server: Option<&dyn Stop>,
+    warm: &dyn Stop,
+) {
     crate::status_file::publish_idle(host);
     crate::status_file::stop_retrying(host);
+    assistants.stop();
     if let Some(server) = dictation_server {
         server.stop();
     }
@@ -512,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_publishes_idle_then_stops_the_server_then_the_engine() {
+    fn shutdown_publishes_idle_then_stops_the_assistants_the_server_and_the_engine() {
         let root =
             std::env::temp_dir().join(format!("scribe-core-shutdown-test-{}", std::process::id()));
         let cache = root.join("cache");
@@ -532,13 +557,15 @@ mod tests {
             status_file: cache.join("status.json"),
             log: log.clone(),
         };
+        let assistants = part("assistants");
         let server = part("server");
         let warm = part("speech engine");
 
-        shutdown_in_order(&host, Some(&server), &warm);
+        shutdown_in_order(&host, &assistants, Some(&server), &warm);
         assert_eq!(
             *log.lock().unwrap(),
             [
+                "assistants (status idle: true)",
                 "server (status idle: true)",
                 "speech engine (status idle: true)"
             ]
@@ -547,8 +574,14 @@ mod tests {
         // With no dictation-state server (it is best-effort), the engine
         // still stops.
         log.lock().unwrap().clear();
-        shutdown_in_order(&host, None, &warm);
-        assert_eq!(*log.lock().unwrap(), ["speech engine (status idle: true)"]);
+        shutdown_in_order(&host, &assistants, None, &warm);
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "assistants (status idle: true)",
+                "speech engine (status idle: true)"
+            ]
+        );
 
         std::fs::remove_dir_all(&root).unwrap();
     }

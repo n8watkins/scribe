@@ -48,6 +48,12 @@ pub mod audio {
     include!(concat!(env!("OUT_DIR"), "/audio.rs"));
 }
 
+pub mod assistants {
+    use chrono::{DateTime, NaiveDate, Utc};
+    use serde::Serialize;
+    include!(concat!(env!("OUT_DIR"), "/assistants.rs"));
+}
+
 pub mod dictation {
     use chrono::{DateTime, Utc};
     use serde::Serialize;
@@ -63,6 +69,7 @@ pub mod events {
 
     use crate::{
         app_state::AppStateSnapshot,
+        assistants::Activity,
         audio::{AudioLevelEvent, RecordingErrorEvent, RecordingResult, RecordingSessionInfo},
         dictation::{DictationEmptyPayload, DictationResult, DictationSaveFailedPayload},
         hotkeys::HotkeyRegistrationFailure,

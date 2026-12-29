@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::Utc;
+use chrono::{NaiveDate, Utc};
 use serde_json::Value;
 
 use crate::{
@@ -387,6 +387,24 @@ pub fn recent_problems(lines: &[String], count: usize) -> Vec<String> {
         .cloned()
         .collect();
     tail(&problems, count).to_vec()
+}
+
+/// The last warnings and errors for an assistant, redacted as in the report:
+/// those of the local day `day`, or of the whole log. The log's times are the
+/// PC's.
+pub(crate) fn problems(host: &dyn Host, day: Option<NaiveDate>) -> Vec<String> {
+    let user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .ok();
+    let redactor = Redactor::new(host.paths().home_dir(), user.as_deref());
+    let log = read_newest_log(host.paths().log_dir()).unwrap_or_default();
+    let day = day.map(|day| format!("[{day}]"));
+    let lines: Vec<String> = without_old_leaks(&log)
+        .iter()
+        .filter(|line| day.as_ref().is_none_or(|day| line.starts_with(day)))
+        .map(|line| redactor.apply(line))
+        .collect();
+    recent_problems(&lines, RECENT_PROBLEMS)
 }
 
 fn tail<T>(items: &[T], count: usize) -> &[T] {
