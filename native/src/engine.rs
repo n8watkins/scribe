@@ -393,3 +393,29 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
     log::info!("Scribe setup complete (native shell)");
     Ok(core)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{data_folder::Folders, host::NoWindow, state::ShellState};
+    use scribe_core::host::Flavor;
+
+    /// `main.rs` gives the guard `single_copy_name(flavor, folders.root())`.
+    #[test]
+    fn assistants_find_a_copy_by_the_name_of_its_guard() {
+        for flavor in [Flavor::Stable, Flavor::Dev] {
+            let folders = Folders::under("/tmp/scribe-native-engine-test");
+            let state = Arc::new(ShellState::new());
+            let host =
+                NativeHost::new(folders.paths(), flavor, state, Box::new(NoWindow), false).unwrap();
+            assert_eq!(
+                name_of_this_copy(&host),
+                ThisCopy::Test.single_copy_name(flavor, folders.root())
+            );
+            assert_eq!(
+                name_of_this_copy(&host.for_copy(ThisCopy::Installed)),
+                flavor.identifier()
+            );
+        }
+    }
+}

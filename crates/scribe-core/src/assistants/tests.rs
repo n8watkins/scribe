@@ -1517,6 +1517,27 @@ fn the_pipe_opens_with_the_first_assistant_and_closes_for_good() {
     assert!(!core.assistants().is_open());
 }
 
+/// Two copies with one name can't both be started, so this stands for any
+/// other program that has it.
+#[cfg(windows)]
+#[test]
+fn a_name_that_is_taken_is_said_in_the_log() {
+    crate::test_log::start();
+    let copy = format!("com.natkins.scribe.test.{}.taken", std::process::id());
+    let [first, second] = [TestCore::new(), TestCore::new()].map(|test| {
+        test.core.assistants().start(&test.core, &copy);
+        add(&test.core, "Claude", utc(NOON)).unwrap();
+        test
+    });
+    assert!(first.core.assistants().is_open());
+    assert!(!second.core.assistants().is_open());
+    let logged = crate::test_log::lines_with("another program has taken the name");
+    assert_eq!(logged.len(), 1);
+    assert!(!logged[0].contains(&copy), "{logged:?}");
+    first.core.shutdown();
+    second.core.shutdown();
+}
+
 #[test]
 fn a_shell_that_does_not_start_it_has_no_pipe() {
     let test = TestCore::new();

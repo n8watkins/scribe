@@ -25,3 +25,14 @@ windows = { version = "0.58", features = [
     "Win32_Security_Authorization",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The real Scribe behind the pipe (tests/scribe.rs), without its window.
+scribe-core = { path = "../scribe-core" }
+chrono = "0.4"
+tempfile = "3"
+windows = { version = "0.58", features = [
+    # Which threads this process has, and how much each has run.
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_WindowsProgramming",
+] }
