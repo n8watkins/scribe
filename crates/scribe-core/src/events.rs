@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::{
     app_state::AppStateSnapshot,
+    assistants::Activity,
     audio::{AudioLevelEvent, RecordingErrorEvent, RecordingResult, RecordingSessionInfo},
     dictation::{DictationEmptyPayload, DictationResult, DictationSaveFailedPayload},
     hotkeys::HotkeyRegistrationFailure,
@@ -107,6 +108,11 @@ pub enum CoreEvent {
     /// `scribe:update-state`: the updater's state changed (a check answered,
     /// an install moved on).
     UpdateState(UpdateSnapshot),
+    /// `scribe:assistants-changed`: an assistant was added, changed or
+    /// disconnected, or connected for the first time.
+    AssistantsChanged,
+    /// `scribe:assistant-activity`: a new line in the activity list.
+    AssistantActivity(Activity),
 }
 
 impl CoreEvent {
@@ -138,6 +144,8 @@ impl CoreEvent {
             Self::MicrophoneOff(_) => "scribe:microphone-off",
             Self::VoiceSend(_) => "scribe:voice-send",
             Self::UpdateState(_) => UPDATE_STATE_EVENT,
+            Self::AssistantsChanged => "scribe:assistants-changed",
+            Self::AssistantActivity(_) => "scribe:assistant-activity",
         }
     }
 
@@ -248,6 +256,8 @@ mod tests {
             CoreEvent::MicrophoneOff(_) => 22,
             CoreEvent::UpdateState(_) => 23,
             CoreEvent::VoiceSend(_) => 24,
+            CoreEvent::AssistantsChanged => 25,
+            CoreEvent::AssistantActivity(_) => 26,
         }
     }
 
@@ -621,13 +631,41 @@ mod tests {
                     "bytes": 384_044
                 }),
             ),
+            (
+                CoreEvent::AssistantsChanged,
+                "scribe:assistants-changed",
+                json!(null),
+            ),
+            (
+                CoreEvent::AssistantActivity(Activity {
+                    id: 7,
+                    assistant_id: "a1".into(),
+                    assistant_name: "Claude".into(),
+                    at: at(),
+                    action: crate::assistants::Action::ReadDictations,
+                    entries: 3,
+                    oldest_day: Some("2026-01-01".parse().unwrap()),
+                    note_id: None,
+                }),
+                "scribe:assistant-activity",
+                json!({
+                    "id": 7,
+                    "assistantId": "a1",
+                    "assistantName": "Claude",
+                    "at": "2026-01-02T03:04:05Z",
+                    "action": "read_dictations",
+                    "entries": 3,
+                    "oldestDay": "2026-01-01",
+                    "noteId": null
+                }),
+            ),
         ]
     }
 
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 25);
+        assert_eq!(samples.len(), 27);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -642,7 +680,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 27);
     }
 
     /// The settings event carries the settings the windows read, key for key.
