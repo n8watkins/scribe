@@ -340,10 +340,23 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use std::{fs, path::PathBuf};
+    use std::{fs, path::PathBuf, thread, time::Duration};
 
     pub fn exe_and_start_time(pid: u32) -> Option<(PathBuf, u64)> {
-        let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        let mut exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        // For an instant after `spawn` returns, a child still shows this
+        // program as its own. Recorded so, it would never be recognized
+        // again, and so never stopped.
+        if pid != std::process::id() {
+            let own = fs::read_link("/proc/self/exe").ok();
+            for _ in 0..50 {
+                if own.as_ref() != Some(&exe) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+                exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+            }
+        }
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         Some((exe, start_time_from_stat(&stat)?))
     }
