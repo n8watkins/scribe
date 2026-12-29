@@ -294,16 +294,17 @@ component SelectAll {
 
 // The space the tab's recordings take, and how long they are kept: a small
 // button that opens the menu with the details (`SpaceMenu`). As tall as
-// Select all beside it. `short` leaves how long to the menu and to a screen
-// reader. Not in today's app.
+// Select all beside it. `short`, for a small window, leaves its icon out,
+// and how long to the menu and to a screen reader. Not in today's app.
 component SpaceButton {
     in property <bool> short;
     property <string> words: (HistoryData.space-size != "" ? HistoryData.space-size + " " : "") + HistoryData.space-about;
     property <bool> lit: press.hovered || press.pressed;
-    property <length> around: 2 * (8px + Theme.hairline) + 14px + 5px + 5px + 12px;
+    property <length> icon-room: root.short ? 0px : 14px + 5px;
+    property <length> around: 2 * (8px + Theme.hairline) + root.icon-room + 5px + 12px;
     property <length> gap: HistoryData.space-size != "" ? 3px : 0px;
     height: Theme.text-compact * Theme.line-height + 6px + 2 * Theme.hairline;
-    min-width: min(130px, self.preferred-width);
+    min-width: self.preferred-width;
     preferred-width: root.around + size.preferred-width + root.gap + about.preferred-width;
     max-width: self.preferred-width;
     accessible-role: button;
@@ -344,7 +345,7 @@ component SpaceButton {
             border-color: HistoryData.space-open ? Theme.p.accent : root.lit ? Theme.p.accent-soft : Theme.line(0.2);
             background: Theme.p.surface-solid;
             animate border-color { duration: Theme.quick; easing: ease; }
-            Icon {
+            if !root.short: Icon {
                 x: 8px + Theme.hairline;
                 y: (parent.height - self.height) / 2;
                 name: IconName.hard-drive;
@@ -352,7 +353,7 @@ component SpaceButton {
                 colorize: Theme.p.text-secondary;
             }
             size := Label {
-                x: 8px + Theme.hairline + 14px + 5px;
+                x: 8px + Theme.hairline + root.icon-room;
                 y: (parent.height - self.height) / 2;
                 width: self.preferred-width;
                 text: HistoryData.space-size;
