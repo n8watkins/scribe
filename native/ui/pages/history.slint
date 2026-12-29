@@ -662,6 +662,11 @@ component WordLine {
             }
             root.at-x = self.mouse-x;
             root.at-y = self.mouse-y;
+            // At the release too: the list holds a press back for a moment,
+            // so a quick drag comes as a press and a release, with no move.
+            if root.holding && event.kind != PointerEventKind.down && (abs(root.at-x - root.press-x) > 4px || abs(root.at-y - root.press-y) > 4px) {
+                root.dragged = true;
+            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 root.press-x = self.mouse-x;
                 root.press-y = self.mouse-y;
@@ -672,8 +677,6 @@ component WordLine {
             } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.holding {
                 root.holding = false;
                 root.released = true;
-            } else if root.holding && (abs(root.at-x - root.press-x) > 4px || abs(root.at-y - root.press-y) > 4px) {
-                root.dragged = true;
             }
             root.ask();
         }
@@ -1416,6 +1419,19 @@ export component FixWord {
     // A click beside the box closes it, but not the second one of a double
     // click on the word.
     property <bool> armed;
+    // "Turn it back on" goes once it did, and the focus with it: Escape and
+    // Tab need it to stay in the box.
+    property <bool> turn-on: HistoryData.fix-turn-on;
+    changed turn-on => {
+        if root.stage == 3 && !root.turn-on {
+            if root.keyed {
+                root.go(0);
+            } else {
+                trap.focus();
+                root.at = -1;
+            }
+        }
+    }
 
     init => {
         FocusReturn.remember(FocusReturn.overlay);
