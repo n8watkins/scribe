@@ -370,31 +370,23 @@ fn enforce_retention_change(
     if previous.history_enabled && !settings.history_enabled {
         crate::before_native::remove_after_history_change(&state.dirs().data_dir);
     }
-    if previous.history_retention_days != settings.history_retention_days {
-        crate::nothing_heard::expire(state.dirs(), settings.history_retention_days);
+    // What is compared is what the choices come to: an audio timer longer
+    // than its text's changes nothing.
+    let (before, now) = (previous.retention_windows(), settings.retention_windows());
+    if before.dictation_audio != now.dictation_audio {
+        crate::nothing_heard::expire(state.dirs(), now.dictation_audio);
     }
 
-    if previous.history_retention_days != settings.history_retention_days
-        || (!previous.history_enabled && settings.history_enabled)
-    {
-        state
-            .db()?
-            .enforce_history_retention(settings.history_retention_days)?;
-    }
-
-    if previous.notes_retention_days != settings.notes_retention_days {
-        state
-            .db()?
-            .enforce_notes_retention(settings.notes_retention_days)?;
+    if before != now || (!previous.history_enabled && settings.history_enabled) {
+        state.db()?.enforce_retention(&now)?;
     }
 
     // A window the user made shorter deletes recordings on their word, and so
     // their voice files too (a recording that ages out on its own leaves its
     // voice file to `voice_files::sweep`).
-    if is_shorter(
-        previous.history_retention_days,
-        settings.history_retention_days,
-    ) || is_shorter(previous.notes_retention_days, settings.notes_retention_days)
+    // Audio never outlives its text, so its windows say it all.
+    if is_shorter(before.dictation_audio, now.dictation_audio)
+        || is_shorter(before.note_audio, now.note_audio)
     {
         let kept = state.db()?.ids_with_recordings()?;
         crate::voice_files::forget_all_but(state.dirs(), &kept);
@@ -916,8 +908,9 @@ mod tests {
     }
 
     /// A shorter window is the user deleting recordings: the voice files of
-    /// those entries go with them, a note's too when only its recording does.
-    /// A longer window takes nothing.
+    /// those entries go with them, a note's too when only its recording does
+    /// (as it does in settings from before the audio had timers). A longer
+    /// window takes nothing.
     #[test]
     fn a_shorter_retention_window_takes_the_voice_files_past_it() {
         for (history, notes, left) in [
@@ -931,6 +924,8 @@ mod tests {
             let month = AppSettings {
                 history_retention_days: Some(30),
                 notes_retention_days: None,
+                history_audio_retention_days: crate::settings::AudioRetention::WithHistory,
+                notes_audio_retention_days: crate::settings::AudioRetention::WithHistory,
                 ..AppSettings::default()
             };
             state.db().unwrap().save_settings(&month).unwrap();
@@ -956,6 +951,67 @@ mod tests {
             apply_settings_change_in(&state, &host, &effects, &month, changed).unwrap();
             let there = files.each_ref().map(|file| file.exists());
             assert_eq!(there, left, "{history:?} {notes:?}");
+        }
+    }
+
+    /// A shorter audio timer deletes the recordings past it at once, with
+    /// their voice files and a saved "Nothing heard" recording, and no text.
+    /// The other kind's audio stays, and so does everything when only the
+    /// choice changes and not what it comes to.
+    #[test]
+    fn a_shorter_audio_timer_deletes_only_that_audio() {
+        use crate::settings::AudioRetention::{self, Days, Forever};
+        type Case = (AudioRetention, AudioRetention, [bool; 2], bool);
+        let cases: [Case; 4] = [
+            (Days(7), Forever, [false, true], false),
+            (Forever, Days(7), [true, false], true),
+            (Days(7), Days(7), [false, false], false),
+            // Longer than the text is kept: nothing changes.
+            (Days(365), Days(365), [true, true], true),
+        ];
+        for (dictations, notes, audio, heard) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let host = host_in(root.path());
+            let state = state_in(root.path());
+            let previous = AppSettings {
+                history_retention_days: Some(30),
+                notes_retention_days: Some(30),
+                history_audio_retention_days: Forever,
+                notes_audio_retention_days: Forever,
+                ..AppSettings::default()
+            };
+            state.db().unwrap().save_settings(&previous).unwrap();
+            keep_saved(&state, root.path(), 20);
+            let files = [false, true].map(|is_note| {
+                let mut entry =
+                    crate::transcript::Transcript::new_last_buffer("words", None, None, None)
+                        .unwrap();
+                let clip = root.path().join(format!("{}.wav", entry.id));
+                std::fs::write(&clip, b"RIFF").unwrap();
+                entry.is_note = is_note;
+                entry.created_at -= chrono::Duration::days(20);
+                entry.audio_path = Some(clip.to_string_lossy().into_owned());
+                state.db().unwrap().save_note_transcript(&entry).unwrap();
+                let copy = crate::voice_files::make(state.dirs(), &entry).unwrap();
+                (entry.id, clip, copy)
+            });
+
+            let changed = AppSettings {
+                history_audio_retention_days: dictations,
+                notes_audio_retention_days: notes,
+                ..previous.clone()
+            };
+            let effects = FakeEffects::default();
+            apply_settings_change_in(&state, &host, &effects, &previous, changed).unwrap();
+
+            let what = format!("{dictations:?} {notes:?}");
+            for ((id, clip, copy), stays) in files.iter().zip(audio) {
+                assert!(exists(&state, id), "{what}: the text stays");
+                assert_eq!(clip.exists(), stays, "{what}");
+                assert_eq!(copy.exists(), stays, "{what}");
+            }
+            let kept = crate::nothing_heard::last(state.dirs()).is_some();
+            assert_eq!(kept, heard, "{what}");
         }
     }
 

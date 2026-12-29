@@ -171,7 +171,18 @@ pub struct AppSettings {
     pub paste_method: PasteMethod,
     pub history_enabled: bool,
     pub save_audio_clips: bool,
+    /// How long the text of dictations is kept (7, 30, 90 or 365 days;
+    /// `None` is forever). Their audio has its own timer,
+    /// `history_audio_retention_days`, and never outlives the text.
     pub history_retention_days: Option<u16>,
+    /// How long the audio of dictations is kept. Read it through
+    /// [`AppSettings::retention_windows`], which knows what a missing one
+    /// means and that audio never outlives its text.
+    #[serde(default)]
+    pub history_audio_retention_days: AudioRetention,
+    /// The same for the audio of notes, whose text usually stays.
+    #[serde(default)]
+    pub notes_audio_retention_days: AudioRetention,
     /// Auto-prune saved notes (`is_note = 1`) older than N days. Unlike
     /// dictation transcripts, notes are deliberate saves, so this defaults to
     /// `None` (keep forever) and the user opts in. Same allowed values as
@@ -863,7 +874,11 @@ impl Default for AppSettings {
             paste_method: PasteMethod::ClipboardPaste,
             history_enabled: true,
             save_audio_clips: true,
-            history_retention_days: Some(30),
+            // A new install keeps every word and a month of audio. An older
+            // one stored its window, and has no audio timers: they follow it.
+            history_retention_days: None,
+            history_audio_retention_days: AudioRetention::Days(30),
+            notes_audio_retention_days: AudioRetention::Days(30),
             notes_retention_days: None,
             notes_analysis_enabled: false,
             notes_analysis_prompt: default_notes_analysis_prompt(),
@@ -891,7 +906,111 @@ impl Default for AppSettings {
     }
 }
 
+/// How long recordings are kept, for dictations or for notes.
+///
+/// A stored number is that many days and `null` is forever, as for the text
+/// windows. Settings from before the audio had a timer hold neither, which is
+/// [`AudioRetention::WithHistory`]: what those versions did, and still do when
+/// one of them wrote the settings last.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredAudioRetention", into = "StoredAudioRetention")]
+pub enum AudioRetention {
+    /// Nobody chose yet: the audio, a note's too, goes when "Keep dictations
+    /// for" says, whatever that is now or becomes later.
+    #[default]
+    WithHistory,
+    Forever,
+    Days(u16),
+}
+
+/// The stored word for [`AudioRetention::WithHistory`].
+const WITH_HISTORY: &str = "history";
+
+/// [`AudioRetention`] in JSON: a number, `null` or `"history"`. Always
+/// written, because a patch can only name a setting that is there.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredAudioRetention {
+    Days(u16),
+    WithHistory(WithHistoryWord),
+    Forever(()),
+}
+
+#[derive(Serialize, Deserialize)]
+enum WithHistoryWord {
+    #[serde(rename = "history")]
+    History,
+}
+
+impl From<StoredAudioRetention> for AudioRetention {
+    fn from(stored: StoredAudioRetention) -> Self {
+        match stored {
+            StoredAudioRetention::Days(days) => Self::Days(days),
+            StoredAudioRetention::WithHistory(WithHistoryWord::History) => Self::WithHistory,
+            StoredAudioRetention::Forever(()) => Self::Forever,
+        }
+    }
+}
+
+impl From<AudioRetention> for StoredAudioRetention {
+    fn from(audio: AudioRetention) -> Self {
+        match audio {
+            AudioRetention::Days(days) => Self::Days(days),
+            AudioRetention::WithHistory => Self::WithHistory(WithHistoryWord::History),
+            AudioRetention::Forever => Self::Forever(()),
+        }
+    }
+}
+
+impl AudioRetention {
+    /// The window itself, before the text's window is applied.
+    fn window(self, history: Option<u16>) -> Option<u16> {
+        match self {
+            Self::WithHistory => history,
+            Self::Forever => None,
+            Self::Days(days) => Some(days),
+        }
+    }
+}
+
+/// How long each thing is really kept, in days (`None` is forever): what the
+/// clean-ups apply ([`AppSettings::retention_windows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionWindows {
+    /// Dictations, with whatever audio they still have.
+    pub dictations: Option<u16>,
+    /// Notes, with whatever audio they still have.
+    pub notes: Option<u16>,
+    /// The audio of dictations, and the recordings that belong to no entry:
+    /// failed ones and the kept "Nothing heard" one.
+    pub dictation_audio: Option<u16>,
+    /// The audio of notes.
+    pub note_audio: Option<u16>,
+}
+
+/// The shorter of two windows (`None` is forever).
+fn shorter(one: Option<u16>, other: Option<u16>) -> Option<u16> {
+    match (one, other) {
+        (Some(one), Some(other)) => Some(one.min(other)),
+        (one, other) => one.or(other),
+    }
+}
+
 impl AppSettings {
+    /// How long each thing is kept. Audio never outlives its text, whatever
+    /// was chosen for it; the choice itself stays as it is, so it counts again
+    /// when the text is kept longer.
+    pub fn retention_windows(&self) -> RetentionWindows {
+        let history = self.history_retention_days;
+        let notes = self.notes_retention_days;
+        RetentionWindows {
+            dictations: history,
+            notes,
+            dictation_audio: shorter(self.history_audio_retention_days.window(history), history),
+            note_audio: shorter(self.notes_audio_retention_days.window(history), notes),
+        }
+    }
+
     /// One-time migration of changed shipped defaults. Settings stored before
     /// defaults version 1 (i.e. `defaults_version` 0) move from the old
     /// SaveOnly default output mode to AutoPaste — but only when the stored
@@ -1045,6 +1164,22 @@ impl AppSettings {
             ));
         }
 
+        for (name, audio) in [
+            (
+                "historyAudioRetentionDays",
+                self.history_audio_retention_days,
+            ),
+            ("notesAudioRetentionDays", self.notes_audio_retention_days),
+        ] {
+            if let AudioRetention::Days(days) = audio {
+                if !matches!(days, 7 | 30 | 90 | 365) {
+                    return Err(SettingsValidationError::new(format!(
+                        "{name} must be 7, 30, 90, 365, null, or \"{WITH_HISTORY}\"."
+                    )));
+                }
+            }
+        }
+
         if self.notes_analysis_enabled {
             let endpoint = self.notes_analysis_endpoint.trim();
             if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
@@ -1123,9 +1258,16 @@ mod tests {
 
         assert!(settings.history_enabled);
         assert!(settings.save_audio_clips);
-        assert_eq!(settings.history_retention_days, Some(30));
-        // Notes are deliberate saves: kept forever unless the user opts in.
-        assert_eq!(settings.notes_retention_days, None);
+        // Every word is kept; the audio of both goes after a month.
+        assert_eq!(
+            settings.retention_windows(),
+            RetentionWindows {
+                dictations: None,
+                notes: None,
+                dictation_audio: Some(30),
+                note_audio: Some(30),
+            }
+        );
         // Notes go to a model only when asked, and then to this PC.
         assert!(!settings.notes_analysis_enabled);
         assert_eq!(settings.notes_analysis_endpoint, "http://127.0.0.1:1234/v1");
@@ -1265,7 +1407,7 @@ mod tests {
         let settings: AppSettings = serde_json::from_value(json).unwrap();
         // Each fell back to its Default impl value (not the bare type default).
         assert_eq!(settings.min_recording_ms, 300);
-        assert_eq!(settings.history_retention_days, Some(30));
+        assert_eq!(settings.history_retention_days, None);
         assert_eq!(
             settings.selected_model_id,
             Some("small.en-q5_1".to_string())
@@ -1581,6 +1723,129 @@ mod tests {
         for ok in [None, Some(7), Some(30), Some(90), Some(365)] {
             settings.notes_retention_days = ok;
             assert!(settings.validate().is_ok());
+        }
+    }
+
+    /// Settings stored by a version with no audio timers, with these windows
+    /// for the text.
+    fn from_before_audio_timers(history: Option<u16>, notes: Option<u16>) -> AppSettings {
+        let mut stored = serde_json::to_value(AppSettings {
+            history_retention_days: history,
+            notes_retention_days: notes,
+            ..AppSettings::default()
+        })
+        .unwrap();
+        let fields = stored.as_object_mut().unwrap();
+        fields.remove("historyAudioRetentionDays").unwrap();
+        fields.remove("notesAudioRetentionDays").unwrap();
+        serde_json::from_value(stored).unwrap()
+    }
+
+    /// Before the audio had timers, a dictation's went with its text, and a
+    /// note's went after the dictations' window, or with the note.
+    #[test]
+    fn settings_from_before_the_audio_timers_keep_audio_as_long_as_before() {
+        for (history, notes, dictation_audio, note_audio) in [
+            (Some(30), None, Some(30), Some(30)),
+            (Some(365), None, Some(365), Some(365)),
+            (None, None, None, None),
+            (Some(90), Some(7), Some(90), Some(7)),
+            (Some(7), Some(90), Some(7), Some(7)),
+            (None, Some(30), None, Some(30)),
+        ] {
+            let settings = from_before_audio_timers(history, notes);
+            assert_eq!(
+                settings.retention_windows(),
+                RetentionWindows {
+                    dictations: history,
+                    notes,
+                    dictation_audio,
+                    note_audio,
+                },
+                "{history:?} {notes:?}"
+            );
+        }
+        // And they follow a change of that window, as they did.
+        let mut settings = from_before_audio_timers(Some(30), None);
+        settings.history_retention_days = None;
+        assert_eq!(settings.retention_windows().dictation_audio, None);
+        assert_eq!(settings.retention_windows().note_audio, None);
+    }
+
+    /// Not chosen, forever and a number are three things in the stored
+    /// settings, and each comes back as itself. The name is always there, or
+    /// no patch could set it.
+    #[test]
+    fn an_audio_timer_keeps_not_chosen_apart_from_forever() {
+        for (audio, stored) in [
+            (AudioRetention::WithHistory, serde_json::json!("history")),
+            (AudioRetention::Forever, serde_json::Value::Null),
+            (AudioRetention::Days(90), serde_json::json!(90)),
+        ] {
+            let settings = AppSettings {
+                history_audio_retention_days: audio,
+                notes_audio_retention_days: audio,
+                ..AppSettings::default()
+            };
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["historyAudioRetentionDays"], stored);
+            assert_eq!(json["notesAudioRetentionDays"], stored);
+            assert_eq!(
+                serde_json::from_value::<AppSettings>(json).unwrap(),
+                settings
+            );
+        }
+        for unknown in [serde_json::json!("later"), serde_json::json!(-1)] {
+            assert!(serde_json::from_value::<AudioRetention>(unknown).is_err());
+        }
+    }
+
+    /// Audio never outlives its text, and the choice for it stays as chosen.
+    #[test]
+    fn audio_is_never_kept_longer_than_its_text() {
+        let mut settings = AppSettings {
+            history_retention_days: Some(7),
+            notes_retention_days: Some(30),
+            history_audio_retention_days: AudioRetention::Days(90),
+            notes_audio_retention_days: AudioRetention::Forever,
+            ..AppSettings::default()
+        };
+        let windows = settings.retention_windows();
+        assert_eq!(windows.dictation_audio, Some(7));
+        assert_eq!(windows.note_audio, Some(30));
+
+        settings.history_retention_days = None;
+        settings.notes_retention_days = None;
+        let windows = settings.retention_windows();
+        assert_eq!(windows.dictation_audio, Some(90), "the choice was kept");
+        assert_eq!(windows.note_audio, None);
+    }
+
+    #[test]
+    fn validates_audio_retention_options() {
+        use AudioRetention::{Days, Forever, WithHistory};
+        for (audio, holds) in [
+            (Days(7), true),
+            (Days(30), true),
+            (Days(90), true),
+            (Days(365), true),
+            (Forever, true),
+            (WithHistory, true),
+            (Days(14), false),
+            (Days(0), false),
+        ] {
+            for settings in [
+                AppSettings {
+                    history_audio_retention_days: audio,
+                    ..AppSettings::default()
+                },
+                AppSettings {
+                    notes_audio_retention_days: audio,
+                    ..AppSettings::default()
+                },
+            ] {
+                assert_eq!(settings.validate().is_ok(), holds, "{audio:?}");
+            }
         }
     }
 

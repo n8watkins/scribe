@@ -74,6 +74,8 @@ const SETTINGS_ALLOW_LIST: &[&str] = &[
     "saveAudioClips",
     "historyRetentionDays",
     "notesRetentionDays",
+    "historyAudioRetentionDays",
+    "notesAudioRetentionDays",
     "notesAnalysisEnabled",
     "fillerSuppressionEnabled",
     "fillerPauseThresholdMs",

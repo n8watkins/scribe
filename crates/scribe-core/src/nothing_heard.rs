@@ -14,8 +14,8 @@
 //! - **Saved** (`<data>/nothing-heard/`), when History and "Save audio
 //!   clips" are both on: it stays until the next "Nothing heard" recording
 //!   replaces it, "Transcribe anyway" uses it, "Clear history" clears it, or
-//!   it is older than the History retention window (checked at startup,
-//!   after each saved dictation and when the window is shortened).
+//!   it is older than the audio of dictations is kept (checked at startup,
+//!   after each saved dictation and when that window is shortened).
 //! - **For this run only** (`<cache>/nothing-heard/`, the app's temp area),
 //!   when either is off: it is removed when the next dictation ends, when
 //!   Scribe exits, and by the startup sweep at once, so it never survives a
@@ -276,7 +276,7 @@ pub fn forget_confirmed(dirs: &DataDirs, notes_only: bool, confirmed: DateTime<U
 
 /// The startup sweep: a recording kept for the last run only goes at once,
 /// a saved one goes when the settings no longer allow saving it or when it
-/// is past the History retention window, and half-kept leftovers go.
+/// is past the window of the dictations' audio, and half-kept leftovers go.
 pub fn sweep(dirs: &DataDirs, settings: &AppSettings) {
     let _lock = lock();
     forget_in(&Keeping::ThisRunOnly.folder(dirs));
@@ -284,11 +284,12 @@ pub fn sweep(dirs: &DataDirs, settings: &AppSettings) {
     if Keeping::for_settings(settings) != Keeping::Saved {
         forget_in(&Keeping::Saved.folder(dirs));
     }
-    expire_unlocked(dirs, settings.history_retention_days);
+    expire_unlocked(dirs, settings.retention_windows().dictation_audio);
 }
 
-/// A saved recording past the History retention window (`days`; none keeps
-/// it) goes, as History rows do.
+/// A saved recording past the window of the dictations' audio (`days`; none
+/// keeps it) goes, as their recordings do. A note's follows it too: nothing
+/// here became a note.
 pub fn expire(dirs: &DataDirs, days: Option<u16>) {
     let _lock = lock();
     tidy(dirs);

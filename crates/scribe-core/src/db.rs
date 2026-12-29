@@ -12,7 +12,7 @@ use crate::{
     import::ImportReport,
     local_day::{created_at_bound, today_bounds},
     models::{ModelRecord, ModelStatus},
-    settings::AppSettings,
+    settings::{AppSettings, AudioRetention, RetentionWindows},
     stats::BasicStats,
     sync_history::{GitHubSyncActivity, SyncOutcome},
     text_replace::TextReplacement,
@@ -71,6 +71,8 @@ const DATABASE_CREATED_KEY: &str = "database_created_at";
 /// The settings' names for the two windows.
 const HISTORY_WINDOW: &str = "historyRetentionDays";
 const NOTES_WINDOW: &str = "notesRetentionDays";
+/// And for the two timers of their audio.
+const AUDIO_WINDOWS: [&str; 2] = ["historyAudioRetentionDays", "notesAudioRetentionDays"];
 
 /// What a window of some days would delete, or what of a backup it does not
 /// hold.
@@ -223,7 +225,7 @@ impl Database {
             },
             None => {
                 let mut settings = AppSettings::default();
-                // The default window is for a new install. Entries with no
+                // The default windows are for a new install. Entries with no
                 // settings mean the settings were lost, and with them what
                 // the person chose: nothing is deleted by age then.
                 let entries: bool = self
@@ -234,7 +236,7 @@ impl Database {
                     .map_err(CommandError::database)?;
                 if entries {
                     log::warn!("The settings are gone but the history is not; keeping all of it");
-                    settings.history_retention_days = None;
+                    settings = defaults_that_keep_everything();
                 }
                 self.save_settings(&settings)?;
                 Ok(settings)
@@ -1000,10 +1002,9 @@ impl Database {
             self.insert_transcript(transcript)?;
             // The dictation is saved: deleting what is past its window can
             // wait for the next one, so it failing fails nothing.
-            let trimmed = self.get_settings().and_then(|settings| {
-                self.enforce_history_retention(settings.history_retention_days)?;
-                self.enforce_notes_retention(settings.notes_retention_days)
-            });
+            let trimmed = self
+                .get_settings()
+                .and_then(|settings| self.enforce_retention(&settings.retention_windows()));
             if let Err(error) = trimmed {
                 log::warn!("Old entries could not be deleted. {}", error.message);
             }
@@ -1013,39 +1014,66 @@ impl Database {
     }
 
     /// What a "Keep dictations for" of `days` would delete now: the older
-    /// dictations, and the recordings of these and of notes that old (the
-    /// notes keep their text).
+    /// dictations, their recordings, and those of notes while the notes'
+    /// audio still follows this window (the notes keep their text).
     pub fn dictations_past(&self, days: u16) -> Result<PastWindow, CommandError> {
-        self.past(
-            days,
-            "COALESCE(is_note, 0) = 0",
-            // Every recording, whichever it belongs to.
-            "1 = 1",
-        )
+        let settings = AppSettings {
+            history_retention_days: Some(days),
+            ..self.get_settings()?
+        };
+        let windows = settings.retention_windows();
+        let mut recordings = self.count_past(false, true, windows.dictation_audio)?;
+        if settings.notes_audio_retention_days == AudioRetention::WithHistory {
+            recordings += self.count_past(true, true, windows.note_audio)?;
+        }
+        Ok(PastWindow {
+            entries: self.count_past(false, false, windows.dictations)?,
+            recordings,
+        })
     }
 
     /// What a "Keep notes for" of `days` would delete now.
     pub fn notes_past(&self, days: u16) -> Result<PastWindow, CommandError> {
-        self.past(days, "is_note = 1", "is_note = 1")
+        let windows = AppSettings {
+            notes_retention_days: Some(days),
+            ..self.get_settings()?
+        }
+        .retention_windows();
+        Ok(PastWindow {
+            entries: self.count_past(true, false, windows.notes)?,
+            recordings: self.count_past(true, true, windows.note_audio)?,
+        })
     }
 
-    fn past(&self, days: u16, entries: &str, recordings: &str) -> Result<PastWindow, CommandError> {
-        let cutoff = window_start(days).to_rfc3339();
-        let count = |condition: String| {
-            self.conn
-                .query_row(
-                    &format!(
-                        "SELECT COUNT(*) FROM transcripts WHERE created_at < ?1 AND {condition}"
-                    ),
-                    [&cutoff],
-                    |row| row.get::<_, u32>(0),
-                )
-                .map_err(CommandError::database)
+    /// The recordings of dictations, or of notes, older than `window`.
+    pub(crate) fn recordings_past(
+        &self,
+        notes: bool,
+        window: Option<u16>,
+    ) -> Result<u32, CommandError> {
+        self.count_past(notes, true, window)
+    }
+
+    /// The dictations or notes older than `window`: all of them, or only
+    /// those with a recording.
+    fn count_past(
+        &self,
+        notes: bool,
+        with_recording: bool,
+        window: Option<u16>,
+    ) -> Result<u32, CommandError> {
+        let Some(days) = window else {
+            return Ok(0);
         };
-        Ok(PastWindow {
-            entries: count(entries.to_string())?,
-            recordings: count(format!("{recordings} AND audio_path IS NOT NULL"))?,
-        })
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM transcripts
+                 WHERE created_at < ?1 AND COALESCE(is_note, 0) = ?2
+                   AND (audio_path IS NOT NULL OR NOT ?3)",
+                params![window_start(days).to_rfc3339(), notes, with_recording],
+                |row| row.get(0),
+            )
+            .map_err(CommandError::database)
     }
 
     pub fn count_existing_transcripts(
@@ -1535,7 +1563,122 @@ impl Database {
         Ok(())
     }
 
-    pub fn enforce_history_retention(
+    /// Takes the recording away from these entries, which keep their text,
+    /// and says how many had one. An entry that is only the last transcript
+    /// counts too.
+    pub fn delete_audio(&self, ids: &[String]) -> Result<usize, CommandError> {
+        let last = self.buffer_transcript()?.map(|last| last.id);
+        let mut removed = 0;
+        for id in ids {
+            let is_last = last.as_ref() == Some(id);
+            removed += self.remove_audio("id = ?1", &[id], is_last)?;
+        }
+        Ok(removed)
+    }
+
+    /// Takes the recording away from every dictation, as the user agreed to
+    /// it at `confirmed`: one made since then keeps its own
+    /// ([`Self::clear_confirmed`]), and so does every note.
+    pub fn delete_dictation_audio_confirmed(
+        &self,
+        confirmed: DateTime<Utc>,
+    ) -> Result<usize, CommandError> {
+        let is_last = self
+            .buffer_transcript()?
+            .is_some_and(|last| !made_since(last.created_at, confirmed));
+        self.remove_audio(
+            "COALESCE(is_note, 0) = 0 AND NOT (created_at > ?1 AND created_at <= ?2)",
+            &[&confirmed.to_rfc3339(), &Utc::now().to_rfc3339()],
+            is_last,
+        )
+    }
+
+    /// Clears the recordings of the entries `which` names, and with
+    /// `and_last` that of the Last Transcript Buffer, then deletes the files.
+    /// The backup from before the native switch is left alone: it holds text
+    /// and no audio.
+    fn remove_audio(
+        &self,
+        which: &str,
+        params: &[&dyn rusqlite::ToSql],
+        and_last: bool,
+    ) -> Result<usize, CommandError> {
+        let mut clips = self.clip_paths(
+            &format!(
+                "SELECT audio_path FROM transcripts WHERE audio_path IS NOT NULL AND ({which})"
+            ),
+            params,
+        )?;
+        if !clips.is_empty() {
+            self.conn
+                .execute(
+                    &format!(
+                        "UPDATE transcripts SET audio_path = NULL \
+                         WHERE audio_path IS NOT NULL AND ({which})"
+                    ),
+                    params,
+                )
+                .map_err(CommandError::database)?;
+        }
+        if let Some(mut last) = self.buffer_transcript()?.filter(|_| and_last) {
+            if let Some(path) = last.audio_path.take() {
+                self.upsert_setting(LAST_TRANSCRIPT_BUFFER_KEY, &serde_json::to_string(&last)?)?;
+                // The buffer is a copy: a restore may have made its entry a
+                // note or given it another date, and then the clip stays.
+                let kept = self
+                    .get_transcript_by_id(&last.id)?
+                    .is_some_and(|entry| entry.audio_path.as_ref() == Some(&path));
+                if !kept && !clips.contains(&path) {
+                    clips.push(path);
+                }
+            }
+        }
+        let removed = clips.len();
+        remove_clip_files(clips);
+        Ok(removed)
+    }
+
+    /// Deletes what is past its window: dictations, notes, and the audio of
+    /// those whose text stays. Each has its turn even when one before it
+    /// fails; the first error is the answer.
+    pub fn enforce_retention(&self, windows: &RetentionWindows) -> Result<(), CommandError> {
+        [
+            self.enforce_history_retention(windows.dictations),
+            self.enforce_notes_retention(windows.notes),
+            self.enforce_audio_retention(false, windows.dictation_audio),
+            self.enforce_audio_retention(true, windows.note_audio),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    /// Takes the recordings away from dictations, or from notes, older than
+    /// `window`. The text stays.
+    fn enforce_audio_retention(
+        &self,
+        notes: bool,
+        window: Option<u16>,
+    ) -> Result<(), CommandError> {
+        let Some(days) = window else {
+            return Ok(());
+        };
+        let cutoff = window_start(days);
+        // The buffer only ever holds a dictation.
+        let last_too = !notes
+            && self
+                .buffer_transcript()?
+                .is_some_and(|last| last.created_at < cutoff);
+        self.remove_audio(
+            "created_at < ?1 AND COALESCE(is_note, 0) = ?2",
+            &[&cutoff.to_rfc3339(), &notes],
+            last_too,
+        )?;
+        Ok(())
+    }
+
+    /// Deletes dictations older than `retention_days`, text and audio. Notes
+    /// and their audio have windows of their own ([`Self::enforce_retention`]).
+    pub(crate) fn enforce_history_retention(
         &self,
         retention_days: Option<u16>,
     ) -> Result<(), CommandError> {
@@ -1578,22 +1721,6 @@ impl Database {
         if removed > 0 || buffer_expired {
             self.history_rows_trimmed(crate::before_native::Rows::DictationsBefore(cutoff_time));
         }
-
-        // Notes keep their text, but their audio follows the same window as
-        // dictation clips, so recordings never pile up forever.
-        let note_clips = self.clip_paths(
-            "SELECT audio_path FROM transcripts \
-             WHERE created_at < ?1 AND audio_path IS NOT NULL AND is_note = 1",
-            [&cutoff],
-        )?;
-        self.conn
-            .execute(
-                "UPDATE transcripts SET audio_path = NULL \
-                 WHERE created_at < ?1 AND audio_path IS NOT NULL AND is_note = 1",
-                [&cutoff],
-            )
-            .map_err(CommandError::database)?;
-        remove_clip_files(note_clips);
         Ok(())
     }
 
@@ -1601,7 +1728,10 @@ impl Database {
     /// the notes counterpart to `enforce_history_retention`. Notes default to
     /// no retention (kept forever); this is a no-op unless the user opted into
     /// a notes window. The two retentions never touch each other's rows.
-    pub fn enforce_notes_retention(&self, retention_days: Option<u16>) -> Result<(), CommandError> {
+    pub(crate) fn enforce_notes_retention(
+        &self,
+        retention_days: Option<u16>,
+    ) -> Result<(), CommandError> {
         let Some(retention_days) = retention_days else {
             return Ok(());
         };
@@ -1986,9 +2116,10 @@ fn read_settings(raw: &str) -> Result<AppSettings, String> {
         serde_json::from_str(raw).map_err(|error| CommandError::json_problem(&error))?;
     settings.validate().map_err(|error| error.to_string())?;
     // Every version saves it, so one that is missing was lost; reading it as
-    // the 30-day default would delete by a choice nobody made. (The value is
-    // written by serde, which puts a name in quotes and nothing before the
-    // colon.)
+    // whatever a new install gets could delete by a choice nobody made. (The
+    // value is written by serde, which puts a name in quotes and nothing
+    // before the colon.) The audio timers may be missing: the settings are
+    // then from before them (`AudioRetention::WithHistory`).
     if !raw.contains(&format!("\"{HISTORY_WINDOW}\"")) {
         return Err(format!("{HISTORY_WINDOW} is missing"));
     }
@@ -2001,6 +2132,8 @@ fn defaults_that_keep_everything() -> AppSettings {
     AppSettings {
         history_retention_days: None,
         notes_retention_days: None,
+        history_audio_retention_days: AudioRetention::Forever,
+        notes_audio_retention_days: AudioRetention::Forever,
         ..AppSettings::default()
     }
 }
@@ -2014,8 +2147,9 @@ fn defaults_that_keep_everything() -> AppSettings {
 /// normal read would (so `defaultsVersion` stays 0 when missing and the
 /// one-time defaults migrations still run). A value that is not a JSON object
 /// at all falls back to full defaults. A window that is missing or was dropped
-/// keeps everything, never the 30-day default: an unreadable setting must not
-/// start deleting the history.
+/// keeps everything, never a new install's default: an unreadable setting must
+/// not start deleting the history. The same goes for an audio timer that was
+/// dropped; a missing one follows the dictations' window.
 fn lenient_settings(raw: &str) -> (AppSettings, Vec<String>) {
     use serde_json::{Map, Value};
 
@@ -2083,6 +2217,14 @@ fn lenient_settings(raw: &str) -> (AppSettings, Vec<String>) {
             if window == HISTORY_WINDOW && !dropped.iter().any(|name| name == window) {
                 dropped.push(window.to_string());
             }
+        }
+    }
+    // An audio timer that was there and could not be read keeps everything
+    // too. One that is simply missing is from before they existed, and
+    // follows the dictations' window.
+    for window in AUDIO_WINDOWS {
+        if dropped.iter().any(|name| name == window) {
+            kept.insert(window.to_string(), Value::Null);
         }
     }
     let settings = whole(&kept).unwrap_or_else(defaults_that_keep_everything);
@@ -2726,7 +2868,7 @@ mod tests {
         // An old note, an old dictation transcript, and a fresh note. Save all
         // three first, then back-date the two "old" rows directly — back-dating
         // before the last save would let that save's transcript-retention sweep
-        // (default 30 days) purge the aged transcript prematurely.
+        // purge the aged transcript prematurely, were a window set.
         let mut old_note = transcript_with_text("old note");
         old_note.is_note = true;
         db.save_last_transcript(&old_note).unwrap();
@@ -3480,6 +3622,14 @@ mod tests {
         db.save_note_transcript(&note).unwrap();
 
         db.enforce_history_retention(Some(30)).unwrap();
+        assert!(clip.exists(), "the dictations' text window leaves notes");
+        db.enforce_retention(&RetentionWindows {
+            dictations: Some(30),
+            notes: None,
+            dictation_audio: Some(30),
+            note_audio: Some(30),
+        })
+        .unwrap();
 
         let kept = db.get_transcript_by_id(&note.id).unwrap().unwrap();
         assert_eq!(kept.text, "an old note");
@@ -3635,7 +3785,7 @@ mod tests {
     }
 
     /// Settings that cannot be read, in part or at all, never turn "Forever"
-    /// into the 30-day default, which would delete the history at the same
+    /// into a number of days, which would delete the history at the same
     /// start.
     #[test]
     fn a_window_that_cannot_be_read_keeps_everything() {
@@ -3671,12 +3821,352 @@ mod tests {
         }
     }
 
-    /// A new install has the 30-day default: there is no history to lose.
+    /// A new install keeps the text forever and the audio for 30 days, at the
+    /// first start and at the next one, which reads what the first stored.
     #[test]
-    fn a_new_install_keeps_dictations_for_30_days() {
+    fn a_new_install_keeps_text_forever_and_audio_for_30_days() {
         let db = Database::in_memory().unwrap();
-        assert_eq!(db.get_settings().unwrap().history_retention_days, Some(30));
-        assert_eq!(db.get_settings().unwrap().history_retention_days, Some(30));
+        for _ in 0..2 {
+            assert_eq!(
+                db.get_settings().unwrap().retention_windows(),
+                RetentionWindows {
+                    dictations: None,
+                    notes: None,
+                    dictation_audio: Some(30),
+                    note_audio: Some(30),
+                }
+            );
+        }
+    }
+
+    /// An audio timer that is there but cannot be read keeps the audio, and
+    /// so do lost settings. One that is missing is from before the timers and
+    /// follows the dictations' window, also after a repair of something else.
+    #[test]
+    fn an_audio_timer_that_cannot_be_read_keeps_the_audio() {
+        let audio_after = |edit: &str| {
+            let db = Database::in_memory().unwrap();
+            db.save_settings(&AppSettings {
+                history_retention_days: Some(90),
+                ..AppSettings::default()
+            })
+            .unwrap();
+            db.save_note_transcript(&transcript_with_text("words"))
+                .unwrap();
+            db.conn.execute_batch(edit).unwrap();
+            let settings = db.get_settings().unwrap();
+            assert_eq!(settings, db.get_settings().unwrap(), "stored so");
+            (
+                settings.history_retention_days,
+                settings.history_audio_retention_days,
+            )
+        };
+        let set = |change: &str| {
+            format!("UPDATE settings SET value = {change} WHERE key = 'app_settings'")
+        };
+        for (edit, expected) in [
+            (
+                "SELECT 1".to_string(),
+                (Some(90), AudioRetention::Days(30)),
+            ),
+            (
+                set("json_set(value, '$.historyAudioRetentionDays', 'later')"),
+                (Some(90), AudioRetention::Forever),
+            ),
+            (
+                set("json_set(value, '$.historyAudioRetentionDays', 3)"),
+                (Some(90), AudioRetention::Forever),
+            ),
+            (
+                set("json_remove(value, '$.historyAudioRetentionDays')"),
+                (Some(90), AudioRetention::WithHistory),
+            ),
+            (
+                set("json_set(json_remove(value, '$.historyAudioRetentionDays'), '$.pillDisplayMode', 'later')"),
+                (Some(90), AudioRetention::WithHistory),
+            ),
+            (set("'{ broken'"), (None, AudioRetention::Forever)),
+            (
+                "DELETE FROM settings WHERE key = 'app_settings'".to_string(),
+                (None, AudioRetention::Forever),
+            ),
+        ] {
+            assert_eq!(audio_after(&edit), expected, "{edit}");
+        }
+    }
+
+    /// What is left of an old and a new dictation and note under `windows`:
+    /// for each, in that order, whether its text and its audio are there.
+    /// The old ones are 45 days old, the new ones 5.
+    fn left_under(settings: &AppSettings) -> [(bool, bool); 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = keeping_everything(dir.path());
+        let entries = [(false, 45), (false, 5), (true, 45), (true, 5)].map(|(is_note, age)| {
+            let mut entry = transcript_with_text("words");
+            let clip = dir.path().join(format!("{}.wav", entry.id));
+            std::fs::write(&clip, b"RIFF").unwrap();
+            entry.is_note = is_note;
+            entry.created_at = Utc::now() - Duration::days(age);
+            entry.audio_path = Some(clip.to_string_lossy().into_owned());
+            db.save_note_transcript(&entry).unwrap();
+            (entry.id, clip)
+        });
+        db.save_settings(settings).unwrap();
+        db.enforce_retention(&settings.retention_windows()).unwrap();
+        entries.map(|(id, clip)| {
+            let entry = db.get_transcript_by_id(&id).unwrap();
+            let points = entry
+                .as_ref()
+                .is_some_and(|entry| entry.audio_path.is_some());
+            assert_eq!(points, clip.exists(), "the entry and the file agree");
+            (entry.is_some(), points)
+        })
+    }
+
+    /// Each of the four timers deletes its own and nothing else, and no audio
+    /// outlives its text.
+    #[test]
+    fn each_timer_deletes_only_its_own() {
+        use AudioRetention::{Days, Forever, WithHistory};
+        const ALL: (bool, bool) = (true, true);
+        const TEXT: (bool, bool) = (true, false);
+        const NOTHING: (bool, bool) = (false, false);
+        for (history, history_audio, notes, notes_audio, left) in [
+            (None, Forever, None, Forever, [ALL, ALL, ALL, ALL]),
+            // The audio of one kind at a time; every text stays.
+            (None, Days(30), None, Forever, [TEXT, ALL, ALL, ALL]),
+            (None, Forever, None, Days(30), [ALL, ALL, TEXT, ALL]),
+            (None, Days(30), None, Days(30), [TEXT, ALL, TEXT, ALL]),
+            // Text takes its audio along, however long that was to stay.
+            (Some(30), Forever, None, Forever, [NOTHING, ALL, ALL, ALL]),
+            (Some(30), Days(365), None, Forever, [NOTHING, ALL, ALL, ALL]),
+            (None, Forever, Some(30), Forever, [ALL, ALL, NOTHING, ALL]),
+            // A window nothing is past.
+            (Some(90), Days(90), Some(90), Days(90), [ALL, ALL, ALL, ALL]),
+            // Settings from before the timers: as those versions did.
+            (
+                Some(30),
+                WithHistory,
+                None,
+                WithHistory,
+                [NOTHING, ALL, TEXT, ALL],
+            ),
+            (None, WithHistory, None, WithHistory, [ALL, ALL, ALL, ALL]),
+            (
+                None,
+                WithHistory,
+                Some(30),
+                WithHistory,
+                [ALL, ALL, NOTHING, ALL],
+            ),
+        ] {
+            let settings = AppSettings {
+                history_retention_days: history,
+                history_audio_retention_days: history_audio,
+                notes_retention_days: notes,
+                notes_audio_retention_days: notes_audio,
+                ..AppSettings::default()
+            };
+            assert_eq!(
+                left_under(&settings),
+                left,
+                "{history:?} {history_audio:?} {notes:?} {notes_audio:?}"
+            );
+        }
+    }
+
+    /// An older version writes the settings back without the audio timers.
+    /// What was chosen is gone then, and the audio follows the dictations'
+    /// window, as that version had it: never sooner.
+    #[test]
+    fn settings_an_older_version_wrote_back_delete_no_sooner_than_it_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        let clip = dir.path().join("a.wav");
+        std::fs::write(&clip, b"RIFF").unwrap();
+        let mut entry = transcript_with_text("words");
+        entry.created_at = Utc::now() - Duration::days(45);
+        entry.audio_path = Some(clip.to_string_lossy().into_owned());
+        {
+            // A new install: text forever, audio 30 days.
+            let db = Database::open(&path).unwrap();
+            db.get_settings().unwrap();
+            db.save_note_transcript(&entry).unwrap();
+            db.conn
+                .execute_batch(
+                    "UPDATE settings SET value = json_remove(value,
+                         '$.historyAudioRetentionDays', '$.notesAudioRetentionDays')
+                     WHERE key = 'app_settings'",
+                )
+                .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let settings = db.get_settings().unwrap();
+        db.enforce_retention(&settings.retention_windows()).unwrap();
+        db.save_last_transcript(&transcript_with_text("next"))
+            .unwrap();
+        assert!(clip.exists());
+        // It is still not a choice once this version has saved the settings.
+        db.save_settings(&settings).unwrap();
+        assert_eq!(
+            db.get_settings().unwrap().history_audio_retention_days,
+            AudioRetention::WithHistory
+        );
+    }
+
+    /// The next dictation applies the audio timer too, and the last
+    /// transcript's copy never keeps pointing at audio that is gone.
+    #[test]
+    fn a_save_applies_the_audio_timers_and_the_last_transcript_loses_its_audio() {
+        // Every start reads the settings, which stores a new install's.
+        let db = Database::in_memory().unwrap();
+        db.get_settings().unwrap();
+        let (mut old, clip) = transcript_with_clip("old words");
+        old.created_at = Utc::now() - Duration::days(45);
+        // The save itself is past the timer already.
+        db.save_last_transcript(&old).unwrap();
+        assert!(!clip.exists());
+        let last = db.get_last_transcript().unwrap().unwrap();
+        assert_eq!((last.id, last.audio_path), (old.id.clone(), None));
+        let entry = db.get_transcript_by_id(&old.id).unwrap().unwrap();
+        assert_eq!(entry.text, "old words");
+        assert_eq!(entry.audio_path, None);
+
+        // With History off it is only the last transcript, whose text the
+        // text's own window keeps.
+        let db = Database::in_memory().unwrap();
+        let (mut old, clip) = transcript_with_clip("only the last");
+        old.created_at = Utc::now() - Duration::days(45);
+        db.save_last_transcript_with_history(&old, false).unwrap();
+        assert!(clip.exists());
+        db.enforce_retention(&db.get_settings().unwrap().retention_windows())
+            .unwrap();
+        assert!(!clip.exists());
+        let last = db.get_last_transcript().unwrap().unwrap();
+        assert_eq!((last.text, last.audio_path), (old.text, None));
+    }
+
+    /// One that fails does not stop the others.
+    #[test]
+    fn a_text_trim_that_fails_leaves_the_audio_its_turn() {
+        let db = Database::in_memory().unwrap();
+        let (mut note, clip) = transcript_with_clip("a note");
+        note.is_note = true;
+        note.created_at = Utc::now() - Duration::days(45);
+        db.save_note_transcript(&note).unwrap();
+        let mut old = transcript_with_text("an old dictation");
+        old.created_at = Utc::now() - Duration::days(45);
+        db.save_note_transcript(&old).unwrap();
+        db.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER full BEFORE DELETE ON transcripts
+                 BEGIN SELECT RAISE(ABORT, 'full'); END;",
+            )
+            .unwrap();
+        let windows = RetentionWindows {
+            dictations: Some(30),
+            notes: None,
+            dictation_audio: Some(30),
+            note_audio: Some(30),
+        };
+        assert!(db.enforce_retention(&windows).is_err());
+        assert!(!clip.exists());
+        assert!(db.get_transcript_by_id(&old.id).unwrap().is_some());
+    }
+
+    /// Deleting only the audio leaves the text, every other entry and the
+    /// backup from before the native switch as they are.
+    #[test]
+    fn deleting_the_audio_keeps_the_text_and_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = keeping_everything(dir.path());
+        let save = |text: &str, is_note: bool| {
+            let mut entry = transcript_with_text(text);
+            let clip = dir.path().join(format!("{}.wav", entry.id));
+            std::fs::write(&clip, b"RIFF").unwrap();
+            entry.is_note = is_note;
+            entry.audio_path = Some(clip.to_string_lossy().into_owned());
+            if is_note {
+                db.save_note_transcript(&entry).unwrap();
+            } else {
+                db.save_last_transcript(&entry).unwrap();
+            }
+            (entry.id, clip)
+        };
+        let (kept, kept_clip) = save("kept", false);
+        let (note, note_clip) = save("a note", true);
+        let (last, last_clip) = save("the last", false);
+        crate::before_native::at_start(dir.path(), "0.21.0", std::time::SystemTime::now());
+        let copy = std::fs::read(copy_of(dir.path())).unwrap();
+
+        let ids = [note.clone(), last.clone(), "unknown".to_string()];
+        assert_eq!(db.delete_audio(&ids).unwrap(), 2);
+        assert!(!note_clip.exists() && !last_clip.exists());
+        assert!(kept_clip.exists());
+        for (id, text, audio) in [
+            (&kept, "kept", true),
+            (&note, "a note", false),
+            (&last, "the last", false),
+        ] {
+            let entry = db.get_transcript_by_id(id).unwrap().unwrap();
+            assert_eq!(entry.text, text);
+            assert_eq!(entry.audio_path.is_some(), audio, "{text}");
+        }
+        let buffer = db.get_last_transcript().unwrap().unwrap();
+        assert_eq!((buffer.id, buffer.audio_path), (last, None));
+        assert_eq!(std::fs::read(copy_of(dir.path())).unwrap(), copy);
+        // Nothing left to delete.
+        assert_eq!(db.delete_audio(&ids).unwrap(), 0);
+    }
+
+    /// The audio of every dictation there was at the confirm; not the notes',
+    /// and not that of one made since.
+    #[test]
+    fn deleting_all_dictation_audio_leaves_notes_and_what_came_after() {
+        let db = Database::in_memory().unwrap();
+        let (old, old_clip) = transcript_with_clip("before");
+        let (mut note, note_clip) = transcript_with_clip("a note");
+        note.is_note = true;
+        db.save_last_transcript(&old).unwrap();
+        db.save_note_transcript(&note).unwrap();
+        let confirmed = Utc::now();
+        let (since, since_clip) = transcript_with_clip("since");
+        db.save_last_transcript(&since).unwrap();
+
+        assert_eq!(db.delete_dictation_audio_confirmed(confirmed).unwrap(), 1);
+        assert!(!old_clip.exists());
+        assert!(note_clip.exists() && since_clip.exists());
+        assert_eq!(db.search_dictation_transcripts(1, 0).unwrap().total, 2);
+        let last = db.get_last_transcript().unwrap().unwrap();
+        assert!(last.id == since.id && last.audio_path.is_some());
+
+        assert_eq!(db.delete_dictation_audio_confirmed(Utc::now()).unwrap(), 1);
+        assert!(!since_clip.exists() && note_clip.exists());
+        let last = db.get_last_transcript().unwrap().unwrap();
+        assert_eq!((last.id, last.audio_path), (since.id, None));
+        std::fs::remove_file(note_clip).unwrap();
+    }
+
+    /// The last transcript's copy may be of an entry that a restore made a
+    /// note since: the copy lets go of the clip, the note keeps it.
+    #[test]
+    fn a_clip_an_entry_still_has_outlives_the_last_transcripts_copy() {
+        let mut db = Database::in_memory().unwrap();
+        let (entry, clip) = transcript_with_clip("words");
+        db.save_last_transcript(&entry).unwrap();
+        let mut as_note = entry.clone();
+        as_note.is_note = true;
+        db.restore_transcripts(&[as_note], true).unwrap();
+
+        db.delete_dictation_audio_confirmed(Utc::now()).unwrap();
+        assert!(clip.exists());
+        assert!(db
+            .get_transcript_by_id(&entry.id)
+            .unwrap()
+            .unwrap()
+            .audio_path
+            .is_some());
+        std::fs::remove_file(clip).unwrap();
     }
 
     /// Only the settings that do not hold are reset, and what is stored can
@@ -3714,6 +4204,7 @@ mod tests {
     fn restored_history_outlives_the_next_dictation() {
         let mut db = Database::in_memory().unwrap();
         let mut settings = db.get_settings().unwrap();
+        settings.history_retention_days = Some(30);
         settings.notes_retention_days = Some(90);
         db.save_settings(&settings).unwrap();
         let old: Vec<Transcript> = (0..10)
@@ -3727,12 +4218,14 @@ mod tests {
         db.save_last_transcript(&transcript_with_text("the next one"))
             .unwrap();
         assert_eq!(db.search_dictation_transcripts(1, 0).unwrap().total, 11);
-        let settings = db.get_settings().unwrap();
+        let mut settings = db.get_settings().unwrap();
         assert_eq!(settings.history_retention_days, None);
         assert_eq!(settings.notes_retention_days, Some(90));
 
         // Nothing older than the window: it stays.
         let mut db = Database::in_memory().unwrap();
+        settings.history_retention_days = Some(30);
+        db.save_settings(&settings).unwrap();
         let recent = transcript_with_text("recent");
         db.restore_transcripts(&[recent], false).unwrap();
         assert_eq!(db.get_settings().unwrap().history_retention_days, Some(30));
@@ -3743,6 +4236,11 @@ mod tests {
     #[test]
     fn a_failed_trim_does_not_fail_the_save() {
         let db = Database::in_memory().unwrap();
+        db.save_settings(&AppSettings {
+            history_retention_days: Some(30),
+            ..AppSettings::default()
+        })
+        .unwrap();
         let mut old = transcript_with_text("old");
         old.created_at = Utc::now() - Duration::days(45);
         db.save_note_transcript(&old).unwrap();

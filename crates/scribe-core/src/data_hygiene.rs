@@ -13,7 +13,7 @@
 //!   recording left half-written by a crash joins the failed recordings at
 //!   startup (`recording_file::keep_interrupted_recordings`).
 //! - The last "Nothing heard" recording goes at startup when it was kept for
-//!   the last run only or is past the History retention window
+//!   the last run only or is past the window of the dictations' audio
 //!   ([`sweep_nothing_heard`], called in each shell's setup, not on the
 //!   clean-up thread), and when the user clears history
 //!   (`crate::nothing_heard`).
@@ -37,7 +37,7 @@ use chrono::{DateTime, Utc};
 
 use crate::{
     backend::BackendState, core::Core, db::made_since, error::CommandError, host::Host,
-    rebrand::LogPaths,
+    rebrand::LogPaths, settings::AppSettings, settings::AudioRetention,
 };
 
 /// Temp recordings and segment WAVs older than this are leftovers from a
@@ -337,15 +337,72 @@ fn remove_unknown_clips(dirs: &DataDirs, referenced: &[String], older_than: Syst
 }
 
 /// What a shorter "Keep dictations for" of `days` would delete: the older
-/// dictations and their recordings, and the failed recordings that old, which
-/// the next start deletes by the same window.
+/// dictations and their recordings, and the failed recordings past the
+/// window their audio then has, which the next start deletes.
+/// (`Database::notes_past` is the notes' counterpart.)
 pub fn dictations_past(
     state: &BackendState,
     days: u16,
 ) -> Result<crate::db::PastWindow, CommandError> {
-    let mut past = state.db()?.dictations_past(days)?;
+    let (mut past, audio) = {
+        let db = state.db()?;
+        let after = AppSettings {
+            history_retention_days: Some(days),
+            ..db.get_settings()?
+        };
+        (
+            db.dictations_past(days)?,
+            after.retention_windows().dictation_audio,
+        )
+    };
+    past.recordings += failed_past(state.dirs(), audio);
+    Ok(past)
+}
+
+/// What keeping the audio of dictations for `days` would delete: recordings
+/// only, the failed ones too. Every text stays, so `entries` is 0.
+pub fn dictation_audio_past(
+    state: &BackendState,
+    days: u16,
+) -> Result<crate::db::PastWindow, CommandError> {
+    let (saved, window) = {
+        let db = state.db()?;
+        let after = AppSettings {
+            history_audio_retention_days: AudioRetention::Days(days),
+            ..db.get_settings()?
+        };
+        let window = after.retention_windows().dictation_audio;
+        (db.recordings_past(false, window)?, window)
+    };
+    Ok(crate::db::PastWindow {
+        entries: 0,
+        recordings: saved + failed_past(state.dirs(), window),
+    })
+}
+
+/// What keeping the audio of notes for `days` would delete; every note stays.
+pub fn note_audio_past(
+    state: &BackendState,
+    days: u16,
+) -> Result<crate::db::PastWindow, CommandError> {
+    let db = state.db()?;
+    let after = AppSettings {
+        notes_audio_retention_days: AudioRetention::Days(days),
+        ..db.get_settings()?
+    };
+    Ok(crate::db::PastWindow {
+        entries: 0,
+        recordings: db.recordings_past(true, after.retention_windows().note_audio)?,
+    })
+}
+
+/// How many failed recordings are older than `window`.
+fn failed_past(dirs: &DataDirs, window: Option<u16>) -> u32 {
+    let Some(days) = window else {
+        return 0;
+    };
     let cutoff = SystemTime::now() - Duration::from_secs(u64::from(days) * 24 * 60 * 60);
-    let failed = fs::read_dir(state.dirs().failed_recordings())
+    let failed = fs::read_dir(dirs.failed_recordings())
         .map(|entries| {
             entries
                 .flatten()
@@ -354,8 +411,7 @@ pub fn dictations_past(
                 .count()
         })
         .unwrap_or(0);
-    past.recordings += u32::try_from(failed).unwrap_or(u32::MAX);
-    Ok(past)
+    u32::try_from(failed).unwrap_or(u32::MAX)
 }
 
 /// Deletes every file under `dir` (recursively) last modified before
@@ -455,7 +511,7 @@ pub fn run_startup_maintenance_logged(
 
     match state.db().and_then(|db| db.get_settings()) {
         Ok(settings) => {
-            if let Some(days) = settings.history_retention_days {
+            if let Some(days) = settings.retention_windows().dictation_audio {
                 let cutoff = now - Duration::from_secs(u64::from(days) * 24 * 60 * 60);
                 removed.add(remove_files_older_than(&dirs.failed_recordings(), cutoff));
             }
@@ -721,8 +777,8 @@ pub fn restore_backup(
 }
 
 /// Saves `text` as a new History entry and the Last Transcript Buffer, as a
-/// dictation is saved; the save trims History to its window, and a saved
-/// "Nothing heard" recording follows the same window.
+/// dictation is saved; the save trims History to its windows, and a saved
+/// "Nothing heard" recording follows that of the dictations' audio.
 pub fn save_combined_transcript(
     state: &BackendState,
     text: impl Into<String>,
@@ -741,7 +797,7 @@ pub fn save_combined_transcript(
         db.save_last_transcript_with_history(&transcript, settings.history_enabled)?;
         settings
     };
-    crate::nothing_heard::expire(state.dirs(), settings.history_retention_days);
+    crate::nothing_heard::expire(state.dirs(), settings.retention_windows().dictation_audio);
     sweep_voice_files(state);
     Ok(transcript)
 }
@@ -1248,9 +1304,115 @@ mod tests {
             entries,
             recordings,
         };
+        let choose = |history_audio, notes_audio| {
+            let settings = AppSettings {
+                history_audio_retention_days: history_audio,
+                notes_audio_retention_days: notes_audio,
+                ..AppSettings::default()
+            };
+            state.db().unwrap().save_settings(&settings).unwrap();
+        };
+        // Settings from before the audio timers: the notes' audio goes too.
+        choose(AudioRetention::WithHistory, AudioRetention::WithHistory);
         assert_eq!(dictations_past(&state, 7).unwrap(), past(2, 3));
         assert_eq!(dictations_past(&state, 30).unwrap(), past(0, 0));
         assert_eq!(state.db().unwrap().notes_past(7).unwrap(), past(1, 1));
+        // With timers of their own, each window takes only its own.
+        choose(AudioRetention::Forever, AudioRetention::Days(30));
+        assert_eq!(dictations_past(&state, 7).unwrap(), past(2, 2));
+        assert_eq!(dictation_audio_past(&state, 7).unwrap(), past(0, 2));
+        assert_eq!(dictation_audio_past(&state, 30).unwrap(), past(0, 0));
+        assert_eq!(note_audio_past(&state, 7).unwrap(), past(0, 1));
+        assert_eq!(note_audio_past(&state, 30).unwrap(), past(0, 0));
+        assert_eq!(state.db().unwrap().notes_past(7).unwrap(), past(1, 1));
+    }
+
+    /// The number asked about is what the change then deletes, for each of
+    /// the four timers, and what is not in the number stays.
+    #[test]
+    fn what_was_counted_is_what_the_change_deletes() {
+        use serde_json::json;
+        for (key, old) in [
+            ("historyRetentionDays", true),
+            ("historyRetentionDays", false),
+            ("historyAudioRetentionDays", false),
+            ("notesRetentionDays", false),
+            ("notesAudioRetentionDays", false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let state = state_with(Database::in_memory().unwrap(), root.path());
+            let audio = if old {
+                AudioRetention::WithHistory
+            } else {
+                AudioRetention::Forever
+            };
+            let before = AppSettings {
+                history_audio_retention_days: audio,
+                notes_audio_retention_days: audio,
+                ..AppSettings::default()
+            };
+            state.db().unwrap().save_settings(&before).unwrap();
+            for (age, is_note) in [(10, false), (2, false), (10, true), (2, true)] {
+                let mut entry = Transcript::new_last_buffer("words", None, None, None).unwrap();
+                let clip = state.dirs().clips().join(format!("{}.wav", entry.id));
+                write(&clip, b"RIFF");
+                entry.created_at -= chrono::Duration::days(age);
+                entry.is_note = is_note;
+                entry.audio_path = Some(clip.to_string_lossy().into_owned());
+                state.db().unwrap().save_note_transcript(&entry).unwrap();
+            }
+            let counts = || {
+                let db = state.db().unwrap();
+                let entries = db.list_recent_transcripts(100).unwrap().len();
+                let clips = fs::read_dir(state.dirs().clips()).unwrap().count();
+                assert_eq!(db.ids_with_recordings().unwrap().len(), clips);
+                (entries, clips)
+            };
+            assert_eq!(counts(), (4, 4));
+            let past = match key {
+                "historyRetentionDays" => dictations_past(&state, 7),
+                "historyAudioRetentionDays" => dictation_audio_past(&state, 7),
+                "notesAudioRetentionDays" => note_audio_past(&state, 7),
+                _ => state.db().unwrap().notes_past(7),
+            }
+            .unwrap();
+            assert!(past.recordings > 0, "{key}");
+
+            let patch = serde_json::Map::from_iter([(key.to_string(), json!(7))]);
+            let after = crate::settings_store::merge_patch(&before, &patch).unwrap();
+            let windows = after.retention_windows();
+            state.db().unwrap().enforce_retention(&windows).unwrap();
+            assert_eq!(
+                counts(),
+                (4 - past.entries as usize, 4 - past.recordings as usize),
+                "{key}, old: {old}"
+            );
+        }
+    }
+
+    /// Failed recordings are audio: they go by the timer of the dictations'
+    /// audio while the text is kept forever.
+    #[test]
+    fn failed_recordings_follow_the_audio_timer() {
+        for (audio, left) in [
+            (AudioRetention::Days(7), false),
+            (AudioRetention::Forever, true),
+            (AudioRetention::WithHistory, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let state = state_with(Database::in_memory().unwrap(), root.path());
+            let settings = AppSettings {
+                history_audio_retention_days: audio,
+                ..AppSettings::default()
+            };
+            state.db().unwrap().save_settings(&settings).unwrap();
+            let failed = state.dirs().failed_recordings();
+            write_aged(&failed.join("old.wav"), DAY * 8);
+            write_aged(&failed.join("new.wav"), DAY * 6);
+            run_startup_maintenance(&state, None, false);
+            assert_eq!(failed.join("old.wav").exists(), left, "{audio:?}");
+            assert!(failed.join("new.wav").exists());
+        }
     }
 
     #[test]

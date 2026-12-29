@@ -751,9 +751,9 @@ fn save_and_announce(
         keep_clip(state, source, &mut transcript);
     }
     state.set_unsaved_last_transcript(None);
-    // The save trimmed History to its retention window; a saved "Nothing
-    // heard" recording follows the same window while Scribe runs.
-    crate::nothing_heard::expire(state.dirs(), settings.history_retention_days);
+    // The save trimmed History to its retention windows; a saved "Nothing
+    // heard" recording follows the audio's while Scribe runs.
+    crate::nothing_heard::expire(state.dirs(), settings.retention_windows().dictation_audio);
 
     // A saved transcript flows to GitHub automatically when a relevant backup
     // is on: notes go to the curated notes log (github_sync_enabled), and
