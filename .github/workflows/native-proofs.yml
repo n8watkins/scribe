@@ -275,6 +275,16 @@ jobs:
         if: ${{ !cancelled() && steps.nextest.outcome != 'skipped' }}
         run: cargo test --manifest-path native/Cargo.toml --locked --no-fail-fast --test pill_resolution --test transcribe_drop
 
+      # Each page that differs from its golden pictures leaves what it drew
+      # in a folder of its own.
+      - name: Upload the differing pictures
+        if: ${{ failure() && steps.nextest.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-page-golden-diffs
+          path: native/target/*-golden-diffs
+          if-no-files-found: ignore
+
       # nextest runs no doctests. There are none yet; one added later runs
       # here.
       - name: Run the native shell's doctests

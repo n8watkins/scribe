@@ -5,15 +5,16 @@
 //! the button that records a new one; how a combination is recorded from
 //! the keys pressed; and how each change is saved.
 //!
-//! One row more than today's: "Paste your voice", whose key is always Shift
-//! ([`voice_line`]). It is no action of the engine's, so it is not among
-//! [`HotkeysModel::rows`], whose places the page's callbacks name.
+//! Two rows more than today's, whose keys can't be changed: "Paste your
+//! voice", which is always Shift ([`voice_line`]), and "Take a note"
+//! ([`HotkeysModel::note_row`]). They are not among [`HotkeysModel::rows`],
+//! whose places the page's callbacks name.
 
 use std::collections::HashMap;
 
 use scribe_core::{
     error::CommandError,
-    hotkeys::{HotkeyAction, HotkeyBindingStatus, HotkeyStatus},
+    hotkeys::{HotkeyAction, HotkeyBindingStatus, HotkeyStatus, NOTE_KEY},
     settings::{AppSettings, HotkeySettings, OutputMode, TriggerEdge},
 };
 
@@ -36,6 +37,7 @@ pub fn label(action: HotkeyAction) -> &'static str {
         HotkeyAction::OpenDashboard => "Open Scribe",
         HotkeyAction::DiscardDictation => "Discard recording",
         HotkeyAction::TransformSelection => "Transform selection",
+        HotkeyAction::NoteDictation => "Take a note",
     }
 }
 
@@ -49,6 +51,9 @@ pub fn hint(action: HotkeyAction) -> &'static str {
         HotkeyAction::DiscardDictation => "Cancel the current recording without transcribing",
         HotkeyAction::TransformSelection => {
             "Tap, say how to rewrite the selected text, then tap again. Or type the instruction on the Local AI page."
+        }
+        HotkeyAction::NoteDictation => {
+            "Starts a note, and saves it when pressed again. Or tap Alt while you dictate to save that as a note; tap again to undo."
         }
     }
 }
@@ -78,7 +83,7 @@ pub fn toggle_hint(trigger: Option<TriggerEdge>, active: bool, supported: bool) 
 pub const VOICE_LABEL: &str = "Paste your voice";
 /// Its key. No setting changes it.
 pub const VOICE_KEY: &str = "Shift";
-/// The words under the key while the row is hovered.
+/// The words under a key that no setting changes, while its row is hovered.
 pub const VOICE_HINT: &str = "can't be changed";
 /// What a screen reader says for the key.
 pub const VOICE_KEY_NAME: &str = "Paste your voice: Shift. This key can't be changed.";
@@ -110,6 +115,18 @@ pub fn voice_line(settings: &AppSettings) -> &'static str {
     } else {
         "Tap it while you talk. The pill turns green and your recording is pasted as a .wav file, for AI chats that can listen. Tap again for text. Terminals always get text."
     }
+}
+
+/// The row of the note key (`hotkeys::NOTE_KEY`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteRow {
+    pub line: String,
+    pub line_is_error: bool,
+    /// Another program has the key.
+    pub failed: bool,
+    pub bind_text: String,
+    /// What a screen reader says for the key.
+    pub bind_name: String,
 }
 
 /// A binding that the status says is not registered, with no reason of its
@@ -440,6 +457,30 @@ impl HotkeysModel {
                 system_trigger: None,
             })
             .collect()
+    }
+
+    /// "Take a note": no row before the status is read, nor in an app without
+    /// the key.
+    pub fn note_row(&self) -> Option<NoteRow> {
+        let key = self.status.as_ref()?.note_key.as_ref()?;
+        let failed = !self.hotkeys_off && !key.registered && key.used_by.is_none();
+        let shown = format_hotkey(NOTE_KEY);
+        let name = label(HotkeyAction::NoteDictation);
+        let line = match key.used_by {
+            _ if failed => key.error.clone().unwrap_or_else(|| NOT_REGISTERED.into()),
+            Some(action) => format!(
+                "{shown} is your hotkey for {}. Tap Alt while you dictate to save that as a note; tap again to undo.",
+                label(action)
+            ),
+            None => hint(HotkeyAction::NoteDictation).into(),
+        };
+        Some(NoteRow {
+            line,
+            line_is_error: failed,
+            failed,
+            bind_name: format!("{name}: {shown}. This key can't be changed."),
+            bind_text: shown,
+        })
     }
 
     pub fn rows(&self) -> Vec<RowView> {

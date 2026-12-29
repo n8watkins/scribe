@@ -77,6 +77,7 @@ pub fn last_transcript() -> Transcript {
         stopped_at: None,
         utc_offset_minutes: None,
         origin: None,
+        saved_by: None,
     }
 }
 
@@ -189,7 +190,10 @@ impl State {
             microphones: microphones(),
             models: models(true),
             engine: None,
-            hotkeys: HotkeyHealth::default(),
+            hotkeys: HotkeyHealth {
+                note_key: true,
+                ..HotkeyHealth::default()
+            },
             replacements: Replacements::default(),
             gpu: Gpu {
                 available: true,

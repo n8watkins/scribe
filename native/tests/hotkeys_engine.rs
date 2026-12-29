@@ -148,6 +148,8 @@ fn the_page_runs_on_the_real_engine() {
         model.voice_line
     );
     assert!(model.status.is_some(), "the status was read");
+    let note = model.note_row().expect("the native app has the note key");
+    assert!(!note.failed, "no failure without --hotkeys: {note:?}");
     assert!(model.rows().iter().all(|r| !r.failed));
     assert_eq!(model.rows()[3].bind_text, "Ctrl + Alt + Shift + F");
 

@@ -9,6 +9,7 @@
 
 pub mod ai_address;
 pub mod app_state;
+pub mod assistants;
 pub mod audio;
 pub mod autostart;
 pub mod backend;
@@ -45,6 +46,7 @@ pub mod models;
 mod next_dictation;
 pub mod note_analysis;
 pub mod note_sync;
+mod note_tap;
 pub mod nothing_heard;
 pub mod output;
 pub mod parakeet;

@@ -618,8 +618,9 @@ component HotkeysCard inherits Rectangle {
     in property <bool> compact;
     property <int> count: HomeData.hotkeys.length;
     property <length> row-min: root.compact ? 28px : 38px;
-    // The closest the rows stand: the Compact window's.
-    property <length> row-least: 28px;
+    // The closest the rows stand: eight of them fit the Compact window under
+    // the banner that asks for a model.
+    property <length> row-least: 27px;
     // The note wraps in a narrow card (two lines in the Compact window).
     property <length> note: HomeData.hotkey-note != "" ? 8px + note-text.preferred-height : 0px;
     property <length> inner-width: root.width - 2 * (12px + Theme.hairline);

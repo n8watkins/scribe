@@ -158,6 +158,14 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
+    /// Whether this app has the note key: Alt+backquote takes a note, and a
+    /// tap on Alt turns the dictation that records into one
+    /// ([`crate::send_voice`]). It needs a pill that shows which one it is,
+    /// so false unless a host says otherwise.
+    fn has_note_key(&self) -> bool {
+        false
+    }
+
     /// Whether the system starts this app at sign-in: the startup entry
     /// exists (on Windows, the `Run` value named after
     /// [`Flavor::product_name`], starting this exe).
@@ -259,8 +267,10 @@ pub struct RecordingHost {
     shortcuts: Mutex<HashSet<HotKey>>,
     launch_at_login: Mutex<bool>,
     failing: Mutex<HashSet<Failing>>,
+    taken: Mutex<HashSet<HotKey>>,
     hotkeys_off: std::sync::atomic::AtomicBool,
     voice_on: std::sync::atomic::AtomicBool,
+    note_key_on: std::sync::atomic::AtomicBool,
     levels_off: std::sync::atomic::AtomicBool,
 }
 
@@ -284,8 +294,10 @@ impl RecordingHost {
             shortcuts: Mutex::new(HashSet::new()),
             launch_at_login: Mutex::new(false),
             failing: Mutex::new(HashSet::new()),
+            taken: Mutex::new(HashSet::new()),
             hotkeys_off: std::sync::atomic::AtomicBool::new(false),
             voice_on: std::sync::atomic::AtomicBool::new(false),
+            note_key_on: std::sync::atomic::AtomicBool::new(false),
             levels_off: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -310,6 +322,13 @@ impl RecordingHost {
     /// ([`Host::sends_voice`]), as the native app.
     pub fn turn_voice(&self, on: bool) {
         self.voice_on.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// From now on the host has the note key ([`Host::has_note_key`]), as
+    /// the native app.
+    pub fn turn_note_key_on(&self) {
+        self.note_key_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The same host, answering `version` as the app's version.
@@ -338,6 +357,11 @@ impl RecordingHost {
     /// are still recorded).
     pub fn fail(&self, what: Failing) {
         lock(&self.failing).insert(what);
+    }
+
+    /// Another program has `shortcut`: registering it is refused.
+    pub fn take_shortcut(&self, shortcut: HotKey) {
+        lock(&self.taken).insert(shortcut);
     }
 
     /// Sets whether the startup entry exists, as if the user changed it
@@ -445,6 +469,9 @@ impl Host for RecordingHost {
         if !self.hotkeys_enabled() {
             return Err("Global hotkeys are off in this copy.".to_string());
         }
+        if lock(&self.taken).contains(&shortcut) {
+            return Err(format!("{shortcut} is taken"));
+        }
         if lock(&self.shortcuts).insert(shortcut) {
             Ok(())
         } else {
@@ -469,6 +496,10 @@ impl Host for RecordingHost {
 
     fn sends_voice(&self) -> bool {
         self.voice_on.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn has_note_key(&self) -> bool {
+        self.note_key_on.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn launch_at_login(&self) -> Result<bool, String> {

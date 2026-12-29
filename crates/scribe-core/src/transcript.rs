@@ -52,6 +52,9 @@ pub struct Transcript {
     /// None for entries saved before Scribe kept it.
     #[serde(default, deserialize_with = "known_origin")]
     pub origin: Option<TranscriptOrigin>,
+    /// The name of the assistant that saved it, for `origin` "assistant".
+    #[serde(default)]
+    pub saved_by: Option<String>,
 }
 
 /// When and where a recording was made, as its clock said.
@@ -88,6 +91,9 @@ pub enum TranscriptOrigin {
     Spoken,
     /// Several entries joined.
     Combined,
+    /// A note an assistant saved (`crate::assistants`): not the person's own
+    /// words, so it is left out of their word counts.
+    Assistant,
 }
 
 impl TranscriptOrigin {
@@ -96,6 +102,7 @@ impl TranscriptOrigin {
         match self {
             Self::Spoken => "spoken",
             Self::Combined => "combined",
+            Self::Assistant => "assistant",
         }
     }
 }
@@ -108,6 +115,7 @@ fn known_origin<'de, D: serde::Deserializer<'de>>(
     Ok(value.and_then(|value| match value.as_str() {
         "spoken" => Some(TranscriptOrigin::Spoken),
         "combined" => Some(TranscriptOrigin::Combined),
+        "assistant" => Some(TranscriptOrigin::Assistant),
         _ => None,
     }))
 }
@@ -188,6 +196,7 @@ impl Transcript {
             stopped_at: None,
             utc_offset_minutes: None,
             origin: None,
+            saved_by: None,
         })
     }
 }
@@ -208,7 +217,13 @@ mod tests {
         let entry = Transcript::new_last_buffer("hello", None, None, None).unwrap();
         let mut json = serde_json::to_value(&entry).unwrap();
         let fields = json.as_object_mut().unwrap();
-        for field in ["startedAt", "stoppedAt", "utcOffsetMinutes", "origin"] {
+        for field in [
+            "startedAt",
+            "stoppedAt",
+            "utcOffsetMinutes",
+            "origin",
+            "savedBy",
+        ] {
             assert!(fields.remove(field).is_some(), "{field}");
         }
         assert_eq!(
@@ -218,6 +233,21 @@ mod tests {
 
         json["origin"] = "from_the_future".into();
         assert_eq!(serde_json::from_value::<Transcript>(json).unwrap(), entry);
+    }
+
+    #[test]
+    fn every_origin_reads_back_by_its_name() {
+        for origin in [
+            TranscriptOrigin::Spoken,
+            TranscriptOrigin::Combined,
+            TranscriptOrigin::Assistant,
+        ] {
+            let mut entry = Transcript::new_last_buffer("hello", None, None, None).unwrap();
+            entry.origin = Some(origin);
+            let json = serde_json::to_value(&entry).unwrap();
+            assert_eq!(json["origin"], origin.name());
+            assert_eq!(serde_json::from_value::<Transcript>(json).unwrap(), entry);
+        }
     }
 
     #[test]

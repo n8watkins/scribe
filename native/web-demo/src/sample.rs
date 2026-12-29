@@ -593,6 +593,7 @@ impl Demo {
             stopped_at: None,
             utc_offset_minutes: None,
             origin: None,
+            saved_by: None,
         };
         with_engines(&self.frame, |e| {
             e.history.add(transcript.clone());

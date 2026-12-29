@@ -18,8 +18,8 @@
 // press of the pointer anywhere else, and hands each key to Rust, which
 // names it by the key's place, as today's page does.
 //
-// One row is no action's: "Paste your voice", whose key is always Shift.
-// It is drawn like the others and has nothing to press or choose.
+// Two rows have a key that is always the same: "Paste your voice" and "Take a
+// note". They are drawn like the others and have nothing to press or choose.
 import {
     Theme, IconName, Icon, Card, Label, WrapLabel, SpokenLabel, InlineNotice, NoticeKind, Button,
     ButtonKind, ScrollArea, Segmented,
@@ -52,6 +52,9 @@ export global HotkeysData {
     // is always an action's.
     in property <HotkeyRow> voice;
     in property <int> voice-after: -1;
+    // "Take a note", drawn under it in the same way.
+    in property <HotkeyRow> note-key;
+    in property <int> note-key-after: -1;
     // "Loading hotkey registration status..." instead of the rows.
     in property <bool> pending;
     in property <string> pending-text;
@@ -267,9 +270,10 @@ component HotkeyRowView {
     // The key cannot be changed. Not part of `item`: a row that records
     // keeps its button, and the focus, while its item changes.
     in property <bool> fixed;
-    // The Compact window's tighter row, so the seven rows fit it.
+    // The Compact window's tighter row, so as many as can fit it.
     in property <bool> compact;
-    property <length> pad: root.compact ? 5px : 7px;
+    // Otherwise the eight rows just fit the window's first size (1120 x 760).
+    property <length> pad: root.compact ? 5px : 6px;
     // Bound both ways to the row's model data, so a click shows at once
     // and a value Rust puts back (a refused change) shows again.
     in-out property <int> trigger;
@@ -508,6 +512,11 @@ export component HotkeysPage {
                             compact: root.compact;
                             fixed: true;
                             item: HotkeysData.voice;
+                        }
+                        if i == HotkeysData.note-key-after: HotkeyRowView {
+                            compact: root.compact;
+                            fixed: true;
+                            item: HotkeysData.note-key;
                         }
                     }
                 }

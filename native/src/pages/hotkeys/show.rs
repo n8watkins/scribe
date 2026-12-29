@@ -26,7 +26,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::model::{
     HOLD_NOTE, HotkeysModel, KeyName, Keystroke, Modifier, VOICE_HINT, VOICE_KEY, VOICE_KEY_NAME,
-    VOICE_LABEL, name_of_code, name_of_text,
+    VOICE_LABEL, label, name_of_code, name_of_text,
 };
 use super::{HotkeysController, WeakHotkeys};
 use crate::ui::{HotkeyRow, HotkeysData, ScribeWindow};
@@ -205,35 +205,49 @@ fn row(view: &super::model::RowView) -> HotkeyRow {
     }
 }
 
-/// "Paste your voice", under the row of the key that starts the dictation:
-/// the row it follows, or none. It is drawn beside the list and is not in
-/// it, so an index from the page is always an action's ([`action_at`]).
-fn show_voice(data: &HotkeysData, model: &HotkeysModel) {
+/// "Paste your voice" and "Take a note", under the row of the key that starts
+/// the dictation: the row they follow, or none. They are drawn beside the
+/// list and are not in it, so an index from the page is always an action's
+/// ([`action_at`]).
+fn show_fixed_rows(data: &HotkeysData, model: &HotkeysModel) {
     let toggle = model
         .rows()
         .iter()
         .position(|r| r.action == HotkeyAction::ToggleDictation)
         .and_then(|i| i32::try_from(i).ok());
-    let (Some(after), Some(line)) = (toggle, model.voice_line) else {
-        data.set_voice_after(-1);
-        return;
-    };
-    data.set_voice(HotkeyRow {
-        label: VOICE_LABEL.into(),
-        line: line.into(),
-        bind_text: VOICE_KEY.into(),
-        bind_name: VOICE_KEY_NAME.into(),
-        bind_hint: VOICE_HINT.into(),
-        ..HotkeyRow::default()
-    });
-    data.set_voice_after(after);
+    let after = |drawn: bool| toggle.filter(|_| drawn).unwrap_or(-1);
+    if let Some(line) = model.voice_line {
+        data.set_voice(HotkeyRow {
+            label: VOICE_LABEL.into(),
+            line: line.into(),
+            bind_text: VOICE_KEY.into(),
+            bind_name: VOICE_KEY_NAME.into(),
+            bind_hint: VOICE_HINT.into(),
+            ..HotkeyRow::default()
+        });
+    }
+    data.set_voice_after(after(model.voice_line.is_some()));
+    let note = model.note_row();
+    if let Some(row) = &note {
+        data.set_note_key(HotkeyRow {
+            label: label(HotkeyAction::NoteDictation).into(),
+            line: row.line.as_str().into(),
+            line_error: row.line_is_error,
+            failed: row.failed,
+            bind_text: row.bind_text.as_str().into(),
+            bind_name: row.bind_name.as_str().into(),
+            bind_hint: VOICE_HINT.into(),
+            ..HotkeyRow::default()
+        });
+    }
+    data.set_note_key_after(after(note.is_some()));
 }
 
 /// Draws `model`. The rows are changed in place when there are as many, so
 /// a row keeps its elements, and the focus, across a change.
 pub fn show(ui: &ScribeWindow, model: &HotkeysModel) {
     let data = ui.global::<HotkeysData>();
-    show_voice(&data, model);
+    show_fixed_rows(&data, model);
     let rows: Vec<HotkeyRow> = model.rows().iter().map(row).collect();
     let current = data.get_rows();
     match current.as_any().downcast_ref::<VecModel<HotkeyRow>>() {

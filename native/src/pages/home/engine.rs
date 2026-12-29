@@ -63,6 +63,10 @@ pub struct HotkeyHealth {
     /// `--hotkeys`, `Host::hotkeys_enabled`): every binding reads as not
     /// registered, and none of them failed. Today's app always takes them.
     pub off: bool,
+    /// The note key takes notes, or would if no other program had it
+    /// (`failed` says so then): not in an app without it, nor while the
+    /// person uses its keys for another hotkey.
+    pub note_key: bool,
 }
 
 /// What Home takes from `get_replacements`.
@@ -164,12 +168,18 @@ pub trait HomeEngine: Send + Sync + 'static {
 
 /// `useHotkeyHealth` over a `HotkeyStatus`.
 pub fn health_of(status: &scribe_core::hotkeys::HotkeyStatus) -> HotkeyHealth {
+    let note_key = status.note_key.as_ref().filter(|k| k.used_by.is_none());
     HotkeyHealth {
         failed: status
             .bindings
             .iter()
             .filter(|b| !b.registered && b.disabled_reason.is_none())
             .map(|b| b.action)
+            .chain(
+                note_key
+                    .filter(|k| !k.registered)
+                    .map(|_| HotkeyAction::NoteDictation),
+            )
             .collect(),
         managed_by_desktop: status.backend == "portal",
         system_triggers: status
@@ -178,6 +188,7 @@ pub fn health_of(status: &scribe_core::hotkeys::HotkeyStatus) -> HotkeyHealth {
             .filter_map(|b| b.system_trigger.clone().map(|keys| (b.action, keys)))
             .collect(),
         off: false,
+        note_key: note_key.is_some(),
     }
 }
 

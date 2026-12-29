@@ -16,6 +16,7 @@ const MAX_TEXT_BYTES: usize = 5 * 1024 * 1024;
 const MAX_MODEL_ID_BYTES: usize = 256;
 const MAX_LANGUAGE_BYTES: usize = 64;
 const MAX_ANALYSIS_MODEL_BYTES: usize = 256;
+const MAX_SAVED_BY_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +165,12 @@ fn validate_transcript(transcript: &Transcript, index: usize) -> Result<(), Comm
         MAX_ANALYSIS_MODEL_BYTES,
         index,
         "analysis model",
+    )?;
+    validate_optional_string(
+        transcript.saved_by.as_deref(),
+        MAX_SAVED_BY_BYTES,
+        index,
+        "name of who saved it",
     )?;
     Ok(())
 }
@@ -365,7 +372,8 @@ mod tests {
 
     #[test]
     fn bounds_every_free_form_metadata_field() {
-        let updates: [fn(&mut Transcript); 3] = [
+        let updates: [fn(&mut Transcript); 4] = [
+            |transcript: &mut Transcript| transcript.saved_by = Some("s".repeat(257)),
             |transcript: &mut Transcript| transcript.model_id = Some("m".repeat(257)),
             |transcript: &mut Transcript| transcript.language = Some("l".repeat(65)),
             |transcript: &mut Transcript| {

@@ -61,6 +61,7 @@ impl Core {
         // in unit tests, which don't read the desktop).
         #[cfg(not(test))]
         crate::platform::follow_foreground();
+        parts.note_sync.wait_for_held_notes(&parts.backend);
         Self(Arc::new(Inner {
             host,
             parts,
@@ -372,18 +373,30 @@ pub(crate) mod test_core {
         /// The engine with the note-sync worker `note_sync` starts on the
         /// cell, for a test that needs the worker's thread.
         pub(crate) fn with_note_sync(note_sync: impl FnOnce(CoreCell) -> NoteSyncWorker) -> Self {
-            Self::build(note_sync, false)
+            Self::with_note_sync_in(tempfile::tempdir().expect("a temporary folder"), note_sync)
+        }
+
+        /// The engine on the folder of an earlier one: a restart.
+        pub(crate) fn with_note_sync_in(
+            dir: tempfile::TempDir,
+            note_sync: impl FnOnce(CoreCell) -> NoteSyncWorker,
+        ) -> Self {
+            Self::build(dir, note_sync, false)
         }
 
         /// The engine with the production dictation worker: its jobs reach
         /// the real recording paths. A test records from a clip
         /// (`AudioService::test_clip`), never a microphone.
         pub(crate) fn with_real_dictation() -> Self {
-            Self::build(NoteSyncWorker::spawn, true)
+            let dir = tempfile::tempdir().expect("a temporary folder");
+            Self::build(dir, NoteSyncWorker::spawn, true)
         }
 
-        fn build(note_sync: impl FnOnce(CoreCell) -> NoteSyncWorker, real_dictation: bool) -> Self {
-            let dir = tempfile::tempdir().expect("a temporary folder");
+        fn build(
+            dir: tempfile::TempDir,
+            note_sync: impl FnOnce(CoreCell) -> NoteSyncWorker,
+            real_dictation: bool,
+        ) -> Self {
             let data = dir.path().join("data");
             let cache = dir.path().join("cache");
             let logs = dir.path().join("logs");
