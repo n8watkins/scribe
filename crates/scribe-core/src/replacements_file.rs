@@ -12,8 +12,9 @@
 //!
 //! Reading: only a file that is not there counts as an empty list. One that
 //! cannot be read (another program holds it, no permission, not text) keeps
-//! the last list read in use, and [`ReplacementStore::add`] and
-//! [`ReplacementStore::remove`] refuse rather than write over it. A file an
+//! the last list read in use, and [`ReplacementStore::add`],
+//! [`ReplacementStore::put`] and [`ReplacementStore::remove`] refuse rather
+//! than write over it. A file an
 //! editor saved as UTF-16 or in the system's ANSI code page is read too
 //! ([`decode`]); the first app write turns it into UTF-8 and keeps the file
 //! as it was beside it ([`ORIGINAL_NAME`]).
@@ -145,8 +146,53 @@ pub fn format_file(rows: &[TextReplacement]) -> String {
     text
 }
 
+/// What two heard phrases are compared by: trimmed, in any case.
+pub(crate) fn heard_key(heard: &str) -> String {
+    heard.trim().to_lowercase()
+}
+
 fn same_heard(a: &TextReplacement, b: &TextReplacement) -> bool {
-    a.from.trim().to_lowercase() == b.from.trim().to_lowercase()
+    heard_key(&a.from) == heard_key(&b.from)
+}
+
+/// Whether `row`, written as a line, is read as this same row. A line break,
+/// an arrow in the heard phrase, a `#` before it or quotes around either text
+/// would make it another rule, or two.
+pub(crate) fn reads_back(row: &TextReplacement) -> bool {
+    let (rows, skipped) = parse(&format_row(row));
+    skipped.is_empty() && rows.as_slice() == std::slice::from_ref(row)
+}
+
+/// `text` with `row` in the place of the first line with its heard phrase, or
+/// at the end when no line has it. Every other line is kept as it is.
+fn put_row(text: &str, row: &TextReplacement) -> String {
+    let mut placed = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        match parse_line(line) {
+            Line::Entry(entry) if !placed && same_heard(&entry, row) => {
+                placed = true;
+                out.push_str(&format_row(row));
+                out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
+            }
+            _ => out.push_str(line),
+        }
+    }
+    if placed {
+        out
+    } else {
+        append_rows(text, std::slice::from_ref(row)).0
+    }
+}
+
+/// `rows` as [`ReplacementStore::put`] leaves them.
+pub(crate) fn with_row(rows: &[TextReplacement], row: &TextReplacement) -> Vec<TextReplacement> {
+    let mut rows = rows.to_vec();
+    match rows.iter_mut().find(|have| same_heard(have, row)) {
+        Some(have) => *have = row.clone(),
+        None => rows.push(row.clone()),
+    }
+    rows
 }
 
 /// `text` with `rows` appended, skipping any whose heard phrase is already
@@ -459,6 +505,30 @@ impl ReplacementStore {
         })
     }
 
+    /// Makes `row` the rule for its heard phrase, in one write: it takes the
+    /// place of the one there is, or is added. A row that would not read back
+    /// as it is changes nothing.
+    pub fn put(&self, row: &TextReplacement) -> std::io::Result<ReplacementsInfo> {
+        if !reads_back(row) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "This can't be written as one line of the file.",
+            ));
+        }
+        let mut loaded = self.lock();
+        let read = self.read_to_change()?;
+        let next = put_row(&read.text, row);
+        if next != read.text {
+            self.write(&read, &next)?;
+        }
+        *loaded = Loaded {
+            info: self.info_for(&next),
+            stamp: stamp(&self.path),
+            problem: None,
+        };
+        Ok(loaded.info.clone())
+    }
+
     /// Removes the first line holding `row`.
     pub fn remove(&self, row: &TextReplacement) -> std::io::Result<ReplacementsInfo> {
         let mut loaded = self.lock();
@@ -597,6 +667,72 @@ mod tests {
         assert_eq!(remove_row(text, &row("zz", "Z")), None);
     }
 
+    /// What stands around the changed line, its line ending and the order
+    /// stay as the user has them.
+    #[test]
+    fn putting_a_row_changes_its_line_or_adds_one() {
+        for (text, put, expected) in [
+            (
+                "# mine\r\n  Tray Bay => tray\r\nb -> B\r\n",
+                row("tray bay", "Traybay"),
+                "# mine\r\ntray bay -> Traybay\r\nb -> B\r\n",
+            ),
+            ("a -> A\nb -> B", row("B", "Bee"), "a -> A\nB -> Bee"),
+            ("a -> A", row("b", "B"), "a -> A\nb -> B\n"),
+            ("", row("b", "B"), "b -> B\n"),
+            ("a -> A\n", row("a", "A"), "a -> A\n"),
+            // Only the first of two is the rule.
+            ("a -> A\nA -> x\n", row("a", "B"), "a -> B\nA -> x\n"),
+            (
+                "# a -> A\nno rule\n",
+                row("a", "B"),
+                "# a -> A\nno rule\na -> B\n",
+            ),
+        ] {
+            let next = put_row(text, &put);
+            assert_eq!(next, expected);
+            let rows = with_row(&parse(text).0, &put);
+            assert_eq!(rows, parse(&next).0, "the preview is what is written");
+        }
+    }
+
+    #[test]
+    fn the_store_puts_one_row_and_never_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        fs::write(&path, "a -> A\n").unwrap();
+        let store = ReplacementStore::open(path.clone(), &[]);
+        let info = store.put(&row("A", "Ah")).unwrap();
+        assert_eq!(info.rows, [row("A", "Ah")]);
+        assert_eq!(store.put(&row("b", "B")).unwrap().rows.len(), 2);
+        let text = "A -> Ah\nb -> B\n";
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(store.current().rows, [row("A", "Ah"), row("b", "B")]);
+
+        for (from, to) in [
+            ("c", "C\nthe -> evil"),
+            ("c\r", "C"),
+            ("c -> d", "C"),
+            ("c => d", "C"),
+            ("c \u{2192} d", "C"),
+            ("# c", "C"),
+            ("\"c\"", "C"),
+            ("c", "'C'"),
+            (" c", "C"),
+            ("c", "C "),
+            ("c", ""),
+            ("", "C"),
+        ] {
+            let refused = store.put(&row(from, to)).unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert!(!dir.path().join("replacements.txt.tmp").exists());
+        // An arrow in what is written can't start another rule.
+        let arrow = row("arrow", "a -> b");
+        assert!(store.put(&arrow).unwrap().rows.contains(&arrow));
+    }
+
     #[test]
     fn the_store_migrates_appends_removes_and_sees_outside_edits() {
         let dir = std::env::temp_dir().join(format!("scribe-repl-{}", std::process::id()));
@@ -703,6 +839,7 @@ mod tests {
         assert!(!store.reload(), "an unread file is not a change");
         for refused in [
             store.add(&[row("new", "New")]).map(|report| report.info),
+            store.put(&row("a", "other")),
             store.remove(&row("a", "A")),
         ] {
             let message = replacements_error(refused.unwrap_err()).message;
