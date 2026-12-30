@@ -491,7 +491,10 @@ fn a_shortcut_can_be_cleared_and_set_again() {
     page.clear(HotkeyAction::PasteLastAudio);
     assert!(!row(&page).triggers_enabled, "it waits while it is saved");
     page.wait_idle();
-    assert_eq!(engine.stored_hotkeys().paste_last_audio.as_deref(), Some(""));
+    assert_eq!(
+        engine.stored_hotkeys().paste_last_audio.as_deref(),
+        Some("")
+    );
     let cleared = row(&page);
     assert!(cleared.unset && !cleared.can_clear && cleared.bind_enabled);
     assert!(!cleared.failed && !cleared.line_is_error, "{cleared:?}");

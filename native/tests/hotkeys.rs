@@ -323,7 +323,10 @@ fn the_hotkeys_page_works_on_the_fixture_engine() {
         .expect("Clear")
         .mock_single_click(PointerEventButton::Left);
     pump(&main);
-    assert_eq!(engine.stored_hotkeys().paste_last_audio.as_deref(), Some(""));
+    assert_eq!(
+        engine.stored_hotkeys().paste_last_audio.as_deref(),
+        Some("")
+    );
     assert!(clear(&ui, "Paste last audio").is_none());
 
     // ---- the tilde: recorded as today's Backquote ----
