@@ -222,6 +222,15 @@ fn a_dictation_while_listening_is_off_is_not_on_the_timeline() {
     world.engine().dictation_stopped("one", to);
     world.save_dictation("one", from, to);
     assert!(world.dictations().is_empty());
+    // Turned on when it is over and still being saved.
+    let from = world.start_dictation("saving");
+    world.say(2.0);
+    let to = world.now();
+    world.engine().dictation_stopped("saving", to);
+    world.engine().toggle().unwrap();
+    world.save_dictation("saving", from, to);
+    assert!(world.dictations().is_empty());
+    world.engine().toggle().unwrap();
     // Turned on in the middle, and off in the middle.
     let from = world.start_dictation("two");
     world.say(2.0);
@@ -234,7 +243,7 @@ fn a_dictation_while_listening_is_off_is_not_on_the_timeline() {
     world.say(2.0);
     world.save_dictation("three", from, world.now());
     world.catch_up();
-    assert_eq!(world.dictations(), ["word3 word4", "word5 word6"]);
+    assert_eq!(world.dictations(), ["word4 word5", "word6 word7"]);
     assert_eq!(world.talk(), ["word1"]);
 }
 

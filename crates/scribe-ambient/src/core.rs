@@ -604,10 +604,16 @@ impl Core {
 
     pub fn set_wanted(&mut self, wanted: bool) -> store::Result<()> {
         self.wanted = wanted;
-        if wanted && self.sessions.iter().any(|session| !session.heard) {
-            for session in &mut self.sessions {
+        // One that is over and still being saved was not heard.
+        let unheard = |session: &&mut Session| !session.heard && session.end.is_none();
+        let mut changed = false;
+        if wanted {
+            for session in self.sessions.iter_mut().filter(unheard) {
                 session.heard = true;
+                changed = true;
             }
+        }
+        if changed {
             memory::save_sessions(&mut self.store, &self.sessions)?;
         }
         Ok(())
