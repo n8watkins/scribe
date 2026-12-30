@@ -737,6 +737,20 @@ fn failed_hotkeys_are_listed_and_counted() {
     assert_eq!(model.hotkey_rows().len(), 6);
 }
 
+/// A key Scribe gives by itself that another app holds is on the Hotkeys page
+/// only: Home names no failure the user has not caused, at every start.
+#[test]
+fn a_new_key_another_app_holds_is_no_failure_on_home() {
+    use crate::pages::hotkeys::{engine::HotkeysEngine, fixtures::FixtureHotkeys};
+    let engine = FixtureHotkeys::new(None);
+    engine.refuse("Ctrl+Alt+A");
+    engine.refuse("Ctrl+Alt+Q");
+    let health = |e: &FixtureHotkeys| super::engine::health_of(&e.status().unwrap()).failed;
+    assert!(health(&engine).is_empty());
+    engine.refuse("Ctrl+Alt+V");
+    assert_eq!(health(&engine), [HotkeyAction::PasteLastTranscript]);
+}
+
 /// What Q and A do stands under Toggle dictation, and A is named only while
 /// it pastes the recording.
 #[test]

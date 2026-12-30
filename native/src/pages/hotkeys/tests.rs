@@ -296,6 +296,8 @@ fn rows_say_what_today_says() {
             "Hold to talk",
             "Toggle dictation",
             "Paste last transcript",
+            "Paste last audio",
+            "Paste last note",
             "Open Scribe",
             "Discard recording",
             "Transform selection"
@@ -313,10 +315,10 @@ fn rows_say_what_today_says() {
         "Toggle dictation: ~ (tilde). Click to change."
     );
     assert_eq!(
-        rows[5].line,
+        rows[7].line,
         "Off while Local AI is off. Turn on Local AI to use it."
     );
-    assert!(!rows[5].failed && !rows[5].line_is_error);
+    assert!(!rows[7].failed && !rows[7].line_is_error);
     assert!(model.hold_note());
     // Q and A switch what records however it was started.
     assert_eq!(
@@ -339,7 +341,7 @@ fn rows_say_what_today_says() {
         model.status_error.as_deref(),
         Some("The status could not be read.")
     );
-    assert_eq!(model.rows().len(), 6);
+    assert_eq!(model.rows().len(), 8);
     assert!(model.rows().iter().all(|r| !r.failed));
 }
 
@@ -469,6 +471,76 @@ fn refusals_say_why_in_todays_words() {
     assert_eq!(error_text(&CommandError::new("code_only", "")), "code_only");
 }
 
+/// Paste last audio and Paste last note can go without a shortcut: the row
+/// says so, is no failure, and has nothing to clear or to press.
+#[test]
+fn a_shortcut_can_be_cleared_and_set_again() {
+    let engine = Arc::new(FixtureHotkeys::new(None));
+    let page = HotkeysController::new(engine.clone());
+    page.start();
+    page.wait_idle();
+    let row = |page: &HotkeysController| page.model().rows()[3].clone();
+    let can_clear: Vec<_> = page.model().rows().iter().map(|r| r.can_clear).collect();
+    assert_eq!(
+        can_clear,
+        [false, false, false, true, true, false, false, false]
+    );
+    assert_eq!(row(&page).bind_text, "Ctrl + Alt + A");
+    assert_eq!(row(&page).trigger, Some(TriggerEdge::Press));
+
+    page.clear(HotkeyAction::PasteLastAudio);
+    assert!(!row(&page).triggers_enabled, "it waits while it is saved");
+    page.wait_idle();
+    assert_eq!(engine.stored_hotkeys().paste_last_audio.as_deref(), Some(""));
+    let cleared = row(&page);
+    assert!(cleared.unset && !cleared.can_clear && cleared.bind_enabled);
+    assert!(!cleared.failed && !cleared.line_is_error, "{cleared:?}");
+    assert_eq!(cleared.bind_text, "Not set");
+    assert_eq!(
+        cleared.bind_name,
+        "Paste last audio: Not set. Click to set."
+    );
+    assert_eq!(cleared.bind_hint, "click to set");
+    assert_eq!(cleared.trigger, None);
+    assert!(!page.model().rows()[4].unset, "the other one stays");
+
+    // Its old keys are free for another action, and it takes new ones.
+    page.press_bind(HotkeyAction::PasteLastAudio);
+    assert_eq!(row(&page).bind_text, PRESS_KEYS);
+    page.key(&Keystroke {
+        ctrl: true,
+        alt: true,
+        ..stroke(key("B"), true)
+    });
+    page.wait_idle();
+    assert_eq!(row(&page).bind_text, "Ctrl + Alt + B");
+    assert!(row(&page).can_clear);
+
+    // The others cannot be cleared, and nothing is while a row records.
+    let calls = engine.calls().len();
+    page.clear(HotkeyAction::OpenDashboard);
+    page.wait_idle();
+    assert_eq!(engine.calls().len(), calls);
+    page.press_bind(HotkeyAction::OpenDashboard);
+    page.clear(HotkeyAction::PasteLastAudio);
+    page.wait_idle();
+    assert_eq!(row(&page).bind_text, "Ctrl + Alt + B");
+}
+
+/// A key of theirs that another app holds is said here, on its row.
+#[test]
+fn a_new_key_another_app_holds_is_marked_on_its_row() {
+    let engine = FixtureHotkeys::new(None);
+    engine.refuse("Ctrl+Alt+Q");
+    let row = loaded(&engine).rows()[4].clone();
+    assert!(row.failed && row.line_is_error && row.can_clear);
+    assert!(
+        row.line.starts_with("Could not register Ctrl+Alt+Q."),
+        "{}",
+        row.line
+    );
+}
+
 /// Waits, with a deadline, for `done` (a background call).
 fn until(what: &str, done: impl Fn() -> bool) {
     let start = std::time::Instant::now();
@@ -525,7 +597,7 @@ fn recording_releases_the_hotkeys_and_every_end_brings_them_back() {
             .calls()
             .contains(&"rebind open_dashboard=Ctrl+Alt+O".to_string())
     );
-    assert_eq!(page.model().rows()[3].bind_text, "Ctrl + Alt + O");
+    assert_eq!(page.model().rows()[5].bind_text, "Ctrl + Alt + O");
     assert!(!page.model().busy);
 
     // A duplicate is refused before registering: the working set comes
@@ -539,7 +611,7 @@ fn recording_releases_the_hotkeys_and_every_end_brings_them_back() {
     page.wait_idle();
     assert!(!engine.suspended(), "a refused combination");
     assert_eq!(engine.stored_hotkeys().open_dashboard, "Ctrl+Alt+O");
-    let row = page.model().rows()[3].clone();
+    let row = page.model().rows()[5].clone();
     assert!(row.line_is_error);
     assert_eq!(
         row.line,
@@ -554,7 +626,7 @@ fn recording_releases_the_hotkeys_and_every_end_brings_them_back() {
     engine.refuse("Ctrl+Alt+J");
     page.press_bind(HotkeyAction::OpenDashboard);
     assert!(
-        page.model().rows()[3].line.starts_with("Show"),
+        page.model().rows()[5].line.starts_with("Show"),
         "a new recording clears the row's error"
     );
     page.key(&Keystroke {
@@ -565,7 +637,7 @@ fn recording_releases_the_hotkeys_and_every_end_brings_them_back() {
     page.wait_idle();
     assert!(!engine.suspended());
     assert_eq!(engine.stored_hotkeys().open_dashboard, "Ctrl+Alt+O");
-    let row = page.model().rows()[3].clone();
+    let row = page.model().rows()[5].clone();
     assert_eq!(
         row.line,
         "Could not register the hotkey. Another app may be using it; choose a different shortcut."

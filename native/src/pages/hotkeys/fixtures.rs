@@ -37,11 +37,15 @@ pub fn windows_defaults() -> HotkeySettings {
         open_dashboard: "Ctrl+Alt+F".into(),
         discard_dictation: "Ctrl+Alt+X".into(),
         transform_selection: "Ctrl+Alt+R".into(),
+        paste_last_audio: Some("Ctrl+Alt+A".into()),
+        paste_last_note: Some("Ctrl+Alt+Q".into()),
         toggle_dictation_trigger: TriggerEdge::Release,
         paste_last_transcript_trigger: TriggerEdge::Press,
         open_dashboard_trigger: TriggerEdge::Press,
         discard_dictation_trigger: TriggerEdge::Press,
         transform_selection_trigger: TriggerEdge::Press,
+        paste_last_audio_trigger: TriggerEdge::Press,
+        paste_last_note_trigger: TriggerEdge::Press,
     }
 }
 
@@ -197,12 +201,13 @@ impl FixtureHotkeys {
             .map(|action| {
                 let shortcut = action.shortcut(hotkeys).to_string();
                 let off = action == HotkeyAction::TransformSelection && !state.local_ai;
+                let unset = action.is_unset(hotkeys);
                 let failed = state.failed.contains(&action);
                 HotkeyBindingStatus {
                     action,
-                    normalized_shortcut: Some(shortcut.clone()),
+                    normalized_shortcut: (!unset).then(|| shortcut.clone()),
                     trigger: action.trigger(hotkeys),
-                    registered: !off && !failed && !state.suspended,
+                    registered: !off && !unset && !failed && !state.suspended,
                     error: (failed && !off)
                         .then(|| CommandError::hotkey_registration_failed(&shortcut).message),
                     disabled_reason: off.then(|| {

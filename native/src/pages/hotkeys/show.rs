@@ -196,6 +196,8 @@ fn row(view: &super::model::RowView) -> HotkeyRow {
         has_trigger: view.trigger.is_some(),
         trigger: i32::from(view.trigger == Some(TriggerEdge::Release)),
         triggers_enabled: view.triggers_enabled,
+        can_clear: view.can_clear,
+        unset: view.unset,
         bind_text: view.bind_text.as_str().into(),
         bind_name: view.bind_name.as_str().into(),
         bind_enabled: view.bind_enabled,
@@ -304,6 +306,15 @@ pub fn bind(ui: &ScribeWindow, controller: &HotkeysController) {
                 TriggerEdge::Press
             };
             c.set_trigger(action, edge);
+            show(&ui, &c.model());
+        }
+    });
+    let (w, u) = (controller.downgrade(), ui.as_weak());
+    data.on_clear(move |index| {
+        if let (Some(c), Some(ui)) = (w.upgrade(), u.upgrade())
+            && let Some(action) = action_at(&c, index)
+        {
+            c.clear(action);
             show(&ui, &c.model());
         }
     });

@@ -130,7 +130,10 @@ fn the_page_runs_on_the_real_engine() {
         suspends: suspends.clone(),
         resumes: resumes.clone(),
     }));
-    let defaults = HotkeySettings::dev_defaults();
+    // With the keys of Paste last audio and Paste last note, which the engine
+    // gives where they type nothing.
+    let mut defaults = HotkeySettings::dev_defaults();
+    scribe_core::hotkeys::give_new_keys(&mut defaults, true);
 
     // A copy without --hotkeys says so, and no row is a failure.
     assert!(page.model().hotkeys_off);
@@ -148,7 +151,7 @@ fn the_page_runs_on_the_real_engine() {
     );
     assert!(model.status.is_some(), "the status was read");
     assert!(model.rows().iter().all(|r| !r.failed));
-    assert_eq!(model.rows()[3].bind_text, "Ctrl + Alt + Shift + F");
+    assert_eq!(model.rows()[5].bind_text, "Ctrl + Alt + Shift + F");
 
     // Press a row's button: it records, and the hotkeys are released.
     page.press_bind(HotkeyAction::PasteLastTranscript);
@@ -213,6 +216,15 @@ fn the_page_runs_on_the_real_engine() {
         row.bind_text, "Ctrl + Shift + Alt + K",
         "the working one stays"
     );
+
+    // Paste last audio without a shortcut: saved as cleared, which is no
+    // failure.
+    page.clear(HotkeyAction::PasteLastAudio);
+    settled(&page, "clear");
+    assert_eq!(stored(&core).paste_last_audio.as_deref(), Some(""));
+    let row = &page.model().rows()[3];
+    assert_eq!(row.bind_text, "Not set");
+    assert!(!row.failed && !row.line_is_error);
 
     // Reset: everything is back to the Dev defaults.
     page.reset();

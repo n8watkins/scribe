@@ -210,6 +210,16 @@ pub const INDEX: &[Entry] = &[
         "paste again hotkey shortcut buffer",
     ),
     e(
+        "Paste last audio",
+        Hotkeys,
+        "paste again recording voice wav file hotkey shortcut",
+    ),
+    e(
+        "Paste last note",
+        Hotkeys,
+        "paste again notes hotkey shortcut",
+    ),
+    e(
         "Open Scribe",
         Hotkeys,
         "show window dashboard hotkey shortcut",

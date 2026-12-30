@@ -26,7 +26,7 @@ use crate::nav::Page;
 use crate::pages::history::model::{
     Zone, format_count, format_date_time, format_duration, format_number,
 };
-use crate::pages::hotkeys::model::audio_pastes;
+use crate::pages::hotkeys::model::{audio_pastes, label as hotkey_label};
 
 /// `HINT_CHAR_LIMIT` (`app/src/lib/promptBudget.ts`): the custom words
 /// Whisper sees in full.
@@ -47,7 +47,9 @@ pub const HOME_HOTKEYS: [HotkeyAction; 6] = [
     HotkeyAction::TransformSelection,
 ];
 
-/// `HOTKEY_LABELS`, in its order (the list's order).
+/// `HOTKEY_LABELS`, in its order (the list's order). Paste last audio and
+/// Paste last note are on the Hotkeys page only, as is a key another app
+/// holds for one of them ([`super::engine::health_of`]).
 pub const HOTKEY_ORDER: [HotkeyAction; 6] = [
     HotkeyAction::HoldToTalk,
     HotkeyAction::ToggleDictation,
@@ -69,29 +71,6 @@ pub const LETTER_Q: [&str; 2] = [
     "While you talk: Q note",
     "In Toggle dictation, while you talk: Q saves a note. Press again for text.",
 ];
-
-pub fn hotkey_label(action: HotkeyAction) -> &'static str {
-    match action {
-        HotkeyAction::HoldToTalk => "Hold to talk",
-        HotkeyAction::ToggleDictation => "Toggle dictation",
-        HotkeyAction::PasteLastTranscript => "Paste last transcript",
-        HotkeyAction::OpenDashboard => "Open Scribe",
-        HotkeyAction::DiscardDictation => "Discard recording",
-        HotkeyAction::TransformSelection => "Transform selection",
-    }
-}
-
-fn hotkey_value(settings: &AppSettings, action: HotkeyAction) -> &str {
-    let h = &settings.hotkeys;
-    match action {
-        HotkeyAction::HoldToTalk => &h.hold_to_talk,
-        HotkeyAction::ToggleDictation => &h.toggle_dictation,
-        HotkeyAction::PasteLastTranscript => &h.paste_last_transcript,
-        HotkeyAction::OpenDashboard => &h.open_dashboard,
-        HotkeyAction::DiscardDictation => &h.discard_dictation,
-        HotkeyAction::TransformSelection => &h.transform_selection,
-    }
-}
 
 /// `formatHotkey`: "Ctrl + Alt + V", the backquote as "~ (tilde)".
 pub fn format_hotkey(value: &str) -> String {
@@ -924,7 +903,7 @@ impl HomeModel {
                         .map(|(_, k)| k.clone())
                         .unwrap_or_else(|| "Not set".into())
                 } else {
-                    format_hotkey(hotkey_value(s, action))
+                    format_hotkey(action.shortcut(&s.hotkeys))
                 };
                 HotkeyRow {
                     label: hotkey_label(action),

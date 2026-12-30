@@ -6,7 +6,8 @@
 //! the keys pressed; and how each change is saved.
 //!
 //! Toggle dictation's line says more than today's: what Q and A do while
-//! something records ([`toggle_hint`], and A alone in [`hold_hint`]).
+//! something records ([`toggle_hint`], and A alone in [`hold_hint`]). Paste
+//! last audio and Paste last note can be cleared, and then show "Not set".
 
 use std::collections::HashMap;
 
@@ -16,11 +17,13 @@ use scribe_core::{
     settings::{AppSettings, HotkeySettings, OutputMode, TriggerEdge},
 };
 
-/// The actions in today's order (`HOTKEY_LABELS`).
-pub const ACTIONS: [HotkeyAction; 6] = [
+/// The actions in the engine's order (`HOTKEY_ACTIONS`).
+pub const ACTIONS: [HotkeyAction; 8] = [
     HotkeyAction::HoldToTalk,
     HotkeyAction::ToggleDictation,
     HotkeyAction::PasteLastTranscript,
+    HotkeyAction::PasteLastAudio,
+    HotkeyAction::PasteLastNote,
     HotkeyAction::OpenDashboard,
     HotkeyAction::DiscardDictation,
     HotkeyAction::TransformSelection,
@@ -32,6 +35,8 @@ pub fn label(action: HotkeyAction) -> &'static str {
         HotkeyAction::HoldToTalk => "Hold to talk",
         HotkeyAction::ToggleDictation => "Toggle dictation",
         HotkeyAction::PasteLastTranscript => "Paste last transcript",
+        HotkeyAction::PasteLastAudio => "Paste last audio",
+        HotkeyAction::PasteLastNote => "Paste last note",
         HotkeyAction::OpenDashboard => "Open Scribe",
         HotkeyAction::DiscardDictation => "Discard recording",
         HotkeyAction::TransformSelection => "Transform selection",
@@ -44,6 +49,10 @@ pub fn hint(action: HotkeyAction) -> &'static str {
         HotkeyAction::HoldToTalk => "Hold to record, release to transcribe",
         HotkeyAction::ToggleDictation => "Toggle dictation on and off",
         HotkeyAction::PasteLastTranscript => "Paste your last dictation again",
+        HotkeyAction::PasteLastAudio => {
+            "Paste your last recording as an audio file, or its text in a terminal"
+        }
+        HotkeyAction::PasteLastNote => "Paste the last note you saved, as text",
         HotkeyAction::OpenDashboard => "Show this window",
         HotkeyAction::DiscardDictation => "Cancel the current recording without transcribing",
         HotkeyAction::TransformSelection => {
@@ -107,6 +116,8 @@ pub const HOTKEYS_OFF: &str = "Started without --hotkeys: this copy takes no hot
 pub const HOLD_NOTE: &str = "Hold-to-talk release is tracked by a native key watcher, so modifier-only chords like Ctrl+Shift work for holding.";
 /// What the button shows while it waits for the first key.
 pub const PRESS_KEYS: &str = "Press keys...";
+/// What the button of an action without a shortcut shows.
+pub const NOT_SET: &str = "Not set";
 
 /// Today's `commandErrorMessage` for these commands: the friendly words for
 /// a code it knows (only `hotkey_registration_failed` here), else the
@@ -311,7 +322,12 @@ pub struct RowView {
     pub failed: bool,
     /// Press or Release, when the action has the choice.
     pub trigger: Option<TriggerEdge>,
+    /// The Press and Release choice and Clear work.
     pub triggers_enabled: bool,
+    /// Clear is there: the shortcut can be taken away.
+    pub can_clear: bool,
+    /// It has no shortcut.
+    pub unset: bool,
     /// What the button shows.
     pub bind_text: String,
     /// What a screen reader says for the button.
@@ -438,6 +454,7 @@ impl HotkeysModel {
                 let action = binding.action;
                 let label = label(action);
                 let is_capturing = capturing == Some(action);
+                let unset = action.can_be_unset() && binding.shortcut.trim().is_empty();
                 let row_error = self
                     .row_errors
                     .get(&action)
@@ -446,6 +463,7 @@ impl HotkeysModel {
                 let failed = self.status.is_some()
                     && !self.hotkeys_off
                     && !binding.registered
+                    && !unset
                     && binding.disabled_reason.is_none();
                 let (line, line_is_error) = if let Some(error) = row_error {
                     (error, true)
@@ -460,7 +478,11 @@ impl HotkeysModel {
                 } else {
                     (hint(action).to_string(), false)
                 };
-                let shown = format_hotkey(&binding.shortcut);
+                let shown = if unset {
+                    NOT_SET.to_string()
+                } else {
+                    format_hotkey(&binding.shortcut)
+                };
                 let bind_text = if is_capturing {
                     let held = self.capture.held_text();
                     if held.is_empty() {
@@ -473,6 +495,8 @@ impl HotkeysModel {
                 };
                 let bind_name = if is_capturing {
                     format!("Capturing new keys for {label}. Press Escape to cancel")
+                } else if unset {
+                    format!("{label}: {shown}. Click to set.")
                 } else {
                     format!("{label}: {shown}. Click to change.")
                 };
@@ -482,14 +506,19 @@ impl HotkeysModel {
                     line,
                     line_is_error,
                     failed,
-                    trigger: binding.trigger,
+                    // Without a shortcut there is nothing to press.
+                    trigger: binding.trigger.filter(|_| !unset),
                     triggers_enabled: !self.busy && capturing.is_none(),
+                    can_clear: action.can_be_unset() && !unset,
+                    unset,
                     bind_text,
                     bind_name,
                     bind_enabled: !(self.busy || (capturing.is_some() && !is_capturing)),
                     capturing: is_capturing,
                     bind_hint: if is_capturing {
                         "Esc to cancel"
+                    } else if unset {
+                        "click to set"
                     } else {
                         "click to change"
                     },
