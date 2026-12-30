@@ -465,10 +465,16 @@ fn bring_to(
     settle: &dyn Fn(),
 ) {
     match name {
-        "open" | "compact" | "narrow" | "ticked-menu" => {
+        "open" | "compact" | "narrow" => {
             page.toggle_open("c4");
             page.tick("p4000");
             page.tick("p4001");
+        }
+        // Not its first phrase, where there is nothing to split.
+        "ticked-menu" => {
+            page.toggle_open("c4");
+            page.tick("p4001");
+            page.tick("p4002");
         }
         "long" => page.toggle_open("c2"),
         "search" => page.search("the"),

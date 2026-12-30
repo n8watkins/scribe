@@ -360,6 +360,12 @@ fn a_conversation_opens_to_its_phrases_and_shows_more_on_request() {
         ("m4", "15 more phrases")
     );
     assert!(more.last);
+    // One box around them all: only its last row closes it.
+    assert!(
+        rows[at + 1..=at + SHOWN]
+            .iter()
+            .all(|row| row.inside && !row.last)
+    );
     open.page.toggle_open("m4");
     let rows = open.rows();
     assert_eq!(rows.len(), closed + 65);

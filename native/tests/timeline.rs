@@ -134,9 +134,10 @@ fn the_timeline_works_on_the_fixture_engine() {
     main.show_unfinished_pages();
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
-    // Tall enough that little has to be scrolled to.
+    // Tall enough for an open conversation's 65 lines: what is scrolled out
+    // of the list can't be found.
     ui.window()
-        .set_size(slint::LogicalSize::new(1120.0, 1600.0));
+        .set_size(slint::LogicalSize::new(1120.0, 2600.0));
     assert!(main.timeline().is_none(), "no page state before it opens");
     main.navigate(Page::Timeline);
     pump(&main);
@@ -413,7 +414,7 @@ fn the_timeline_works_on_the_fixture_engine() {
         });
     assert!(shown, "the found line is not in view");
     ui.window()
-        .set_size(slint::LogicalSize::new(1120.0, 1600.0));
+        .set_size(slint::LogicalSize::new(1120.0, 2600.0));
 
     // ---- the last 10 minutes ----
     engine.set_scene(Scene::Day);

@@ -966,6 +966,7 @@ impl TimelineModel {
         for line in lines.iter().take(shown) {
             rows.push(Row {
                 inside: true,
+                last: false,
                 ..self.line_row(*line)
             });
         }
