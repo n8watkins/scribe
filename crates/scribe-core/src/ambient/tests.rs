@@ -18,6 +18,7 @@ use scribe_ambient::{
 };
 
 mod questions;
+mod shown;
 
 use super::{
     app::Scribe,
@@ -539,6 +540,7 @@ fn scribe(bench: &Bench) -> Scribe {
         set_up: Arc::new(AtomicBool::new(true)),
         microphone: devices.microphone,
         voice_detector: Box::new(|| Box::new(ByLoudness)),
+        look: watch::look().0,
     }
 }
 

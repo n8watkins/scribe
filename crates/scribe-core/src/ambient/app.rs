@@ -19,7 +19,7 @@ use scribe_ambient::{
     App, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop,
 };
 
-use super::{calls::Microphones, lock, reports::Known, Pc};
+use super::{calls::Microphones, lock, reports::Known, watch::Look, Pc};
 #[cfg(not(windows))]
 use super::{calls::TheseMicrophones, pc::ThisPc};
 #[cfg(windows)]
@@ -111,11 +111,14 @@ pub(super) struct Scribe {
     pub set_up: Arc<AtomicBool>,
     pub microphone: MakeMicrophone,
     pub voice_detector: MakeDetector,
+    pub look: Look,
 }
 
 impl App for Scribe {
-    /// The guest check and the calls are the engine's own.
+    /// The guest check and the calls are the engine's own. Asked about once a
+    /// second, which is also when what the engine did by itself is noticed.
     fn may_listen(&self) -> MayListen {
+        self.look.again();
         match self.set_up.load(Ordering::SeqCst) {
             true => MayListen::Yes,
             false => MayListen::SetupFirst,

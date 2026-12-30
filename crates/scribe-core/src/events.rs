@@ -12,6 +12,7 @@
 use serde::Serialize;
 
 use crate::{
+    ambient::shown::Shown,
     app_state::AppStateSnapshot,
     assistants::Activity,
     audio::{AudioLevelEvent, RecordingErrorEvent, RecordingResult, RecordingSessionInfo},
@@ -130,6 +131,9 @@ pub enum CoreEvent {
     /// turned down, turned off or turned on again. `waiting` is how many wait
     /// for the user now.
     SuggestionsChanged { waiting: u32 },
+    /// `scribe:listening`: what to show of all-day listening now, and `None`
+    /// while it is not set up. Only the native shell opens it.
+    Listening(Option<Shown>),
 }
 
 impl CoreEvent {
@@ -166,6 +170,7 @@ impl CoreEvent {
             Self::AssistantsChanged => "scribe:assistants-changed",
             Self::AssistantActivity(_) => "scribe:assistant-activity",
             Self::SuggestionsChanged { .. } => "scribe:suggestions-changed",
+            Self::Listening(_) => "scribe:listening",
         }
     }
 
@@ -179,6 +184,7 @@ impl CoreEvent {
 mod tests {
     use super::*;
     use crate::{
+        ambient::shown::{Main, Mark},
         app_state::{AppErrorCode, AppErrorInfo, AppStatus},
         audio::RecordingResultStatus,
         dictation::DictationStatus,
@@ -281,6 +287,7 @@ mod tests {
             CoreEvent::AssistantActivity(_) => 27,
             CoreEvent::SuggestionsChanged { .. } => 28,
             CoreEvent::LetterKeys(_) => 29,
+            CoreEvent::Listening(_) => 30,
         }
     }
 
@@ -700,13 +707,30 @@ mod tests {
                 "scribe:letter-keys",
                 json!({"note": false, "voice": true}),
             ),
+            (
+                CoreEvent::Listening(Some(Shown {
+                    mark: Mark::Answer,
+                    text: "Needs your answer: paused for a guest".into(),
+                    main: Main::Answer,
+                    hears: false,
+                    asks_when_away: true,
+                })),
+                "scribe:listening",
+                json!({
+                    "mark": "answer",
+                    "text": "Needs your answer: paused for a guest",
+                    "main": "answer",
+                    "hears": false,
+                    "asksWhenAway": true
+                }),
+            ),
         ]
     }
 
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 30);
+        assert_eq!(samples.len(), 31);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -721,7 +745,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 31);
     }
 
     /// The settings event carries the settings the windows read, key for key.
