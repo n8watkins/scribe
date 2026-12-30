@@ -65,6 +65,11 @@ const PICKS: &[(&str, &str, &[&str])] = &[
             "HotkeyRegistrationFailure",
         ],
     ),
+    (
+        "hotkey_uses",
+        "hotkey_uses.rs",
+        &["HotkeyUse", "HotkeyUseCount", "HotkeyUses"],
+    ),
     ("incremental", "incremental.rs", &["PartialTranscriptEvent"]),
     ("letter_keys", "letter_keys.rs", &["Works"]),
     (
@@ -121,6 +126,19 @@ const PICKS: &[(&str, &str, &[&str])] = &[
             "UpdateCheckResult",
             "AvailableUpdate",
             "ManualReason",
+        ],
+    ),
+    (
+        "usage_stats",
+        "usage_stats.rs",
+        &[
+            "Kind",
+            "impl Kind",
+            "Sent",
+            "impl Sent",
+            "DayTotal",
+            "UsageStats",
+            "DictatedDays",
         ],
     ),
 ];

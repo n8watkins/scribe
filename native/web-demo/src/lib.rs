@@ -64,6 +64,7 @@ pub mod pages {
     pub mod hotkeys;
     pub mod models;
     pub mod settings_sync;
+    pub mod stats;
     pub mod words;
 }
 

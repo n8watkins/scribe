@@ -51,7 +51,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 # A Dev build's window title (ui/frame/frame.slint).
 $WINDOW_TITLE = "Scribe Dev"
-$PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+$PAGES = @("Home", "History", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 
 # The helpers every proof of the main window shares: the Windows calls,

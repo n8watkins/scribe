@@ -11,7 +11,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-use chrono::{TimeZone, Utc};
+use chrono::{NaiveDate, TimeZone, Utc};
 use scribe_core::{
     app_state::AppStatus,
     error::CommandError,
@@ -21,19 +21,21 @@ use scribe_core::{
     speech_engine::EngineStatus,
     stats::BasicStats,
     transcript::Transcript,
+    usage_stats::DictatedDays,
 };
 
 use super::engine::{
     Dashboard, Fix, Gpu, HomeEngine, HotkeyHealth, Microphone, Model, Replacements,
 };
 use crate::demo_text::not_in_demo;
+use crate::pages::stats::fixtures as stats_fixtures;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The scenes a proof or a picture can ask for (`home <scene>`).
-pub const SCENES: [&str; 10] = [
+pub const SCENES: [&str; 11] = [
     "default",
     "empty",
     "no-model",
@@ -44,6 +46,7 @@ pub const SCENES: [&str; 10] = [
     "fallback",
     "warnings",
     "dictating",
+    "stats-off",
 ];
 
 /// The invented last transcript (no one's dictation).
@@ -127,6 +130,18 @@ fn stats(empty: bool) -> BasicStats {
     }
 }
 
+/// The Stats page's invented year, or nothing dictated yet.
+fn days(empty: bool) -> DictatedDays {
+    DictatedDays {
+        on: true,
+        totals: if empty {
+            Vec::new()
+        } else {
+            stats_fixtures::year_of_days()
+        },
+    }
+}
+
 fn microphones() -> Vec<Microphone> {
     vec![
         Microphone {
@@ -171,6 +186,9 @@ pub struct State {
     pub settings: AppSettings,
     pub last: Option<Transcript>,
     pub stats: BasicStats,
+    /// The words of each day, up to `today`; `None` fails their read alone.
+    pub days: Option<DictatedDays>,
+    pub today: NaiveDate,
     pub microphones: Vec<Microphone>,
     pub models: Vec<Model>,
     pub engine: Option<EngineStatus>,
@@ -187,6 +205,8 @@ impl State {
             settings: settings(),
             last: Some(last_transcript()),
             stats: stats(false),
+            days: Some(days(false)),
+            today: stats_fixtures::today(),
             microphones: microphones(),
             models: models(true),
             engine: None,
@@ -202,6 +222,7 @@ impl State {
             "empty" => {
                 s.last = None;
                 s.stats = stats(true);
+                s.days = Some(days(true));
             }
             "no-model" => s.models = models(false),
             // A new install: no model, nothing dictated yet.
@@ -209,12 +230,14 @@ impl State {
                 s.models = models(false);
                 s.last = None;
                 s.stats = stats(true);
+                s.days = Some(days(true));
             }
             // The same with its first model on the way.
             "downloading" => {
                 s.models = models(false);
                 s.last = None;
                 s.stats = stats(true);
+                s.days = Some(days(true));
                 for m in &mut s.models {
                     m.downloading = m.id == "small.en-q5_1";
                 }
@@ -241,6 +264,7 @@ impl State {
                 s.hotkeys.failed = vec![HotkeyAction::ToggleDictation];
             }
             "dictating" => s.status = AppStatus::Recording,
+            "stats-off" => s.settings.keep_usage_stats = false,
             // A copy started without `--hotkeys`: the engine reads every
             // binding as unregistered, which is no failure there.
             "hotkeys-off" => {
@@ -420,11 +444,14 @@ impl HomeEngine for FixtureHome {
     fn dashboard(&self) -> Result<Dashboard, CommandError> {
         self.record("dashboard")?;
         let s = self.state();
+        let on = s.settings.keep_usage_stats;
         Ok(Dashboard {
             status: s.status,
             settings: s.settings,
             last: s.last,
             stats: s.stats,
+            days: s.days.map(|days| DictatedDays { on, ..days }),
+            today: s.today,
         })
     }
 

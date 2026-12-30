@@ -202,6 +202,39 @@ fn the_home_page_works_on_the_fixture_engine() {
     assert!(with_role(&ui, "Get a model", AccessibleRole::Button).is_none());
     assert!(with_role(&ui, "Refresh", AccessibleRole::Button).is_none());
 
+    // ---- the last six months: the map says its days, a day and a week at a
+    // time, and "All stats" opens the page ----
+    assert!(with_role(&ui, "Your last 6 months", AccessibleRole::Groupbox).is_some());
+    assert!(says(&ui, "6-day streak"));
+    let cells = main
+        .home()
+        .unwrap()
+        .model()
+        .half_year
+        .unwrap()
+        .map
+        .cells
+        .clone();
+    let day = |back: usize| cells[cells.len() - 1 - back].text.clone();
+    let stands_on = |ui: &Ui| {
+        with_role(ui, "Words by day", AccessibleRole::Slider)
+            .expect("the map")
+            .accessible_value()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(stands_on(&ui), day(0), "today first");
+    let map = with_role(&ui, "Words by day", AccessibleRole::Slider).unwrap();
+    map.invoke_accessible_decrement_action();
+    assert_eq!(stands_on(&ui), day(1));
+    map.invoke_accessible_increment_action();
+    map.invoke_accessible_increment_action();
+    assert_eq!(stands_on(&ui), day(0), "no day after today");
+    button(&ui, "All stats").invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(ui.get_page_title(), "Stats");
+    home(&main);
+
     // ---- a page that was closed never draws over the one that replaced
     // it (kept alive here, as a held Insert or a queued save keeps it) ----
     let closed = main.home().unwrap();
@@ -447,7 +480,41 @@ fn the_home_page_works_on_the_fixture_engine() {
         pump(&main);
         assert_eq!(ui.get_page_title(), opens, "{scene}");
     }
+    // ---- usage stats turned off: the card says so, and turns them on ----
+    fixture.set_scene("stats-off");
+    main.navigate(Page::About);
+    pump(&main);
+    home(&main);
+    assert!(with_role(&ui, "Usage stats", AccessibleRole::Groupbox).is_some());
+    assert!(says(&ui, "Usage stats are off."));
+    let reads = count(&fixture, "dashboard");
+    button(&ui, "Turn on").invoke_accessible_default_action();
+    pump(&main);
+    assert!(
+        fixture.calls().contains(&"set keepUsageStats".to_string()),
+        "{:?}",
+        fixture.calls()
+    );
+    assert!(fixture.state().settings.keep_usage_stats);
+    assert_eq!(
+        count(&fixture, "dashboard"),
+        reads + 1,
+        "its days are read once they are kept"
+    );
+    assert!(with_role(&ui, "Your last 6 months", AccessibleRole::Groupbox).is_some());
+
+    // ---- the days alone could not be read: no card, and all the rest ----
     fixture.set_scene("default");
+    fixture.edit(|s| s.days = None);
+    main.navigate(Page::About);
+    pump(&main);
+    home(&main);
+    button(&ui, "Status: Ready for dictation");
+    assert!(main.home().unwrap().model().half_year.is_none());
+
+    fixture.set_scene("default");
+    main.navigate(Page::About);
+    pump(&main);
     home(&main);
 
     // ---- the first read fails or panics: the error line and Refresh, never

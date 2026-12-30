@@ -21,7 +21,7 @@ export enum IconName {
     rotate-ccw,
     languages, cpu,
     wand,
-    plug,
+    plug, chart,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -105,6 +105,7 @@ export component Icon {
         : root.name == IconName.cpu ? @image-url("icons/cpu.svg")
         : root.name == IconName.wand ? @image-url("icons/wand-2.svg")
         : root.name == IconName.plug ? @image-url("icons/plug.svg")
+        : root.name == IconName.chart ? @image-url("icons/chart-no-axes-column.svg")
         : @image-url("icons/circle-check.svg");
     }
 }

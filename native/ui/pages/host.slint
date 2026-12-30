@@ -12,7 +12,7 @@
 // preview) goes in `PageOverlays`, which the frame draws over everything but
 // its dialogs and the update screen: Slint draws nothing of an element
 // outside its parent's box, so the page itself cannot.
-import { FocusReturn } from "../kit/kit.slint";
+import { FocusReturn, Tip } from "../kit/kit.slint";
 import { HistoryPage, CombinePreview, FixWord, SpaceMenu, RemovalDialog, HistoryData } from "history.slint";
 export { HistoryData, HistoryRow, WordSpan, FixRule } from "history.slint";
 import { GeneralPage, GeneralData, GeneralSwitch } from "general.slint";
@@ -44,15 +44,17 @@ import { DeveloperPage, DeveloperData } from "developer.slint";
 export { DeveloperData }
 import { MicrophonePage, MicrophoneData, MicSwitch } from "microphone.slint";
 export { MicrophoneData, MicSwitch }
-import { HomePage, HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy } from "home.slint";
-export { HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy }
+import { HomePage, HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy, HomeHeat } from "home.slint";
+export { HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy, HomeHeat }
 import { LocalAiPage, LocalAiData, LocalAiField, LocalAiMore, LocalAiHead, LocalAiPill } from "local_ai.slint";
 export { LocalAiData, LocalAiField, LocalAiMore, LocalAiHead, LocalAiPill }
 import { AssistantsPage, AssistantForm, AssistantSetup, AssistantsData, AssistantsItem, AssistantsLine } from "assistants.slint";
 export { AssistantsData, AssistantsItem, AssistantsLine }
+import { StatsPage, StatsRange, StatsData, StatsState, StatsTile, StatsBar, StatsLine, HeatLabel, HeatSquares } from "stats.slint";
+export { StatsRange, StatsData, StatsState, StatsTile, StatsBar, StatsLine, HeatLabel, HeatSquares }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance, about, hotkeys, github-backup, your-data, words, transcribe, dictation, developer, microphone, home, models, local-ai, assistants }
+export enum PageKind { none, history, general, appearance, about, hotkeys, github-backup, your-data, words, transcribe, dictation, developer, microphone, home, models, local-ai, assistants, stats }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -65,6 +67,10 @@ export component PageHost {
     // The window's size (Appearance shows it).
     in property <length> window-width;
     in property <length> window-height;
+    // A control that leaves with its page cannot take its tooltip along.
+    changed kind => {
+        Tip.shown = false;
+    }
     if root.kind == PageKind.history: HistoryPage {
         width: 100%;
         height: 100%;
@@ -156,6 +162,11 @@ export component PageHost {
         narrow: root.narrow;
     }
     if root.kind == PageKind.assistants: AssistantsPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+    }
+    if root.kind == PageKind.stats: StatsPage {
         width: 100%;
         height: 100%;
         compact: root.compact;
