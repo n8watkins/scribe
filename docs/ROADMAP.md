@@ -215,7 +215,10 @@ There is one delete action for every case, from one phrase to "last 10 minutes".
 4. It offers to delete drafts you edited and dictations from the same minutes, since those are separate.
 5. It tells you what it cannot recall, such as "Part of this went to Claude at 14:02".
 
-It works the other way too. When you delete a dictation or a note in History, Scribe offers to erase the Timeline's copy of those minutes. History's own timers don't ask and don't touch the Timeline, which has its own **Keep** setting.
+**Deleting in History never touches the Timeline by itself.**
+When you delete a dictation or a note that the Timeline also has, the confirmation shows a box, "Also delete it from the Timeline", which is not ticked.
+A setting changes that for good: **Ask** (the default), **Never** or **Always**.
+History's own timers never ask and never touch the Timeline, which has its own **Keep** setting.
 
 Crash recovery checks `deletions` first, so an audio file that was locked during a delete is erased, not transcribed again.
 
@@ -378,6 +381,7 @@ v 14:02-14:31  "so the article idea is"        29 min   [Write it up]
 | When I'm not using the PC | Ask, then pause |
 | Save audio | On |
 | Keep text and audio | Forever |
+| When I delete a dictation or note, delete the Timeline's copy | Ask, with the box not ticked |
 | Claude can read | Asked during setup |
 | Offer to act when a conversation ends (stage 3) | On, asks each time |
 | Delete all listening data | Asks first |
@@ -573,7 +577,7 @@ The database, capture, voice detection, text queue, setup notice, states, pause,
 - [ ] `Ctrl+Alt+L` turns listening off and on in any app and during a dictation, and with it off and no dictation running, Windows shows that Scribe isn't using the microphone
 - [ ] `Ctrl+Alt+L` never starts listening before setup is finished or while the guest check waits
 - [ ] With listening on, a dictation, a note and pasted audio each appear once in the Timeline
-- [ ] Deleting a note in History and saying yes to its Timeline copy leaves its words in neither place
+- [ ] Deleting a note in History without ticking the box leaves the Timeline as it was; with the box ticked, its words are in neither place
 - [ ] 45 minutes of sofa talk with one "keep listening" is captured in full
 - [ ] Ending Scribe mid-sentence loses about one second, and the phrase gets its text after restart
 - [ ] Unplugging the microphone shows Problem within 5 seconds, and plugging it in resumes without a click
