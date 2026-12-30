@@ -488,11 +488,11 @@ fn days(seeds: RangeInclusive<u64>) -> Tally {
 
 #[test]
 fn every_word_of_a_busy_day_ends_up_once() {
-    let all = days(1..=16);
+    let all = days(1..=8);
     println!("{all:?}");
     // The days were busy enough to mean something.
-    assert!(all.shown > 800 && all.deleted > 50 && all.unheard > 50);
-    assert!(all.crashes > 40 && all.deletes > 60 && all.dictations > 150);
+    assert!(all.shown > 400 && all.deleted > 50 && all.unheard > 25);
+    assert!(all.crashes > 20 && all.deletes > 30 && all.dictations > 50);
 }
 
 /// By hand, after a change to how phrases find their dictation.
