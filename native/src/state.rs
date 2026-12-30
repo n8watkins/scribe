@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use scribe_core::{app_state::AppStatus, events::CoreEvent};
+use scribe_core::{ambient::shown::Shown, app_state::AppStatus, events::CoreEvent};
 
 /// The engine state on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,9 @@ pub struct View {
     /// The stored "Launch at startup", which the tray menu's check mark
     /// shows (`Host::sync_settings`).
     pub launch_at_startup: bool,
+    /// What all-day listening is doing. `None` until it is set up, and as
+    /// long nothing of it is shown.
+    pub listening: Option<Shown>,
 }
 
 impl Default for View {
@@ -39,6 +42,7 @@ impl Default for View {
             live_text: String::new(),
             last_transcript: String::new(),
             launch_at_startup: false,
+            listening: None,
         }
     }
 }
@@ -154,6 +158,7 @@ impl ShellState {
                 view.live_text.clear();
             }
             CoreEvent::DictationEmpty(_) => view.live_text.clear(),
+            CoreEvent::Listening(shown) => view.listening.clone_from(shown),
             _ => {}
         });
     }
@@ -277,6 +282,22 @@ mod tests {
         let view = state.view();
         assert_eq!(view.engine, "Whisper Small · not loaded");
         assert_eq!(view.last_transcript, "Hello there.");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn listening_is_in_the_view_only_while_it_is_set_up() {
+        let (state, count) = counted();
+        state.apply(&CoreEvent::Listening(None));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        let shown = Shown {
+            text: "Listening since 9:12 AM".into(),
+            ..Shown::default()
+        };
+        state.apply(&CoreEvent::Listening(Some(shown.clone())));
+        assert_eq!(state.view().listening, Some(shown));
+        state.apply(&CoreEvent::Listening(None));
+        assert_eq!(state.view().listening, None);
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 

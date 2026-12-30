@@ -30,6 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
+use crate::floating::next_out_of_the_way;
 use crate::place::Rect;
 
 /// Takes one lasting use of COM's multithreaded apartment, so COM stays
@@ -157,6 +158,16 @@ pub fn is_foreground(window: Hwnd) -> bool {
     unsafe { GetForegroundWindow() == window.raw() }
 }
 
+/// The two small windows over other apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Small {
+    /// The dictation pill (`pill_window`).
+    Pill = 0,
+    /// The mark of all-day listening (`mark_window`). It is gone while a
+    /// full-screen app is in front, so it always takes clicks.
+    Mark = 1,
+}
+
 /// The extended style bits the pill always has, and the one it never has.
 const PILL_EX_ON: u32 = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
 const PILL_EX_OFF: u32 = WS_EX_APPWINDOW;
@@ -184,6 +195,8 @@ fn pill_ex_style(style: u32, click_through: bool) -> u32 {
 static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
 /// The pill's window, for the foreground watch (0 until it is made).
 static PILL: AtomicIsize = AtomicIsize::new(0);
+/// Whether the mark of all-day listening follows the app in front now.
+static MARK_WATCHES: AtomicBool = AtomicBool::new(false);
 /// Whether the foreground watch is installed (once, for the process).
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
@@ -308,13 +321,13 @@ pub fn pill_click_through() -> bool {
 /// moving it. As today's app does (`apply_styles`), at every show (`show`:
 /// it is put on top of the topmost windows again, as each show did before)
 /// and at every foreground change while it is shown. A settle pass
-/// (`only_on`) may only turn click-through on (`next_click_through`).
+/// (`only_on`) may only turn click-through on (`next_out_of_the_way`).
 fn set_click_through(window: HWND, show: bool, only_on: bool) {
     use windows_sys::Win32::Graphics::Gdi::{RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes;
     let full_screen = full_screen_in_front();
     let click_through =
-        next_click_through(CLICK_THROUGH.load(Ordering::Relaxed), full_screen, only_on);
+        next_out_of_the_way(CLICK_THROUGH.load(Ordering::Relaxed), full_screen, only_on);
     // SAFETY: takes no arguments.
     let front = unsafe { GetForegroundWindow() };
     log::debug!(
@@ -406,61 +419,55 @@ unsafe extern "system" fn on_foreground_change(
     _thread: u32,
     _time: u32,
 ) {
-    let pill = PILL.load(Ordering::Relaxed) as HWND;
-    // SAFETY: a handle of this process's UI thread, which this runs on (an
-    // out-of-context hook calls back on the thread that set it); a stale
-    // one only makes the call fail.
-    if !pill.is_null() && unsafe { IsWindowVisible(pill) } != 0 {
-        set_click_through(pill, false, false);
+    if follow_app_in_front(false) {
         // A window is brought to the front before it has its final size and
         // style: a game just started, or one restored from the taskbar,
-        // goes full screen a moment after it is activated. So the pill
-        // looks again twice, shortly after.
+        // goes full screen a moment after it is activated. So both look
+        // again twice, shortly after.
         for settle in SETTLE {
             slint::Timer::single_shot(settle, settle_pass);
         }
     }
 }
 
-/// When, after a foreground change, the pill looks again.
+/// Has the pill, while it is shown, and the mark decide again for the app in
+/// front. `false` when neither of them follows it now.
+fn follow_app_in_front(only_on: bool) -> bool {
+    let pill = PILL.load(Ordering::Relaxed) as HWND;
+    // SAFETY: a handle of this process's UI thread, which this runs on (an
+    // out-of-context hook calls back on the thread that set it, as a timer
+    // of the event loop does); a stale one only makes the call fail.
+    let pill = (!pill.is_null() && unsafe { IsWindowVisible(pill) } != 0).then_some(pill);
+    if let Some(pill) = pill {
+        set_click_through(pill, false, only_on);
+    }
+    let mark = MARK_WATCHES.load(Ordering::Relaxed);
+    if mark {
+        crate::mark_window::app_in_front(full_screen_in_front(), only_on);
+    }
+    pill.is_some() || mark
+}
+
+/// When, after a foreground change, the pill and the mark look again.
 const SETTLE: [std::time::Duration; 2] = [
     std::time::Duration::from_millis(400),
     std::time::Duration::from_millis(1500),
 ];
 
-/// A settle pass while the pill is shown: it may make the pill
-/// click-through, never take it out of it (`next_click_through`).
+/// A settle pass: it may make the pill click-through, or hide the mark,
+/// never the other way (`next_out_of_the_way`).
 fn settle_pass() {
-    let pill = PILL.load(Ordering::Relaxed) as HWND;
-    // SAFETY: as `on_foreground_change`; this runs on the UI thread.
-    if !pill.is_null() && unsafe { IsWindowVisible(pill) } != 0 {
-        set_click_through(pill, false, true);
-    }
+    follow_app_in_front(true);
 }
 
-/// Whether the pill lets clicks through after a decision: `now` is its mode,
-/// `full_screen` what the app in front looks like. A settle pass
-/// (`only_on`) may only turn click-through on: a game in the middle of
-/// switching modes can look, for a moment, neither exclusive nor the size of
-/// its monitor, and must not get a clickable pill until the next foreground
-/// change or show. Turning it off is left to the immediate decision at a
-/// foreground change and to the next show.
-fn next_click_through(now: bool, full_screen: bool, only_on: bool) -> bool {
-    if only_on {
-        now || full_screen
-    } else {
-        full_screen
-    }
-}
-
-/// Follows foreground changes while the pill is shown, on the UI thread's
-/// message loop (today's `watch_foreground`).
-fn watch_foreground(window: HWND) {
+/// Follows foreground changes while the pill is shown or the mark has
+/// something to show, on the UI thread's message loop (today's
+/// `watch_foreground`).
+fn watch_foreground() {
     use windows_sys::Win32::UI::Accessibility::SetWinEventHook;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
     };
-    PILL.store(window as isize, Ordering::Relaxed);
     if WATCHING.swap(true, Ordering::Relaxed) {
         return;
     }
@@ -487,10 +494,10 @@ fn watch_foreground(window: HWND) {
 /// through to the app (the hotkey stops the dictation there); over any
 /// other window it takes them. Decided again at each foreground change
 /// while it is shown, and looked at twice more after it (`SETTLE`), which
-/// may only turn click-through on (`next_click_through`).
+/// may only turn click-through on (`next_out_of_the_way`).
 ///
 /// The whole style is set again before every show, in case anything changed
-/// it while the pill was hidden; `style_pill` gave it its subclass and
+/// it while the pill was hidden; `style_small` gave it its subclass and
 /// corners once, when the window was made.
 ///
 /// Not followed: an app that goes full screen, or leaves it, without the
@@ -498,15 +505,47 @@ fn watch_foreground(window: HWND) {
 /// the browser in front), as in today's app; it is decided again at the
 /// next show or foreground change (docs/PARITY.md).
 pub fn show_pill(window: Hwnd) {
-    watch_foreground(window.raw());
+    PILL.store(window.raw() as isize, Ordering::Relaxed);
+    watch_foreground();
     set_click_through(window.raw(), true, false);
     show_inactive(window);
 }
 
-/// The id of the pill's subclass (`SetWindowSubclass`).
+/// Whether the mark of all-day listening is told of the app in front from
+/// now on (`mark_window::app_in_front`), and whether that one is in full
+/// screen now.
+pub fn watch_for_mark(on: bool) -> bool {
+    MARK_WATCHES.store(on, Ordering::Relaxed);
+    if on {
+        watch_foreground();
+    }
+    on && full_screen_in_front()
+}
+
+/// Shows the mark where it is, on top of the topmost windows, without
+/// activating it.
+pub fn show_mark(window: Hwnd) {
+    // SAFETY: as `show_inactive`.
+    unsafe {
+        SetWindowPos(
+            window.raw(),
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+    show_inactive(window);
+}
+
+/// The id of the pill's and the mark's subclass (`SetWindowSubclass`).
 const PILL_SUBCLASS: usize = 0x5343_5250;
 
-/// The pill's window procedure, ahead of winit's.
+/// The pill's window procedure, ahead of winit's, and the mark's (`data` says
+/// which, as [`Small`]); what is said of the pill here goes for both, except
+/// that the mark never lets clicks through.
 ///
 /// It keeps the pill's extended style whatever else sets one: winit writes
 /// the whole extended style again from its own flags whenever one of them
@@ -537,8 +576,9 @@ unsafe extern "system" fn pill_proc(
     wparam: WPARAM,
     lparam: LPARAM,
     _id: usize,
-    _data: usize,
+    data: usize,
 ) -> LRESULT {
+    let is_mark = data == Small::Mark as usize;
     if message == WM_MOUSEACTIVATE {
         return MA_NOACTIVATE as LRESULT;
     }
@@ -549,7 +589,8 @@ unsafe extern "system" fn pill_proc(
         // SAFETY: for WM_STYLECHANGING, `lparam` points to the STYLESTRUCT
         // Windows will apply once this returns.
         let change = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
-        let kept = pill_ex_style(change.styleNew, CLICK_THROUGH.load(Ordering::Relaxed));
+        let click_through = !is_mark && CLICK_THROUGH.load(Ordering::Relaxed);
+        let kept = pill_ex_style(change.styleNew, click_through);
         if kept != change.styleNew {
             log::debug!(
                 "Kept the pill's style: {:#x} was asked for, {kept:#x} is set",
@@ -558,9 +599,20 @@ unsafe extern "system" fn pill_proc(
         }
         change.styleNew = kept;
     }
-    if message == WM_DISPLAYCHANGE || (message == WM_DPICHANGED && !crate::pill_window::busy()) {
+    let (busy, displays_changed): (fn() -> bool, fn()) = if is_mark {
+        (
+            crate::mark_window::busy,
+            crate::mark_window::displays_changed,
+        )
+    } else {
+        (
+            crate::pill_window::busy,
+            crate::pill_window::displays_changed,
+        )
+    };
+    if message == WM_DISPLAYCHANGE || (message == WM_DPICHANGED && !busy()) {
         // Fails only once the event loop is gone.
-        let _ = slint::invoke_from_event_loop(crate::pill_window::displays_changed);
+        let _ = slint::invoke_from_event_loop(displays_changed);
     }
     if message == WM_NCDESTROY {
         // SAFETY: the subclass was set on this window with this procedure and id.
@@ -576,20 +628,21 @@ unsafe extern "system" fn pill_proc(
 /// and never activated by a press (`MA_NOACTIVATE`), always on top, and no
 /// Windows 11 rounding on top of the pill's own. The style is kept from then
 /// on (`pill_proc`); whether it lets clicks through is decided as it is
-/// shown (`show_pill`).
-pub fn style_pill(window: Hwnd) {
+/// shown (`show_pill`). The mark has the same style, and always takes them.
+pub fn style_small(window: Hwnd, which: Small) {
+    let click_through = which == Small::Pill && CLICK_THROUGH.load(Ordering::Relaxed);
     let corners: i32 = DWMWCP_DONOTROUND;
     // SAFETY: the handle is a live window of this process's UI thread, on
     // which this runs; `corners` outlives the call that reads it, whose size
     // is given; the subclass procedure lives as long as the program.
     unsafe {
-        if SetWindowSubclass(window.raw(), Some(pill_proc), PILL_SUBCLASS, 0) == 0 {
+        if SetWindowSubclass(window.raw(), Some(pill_proc), PILL_SUBCLASS, which as usize) == 0 {
             log::warn!(
-                "The pill's style cannot be kept, nor a press kept from activating it: it was not subclassed"
+                "The {which:?}'s style cannot be kept, nor a press kept from activating it: it was not subclassed"
             );
         }
         let style = GetWindowLongPtrW(window.raw(), GWL_EXSTYLE);
-        let wanted = pill_ex_style(style as u32, CLICK_THROUGH.load(Ordering::Relaxed)) as isize;
+        let wanted = pill_ex_style(style as u32, click_through) as isize;
         SetWindowLongPtrW(window.raw(), GWL_EXSTYLE, wanted);
         SetWindowPos(
             window.raw(),
@@ -723,8 +776,8 @@ fn is_light(color: u32) -> bool {
 /// the main monitor's scale, where the notification area is, and whether the
 /// taskbar is light. Windows keeps the taskbar's theme apart from the apps'
 /// ("Choose your default Windows mode"); where it says nothing, as Windows
-/// 10 did before it had the choice, the taskbar is dark.
-pub fn taskbar_look() -> crate::tray_picture::Look {
+/// 10 did before it had the choice, the taskbar is dark. The mark is passed on.
+pub fn taskbar_look(mark: scribe_core::ambient::shown::Mark) -> crate::tray_picture::Look {
     use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
     use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
     // SAFETY: plain numbers in and out.
@@ -736,7 +789,7 @@ pub fn taskbar_look() -> crate::tray_picture::Look {
         )
         .is_some_and(|light| light != 0)
     });
-    crate::tray_picture::Look::new(size.max(0) as u32, light)
+    crate::tray_picture::Look::new(size.max(0) as u32, light, mark)
 }
 
 /// The message a new taskbar sends every window (Explorer started again).
@@ -1295,22 +1348,22 @@ mod tests {
     #[test]
     fn a_settle_pass_only_turns_click_through_on() {
         // A game that went full screen a moment after it came to the front.
-        assert!(next_click_through(false, true, true));
+        assert!(next_out_of_the_way(false, true, true));
         // A game in the middle of a mode switch looks, for a moment, not
         // full screen: a settle pass keeps the pill click-through.
-        assert!(next_click_through(true, false, true));
-        assert!(next_click_through(true, true, true));
-        assert!(!next_click_through(false, false, true));
+        assert!(next_out_of_the_way(true, false, true));
+        assert!(next_out_of_the_way(true, true, true));
+        assert!(!next_out_of_the_way(false, false, true));
     }
 
     #[test]
     fn the_immediate_decision_turns_click_through_on_and_off() {
         // A foreground change or a show: leaving the game gives the mouse
         // back at once.
-        assert!(!next_click_through(true, false, false));
-        assert!(next_click_through(false, true, false));
-        assert!(next_click_through(true, true, false));
-        assert!(!next_click_through(false, false, false));
+        assert!(!next_out_of_the_way(true, false, false));
+        assert!(next_out_of_the_way(false, true, false));
+        assert!(next_out_of_the_way(true, true, false));
+        assert!(!next_out_of_the_way(false, false, false));
     }
 
     #[test]
@@ -1326,7 +1379,7 @@ mod tests {
 
     #[test]
     fn the_taskbar_look_is_a_size_the_icon_is_drawn_at() {
-        assert!(crate::tray_picture::SIZES.contains(&taskbar_look().size));
+        assert!(crate::tray_picture::SIZES.contains(&taskbar_look(Default::default()).size));
     }
 
     #[test]

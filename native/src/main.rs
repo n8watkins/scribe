@@ -24,12 +24,13 @@ use scribe_native::{
     data_folder::{self, EXIT_REFUSED, Folders},
     engine,
     host::{APP_VERSION, NativeHost, WindowPort, built_flavor, sign_in_for_this_copy},
-    pill_window,
+    mark_window, pill_window,
     proof::ProofScreen,
     shutdown::{AfterStop, EngineShutdown, QuitWait, RunEnd, after_engine_stopped, quit_wait},
     start_failure,
     state::ShellState,
     this_copy::{EnvDataDir, ThisCopy},
+    tray_menu,
     window::{self, MainWindow},
 };
 
@@ -323,6 +324,12 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
 
     // Stage 2: the floating pill and the tray, on the real engine.
     pill_window::start_on(&core, host.cell().clone(), host.state());
+    // Not on the screen until all-day listening is set up.
+    let clicked = {
+        let host = host.clone();
+        move |main| tray_menu::listening_clicked(&host, main)
+    };
+    mark_window::start_on(&core, host.cell().clone(), host.state(), clicked);
     #[cfg(windows)]
     if let Err(error) = scribe_native::tray::start(&host) {
         log::error!("The tray icon could not be added: {error}");
@@ -534,7 +541,7 @@ fn launch_setup(pending: updates::PendingInstall) -> Result<(), String> {
     updates::launch_pending_logged(pending, LogPaths::ByKind)
 }
 
-/// The pill and the tray icon, ended when `run` returns on any path. The
+/// The pill, the listening mark and the tray icon, ended when `run` returns on any path. The
 /// process ends with `exit`, which runs no thread-local destructor, so the
 /// tray icon is taken out here, or Windows would keep a dead one.
 struct Surfaces;
@@ -542,6 +549,7 @@ struct Surfaces;
 impl Drop for Surfaces {
     fn drop(&mut self) {
         pill_window::stop();
+        mark_window::stop();
         #[cfg(windows)]
         scribe_native::tray::stop();
     }
@@ -566,6 +574,12 @@ fn process_second_launch(launch: SecondLaunch) {
         return;
     };
     let rest = args::parse(launch.args.into_iter().map(Into::into)).rest;
+    #[cfg(feature = "e2e-audio")]
+    if let Some(shown) = scribe_native::proof::made_up_listening(&rest) {
+        host.state()
+            .apply(&scribe_core::events::CoreEvent::Listening(shown));
+        return;
+    }
     if let Some(command) = RemoteCommand::parse(&rest) {
         match host.cell().get() {
             Some(core) => command.run(&core),
