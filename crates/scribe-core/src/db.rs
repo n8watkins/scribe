@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{
     day_file::Removed,
+    deleted_text::{CleanUp, TextRemoved},
     error::CommandError,
     github_backup::{Zone, ZonesSeen},
     hotkey_uses::{HotkeyUse, HotkeyUseCount, HotkeyUses},
@@ -39,9 +40,9 @@ const GITHUB_LAST_SUCCESS_KEY: &str = "github_last_successful_sync";
 pub(crate) const HOTKEY_USES_SINCE_KEY: &str = "hotkey_uses_since";
 /// How long a read or a write waits for another program that holds the
 /// database.
-const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// The same for the count of a hotkey.
-const COUNT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+pub(crate) const COUNT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 /// The entries deleted or edited here that the next sync takes out of the
 /// GitHub backup (`day_file::Removed`), as JSON. No text, only hashes.
 const GITHUB_REMOVED_KEY: &str = "github_removed_entries";
@@ -101,12 +102,14 @@ pub struct Database {
     /// The folder the database file is in, which holds the backup from
     /// before the native switch (`before_native`); `None` in memory.
     data_dir: Option<std::path::PathBuf>,
+    /// Takes deleted text out of the file (`deleted_text`); `None` in memory.
+    clean_up: Option<CleanUp>,
 }
 
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CommandError> {
         let path = path.as_ref();
-        let conn = Connection::open(path).map_err(CommandError::database)?;
+        let mut conn = Connection::open(path).map_err(CommandError::database)?;
         // Before the schema is made: a file with no tables is a new one.
         let new: bool = conn
             .query_row("SELECT COUNT(*) = 0 FROM sqlite_master", [], |row| {
@@ -114,8 +117,20 @@ impl Database {
             })
             .map_err(CommandError::database)?;
         apply_migrations(&conn)?;
+        if new {
+            crate::deleted_text::mark_new(&conn).map_err(CommandError::database)?;
+        }
+        // A transaction that reads first and then has to wait for a clean-up
+        // would fail at once.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        let clean_up = CleanUp::of(&conn).map_err(CommandError::database)?;
+        if let Some(clean_up) = &clean_up {
+            conn.busy_handler(Some(clean_up.busy_handler()))
+                .map_err(CommandError::database)?;
+        }
         let database = Self {
             conn,
+            clean_up,
             // A bare name (`:memory:` among them) names no folder.
             data_dir: path
                 .parent()
@@ -146,7 +161,81 @@ impl Database {
         Ok(Self {
             conn,
             data_dir: None,
+            clean_up: None,
         })
+    }
+
+    /// Runs `work`, which answers whether it removed any text. If it did, that
+    /// is noted with it, all or nothing, and the text's last traces leave the
+    /// file soon after (`deleted_text`). The Last Transcript Buffer's copy of
+    /// an entry goes or changes with it.
+    fn removing_text<T>(
+        &self,
+        how: TextRemoved,
+        work: impl FnOnce() -> Result<(T, bool), CommandError>,
+    ) -> Result<T, CommandError> {
+        // Inside a caller's transaction it is a part of that one.
+        let transaction = self
+            .conn
+            .is_autocommit()
+            .then(|| self.conn.unchecked_transaction())
+            .transpose()
+            .map_err(CommandError::database)?;
+        let saved_last = self.saved_last()?;
+        let (done, removed) = work()?;
+        if removed {
+            self.last_follows_history(saved_last)?;
+            crate::deleted_text::mark(&self.conn).map_err(CommandError::database)?;
+        }
+        if let Some(transaction) = transaction {
+            transaction.commit().map_err(CommandError::database)?;
+        }
+        if removed {
+            self.clean_up_after(how);
+        }
+        Ok(done)
+    }
+
+    pub(crate) fn clean_up_after(&self, how: TextRemoved) {
+        if let Some(clean_up) = &self.clean_up {
+            clean_up.after(how);
+        }
+    }
+
+    /// Tests: what is due is cleaned up now.
+    #[cfg(test)]
+    pub(crate) fn clean_up(&self) -> &CleanUp {
+        self.clean_up.as_ref().unwrap()
+    }
+
+    /// The id of the Last Transcript Buffer's entry, if it is in History too.
+    fn saved_last(&self) -> Result<Option<String>, CommandError> {
+        match self.buffer_transcript()? {
+            Some(last) => Ok(self.get_transcript_by_id(&last.id)?.map(|entry| entry.id)),
+            None => Ok(None),
+        }
+    }
+
+    /// The buffer's copy of an entry that was just deleted goes, and one of
+    /// an entry that has other words now gets those. `saved_last` is what
+    /// [`Self::saved_last`] said before: one that never was in History stays.
+    fn last_follows_history(&self, saved_last: Option<String>) -> Result<(), CommandError> {
+        let Some(mut last) = self.buffer_transcript()? else {
+            return Ok(());
+        };
+        match self.get_transcript_by_id(&last.id)? {
+            Some(entry) if entry.text != last.text => {
+                last.text = entry.text;
+                last.word_count = entry.word_count;
+                last.character_count = entry.character_count;
+                self.upsert_setting(LAST_TRANSCRIPT_BUFFER_KEY, &serde_json::to_string(&last)?)
+            }
+            None if saved_last.as_ref() == Some(&last.id) => {
+                self.upsert_setting(LAST_TRANSCRIPT_BUFFER_KEY, "")?;
+                self.upsert_setting(LAST_TRANSCRIPT_ID_KEY, "")
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Dictated text left the history: the backup from before the native
@@ -406,13 +495,13 @@ impl Database {
     ) -> Result<T, CommandError> {
         // The caller has the database to itself, so no one else runs with
         // the short limit.
-        self.conn
-            .busy_timeout(COUNT_BUSY_TIMEOUT)
-            .map_err(CommandError::database)?;
+        if let Some(clean_up) = &self.clean_up {
+            clean_up.hurry(true);
+        }
         let counted = count(&self.conn);
-        self.conn
-            .busy_timeout(BUSY_TIMEOUT)
-            .map_err(CommandError::database)?;
+        if let Some(clean_up) = &self.clean_up {
+            clean_up.hurry(false);
+        }
         counted
     }
 
@@ -924,7 +1013,7 @@ impl Database {
     }
 
     pub fn clear_last_transcript(&self) -> Result<(), CommandError> {
-        self.clear_last_transcript_buffer()?;
+        self.clear_last_transcript_buffer(TextRemoved::OnRequest)?;
         self.history_text_removed();
         Ok(())
     }
@@ -943,11 +1032,24 @@ impl Database {
 
     /// The buffer's clip, text and id cleared, without touching the backup
     /// from before the native switch (the window's trim reaches it itself).
-    fn clear_last_transcript_buffer(&self) -> Result<(), CommandError> {
+    fn clear_last_transcript_buffer(&self, how: TextRemoved) -> Result<(), CommandError> {
         self.remove_buffer_only_clip()?;
-        self.upsert_setting(LAST_TRANSCRIPT_BUFFER_KEY, "")?;
-        self.upsert_setting(LAST_TRANSCRIPT_ID_KEY, "")?;
-        Ok(())
+        self.removing_text(how, || {
+            let had = self.get_setting_value(LAST_TRANSCRIPT_BUFFER_KEY)?;
+            self.upsert_setting(LAST_TRANSCRIPT_BUFFER_KEY, "")?;
+            self.upsert_setting(LAST_TRANSCRIPT_ID_KEY, "")?;
+            Ok(((), had.is_some_and(|had| !had.is_empty())))
+        })
+    }
+
+    /// Whether the buffer has words that History does not: they are gone
+    /// when the next dictation takes its place.
+    fn buffer_has_the_only_copy(&self) -> Result<bool, CommandError> {
+        let Some(last) = self.buffer_transcript()? else {
+            return Ok(false);
+        };
+        let saved = self.get_transcript_by_id(&last.id)?;
+        Ok(saved.is_none_or(|saved| saved.text != last.text))
     }
 
     /// A clip referenced only by the Last Transcript Buffer (its dictation
@@ -1083,10 +1185,12 @@ impl Database {
         }
 
         self.remove_buffer_only_clip()?;
-        self.upsert_setting(
-            LAST_TRANSCRIPT_BUFFER_KEY,
-            &serde_json::to_string(transcript)?,
-        )?;
+        let new = serde_json::to_string(transcript)?;
+        self.removing_text(TextRemoved::InPassing, || {
+            let only_copy = self.buffer_has_the_only_copy()?;
+            self.upsert_setting(LAST_TRANSCRIPT_BUFFER_KEY, &new)?;
+            Ok(((), only_copy))
+        })?;
         if history_enabled {
             self.insert_transcript(transcript)?;
             // The dictation is saved: deleting what is past its window can
@@ -1190,7 +1294,11 @@ impl Database {
         // text: audio is kept no longer than before.
         settings.keep_audio_windows();
         let mut widened = false;
-        let transaction = self.conn.transaction().map_err(CommandError::database)?;
+        let transaction = self
+            .conn
+            .unchecked_transaction()
+            .map_err(CommandError::database)?;
+        let saved_last = self.saved_last()?;
         let mut imported = 0_u32;
         let mut skipped = 0_u32;
         let mut replaced = 0_u32;
@@ -1265,7 +1373,14 @@ impl Database {
                 )
                 .map_err(CommandError::database)?;
         }
+        if replaced > 0 {
+            self.last_follows_history(saved_last)?;
+            crate::deleted_text::mark(&transaction).map_err(CommandError::database)?;
+        }
         transaction.commit().map_err(CommandError::database)?;
+        if replaced > 0 {
+            self.clean_up_after(TextRemoved::InPassing);
+        }
         if widened {
             log::info!("Restored entries older than their window; it is Forever now");
         }
@@ -1546,7 +1661,8 @@ impl Database {
             return Err(transcript_not_found(id));
         };
 
-        if transcript.text.trim() != text {
+        let other_words = transcript.text.trim() != text;
+        if other_words {
             self.leaves_github_too(std::slice::from_ref(&transcript))?;
         }
         let metadata = metadata_for_text(text);
@@ -1554,19 +1670,22 @@ impl Database {
         transcript.word_count = metadata.word_count;
         transcript.character_count = metadata.character_count;
 
-        self.conn
-            .execute(
-                "UPDATE transcripts
-                 SET text = ?2, word_count = ?3, character_count = ?4
-                 WHERE id = ?1",
-                params![
-                    id,
-                    &transcript.text,
-                    transcript.word_count,
-                    transcript.character_count
-                ],
-            )
-            .map_err(CommandError::database)?;
+        self.removing_text(TextRemoved::InPassing, || {
+            self.conn
+                .execute(
+                    "UPDATE transcripts
+                     SET text = ?2, word_count = ?3, character_count = ?4
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        &transcript.text,
+                        transcript.word_count,
+                        transcript.character_count
+                    ],
+                )
+                .map_err(CommandError::database)?;
+            Ok(((), other_words))
+        })?;
         // The old text must not stay in the backup: its row goes there.
         self.history_rows_removed(crate::before_native::Rows::Ids(vec![id.to_string()]));
 
@@ -1581,18 +1700,21 @@ impl Database {
         analysis: &str,
         model: &str,
     ) -> Result<Transcript, CommandError> {
-        let updated = self
-            .conn
-            .execute(
-                "UPDATE transcripts
-                 SET analysis = ?2, analysis_model = ?3, analysis_created_at = ?4
-                 WHERE id = ?1",
-                params![id, analysis, model, Utc::now().to_rfc3339()],
-            )
-            .map_err(CommandError::database)?;
-        if updated == 0 {
-            return Err(transcript_not_found(id));
-        }
+        self.removing_text(TextRemoved::InPassing, || {
+            let before = self
+                .get_transcript_by_id(id)?
+                .ok_or_else(|| transcript_not_found(id))?;
+            self.conn
+                .execute(
+                    "UPDATE transcripts
+                     SET analysis = ?2, analysis_model = ?3, analysis_created_at = ?4
+                     WHERE id = ?1",
+                    params![id, analysis, model, Utc::now().to_rfc3339()],
+                )
+                .map_err(CommandError::database)?;
+            let other_words = before.analysis.is_some_and(|before| before != analysis);
+            Ok(((), other_words))
+        })?;
         self.get_transcript_by_id(id)?
             .ok_or_else(|| transcript_not_found(id))
     }
@@ -1640,12 +1762,26 @@ impl Database {
             "SELECT audio_path FROM transcripts WHERE id = ?1 AND audio_path IS NOT NULL",
             [id],
         )?;
-        self.conn
-            .execute("DELETE FROM transcripts WHERE id = ?1", [id])
-            .map_err(CommandError::database)?;
+        self.delete_rows(TextRemoved::OnRequest, "id = ?1", &[&id])?;
         remove_clip_files(clips);
         self.history_rows_removed(crate::before_native::Rows::Ids(vec![id.to_string()]));
         Ok(())
+    }
+
+    /// Deletes the entries `which` names and answers how many there were.
+    fn delete_rows(
+        &self,
+        how: TextRemoved,
+        which: &str,
+        params: &[&dyn rusqlite::ToSql],
+    ) -> Result<usize, CommandError> {
+        self.removing_text(how, || {
+            let deleted = self
+                .conn
+                .execute(&format!("DELETE FROM transcripts WHERE {which}"), params)
+                .map_err(CommandError::database)?;
+            Ok((deleted, deleted > 0))
+        })
     }
 
     /// Clears dictation transcripts only. Notes (`is_note = 1`) are deliberate
@@ -1678,12 +1814,7 @@ impl Database {
             ),
             params![notes, confirmed, now],
         )?;
-        self.conn
-            .execute(
-                &format!("DELETE FROM transcripts WHERE {CLEARED}"),
-                params![notes, confirmed, now],
-            )
-            .map_err(CommandError::database)?;
+        self.delete_rows(TextRemoved::OnRequest, CLEARED, &[&notes, &confirmed, &now])?;
         remove_clip_files(clips);
         self.history_text_removed();
         Ok(())
@@ -1832,7 +1963,7 @@ impl Database {
         if buffer_expired {
             // The window's own clearing: the backup is trimmed below, not
             // removed whole as "Last transcript" does.
-            self.clear_last_transcript_buffer()?;
+            self.clear_last_transcript_buffer(TextRemoved::InPassing)?;
         }
 
         // Notes (is_note = 1) are deliberate saves and are never auto-pruned;
@@ -1842,13 +1973,11 @@ impl Database {
              WHERE created_at < ?1 AND audio_path IS NOT NULL AND COALESCE(is_note, 0) = 0",
             [&cutoff],
         )?;
-        let removed = self
-            .conn
-            .execute(
-                "DELETE FROM transcripts WHERE created_at < ?1 AND COALESCE(is_note, 0) = 0",
-                [&cutoff],
-            )
-            .map_err(CommandError::database)?;
+        let removed = self.delete_rows(
+            TextRemoved::InPassing,
+            "created_at < ?1 AND COALESCE(is_note, 0) = 0",
+            &[&cutoff],
+        )?;
         remove_clip_files(clips);
         // The backup's rows are the history's (every other removal reaches
         // it too), so it can only hold text older than the window when the
@@ -1875,13 +2004,11 @@ impl Database {
              WHERE created_at < ?1 AND audio_path IS NOT NULL AND is_note = 1",
             [&cutoff],
         )?;
-        let removed = self
-            .conn
-            .execute(
-                "DELETE FROM transcripts WHERE created_at < ?1 AND is_note = 1",
-                [&cutoff],
-            )
-            .map_err(CommandError::database)?;
+        let removed = self.delete_rows(
+            TextRemoved::InPassing,
+            "created_at < ?1 AND is_note = 1",
+            &[&cutoff],
+        )?;
         remove_clip_files(clips);
         if removed > 0 {
             self.history_rows_trimmed(crate::before_native::Rows::NotesBefore(cutoff_time));
@@ -2042,14 +2169,6 @@ impl Database {
         paths.sort();
         paths.dedup();
         Ok(paths)
-    }
-
-    /// Rebuilds the database file so space freed by deletions is returned to
-    /// the disk and no deleted text survives in the file.
-    pub fn vacuum(&self) -> Result<(), CommandError> {
-        self.conn
-            .execute_batch("VACUUM")
-            .map_err(CommandError::database)
     }
 
     /// The Last Transcript Buffer as stored, if any and readable.
@@ -3792,22 +3911,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scribe.sqlite3");
         let db = Database::open(&path).unwrap();
-        let limit = || -> i64 {
-            db.conn
-                .pragma_query_value(None, "busy_timeout", |row| row.get(0))
-                .unwrap()
-        };
         let day = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let began = std::time::Instant::now();
         assert!(db.count_hotkey_use(day, HotkeyUse::HoldToTalk).is_err());
         assert!(began.elapsed() < BUSY_TIMEOUT / 2, "{:?}", began.elapsed());
-        assert_eq!(limit(), 5_000);
+        // What matters waits longer, and gives up too.
+        let began = std::time::Instant::now();
+        assert!(db.save_settings(&AppSettings::default()).is_err());
+        assert!(began.elapsed() >= BUSY_TIMEOUT, "{:?}", began.elapsed());
 
         drop(other);
         db.count_hotkey_use(day, HotkeyUse::HoldToTalk).unwrap();
-        assert_eq!(limit(), 5_000);
+        assert!(!db.clean_up().in_a_hurry());
         assert_eq!(db.hotkey_uses(day).unwrap().days[0].uses, 1);
     }
 
