@@ -663,6 +663,134 @@ pub fn primary_dpi() -> u32 {
     if ok == 0 && dpi_x > 0 { dpi_x } else { 96 }
 }
 
+/// The id of the tray icon's window's subclass (`SetWindowSubclass`).
+const TASKBAR_SUBCLASS: usize = 0x5343_5254;
+
+/// A value of the user's registry that holds a number, `None` when it is not
+/// there or is no number.
+fn user_setting(key: &str, value: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let (key, value) = (wide(key), wide(value));
+    let (mut number, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: both names are NUL-terminated UTF-16 that outlive the call;
+    // the output is a u32 and `size` says so, and the flags let nothing but
+    // a DWORD be written there.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut number).cast(),
+            &raw mut size,
+        )
+    };
+    (result == 0).then_some(number)
+}
+
+/// With a contrast theme on, whether its background is a light color (the
+/// taskbar has that color then); `None` without one.
+fn contrast_background_is_light() -> Option<bool> {
+    use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColor};
+    use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
+    // SAFETY: HIGHCONTRASTW is plain data, valid when zeroed; its size is
+    // set before the call, which fills it.
+    let on = unsafe {
+        let mut contrast: HIGHCONTRASTW = std::mem::zeroed();
+        contrast.cbSize = size_of::<HIGHCONTRASTW>() as u32;
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            (&raw mut contrast).cast(),
+            0,
+        ) != 0
+            && contrast.dwFlags & HCF_HIGHCONTRASTON != 0
+    };
+    // SAFETY: takes a number and returns one.
+    on.then(|| is_light(unsafe { GetSysColor(COLOR_WINDOW) }))
+}
+
+/// Whether a Windows color (0x00bbggrr) is a light one, as the eye sees it.
+fn is_light(color: u32) -> bool {
+    let [r, g, b, _] = color.to_le_bytes().map(u32::from);
+    r * 299 + g * 587 + b * 114 > 127_500
+}
+
+/// What the taskbar asks of the tray icon now: the size of a small icon at
+/// the main monitor's scale, where the notification area is, and whether the
+/// taskbar is light. Windows keeps the taskbar's theme apart from the apps'
+/// ("Choose your default Windows mode"); where it says nothing, as Windows
+/// 10 did before it had the choice, the taskbar is dark.
+pub fn taskbar_look() -> crate::tray_picture::Look {
+    use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
+    // SAFETY: plain numbers in and out.
+    let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, primary_dpi()) };
+    let light = contrast_background_is_light().unwrap_or_else(|| {
+        user_setting(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "SystemUsesLightTheme",
+        )
+        .is_some_and(|light| light != 0)
+    });
+    crate::tray_picture::Look::new(size.max(0) as u32, light)
+}
+
+/// The message a new taskbar sends every window (Explorer started again).
+fn taskbar_created() -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| {
+        // SAFETY: a NUL-terminated literal.
+        unsafe { RegisterWindowMessageW(windows_sys::w!("TaskbarCreated")) }
+    })
+}
+
+/// Has the tray icon drawn again (`tray::taskbar_changed`) on the next turn
+/// of the event loop, after Windows says that the theme, the colors, the
+/// scale or the taskbar itself changed. Windows sends these to every
+/// top-level window, shown or not, so nothing has to look at the registry
+/// between them.
+unsafe extern "system" fn taskbar_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    };
+    if matches!(
+        message,
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DISPLAYCHANGE | WM_DPICHANGED
+    ) || message == taskbar_created()
+    {
+        // Fails only once the event loop is gone.
+        let _ = slint::invoke_from_event_loop(crate::tray::taskbar_changed);
+    }
+    if message == WM_NCDESTROY {
+        // SAFETY: the subclass was set on this window with this procedure and id.
+        unsafe { RemoveWindowSubclass(hwnd, Some(taskbar_proc), TASKBAR_SUBCLASS) };
+    }
+    // SAFETY: passes the message on to the window's own procedure.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+/// Keeps the tray icon following the taskbar (`taskbar_proc`), on the icon's
+/// own hidden window.
+pub fn watch_taskbar(window: Hwnd) {
+    // SAFETY: the handle is a live window of this process's UI thread, on
+    // which this runs; the procedure lives as long as the program.
+    if unsafe { SetWindowSubclass(window.raw(), Some(taskbar_proc), TASKBAR_SUBCLASS, 0) } == 0 {
+        log::warn!("The tray icon cannot follow the taskbar's theme: it was not subclassed");
+    }
+}
+
 /// Whether a taskbar that hides itself sits on `edge` (`ABE_*`) of the
 /// screen.
 fn autohide_taskbar_on(edge: u32) -> bool {
@@ -1183,6 +1311,22 @@ mod tests {
         assert!(next_click_through(false, true, false));
         assert!(next_click_through(true, true, false));
         assert!(!next_click_through(false, false, false));
+    }
+
+    #[test]
+    fn a_contrast_themes_background_is_light_or_dark_as_the_eye_sees_it() {
+        assert!(is_light(0x00ff_ffff));
+        assert!(!is_light(0x0000_0000));
+        // Windows' "Desert", as 0x00bbggrr, and pure blue and pure green,
+        // as bright as each other to a sum but not to the eye.
+        assert!(is_light(0x00ef_faff));
+        assert!(!is_light(0x00ff_0000));
+        assert!(is_light(0x0000_ff00));
+    }
+
+    #[test]
+    fn the_taskbar_look_is_a_size_the_icon_is_drawn_at() {
+        assert!(crate::tray_picture::SIZES.contains(&taskbar_look().size));
     }
 
     #[test]
