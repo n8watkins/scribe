@@ -688,7 +688,7 @@ mod tests {
             ("change hotkey", "Hotkeys"),
             ("change the hotkeys", "Hotkeys"),
             ("take a note", "Toggle dictation"),
-            ("paste audio", "Toggle dictation"),
+            ("paste audio", "Paste last audio"),
             ("mute", "Sounds"),
             ("turn off sounds", "Sounds"),
             ("turn off notifications", "Notifications"),
