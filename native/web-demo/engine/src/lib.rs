@@ -105,6 +105,12 @@ pub mod hotkeys {
     }
 }
 
+pub mod hotkey_uses {
+    use chrono::{DateTime, NaiveDate, Utc};
+    use serde::{Deserialize, Serialize};
+    include!(concat!(env!("OUT_DIR"), "/hotkey_uses.rs"));
+}
+
 pub mod incremental {
     use serde::Serialize;
     include!(concat!(env!("OUT_DIR"), "/incremental.rs"));
@@ -175,6 +181,15 @@ pub mod updates {
     use chrono::{DateTime, Utc};
     use serde::{Deserialize, Serialize};
     include!(concat!(env!("OUT_DIR"), "/updates.rs"));
+}
+
+pub mod usage_stats {
+    use std::collections::HashMap;
+
+    use chrono::{DateTime, NaiveDate, Utc};
+
+    use crate::hotkey_uses::HotkeyUses;
+    include!(concat!(env!("OUT_DIR"), "/usage_stats.rs"));
 }
 
 // Module names the shell's real engine adapters import from; the adapters

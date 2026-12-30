@@ -242,6 +242,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
     With the switch off at that start, or after a delete, the past days are not added.
   - They are never in the GitHub backup, an export, the diagnostics or the log, and the assistants' tools have none of the daily totals.
 - In the native app: a switch in the History card of Your data, and "Usage stats" with Delete in On this device.
+  The **Stats** page and "Your last 6 months" on Home show the numbers; while it is off both say so and have a "Turn on".
 - In the Tauri app: no control.
 
 ## Local AI

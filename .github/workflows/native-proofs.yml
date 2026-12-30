@@ -115,6 +115,7 @@ env:
     models
     local_ai
     assistants
+    stats
 
   # Rust caches are saved from main only, one per system for all the native
   # jobs (`shared-key: native`): a pull request restores main's and saves

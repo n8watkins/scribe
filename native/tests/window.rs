@@ -120,7 +120,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
         );
     }
 
-    // ---- the sidebar: 15 pages, Developer only with developer settings ----
+    // ---- the sidebar: 16 pages, Developer only with developer settings ----
     let entry = |label: &str| {
         ElementHandle::find_by_accessible_label(&ui, label)
             .find(|e| e.accessible_role() == Some(AccessibleRole::Tab))
@@ -179,7 +179,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     );
     press(&ui, Key::Tab);
     press(&ui, " ");
-    assert_eq!(ui.get_page_title(), "Transcribe a file", "Tab, Space");
+    assert_eq!(ui.get_page_title(), "Stats", "Tab, Space");
 
     // ---- the settings search: Ctrl+K, typing, Enter ----
     ctrl_k(&ui);
@@ -368,7 +368,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
         "the focus went back to the Home entry, so Tab reached History"
     );
     // Closed with its button the same: Enter on History, a dialog, Enter on
-    // its Close, then Tab and Enter open Transcribe a file.
+    // its Close, then Tab and Enter open Stats.
     press(&ui, Key::Return);
     ask(Dialog {
         title: "About this".into(),
@@ -380,7 +380,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     slint::platform::update_timers_and_animations();
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
-    assert_eq!(ui.get_page_title(), "Transcribe a file");
+    assert_eq!(ui.get_page_title(), "Stats");
     press(&ui, Key::Escape);
     let back = ui.global::<scribe_native::ui::FocusReturn>();
     // An information dialog's button says "Got it", not "Close": the title

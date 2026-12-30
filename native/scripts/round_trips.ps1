@@ -4,8 +4,8 @@
 # (`--frame-proof`), on a hosted Windows runner.
 #
 # A round trip opens every page once and ends on Home: History, Hotkeys,
-# Words, Dictation, General, Local AI, GitHub backup, Assistants, Transcribe
-# a file, Microphone, Models & language, Developer, Appearance, Your data,
+# Words, Dictation, General, Local AI, GitHub backup, Assistants, Stats,
+# Transcribe a file, Microphone, Models & language, Developer, Appearance, Your data,
 # About, Home. Pages are opened
 # by proof request (`page <label>`, native/src/window.rs read_requests), not
 # by a click found through UI Automation, so no accessibility client is
@@ -61,7 +61,7 @@ $work = Join-Path $env:RUNNER_TEMP ("scribe-native-round-trips-" + [guid]::NewGu
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
-$PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+$PAGES = @("Home", "History", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 $LOG_NAME = "round_trips.log"
 $report = [ordered]@{
@@ -76,7 +76,7 @@ $report = [ordered]@{
 # One trip: every page on main, ending on Home (the page labels of
 # native/src/nav.rs). Developer is in the sidebar once `developer on`.
 $RT_TRIP = @("History", "Hotkeys", "Words", "Dictation", "General", "Local AI", "GitHub backup", "Assistants",
-  "Transcribe a file", "Microphone", "Models & language", "Developer", "Appearance", "Your data", "About", "Home")
+  "Stats", "Transcribe a file", "Microphone", "Models & language", "Developer", "Appearance", "Your data", "About", "Home")
 
 # The judged limits, in MB, for the growth from trip 10 to the last trip,
 # set from the measured plateau with small headroom (#285 has the series;
