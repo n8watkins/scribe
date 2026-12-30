@@ -11,10 +11,13 @@ import android.view.View
 import android.widget.TextView
 import dev.n8builds.scribe.audio.Recording
 import dev.n8builds.scribe.audio.SAMPLE_RATE
+import dev.n8builds.scribe.audio.WavWriter
 import dev.n8builds.scribe.audio.readWav
 import dev.n8builds.scribe.notes.Entry
 import dev.n8builds.scribe.notes.Kind
 import dev.n8builds.scribe.notes.NoteState
+import dev.n8builds.scribe.notes.NoteStore
+import dev.n8builds.scribe.notes.newEntryId
 import dev.n8builds.scribe.widget.RecordWidget
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -174,10 +177,19 @@ class ScribeServiceTest {
     }
 
     @Test
-    fun `a stop with nothing to stop ends quietly`() {
+    fun `a stop after Android ended the app keeps what was said`() {
+        // As the last process left it: the sound is there, and nobody said that it is over.
+        val cutOff = newEntryId()
+        val last = NoteStore(app, File(app.filesDir, "notes"))
+        WavWriter(last.startRecording(cutOff)).write(ShortArray(SAMPLE_RATE * 2) { 900 }, SAMPLE_RATE * 2)
+        last.close()
+        app.notes.mend()
         send(ScribeService.STOP)
-        assertTrue(shadow.isStoppedBySelf)
+        waitUntil("the end of the service") { shadow.isStoppedBySelf }
         assertEquals(Recording.Idle, app.recording.value)
+        assertEquals(cutOff, note().id)
+        assertEquals(NoteState.WAITING, note().state)
+        assertEquals(2.0, note().seconds!!, 0.001)
     }
 
     @Test

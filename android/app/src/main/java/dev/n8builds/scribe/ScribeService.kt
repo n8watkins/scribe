@@ -94,9 +94,9 @@ class ScribeService : Service() {
             RECORD_NOTE -> record(noteId = newEntryId())
             RECORD_CLIP -> record(noteId = null)
             STOP -> {
-                // A stop that finds nothing to stop comes from a widget that was not up to date.
-                if (microphone == null) RecordWidget.refresh(this)
-                microphone?.stop()
+                // A stop that finds nothing to stop comes from a widget that was not up to date: Android ended the app
+                // while it recorded. What was said until then is a note by now, and this tap allows writing it down.
+                microphone?.stop() ?: write()
             }
             DOWNLOAD -> SPEECH_MODELS.firstOrNull { it.id == intent.getStringExtra(MODEL) }?.let(::download)
             STOP_DOWNLOAD -> downloading?.cancel()
