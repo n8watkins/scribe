@@ -91,7 +91,8 @@ function Stop-Known($running) {
 function Invoke-Limited([string] $file, [string] $arguments, [int] $seconds = 180, [int] $after = 30, [string[]] $folders = @()) {
   $program = Start-Process $file -ArgumentList $arguments -PassThru
   [void]$program.Handle # keeps ExitCode readable after exit
-  $since = $program.StartTime
+  # A little earlier: Windows' list has the start times less exactly than .NET.
+  $since = $program.StartTime.AddMilliseconds(-1)
   $known = @{ $program.Id = $since }
   $deadline = [datetime]::UtcNow.AddSeconds($seconds)
   while (-not $program.WaitForExit(1000) -and [datetime]::UtcNow -lt $deadline) {
@@ -138,9 +139,9 @@ function Set-Progress([string] $what) {
 # the workflow's step open.
 function Start-Watchdog([int] $seconds, [string[]] $folders = @()) {
   Set-Progress "the start"
-  $null = Start-ThreadJob -Name "watchdog" -ArgumentList $limitsFile, $progress, $seconds, $folders -ScriptBlock {
-    param($file, $shared, $seconds, $folders)
-    $since = Get-Date
+  $null = Start-ThreadJob -Name "watchdog" -ArgumentList $limitsFile, $progress, $seconds, $folders, (Get-Date) -ScriptBlock {
+    # $since is from the script: the job itself can start later than a program.
+    param($file, $shared, $seconds, $folders, $since)
     . $file
     while (-not $shared.Done -and ([datetime]::UtcNow - $shared.At).TotalSeconds -lt $seconds) { Start-Sleep -Seconds 1 }
     if ($shared.Done) { return }

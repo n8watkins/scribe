@@ -25,7 +25,11 @@ try {
   Expect "another exit code is not, and is named" (-not $result.Ok -and $result.ExitCode -eq 3 -and $result.Detail -eq "(was 3)") $result.Detail
 
   $clock = [Diagnostics.Stopwatch]::StartNew()
-  $result = Invoke-Limited $ping "-n 600 127.0.0.1" -seconds 4
+  $printed = @(Invoke-Limited $ping "-n 600 127.0.0.1" -seconds 4 6>&1)
+  $result = $printed[-1]
+  $printed = ($printed | Select-Object -SkipLast 1 | Out-String -Width 1000)
+  Write-Host $printed
+  Expect "a limit lists the program, its parent and its command line" ($printed -match "(?mi)^    ping\.exe pid \d+, parent $PID \(this test\), started [\d:]+: .*-n 600 127\.0\.0\.1")
   Expect "a program that never ends fails after its limit" (-not $result.Ok -and $null -eq $result.ExitCode -and $result.Detail -like "*did not end within 4 s*ping*") $result.Detail
   Expect "in seconds, not minutes" ($clock.Elapsed.TotalSeconds -lt 60) "(took $($clock.Elapsed.TotalSeconds) s)"
   Expect "and is stopped" ((Pings).Count -eq 1) "(running: $(Pings))"
