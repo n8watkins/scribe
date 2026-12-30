@@ -2,14 +2,14 @@
 
 Written on December 28, 2026.
 This is a plan, not a go-ahead: start a piece only when the owner asks for it.
-Nothing here is in a release.
-Draft pull request [#378](https://github.com/n8watkins/scribe/pull/378) holds the only code so far.
+Built, but not in a release yet: the recording times and hotkey counts, the note key, the assistant tools with their page, the word fix in History, and Home's local day.
+[To do](#to-do) says what is left.
 
 Where to look:
 
 - [To do](#to-do) and [Working in parallel](#working-in-parallel): what to build, and in which order.
 - [Decisions and why](#decisions-and-why): the reasoning, and what was ruled out.
-- [Count "today" by the local day](#count-today-by-the-local-day): a small fix, ready to start.
+- [Count "today" by the local day](#count-today-by-the-local-day): what "today" means everywhere in Scribe.
 - [Earshot becomes part of Scribe](#earshot-becomes-part-of-scribe): how [Earshot](https://github.com/n8watkins/earshot) works today and where each part goes.
 - [Phone](#phone): the record widget, and the Android limits.
 - [What has and hasn't been checked](#what-has-and-hasnt-been-checked).
@@ -24,7 +24,7 @@ It is a separate mode, not a longer dictation. Today a Scribe recording stops af
 
 The first version succeeds if you can finish a conversation, tell Claude "take what we just talked about and make it an article", and get a draft whose quotes trace back to what was actually said.
 
-Only the recording times, hotkey counts and time of the last successful backup are built, in draft pull request 378. The biggest unknown is how well a microphone across the room understands normal talk, so that is tested before any listening code is written.
+Of all-day listening itself nothing is built. The biggest unknown is how well a microphone across the room understands normal talk, so that is tested before any listening code is written.
 
 It runs on your Windows PC and your Android phone, and both feed the same timeline on the PC. Four limits shape the design:
 
@@ -230,7 +230,7 @@ An hour of talk is about 9,000 words. Making it into an article costs roughly $0
 
 ### Asking in Claude
 
-Scribe's existing Claude connection (its MCP server) only reports dictation status today. The tools for dictations and notes are described under [Assistant tools for dictations and notes](#assistant-tools-for-dictations-and-notes), and can ship first. All-day listening then adds these, with its own access choice:
+Scribe already has tools for dictations and notes, described under [Assistant tools for dictations and notes](#assistant-tools-for-dictations-and-notes). All-day listening adds these, with its own access choice:
 
 | Tool | What it returns |
 | --- | --- |
@@ -603,9 +603,9 @@ Code changes follow Scribe's own rules: pull requests, not direct pushes to main
 
 The build-ready design is in [`ASSISTANT-ACCESS.md`](ASSISTANT-ACCESS.md).
 
-This part doesn't depend on all-day listening, so it can ship first. It lets Claude, Gemini or any assistant that can start a local MCP server read your dictations and notes, save new notes and suggest replacements.
+**Built** in 11 pull requests, the last of which shows the **Assistants** page to everyone. It doesn't depend on all-day listening. It lets Claude, Gemini or any assistant that can start a local MCP server read your dictations and notes, save new notes and suggest replacements.
 
-In order of value:
+What was built, in order of value:
 
 | Order | What it adds | What you could ask | Work |
 | --- | --- | --- | --- |
@@ -625,12 +625,12 @@ That is four tools in total, because `get_scribe_info` covers five subjects.
 
 #### Timestamps
 
-Scribe already saves a time and a length with every dictation, but that time is when the transcription finished. It knows the exact start and end, then drops them.
+**Built** in [#378](https://github.com/n8watkins/scribe/pull/378). Before it, Scribe saved only when the transcription finished, and dropped the exact start and end.
 
-- **Dictations and voice notes:** save the start, the end and the time zone. Older entries keep only the time their text was ready; their start and end stay empty and are never estimated.
+- **Dictations and voice notes:** Scribe saves the start, the end and the time zone. Older entries keep only the time their text was ready; their start and end stay empty and are never estimated.
 - **All-day listening:** every phrase has its own start and end.
 - **Phrase times inside a dictation:** added with all-day listening, where long recordings need them.
-- **"Today"** means your local day. Scribe's Home page counts by UTC, so in US time zones its totals restart in the afternoon or evening. [That gets fixed too](#count-today-by-the-local-day).
+- **"Today"** means your local day, [as it does everywhere in Scribe](#count-today-by-the-local-day).
 
 #### How changes are made
 
@@ -647,6 +647,8 @@ Scribe already saves a time and a length with every dictation, but that time is 
 
 #### Checks
 
+Scribe's own tests cover these on the engine. They stay open until someone has done them with a real assistant.
+
 - [ ] "Save my last three transcripts as a note" gives the exact words, each with the right local time
 - [ ] A suggested replacement changes nothing until it is approved, then works on the next dictation
 - [ ] With Today only, no answer reveals anything older, including counts
@@ -656,6 +658,8 @@ Scribe already saves a time and a length with every dictation, but that time is 
 
 ### Fix a word where you see it
 
+**Built** in [#393](https://github.com/n8watkins/scribe/pull/393) (the engine), [#395](https://github.com/n8watkins/scribe/pull/395) (the list, on the Words page) and [#396](https://github.com/n8watkins/scribe/pull/396) (History).
+
 Click a wrong word in History, type the right one, and Scribe remembers it. It belongs with `propose_replacements`, because your own fixes and an assistant's suggestions end in the same kind of rule and share one approval list.
 
 1. Click a word in a History entry, or select a few, and type what it should say. The entry is corrected at once.
@@ -663,7 +667,9 @@ Click a wrong word in History, type the right one, and Scribe remembers it. It b
 3. Suggestions from an assistant wait in the same list, marked with who made them.
 4. Undoing a rule's change twice turns the rule off.
 
-**Pull request [#322](https://github.com/n8watkins/scribe/pull/322) is the first attempt, and is replaced rather than merged.** Its active rules would be a second list beside `replacements.txt`, with matching of its own, so a preview could differ from what dictation does. Its best ideas stay: suggestions wait, a turned-down one never returns, and a rule goes off after two undos. [`ASSISTANT-ACCESS.md`](ASSISTANT-ACCESS.md#6-suggested-replacements) says what is kept and why.
+**Pull request [#322](https://github.com/n8watkins/scribe/pull/322) was the first attempt, and is closed, not merged.** Its active rules would have been a second list beside `replacements.txt`, with matching of its own, so a preview could have differed from what dictation does. Its best ideas stay: suggestions wait, a turned-down one never returns, and a rule goes off after two undos. [`ASSISTANT-ACCESS.md`](ASSISTANT-ACCESS.md#6-suggested-replacements) says what is kept and why.
+
+Scribe's own tests cover these too. They stay open until someone has done them with real dictations.
 
 - [ ] Correcting a word in History changes that entry, and nothing else until the rule is approved
 - [ ] An approved rule works on the next dictation, in capitals and in the middle of a sentence
@@ -678,29 +684,21 @@ It comes after the word fix and before calls. Which settings can differ per app 
 
 ### Count "today" by the local day
 
-**The problem.** Home's "Words today" and its other daily numbers count by the UTC day. For someone 8 hours behind UTC, they drop to zero at 4 in the afternoon, and that evening's dictations count towards tomorrow. East of UTC, the early morning counts towards yesterday.
+**Fixed** in [#384](https://github.com/n8watkins/scribe/pull/384). Home's "Words today" and its other daily numbers counted by the UTC day, so for someone 8 hours behind UTC they dropped to zero at 4 in the afternoon.
 
-**The cause.** `get_basic_stats` in `crates/scribe-core/src/db.rs` takes `Utc::now().date_naive()` and compares it with the first 10 characters of `created_at`, which is stored in UTC. The totals for all time are not affected.
+`crates/scribe-core/src/local_day.rs` gives the two UTC instants a local day begins and ends at, also on days of 23 and 25 hours and where the clocks skip midnight. Home, History and the assistant tools all use it. Stored times stay in UTC. While Home is open, it compares the date once a minute and starts again at zero on a new day.
 
-**The fix**
+**One rule everywhere.** "Today" means the PC's local day now, in Home, the assistant tools, their Today only level and the Timeline. A dictation belongs to the day its text was ready (`created_at`), as in History today, even if it began before midnight. A Timeline phrase belongs to the day it began. Scribe also saves the time zone offset with each recording, so an old entry can show the time it had where it was made, even after travel.
 
-1. Work out local midnight today and local midnight tomorrow, convert both to UTC, and count rows from the first up to, but not including, the second. Take tomorrow's midnight from the calendar and don't add 24 hours, because days are 23 or 25 hours long when the clocks change.
-2. Use the same idea as `Zone` in `native/src/pages/history/model.rs`, which History uses to turn a local date into a UTC instant. `scribe-core` can't import it, because the native app depends on the core. Put one small function in `scribe-core` that takes the current time and a time zone and returns the two UTC bounds, and let History use it too. Where the clocks skip midnight, use the first moment that exists that day; `Zone` returns nothing there. Test with fixed offsets and with days of 23 and 25 hours, so the tests don't depend on the machine's clock.
-3. Keep stored times in UTC. No database change is needed, so this doesn't collide with pull requests 322 and 378.
-4. Refresh Home when the local day changes while it is open. Nothing does this today: Home reads its numbers when it opens and after engine events such as a dictation, and has no timer. While Home is open, compare the local date about once a minute and call `refresh()` in `native/src/pages/home.rs` when it differs from the date last read. That also covers waking from sleep and a changed clock or time zone.
-5. The Tauri app calls the same function, so it gets the fix too. The web demo makes up its own numbers.
+**Checks**, each a test that runs on every change
 
-**One rule everywhere.** "Today" means the PC's local day now, in Home, the assistant tools, their Today only level and the Timeline. A dictation belongs to the day its text was ready (`created_at`), as in History today, even if it began before midnight. A Timeline phrase belongs to the day it began. Pull request 378 also saves the time zone offset with each recording, so an old entry can show the time it had where it was made, even after travel.
-
-**Checks**
-
-- [ ] At UTC-8, a dictation at 15:59 and one at 16:01 both count today
-- [ ] At UTC-8, one at 23:59 counts today and one at 00:01 counts tomorrow
-- [ ] The same holds at UTC+9, and at UTC+5:30
-- [ ] On both days the clocks change, every dictation counts on exactly one day
-- [ ] A dictation that runs past midnight counts on the day its text was ready, in Home and in History
-- [ ] Home and History agree on which dictations are from today
-- [ ] Home left open past midnight goes back to zero without a restart
+- [x] At UTC-8, a dictation at 15:59 and one at 16:01 both count today
+- [x] At UTC-8, one at 23:59 counts today and one at 00:01 counts tomorrow
+- [x] The same holds at UTC+9, and at UTC+5:30
+- [x] On both days the clocks change, every dictation counts on exactly one day
+- [x] A dictation that runs past midnight counts on the day its text was ready, in Home and in History
+- [x] Home and History agree on which dictations are from today
+- [x] Home left open past midnight goes back to zero without a restart
 
 ### Working in parallel
 
@@ -708,31 +706,32 @@ Up to three pieces can be built side by side, each in its own session and branch
 
 | Step | Built side by side | Starts when |
 | --- | --- | --- |
-| 1 | Timestamps and counts (draft pull request 378) · Windows trial of all-day recording · Shared names that the later pieces code against | The owner gives the go-ahead; 378 is already built |
-| 2 | Note key · Assistant tools for dictations and notes · Local-day totals on Home | Timestamps and shared names are merged |
-| 3 | Two-way note syncing · Assistants page and installer, with the word fix in History and the shared approval list · Timeline and Listening screens, hidden | Step 2 is merged |
+| 1 | Timestamps and counts (done) · Windows trial of all-day recording · Shared names that the later pieces code against (done for the assistant tools) | The owner gives the go-ahead |
+| 2 | Note key · Assistant tools for dictations and notes · Local-day totals on Home (all three done) | Timestamps and shared names are merged |
+| 3 | Two-way note syncing · Assistants page and installer, with the word fix in History and the shared approval list (done) · Timeline and Listening screens, hidden | Step 2 is merged |
 | 4 | Android app for notes · Recording engine, off by default · Tray, away and call signals | Note syncing works; the engine also needs good trial results |
 | 5 | Screens connected to real recording · Write it up · Importing a recording | The engine works on the owner's PC |
 | 6 | Hotkeys for listening, then settings per app · Assistant access to conversations · Recording conversations on the phone | The new screens are visible |
 | 7 | PC calls with call notes, then Earshot's browser extension, then its notetaker | Everything above works |
 
-The Assistants page is shown at the end of step 3, and Timeline and Listening at the end of step 5. Each is shown by a small pull request of its own, so unfinished screens never reach a release.
+The Assistants page is shown. Timeline and Listening are shown at the end of step 5, by a small pull request of their own, so unfinished screens never reach a release.
 
-- **Local-day totals can start before step 2.** They need no database change and don't depend on pull request 378. They sit in step 2 only to keep the number of open pull requests down.
 - **The Windows trial is the slowest step, so it starts first.** It runs on the owner's PC with the installed speech engine and model. It measures how long a dictation waits while room speech is being transcribed, and whether two microphone streams last an hour.
-- **Only one piece at a time changes the history database.** Pull request 378 adds version 5, and the assistant tools add version 6.
-- **Timestamps can merge now.** They waited for 0.22.0, so that release carried no new database change. It came out on December 28, 2026.
+- **Only one piece at a time changes the history database.** The timestamps added version 5, and the assistant tools version 6.
 - **PC calls come last** because Earshot covers Meet and Zoom calls until then.
 
 This order comes from reading the code on December 28, 2026. The later steps may move as the first ones land.
 
 ### To do
 
-- [ ] Merge pull request 378 (0.22.0 is out, so nothing holds it back): mark it ready, let the slower Windows checks run, and try it on a copy of the Scribe data folder
-- [ ] Make "today" on Home follow the local day: [cause, fix and checks](#count-today-by-the-local-day)
-- [x] Build the note key: `Q` and `A` while you talk
-- [ ] Build the assistant tools for dictations and notes: [the design](ASSISTANT-ACCESS.md) splits them into 11 pull requests
-- [ ] Build the shared approval list and the [word fix in History](#fix-a-word-where-you-see-it), then close pull request 322
+- [x] Save when each recording began and ended ([#378](https://github.com/n8watkins/scribe/pull/378))
+- [x] Make "today" on Home follow [the local day](#count-today-by-the-local-day) ([#384](https://github.com/n8watkins/scribe/pull/384))
+- [x] Build the note key: `Q` and `A` while you talk ([#405](https://github.com/n8watkins/scribe/pull/405))
+- [x] Build the assistant tools for dictations and notes, from [the design](ASSISTANT-ACCESS.md), and show their page
+- [x] Build the shared approval list and the [word fix in History](#fix-a-word-where-you-see-it) ([#393](https://github.com/n8watkins/scribe/pull/393), [#395](https://github.com/n8watkins/scribe/pull/395), [#396](https://github.com/n8watkins/scribe/pull/396)), and close pull request 322
+- [ ] Connect a real Claude Code (Windows and WSL), Claude Desktop and Codex, and go through [the checks](#checks)
+- [ ] Show in History which notes an assistant saved ("Saved by Claude"): the name is stored, but the badge is not built
+- [ ] Offer Codex in WSL on the Assistants page: its setup text is for Windows only, while Claude Code has one for WSL
 - [ ] Build two-way note syncing: [the design](NOTE-SYNC.md) splits it into 9 pull requests, and the Android app follows
 - [ ] Time both speech models on the real phone, then build the Android app for notes, starting with the record widget
 - [ ] Run the Windows trial of all-day recording on the owner's PC
@@ -746,7 +745,7 @@ Paths are from the repository root. Check them against the code, because it move
 - **Rules:** read [`AGENTS.md`](../AGENTS.md) first. One branch and one draft pull request per piece; never push to main, release or approve a release.
 - **Hotkeys:** `crates/scribe-core/src/hotkeys.rs` holds the toggle key, `letter_keys.rs` its two letters, `Q` and `A`, and `send_voice.rs` what a recording becomes.
 - **Notes and GitHub:** `note_sync.rs` and `github_backup.rs`, in the same folder, upload today and read nothing back into Scribe.
-- **Assistant connection:** `integrations/mcp-server` is today's version, which only reports dictation status.
+- **Assistant connection:** `crates/scribe-core/src/assistants` answers, `crates/scribe-mcp` is the program an assistant starts, and `native/src/pages/assistants` is the page. `integrations/mcp-server` is an older, separate server that only reports dictation status.
 - **Screens:** `native` is the Windows app that ships. `docs/PARITY.md` must be updated with any new feature.
 - **Earshot:** [n8watkins/earshot](https://github.com/n8watkins/earshot). `public/recorder.js` records the computer, `src/notes.js` writes call notes, and `src/attendee.js` runs the notetaker.
 - **Android app:** a new project. Nothing exists yet.
@@ -774,9 +773,11 @@ Paths are from the repository root. Check them against the code, because it move
 
 ### What has and hasn't been checked
 
-The facts about Scribe come from reading its code on GitHub as of December 25, 2026. The build order and the local-day section come from reading it again on December 28, 2026; the local-day fix has not been built or tested. The voice detector and audio compression were tried on Linux. Nothing has run on Windows, and phone and legal facts come from research, not tests.
+The facts about Scribe come from reading its code on GitHub as of December 25, 2026. The build order and the local-day section come from reading it again on December 28, 2026. The voice detector and audio compression were tried on Linux. Nothing of all-day listening has run on Windows, and phone and legal facts come from research, not tests.
 
 Added on December 28, 2026: Earshot's code was read but not run. Note syncing and speech to text on a phone have not been tried.
+
+Added on December 29, 2026: `Q` and `A` while you talk, the assistant tools and the word fix are built and tested on GitHub's Windows machines. No real assistant has been connected yet.
 
 The first phone's Android limit and Samsung's Android 15 requirement come from search summaries, not from the pages themselves. Confirm both on a test device.
 

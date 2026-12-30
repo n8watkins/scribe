@@ -171,7 +171,7 @@ Every WAV without a marker, including everything older versions leave (`<uuid>.w
 A marker whose recording is gone is removed by the same sweep.
 A kill after the transcript was saved but before its marker was cleared gives a copy in `failed/` at the next start: a duplicate, the error allowed, where the other way round a note killed before its save would be lost.
 
-With "Save audio clips" on, the clip is saved only after the transcript is: the transcript points at `clips/<id>.wav` when it is saved, and only then is the recording moved there.
+With "Save audio" on ("Save audio clips" in the Tauri app), the clip is saved only after the transcript is: the transcript points at `clips/<id>.wav` when it is saved, and only then is the recording moved there.
 Until that move the recording stays in the temp folder with its marker, so a kill before the save, or after it but before the move, leaves it for the next start to keep in `failed/`; after the move, the saved row keeps the clip from the orphaned-clip sweep, which deletes only clips nothing points at.
 A clip is never on disk without a saved row pointing at it, so the sweep can never take the only copy of a dictation's audio.
 When the temp folder and the data folder are on different volumes, the move is a copy to `clips/<id>.copying.wav`, renamed to `<id>.wav` only once whole, then the delete of the recording.
