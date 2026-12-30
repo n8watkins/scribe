@@ -277,7 +277,7 @@ Var SCRIBE_NATIVE_WAITED ; milliseconds waited so far
           StrCpy $SCRIBE_NATIVE_HELD "scribe-mcp.exe"
           !insertmacro SCRIBE_NATIVE_MCP_STOP
           ; about what stopping them took
-          IntOp $SCRIBE_NATIVE_WAITED $SCRIBE_NATIVE_WAITED + 1000
+          IntOp $SCRIBE_NATIVE_WAITED $SCRIBE_NATIVE_WAITED + 500
         ${EndIf}
       ${EndIf}
       ${If} $SCRIBE_NATIVE_HELD == ""
