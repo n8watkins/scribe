@@ -336,6 +336,10 @@ impl YourDataEngine for FixtureYourData {
         self.record("clear-history".into())
     }
 
+    fn delete_usage_stats(&self) -> Result<(), CommandError> {
+        self.record("delete-usage-stats".into())
+    }
+
     fn export(
         &self,
         scope: ExportScope,

@@ -420,9 +420,9 @@ pub fn sweep_nothing_heard(state: &BackendState) {
 }
 
 /// Runs once per launch on a background thread: rebrand repair, the
-/// assistants' activity of more than 30 days ago, failed recordings past the
-/// retention window, orphaned clips, stale temp recordings and leftover
-/// editor copies.
+/// assistants' activity of more than 30 days ago, the usage stats of the days
+/// before there were any (once), failed recordings past the retention window,
+/// orphaned clips, stale temp recordings and leftover editor copies.
 pub fn run_startup_maintenance(
     state: &BackendState,
     pre_rebrand_dir: Option<PathBuf>,
@@ -476,6 +476,13 @@ pub fn run_startup_maintenance_logged(
     if let Err(error) = old_assistants {
         log::warn!(
             "Could not remove the assistants' old activity: {}",
+            error.message
+        );
+    }
+
+    if let Err(error) = crate::usage_stats::fill_from_history(state) {
+        log::warn!(
+            "Could not count the days before usage stats: {}",
             error.message
         );
     }

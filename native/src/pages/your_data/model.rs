@@ -231,8 +231,27 @@ pub const REMOVE_BACKUP_CONFIRM: &str = "Remove backup";
 
 /// The words of the "All history" confirm dialog.
 pub const CLEAR_TITLE: &str = "Clear transcript history?";
-pub const CLEAR_MESSAGE: &str = "This permanently deletes every saved dictation on this computer, with its audio, plus the last transcript, failed recordings and copies opened in an editor. Saved notes are kept. This can't be undone.";
+pub const CLEAR_MESSAGE: &str = "This permanently deletes every saved dictation on this computer, with its audio, plus the last transcript, failed recordings and copies opened in an editor. Saved notes and usage stats are kept. This can't be undone.";
 pub const CLEAR_CONFIRM: &str = "Clear history";
+/// The choice in it.
+pub const CLEAR_STATS_TOO: &str = "Also delete usage stats";
+
+/// What the "Delete usage stats" dialog says; while they are `kept`, that
+/// they start again.
+pub fn stats_confirm(kept: bool) -> Confirm {
+    let again = if kept {
+        " Counting starts again from here; turn off Keep usage stats to stop it."
+    } else {
+        ""
+    };
+    Confirm {
+        title: "Delete usage stats?".into(),
+        message: format!(
+            "This permanently deletes every daily total on this computer: how much you dictated, the apps you pasted into, and how often you used each hotkey and replacement. Your history, notes and settings stay as they are.{again} This can't be undone."
+        ),
+        confirm: "Delete usage stats".into(),
+    }
+}
 
 /// What the "All audio" dialog says: the recordings no entry has go too, and
 /// the audio of notes stays, as "All history" keeps notes. With how much it
@@ -275,6 +294,8 @@ pub struct YourDataModel {
     pub deleting_audio: bool,
     /// "All history" is clearing.
     pub clearing_history: bool,
+    /// The usage stats are being deleted.
+    pub deleting_stats: bool,
     pub export_format: ExportFormat,
     pub export_scope: ExportScope,
     pub exporting: bool,

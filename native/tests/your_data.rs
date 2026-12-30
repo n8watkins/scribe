@@ -274,6 +274,20 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     press(&ui, " ");
     pump(&main);
     assert_eq!(count(&engine, "set saveAudioClips=true"), 2);
+    // Tab from there to the usage stats' switch: on by default, and what it
+    // keeps is said with it.
+    assert!(engine.stored().keep_usage_stats, "on by default");
+    assert_eq!(
+        row_says(&ui, "Keep usage stats"),
+        "Daily totals and the apps you paste into. They stay on this PC and are never sent anywhere."
+    );
+    press(&ui, Key::Tab);
+    for on in [false, true] {
+        press(&ui, " ");
+        pump(&main);
+        assert!(heard(&engine, &format!("set keepUsageStats={on}")));
+        assert_eq!(engine.stored().keep_usage_stats, on);
+    }
     // The keyboard from the switch down the folders: Tab, and Enter or
     // Space, opens each.
     for (i, key) in ["audio", "text", "models", "logs", "failed"]
@@ -293,6 +307,26 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
             engine.calls()
         );
     }
+    // The next Tab stop deletes the usage stats: its question opens on
+    // Cancel, so Enter keeps them; Tab and Enter delete them and no history.
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(ui.get_dialog_open() && ui.get_dialog().danger);
+    assert_eq!(ui.get_dialog().title, "Delete usage stats?");
+    assert!(ui.get_dialog().message.contains("Counting starts again"));
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert!(!heard(&engine, "delete-usage-stats"));
+    click(&button(&ui, "Delete usage stats"));
+    pump(&main);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(count(&engine, "delete-usage-stats"), 1);
+    assert!(!ui.get_dialog_open());
+    assert!(!heard(&engine, "clear-history") && !heard(&engine, "delete-audio"));
     // And by mouse.
     for (open, key) in [
         ("Open the audio folder", "audio"),
@@ -448,6 +482,27 @@ fn the_your_data_page_works_by_keyboard_and_mouse_on_the_fixture_engine() {
     pump(&main);
     assert!(heard(&engine, "clear-history"));
     assert!(!ui.get_dialog_open());
+    assert_eq!(
+        count(&engine, "delete-usage-stats"),
+        1,
+        "the usage stats stay unless chosen"
+    );
+    // The usage stats too: said to stay, and offered in the dialog.
+    click(&button(&ui, "Delete all history"));
+    pump(&main);
+    assert!(
+        ui.get_dialog()
+            .message
+            .contains("Saved notes and usage stats are kept.")
+    );
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, " ");
+    press(&ui, Key::Backtab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(count(&engine, "clear-history"), 2);
+    assert_eq!(count(&engine, "delete-usage-stats"), 2);
     // A refused clear: the dialog closes and the card says why.
     engine.fail_next("The database is locked.");
     click(&button(&ui, "Delete all history"));

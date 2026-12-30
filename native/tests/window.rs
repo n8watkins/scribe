@@ -89,6 +89,7 @@ fn combine() -> Dialog {
         cancel: "Cancel".into(),
         danger: false,
         start_on_cancel: false,
+        option: String::new(),
     }
 }
 
@@ -258,6 +259,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
         cancel: "Cancel".into(),
         danger: true,
         start_on_cancel: false,
+        option: String::new(),
     };
     ask(delete());
     press(&ui, Key::Return);
@@ -266,6 +268,45 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     assert_eq!(*answers.borrow(), [true, false, false, true]);
+    // With a choice in it, it opens on Cancel too, the choice not ticked;
+    // Tab goes from the confirm button to it and stays inside.
+    let choice = || {
+        ElementHandle::find_by_accessible_label(&ui, "Also delete usage stats")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
+    };
+    let with_choice = || Dialog {
+        option: "Also delete usage stats".into(),
+        ..delete()
+    };
+    ask(delete());
+    assert!(choice().is_none(), "no choice unless the page has one");
+    press(&ui, Key::Escape);
+    assert_eq!(answers.borrow_mut().pop(), Some(false));
+    ask(with_choice());
+    assert_eq!(choice().unwrap().accessible_checked(), Some(false));
+    press(&ui, Key::Return);
+    assert_eq!(answers.borrow_mut().pop(), Some(false), "Enter cancels");
+    ask(with_choice());
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, " ");
+    assert_eq!(choice().unwrap().accessible_checked(), Some(true));
+    // Round to Cancel and the confirm button, and back to the choice.
+    press(&ui, Key::Tab);
+    press(&ui, Key::Backtab);
+    press(&ui, " ");
+    assert_eq!(choice().unwrap().accessible_checked(), Some(false));
+    press(&ui, " ");
+    press(&ui, Key::Backtab);
+    press(&ui, Key::Return);
+    assert_eq!(answers.borrow_mut().pop(), Some(true));
+    assert!(ui.get_dialog_option(), "the choice is there for the answer");
+    // The next one starts without it.
+    ask(with_choice());
+    assert_eq!(choice().unwrap().accessible_checked(), Some(false));
+    press(&ui, Key::Escape);
+    assert_eq!(answers.borrow_mut().pop(), Some(false));
+    assert_eq!(answers.borrow().len(), 4);
     // So does a question that asks for it, without the red button.
     let careful = || Dialog {
         start_on_cancel: true,

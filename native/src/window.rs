@@ -74,7 +74,7 @@ use crate::pages::{
         model::{Confirm, Zone},
         outstanding::Outstanding,
         player::{ClipPlayer, SoundPlayer},
-        show::{OnConfirm, PageShell},
+        show::{OnConfirm, OnConfirmWith, PageShell},
     },
     home::{
         HomeController, WeakHome,
@@ -484,6 +484,8 @@ pub struct Dialog {
     /// Opens on Cancel, so a stray Enter allows nothing; a `danger` dialog
     /// always does.
     pub start_on_cancel: bool,
+    /// More that a `danger` dialog can do, as a check box; empty for none.
+    pub option: String,
 }
 
 impl Dialog {
@@ -496,6 +498,7 @@ impl Dialog {
             danger: self.danger,
             start_on_cancel: self.start_on_cancel,
             busy: false,
+            option: self.option.as_str().into(),
         }
     }
 }
@@ -3089,6 +3092,7 @@ impl Inner {
         *self.dialog.borrow_mut() = dialog.clone();
         *self.answer.borrow_mut() = Some(answered);
         ui.set_dialog(dialog.spec());
+        ui.set_dialog_option(false);
         ui.set_dialog_open(true);
     }
 
@@ -3606,6 +3610,7 @@ impl Inner {
                             cancel: "Cancel".into(),
                             danger: true,
                             start_on_cancel: false,
+                            option: String::new(),
                         },
                         "info" => Dialog {
                             title: "Proof dialog".into(),
@@ -3614,6 +3619,7 @@ impl Inner {
                             cancel: String::new(),
                             danger: false,
                             start_on_cancel: false,
+                            option: String::new(),
                         },
                         _ => Dialog {
                             title: "Combine 2 dictations?".into(),
@@ -3622,6 +3628,7 @@ impl Inner {
                             cancel: "Cancel".into(),
                             danger: false,
                             start_on_cancel: false,
+                            option: String::new(),
                         },
                     };
                     let answer_file = path.with_file_name(ANSWER_FILE);
@@ -3714,6 +3721,16 @@ struct FramePageShell;
 
 impl FramePageShell {
     fn ask(confirm: Confirm, danger: bool, start_on_cancel: bool, then: OnConfirm) {
+        Self::ask_with(confirm, danger, start_on_cancel, String::new(), then);
+    }
+
+    fn ask_with(
+        confirm: Confirm,
+        danger: bool,
+        start_on_cancel: bool,
+        option: String,
+        then: OnConfirm,
+    ) {
         let dialog = Dialog {
             title: confirm.title,
             message: confirm.message,
@@ -3721,6 +3738,7 @@ impl FramePageShell {
             cancel: "Cancel".into(),
             danger,
             start_on_cancel,
+            option,
         };
         let mut then = Some(then);
         with_frame(|inner| {
@@ -3740,6 +3758,18 @@ impl CarefulShell for FramePageShell {
 impl PageShell for FramePageShell {
     fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm) {
         Self::ask(confirm, danger, false, then);
+    }
+
+    fn confirm_with(&self, confirm: Confirm, option: &str, then: OnConfirmWith) {
+        let then: OnConfirm = Box::new(move |done| {
+            let mut chosen = false;
+            with_frame(|inner| {
+                let window = inner.window.borrow();
+                chosen = window.as_ref().is_some_and(|ui| ui.get_dialog_option());
+            });
+            then(chosen, done);
+        });
+        Self::ask_with(confirm, true, false, option.into(), then);
     }
 
     fn navigate(&self, page: Page) {

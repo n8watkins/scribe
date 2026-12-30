@@ -311,12 +311,44 @@ fn a_clear_leaves_what_was_dictated_after_the_confirm() {
             });
         }
     });
-    page.clear_history(|ok| assert!(ok));
+    page.clear_history(false, |ok| assert!(ok));
     page.wait_jobs();
     let new = new.lock().unwrap().take().unwrap();
     assert_eq!(dictations(&core), 1);
     let last = core.backend().last_transcript().unwrap().unwrap();
     assert_eq!(last.id, new, "the last transcript too");
+    core.shutdown();
+}
+
+/// "Clear history" keeps the usage stats unless they are chosen in its
+/// dialog, and the switch is stored.
+#[test]
+fn the_usage_stats_go_only_when_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = start(dir.path());
+    rusqlite::Connection::open(dir.path().join("data/scribe.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO daily_totals (day, kind, name, amount) VALUES ('2026-12-01', 'words', '', 120)",
+            [],
+        )
+        .unwrap();
+    let words = || {
+        let stats = scribe_core::usage_stats::read(&core).unwrap();
+        stats.totals.iter().map(|t| t.amount).sum::<u64>()
+    };
+    let page = YourDataController::new(Arc::new(CoreYourData(core.clone())));
+    page.start();
+    page.wait_jobs();
+    page.clear_history(false, |ok| assert!(ok));
+    page.wait_jobs();
+    assert_eq!(words(), 120, "kept");
+    page.clear_history(true, |ok| assert!(ok));
+    page.wait_jobs();
+    assert_eq!(words(), 0, "chosen");
+    page.set(Change::KeepUsageStats(false));
+    page.wait_jobs();
+    assert!(!scribe_core::usage_stats::read(&core).unwrap().on);
     core.shutdown();
 }
 
