@@ -1,0 +1,62 @@
+name: Ambient audio transcripts
+
+# Does Opus make transcripts worse? Scribe's own speech engine reads the
+# repo's spoken clips twice, from the all-day listening's Opus files and from
+# the original samples (crates/scribe-ambient-audio/tests/transcripts.rs).
+# Only when something that decides the quality of that sound changes: the
+# crate's other tests run with the workspace's, in ci.yml.
+on:
+  pull_request:
+    paths:
+      - "crates/scribe-ambient-audio/Cargo.toml"
+      - "crates/scribe-ambient-audio/src/opus_file.rs"
+      - "crates/scribe-ambient-audio/src/ogg.rs"
+      - "crates/scribe-ambient-audio/tests/transcripts.rs"
+      - ".github/workflows/ambient-audio.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ambient-audio-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The one e2e-windows.yml builds; its caches are read here.
+  WHISPER_CPP_COMMIT: f049fff95a089aa9969deb009cdd4892b3e74916
+
+jobs:
+  transcripts:
+    name: WAV against Opus
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      # Both are saved by e2e-windows.yml on main, every night. Without them
+      # there is nothing to compare, and the job says so by failing: run
+      # "Windows end-to-end" on main, then this one again.
+      - name: Restore the speech engine
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/whisper-cpu
+          key: whisper-windows-cpu-vad-${{ env.WHISPER_CPP_COMMIT }}-${{ hashFiles('app/sidecar/**') }}
+          fail-on-cache-miss: true
+
+      - name: Restore its model
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\parakeet-model
+          key: parakeet-tdt-0.6b-v3-q8_0-4d64e9e96c27
+          fail-on-cache-miss: true
+
+      - name: Compare the transcripts
+        env:
+          SCRIBE_PARAKEET: ${{ runner.temp }}\whisper-cpu\scribe-parakeet.exe
+          SCRIBE_PARAKEET_MODEL: ${{ runner.temp }}\parakeet-model\ggml-parakeet-tdt-0.6b-v3-q8_0.bin
+        run: cargo test --locked -p scribe-ambient-audio --test transcripts -- --ignored --nocapture

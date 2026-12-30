@@ -1,0 +1,256 @@
+//! What is kept beside the talk: stretches nobody was heard in, what was made
+//! from phrases, and what went to an assistant.
+
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::{
+    erase, ms, stored_as_text, talk, AmbientStore, DeletionId, DictationId, DraftId, Error, Item,
+    Moment, Result, Stretch, StretchId,
+};
+
+stored_as_text!(
+    StretchKind {
+        /// The microphone should have been listening and was not.
+        Gap = "gap",
+        /// Scribe paused, or was paused.
+        Away = "away",
+        /// The PC itself was playing sound.
+        Playback = "playback",
+    }
+);
+
+stored_as_text!(
+    /// Why nothing was heard. A fixed list, so no words end up here.
+    Reason {
+        Unplugged = "unplugged",
+        Muted = "muted",
+        Asleep = "asleep",
+        /// Scribe was not running.
+        NotRunning = "not_running",
+        DiskFull = "disk_full",
+        Paused = "paused",
+        Locked = "locked",
+        NobodyAnswered = "nobody_answered",
+        Call = "call",
+        Guest = "guest",
+        /// Anything else that went wrong.
+        Problem = "problem",
+    }
+);
+
+/// A file that was written from phrases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub id: DraftId,
+    pub file: String,
+    /// What the caller gave to see later whether the file was edited.
+    pub fingerprint: String,
+}
+
+/// Text that went to an assistant or a workflow: which time it was from and
+/// how much, never the words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disclosure {
+    pub at: DateTime<Utc>,
+    pub recipient: String,
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub phrases: usize,
+    pub words: usize,
+}
+
+impl AmbientStore {
+    /// Notes that nothing is heard from `at` on.
+    pub fn begin_stretch(
+        &mut self,
+        kind: StretchKind,
+        reason: Option<Reason>,
+        at: Moment,
+    ) -> Result<StretchId> {
+        let (started_at, offset) = talk::columns(at);
+        self.write(|conn| {
+            conn.execute(
+                "INSERT INTO spans (kind, reason, started_at, utc_offset) VALUES (?1, ?2, ?3, ?4)",
+                params![kind, reason, started_at, offset],
+            )?;
+            Ok(StretchId(conn.last_insert_rowid()))
+        })
+    }
+
+    pub fn end_stretch(&mut self, id: StretchId, at: DateTime<Utc>) -> Result<()> {
+        self.write(|conn| {
+            let ended = conn.execute(
+                "UPDATE spans SET ended_at = max(?2, started_at)
+                 WHERE id = ?1 AND ended_at IS NULL",
+                [id.0, ms(at)],
+            )?;
+            if ended == 0 {
+                return Err(Error::NotFound);
+            }
+            Ok(())
+        })
+    }
+
+    /// The stretches that have not ended: after a crash, the app ends them or
+    /// lets them go on.
+    pub fn open_stretches(&self) -> Result<Vec<Stretch>> {
+        Stretch::list(&self.conn, "ended_at IS NULL ORDER BY started_at, id", [])
+    }
+
+    /// Remembers a file Scribe wrote, and what was sent to make it.
+    pub fn add_draft(
+        &mut self,
+        file: &str,
+        fingerprint: &str,
+        made_at: DateTime<Utc>,
+        items: &[Item],
+    ) -> Result<DraftId> {
+        self.write(|conn| {
+            conn.execute(
+                "INSERT INTO drafts (made_at, file, fingerprint) VALUES (?1, ?2, ?3)",
+                params![ms(made_at), file, fingerprint],
+            )?;
+            link(conn, items).map(DraftId)
+        })
+    }
+
+    /// Remembers which phrases a note in History was made from, so deleting
+    /// the note can offer to delete them too ([`Self::copy_of`]).
+    pub fn note_made(
+        &mut self,
+        history_id: &str,
+        made_at: DateTime<Utc>,
+        items: &[Item],
+    ) -> Result<()> {
+        self.write(|conn| {
+            conn.execute(
+                "INSERT INTO drafts (made_at, history_id) VALUES (?1, ?2)",
+                params![ms(made_at), history_id],
+            )?;
+            link(conn, items)?;
+            Ok(())
+        })
+    }
+
+    /// What the Timeline has of a dictation or a note in History: its copy,
+    /// or the phrases a note was made from. Empty when it has nothing.
+    /// Deleting in History does not touch any of it: the app asks, and calls
+    /// [`Self::delete`] with these.
+    pub fn copy_of(&self, history_id: &str) -> Result<Vec<Item>> {
+        self.snapshot(|conn| {
+            let copy: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM spans WHERE history_id = ?1 AND deletion_id IS NULL",
+                    [history_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(id) = copy {
+                return Ok(vec![Item::Dictation(DictationId(id))]);
+            }
+            let made_from = conn
+                .prepare_cached(
+                    "SELECT l.item FROM drafts n JOIN draft_segments l ON l.draft_id = n.id
+                     LEFT JOIN segments s ON s.id = l.item
+                     LEFT JOIN spans d ON d.id = -l.item
+                     WHERE n.history_id = ?1 AND coalesce(s.id, d.id) IS NOT NULL
+                       AND coalesce(s.deletion_id, d.deletion_id) IS NULL
+                     ORDER BY coalesce(s.started_at, d.started_at), l.item",
+                )?
+                .query_map([history_id], |row| Ok(Item::from_key(row.get(0)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(made_from)
+        })
+    }
+
+    /// The drafts something was deleted from that they were made of. The
+    /// app deletes the unchanged ones and asks about the others, then calls
+    /// [`Self::forget_draft`]: until then the file's name is still here.
+    pub fn drafts_to_settle(&self) -> Result<Vec<Draft>> {
+        let drafts = self
+            .conn
+            .prepare_cached(
+                "SELECT id, file, coalesce(fingerprint, '') FROM drafts
+                 WHERE lost_source AND file IS NOT NULL ORDER BY id",
+            )?
+            .query_map([], |row| {
+                Ok(Draft {
+                    id: DraftId(row.get(0)?),
+                    file: row.get(1)?,
+                    fingerprint: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(drafts)
+    }
+
+    /// Erases what the store knows of a draft, its file name too.
+    pub fn forget_draft(&mut self, id: DraftId) -> Result<()> {
+        self.write(|conn| {
+            conn.execute("DELETE FROM draft_segments WHERE draft_id = ?1", [id.0])?;
+            conn.execute("DELETE FROM drafts WHERE id = ?1", [id.0])?;
+            erase::write_table_again(conn, "drafts")?;
+            // An empty deletion, so the log is cleared even after a crash.
+            erase::begin_clearing(conn)
+        })?;
+        let _ = self.finish_erasing()?;
+        Ok(())
+    }
+
+    pub fn disclose(&mut self, disclosure: &Disclosure) -> Result<()> {
+        self.write(|conn| {
+            conn.execute(
+                "INSERT INTO disclosures (at, recipient, from_at, to_at, phrases, words)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    ms(disclosure.at),
+                    disclosure.recipient,
+                    ms(disclosure.from),
+                    ms(disclosure.to),
+                    disclosure.phrases as i64,
+                    disclosure.words as i64
+                ],
+            )?;
+            Ok(())
+        })
+    }
+}
+
+/// Links the draft just inserted to what it was made from.
+fn link(conn: &Connection, items: &[Item]) -> Result<i64> {
+    let draft = conn.last_insert_rowid();
+    for item in items {
+        conn.prepare_cached(
+            "INSERT OR IGNORE INTO draft_segments (draft_id, item) VALUES (?1, ?2)",
+        )?
+        .execute([draft, item.key()])?;
+    }
+    Ok(draft)
+}
+
+/// What was sent from the minutes of what `deletion` hides.
+pub(crate) fn disclosures_of(conn: &Connection, deletion: DeletionId) -> Result<Vec<Disclosure>> {
+    let at = |ms: i64| DateTime::<Utc>::from_timestamp_millis(ms).unwrap_or_default();
+    let disclosures = conn
+        .prepare_cached(
+            "SELECT at, recipient, from_at, to_at, phrases, words FROM disclosures
+             WHERE EXISTS (SELECT 1 FROM segments WHERE deletion_id = ?1
+                           AND started_at < to_at AND ended_at > from_at)
+                OR EXISTS (SELECT 1 FROM spans WHERE deletion_id = ?1
+                           AND started_at < to_at AND ended_at > from_at)
+             ORDER BY at, id",
+        )?
+        .query_map([deletion.0], |row| {
+            Ok(Disclosure {
+                at: at(row.get(0)?),
+                recipient: row.get(1)?,
+                from: at(row.get(2)?),
+                to: at(row.get(3)?),
+                phrases: row.get::<_, i64>(4)? as usize,
+                words: row.get::<_, i64>(5)? as usize,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(disclosures)
+}

@@ -531,7 +531,10 @@ impl Database {
         forget_replacements_but(&self.conn, rules).map_err(CommandError::database)
     }
 
-    fn fill_usage_from_history<Tz: TimeZone>(&self, zone: &Tz) -> Result<(), CommandError> {
+    pub(crate) fn fill_usage_from_history<Tz: TimeZone>(
+        &self,
+        zone: &Tz,
+    ) -> Result<(), CommandError> {
         if self.get_setting_value(FILLED_KEY)?.is_some() {
             return Ok(());
         }

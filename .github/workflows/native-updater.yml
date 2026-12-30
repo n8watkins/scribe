@@ -10,8 +10,9 @@ name: Native updater
 # .github/scripts/updater/native.ps1: beta to beta with a speech model
 # loaded, beta to final, a beta that fails to start twice and is repaired by
 # the next one, a changed download refused, two updates in a row while an
-# assistant keeps scribe-mcp.exe open, and the steps docs/BETA.md gives for
-# going back to the published release.
+# assistant keeps scribe-mcp.exe open, an update while another program holds
+# Scribe's files (none of it is installed, or all of it), and the steps
+# docs/BETA.md gives for going back to the published release.
 #
 # It never publishes anything and never reads the real signing key. A draft
 # pull request waits: the job runs once it is marked ready for review. The
@@ -261,7 +262,7 @@ jobs:
       # A step for each scenario. GitHub has lost its connection to the machine
       # in the middle of them (at least three times in December 2026), and then
       # the log is gone and only the state of the steps is left, which names
-      # the scenario. All six take about 3 minutes. The script ends itself when
+      # the scenario. All seven take about 6 minutes. The script ends itself when
       # nothing in it finishes for 7 minutes, and says what ran; the limit here
       # is a second one. One that fails does not keep the others from running.
       - name: "Scenario: a changed download is refused"
@@ -292,6 +293,12 @@ jobs:
         timeout-minutes: 20
         shell: pwsh
         run: ./.github/scripts/updater/native.ps1 -Scenario "assistant" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
+
+      - name: "Scenario: another program holds Scribe's files"
+        if: ${{ !cancelled() && steps.setups.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./.github/scripts/updater/native.ps1 -Scenario "held files" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
 
       - name: "Scenario: going back to the published release"
         if: ${{ !cancelled() && steps.setups.outcome == 'success' }}
