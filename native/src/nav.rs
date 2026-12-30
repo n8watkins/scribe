@@ -3,7 +3,8 @@
 //! the routes the engine asks for (the tray's "Open History", the hotkeys),
 //! mapped to pages. Plain data with no toolkit in it, tested on every
 //! system: every page is in the sidebar and has a route, but Developer,
-//! which has no route. It began as a copy of the Tauri app's
+//! which has no route, and a page still being built ([`unfinished`]), which
+//! has neither. It began as a copy of the Tauri app's
 //! `app/src/lib/navigation.ts`, which may differ.
 #![forbid(unsafe_code)]
 
@@ -12,6 +13,7 @@
 pub enum Page {
     Home,
     History,
+    Timeline,
     Stats,
     TranscribeFile,
     Dictation,
@@ -36,7 +38,8 @@ pub struct Group {
     pub pages: Vec<Page>,
 }
 
-/// The sidebar without the Developer page (`NAV_GROUPS`).
+/// The sidebar without the Developer page (`NAV_GROUPS`) and without a page
+/// still being built ([`unfinished`]).
 const GROUPS: [(&str, &[Page]); 4] = [
     (
         "Use",
@@ -63,10 +66,12 @@ const GROUPS: [(&str, &[Page]); 4] = [
 ];
 
 impl Page {
-    /// Every page, Developer included, in the sidebar's order.
-    pub const ALL: [Page; 17] = [
+    /// Every page, Developer and the unfinished ones included, in the
+    /// sidebar's order.
+    pub const ALL: [Page; 18] = [
         Page::Home,
         Page::History,
+        Page::Timeline,
         Page::Stats,
         Page::TranscribeFile,
         Page::Dictation,
@@ -89,6 +94,7 @@ impl Page {
         match self {
             Page::Home => "Home",
             Page::History => "History",
+            Page::Timeline => "Timeline",
             Page::Stats => "Stats",
             Page::TranscribeFile => "Transcribe a file",
             Page::Dictation => "Dictation",
@@ -130,6 +136,7 @@ impl Page {
         match self {
             Page::Home => "gauge",
             Page::History => "history",
+            Page::Timeline => "timeline",
             Page::Stats => "chart",
             Page::TranscribeFile => "file-audio",
             Page::Dictation => "mic",
@@ -164,10 +171,32 @@ pub fn groups(developer: bool) -> Vec<Group> {
         .collect()
 }
 
-/// Whether the sidebar shows `page`: every page but Developer, and Developer
-/// while developer settings are on.
+/// Whether `page` is still being built: in no group and without a route, so
+/// no user can open it. Only a test copy started with `--unfinished-pages`
+/// shows it (`this_copy::ThisCopy::unfinished_pages`). A finished page goes
+/// into `GROUPS`, gets its route and is no longer named here or in
+/// [`groups_with_unfinished`]. The Timeline is shown together with the other
+/// screens of listening (`docs/ROADMAP.md`, "Screens").
+pub fn unfinished(page: Page) -> bool {
+    page == Page::Timeline
+}
+
+/// [`groups`] with the unfinished pages where they will stand: Timeline
+/// under Use, after History.
+pub fn groups_with_unfinished(developer: bool) -> Vec<Group> {
+    let mut groups = groups(developer);
+    for group in &mut groups {
+        if let Some(history) = group.pages.iter().position(|p| *p == Page::History) {
+            group.pages.insert(history + 1, Page::Timeline);
+        }
+    }
+    groups
+}
+
+/// Whether the sidebar shows `page` to a user: every finished page but
+/// Developer, and Developer while developer settings are on.
 pub fn shown(page: Page, developer: bool) -> bool {
-    page != Page::Developer || developer
+    !unfinished(page) && (page != Page::Developer || developer)
 }
 
 /// The page a route names (`routeToView`): the tray, the hotkeys and the
@@ -236,11 +265,15 @@ mod tests {
     ];
 
     /// The sidebar lists every page once, in the order of [`Page::ALL`], so
-    /// a page added there and to no group cannot go unreached. That each
-    /// entry opens its page is `tests/window.rs`.
+    /// a page added there and to no group cannot go unreached; an unfinished
+    /// one only in the sidebar that has those. That each entry opens its
+    /// page is `tests/window.rs`.
     #[test]
     fn every_page_is_in_the_sidebar() {
-        let listed: Vec<Page> = groups(true).into_iter().flat_map(|g| g.pages).collect();
+        let listed: Vec<Page> = groups_with_unfinished(true)
+            .into_iter()
+            .flat_map(|g| g.pages)
+            .collect();
         assert_eq!(listed, Page::ALL);
         for developer in [false, true] {
             for page in Page::ALL {
@@ -278,6 +311,33 @@ mod tests {
         assert_eq!(route_to_page("plug"), None);
     }
 
+    /// The Timeline is still being built: no user's sidebar has it, with or
+    /// without developer settings, and no route leads to it.
+    #[test]
+    fn the_timeline_is_hidden_and_stands_after_history() {
+        assert!(unfinished(Page::Timeline));
+        for developer in [false, true] {
+            assert!(!shown(Page::Timeline, developer));
+            assert!(
+                !groups(developer)
+                    .iter()
+                    .any(|g| g.pages.contains(&Page::Timeline))
+            );
+            // With it, the sidebar is the user's own but for that entry.
+            let mut with = groups_with_unfinished(developer);
+            assert_eq!(with[0].title, "Use");
+            assert_eq!(
+                with[0].pages[..4],
+                [Page::Home, Page::History, Page::Timeline, Page::Stats]
+            );
+            with[0].pages.remove(2);
+            assert_eq!(with, groups(developer));
+        }
+        for route in ["timeline", "Timeline", "listening", "ambient"] {
+            assert_eq!(route_to_page(route), None, "route {route}");
+        }
+    }
+
     #[test]
     fn developer_sits_just_before_about() {
         let app = groups(true).pop().unwrap();
@@ -310,11 +370,11 @@ mod tests {
             assert_eq!(route_to_page(route), Some(page), "route {route}");
         }
         // Every page has a route but Developer, which is only shown while
-        // developer settings are on.
+        // developer settings are on, and a page still being built.
         for page in Page::ALL {
             assert_eq!(
                 ROUTES.iter().any(|(_, to)| *to == page),
-                page != Page::Developer,
+                page != Page::Developer && !unfinished(page),
                 "{}",
                 page.label()
             );

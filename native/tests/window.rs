@@ -120,7 +120,8 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
         );
     }
 
-    // ---- the sidebar: 16 pages, Developer only with developer settings ----
+    // ---- the sidebar: 16 pages, Developer only with developer settings,
+    // an unfinished one never (`tests/unfinished_pages.rs`) ----
     let entry = |label: &str| {
         ElementHandle::find_by_accessible_label(&ui, label)
             .find(|e| e.accessible_role() == Some(AccessibleRole::Tab))
@@ -128,7 +129,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     for page in Page::ALL {
         assert_eq!(
             entry(page.label()).is_some(),
-            page != Page::Developer,
+            page != Page::Developer && page != Page::Timeline,
             "{}",
             page.label()
         );
@@ -136,7 +137,10 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     assert_eq!(ui.get_page_title(), "Home");
     assert_eq!(entry("Home").unwrap().accessible_checked(), Some(true));
     // Every entry opens its page, by the accessibility tree's default action.
-    for page in Page::ALL.into_iter().filter(|p| *p != Page::Developer) {
+    for page in Page::ALL
+        .into_iter()
+        .filter(|p| *p != Page::Developer && *p != Page::Timeline)
+    {
         entry(page.label())
             .unwrap_or_else(|| panic!("no entry for {}", page.label()))
             .invoke_accessible_default_action();

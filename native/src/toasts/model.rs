@@ -19,6 +19,9 @@ pub const MAX_TOASTS: usize = 2;
 pub const DURATION: Duration = Duration::from_millis(5000);
 /// How long an error stays (`TOAST_ERROR_DURATION_MS`).
 pub const ERROR_DURATION: Duration = Duration::from_millis(9000);
+/// How long "Undo" is offered: as long as the engine can still undo
+/// (`UNDO` in `crates/scribe-ambient/src/core.rs`).
+pub const UNDO_DURATION: Duration = Duration::from_millis(10_000);
 /// After a lost microphone, how long the routine notices of the salvaged
 /// dictation stay quiet (`DISCONNECT_NOTICE_SUPPRESS_MS`).
 pub const QUIET_SPELL: Duration = Duration::from_millis(8000);
@@ -36,6 +39,9 @@ pub enum Tone {
 pub enum Action {
     /// "Nothing heard" kept the recording: transcribe it anyway.
     TranscribeAnyway,
+    /// A page deleted something and can still take it back
+    /// (`Toasts::offer_undo`).
+    Undo,
 }
 
 impl Action {
@@ -43,6 +49,7 @@ impl Action {
     pub fn label(self) -> &'static str {
         match self {
             Action::TranscribeAnyway => "Transcribe anyway",
+            Action::Undo => "Undo",
         }
     }
 }
@@ -64,12 +71,14 @@ impl Notice {
         }
     }
 
-    /// How long it stays on its own; `None` for a notice with a button,
+    /// How long it stays on its own; `None` for a kept recording's button,
     /// which stays until it is used or dismissed (five seconds is too short
-    /// to reach it, by mouse or by keyboard).
+    /// to reach it, by mouse or by keyboard). "Undo" goes when it can no
+    /// longer be done.
     pub fn lifetime(&self) -> Option<Duration> {
         match (self.action, self.tone) {
-            (Some(_), _) => None,
+            (Some(Action::TranscribeAnyway), _) => None,
+            (Some(Action::Undo), _) => Some(UNDO_DURATION),
             (None, Tone::Error) => Some(ERROR_DURATION),
             (None, _) => Some(DURATION),
         }
@@ -95,17 +104,17 @@ impl Stack {
         &self.toasts
     }
 
-    /// Adds `notice` on top and returns its number. A newer notice with the
-    /// same button replaces the older one (the button works on the latest
-    /// recording, so two would do the same); past [`MAX_TOASTS`] the oldest
-    /// plain notice goes first, so a notice with a button is never pushed
-    /// out by plain ones.
+    /// Adds `notice` on top and returns its number. A newer "Transcribe
+    /// anyway" replaces the older one (it works on the latest recording, so
+    /// two would do the same); two "Undo" stand for two deletes, so both
+    /// stay. Past [`MAX_TOASTS`] the oldest plain notice goes first, so a
+    /// notice with a button is never pushed out by plain ones.
     pub fn push(&mut self, notice: Notice) -> u64 {
         self.last_id += 1;
         let id = self.last_id;
-        if let Some(action) = notice.action {
+        if notice.action == Some(Action::TranscribeAnyway) {
             self.toasts
-                .retain(|existing| existing.notice.action != Some(action));
+                .retain(|existing| existing.notice.action != Some(Action::TranscribeAnyway));
         }
         self.toasts.push(Toast { id, notice });
         while self.toasts.len() > MAX_TOASTS {

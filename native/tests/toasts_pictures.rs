@@ -9,6 +9,7 @@
 //!
 //! Scenes: `pair` (a success over an error, the stack's two), `offer` (a
 //! plain notice over "Nothing heard" with "Transcribe anyway" and Dismiss),
+//! `undo` (a page's delete over a page's error, with Undo and Dismiss),
 //! `long` (a hotkey failure that wraps at the 380 px cap, over the offer)
 //! and `focus` (the offer's button reached by Shift+Tab, with today's
 //! `outline` ring), at 1120 x 760; and `long` again in the Compact window
@@ -27,7 +28,7 @@ use std::time::Duration;
 
 use scribe_core::events::CoreEvent;
 use scribe_native::state::ShellState;
-use scribe_native::toasts::fixtures as f;
+use scribe_native::toasts::{fixtures as f, model::Tone};
 use scribe_native::ui::{Theme, ThemeName};
 use scribe_native::update_fonts::UpdateFonts;
 use scribe_native::window::MainWindow;
@@ -40,9 +41,10 @@ const PIXEL_SHARE: f64 = 0.001;
 
 const OFFER: &str = "Nothing heard. The recording was kept.";
 
-/// Each scene's events, oldest first.
+/// Each scene's events, oldest first; `undo`'s notices are a page's own.
 fn scene(name: &str) -> Vec<CoreEvent> {
     match name {
+        "undo" => Vec::new(),
         "pair" => vec![
             f::transcribed("hello"),
             f::recording_stopped("too_short", None),
@@ -66,9 +68,10 @@ fn scene(name: &str) -> Vec<CoreEvent> {
 }
 
 /// The scenes and the window size each is drawn at.
-const SCENES: [(&str, (u32, u32)); 7] = [
+const SCENES: [(&str, (u32, u32)); 8] = [
     ("pair", (1120, 760)),
     ("offer", (1120, 760)),
+    ("undo", (1120, 760)),
     ("long", (1120, 760)),
     ("focus", (1120, 760)),
     ("compact", (960, 660)),
@@ -184,6 +187,11 @@ fn draw_all() -> Vec<(String, Picture)> {
             for event in scene(name) {
                 state.apply(&event);
             }
+            if name == "undo" {
+                let toasts = main.toasts();
+                toasts.say(Tone::Error, "The note could not be saved.");
+                toasts.offer_undo("2 phrases deleted.", || {});
+            }
             if name == "focus" {
                 // Shift+Tab twice from the window: Dismiss, then the button.
                 for _ in 0..2 {
@@ -229,7 +237,11 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
     }
     let golden = match Picture::read(&path) {
         Ok(golden) => golden,
-        Err(e) => return Some(format!("{name}: {e}")),
+        Err(e) => {
+            // A new scene: its picture is there to look at and commit.
+            actual.write(&diffs().join(format!("{name}-actual.png")));
+            return Some(format!("{name}: {e}"));
+        }
     };
     if (golden.width, golden.height) != (actual.width, actual.height) {
         actual.write(&diffs().join(format!("{name}-actual.png")));

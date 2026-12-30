@@ -380,7 +380,7 @@ After 378 and 384 (the local-day functions). Shared names are in 1, so the other
 | 11 | Show the page | `nav.rs`, `docs/PARITY.md`, `README.md` | All | Everything else |
 
 Side by side: 2 with 3 and 6; then 4 with 10; then 5 with 7; then 8 with 9. Only 3 changes the database. At most two wait for review at once.
-6 added `Page::Assistants`, left out of `groups()` and without a route, so that only a test copy started with `--unfinished-pages` showed it. 11 took that switch away, because no other page used it. The Words card needs no switch: without the page nobody can connect, so nothing ever waits. 9 is visible as soon as it lands and is complete by itself, so it updates `docs/PARITY.md` too.
+6 added `Page::Assistants`, left out of `groups()` and without a route, so that only a test copy started with `--unfinished-pages` showed it. 11 took that switch away, because no other page used it; the Timeline page brought it back. The Words card needs no switch: without the page nobody can connect, so nothing ever waits. 9 is visible as soon as it lands and is complete by itself, so it updates `docs/PARITY.md` too.
 
 ```rust
 // scribe-assistant-wire

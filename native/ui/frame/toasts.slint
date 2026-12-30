@@ -7,9 +7,10 @@
 // A notice is said by a screen reader as it appears (a live region:
 // assertive for an error, as today's `role="alert"`, polite otherwise, as
 // `role="status"`), and nothing takes the focus. Only a notice with a
-// button ("Transcribe anyway") has anything to reach by keyboard: its two
-// buttons are the window's last Tab stops, Escape on either dismisses it,
-// and Ctrl+K from either goes to the search, as from anywhere else.
+// button ("Transcribe anyway", "Undo") has anything to reach by keyboard:
+// its two buttons are the window's last Tab stops, Escape on either
+// dismisses it, and Ctrl+K from either goes to the search, as from anywhere
+// else.
 import { Theme, Icon, IconName, SpokenLabel, Label, Pressable } from "../kit/kit.slint";
 
 export enum ToastTone { info, success, error }
