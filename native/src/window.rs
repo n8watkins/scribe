@@ -74,7 +74,7 @@ use crate::pages::{
         model::{Confirm, Zone},
         outstanding::Outstanding,
         player::{ClipPlayer, SoundPlayer},
-        show::{OnConfirm, PageShell},
+        show::{OnConfirm, OnConfirmWith, PageShell},
     },
     home::{
         HomeController, WeakHome,
