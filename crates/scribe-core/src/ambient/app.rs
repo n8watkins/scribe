@@ -19,7 +19,11 @@ use scribe_ambient::{
     App, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop,
 };
 
-use super::{lock, reports::Known};
+#[cfg(not(windows))]
+use super::pc::ThisPc;
+use super::{lock, reports::Known, Pc};
+#[cfg(windows)]
+use crate::platform::ThisPc;
 use crate::{
     audio::{listening_microphone, MuteSwitch},
     backend::BackendState,
@@ -39,13 +43,15 @@ const ENOUGH_VOICE: Duration = Duration::from_millis(500);
 pub(crate) type MakeMicrophone = Arc<dyn Fn() -> Box<dyn Input> + Send + Sync>;
 pub(crate) type MakeDetector = Box<dyn Fn() -> Box<dyn Scorer> + Send + Sync>;
 
-/// What it hears and transcribes with. The tests bring their own.
+/// What it hears and transcribes with, and the PC it runs on. The tests bring
+/// their own.
 #[derive(Clone)]
 pub(crate) struct Devices {
     pub microphone: MakeMicrophone,
     /// Reads the detector's model once, when the engine opens.
     pub load_voice_detector: Arc<dyn Fn() -> Result<MakeDetector, String> + Send + Sync>,
     pub speech: Arc<dyn Speech>,
+    pub pc: Arc<dyn Pc>,
 }
 
 impl Devices {
@@ -69,6 +75,7 @@ impl Devices {
                 warm: core.warm_transcriber().clone(),
                 folder: super::folder(core.paths()),
             }),
+            pc: Arc::new(ThisPc),
         }
     }
 }

@@ -11,14 +11,17 @@
 //! ([`reports::Reports`]). Only the native shell calls `start`: in the old
 //! app nothing here ever runs.
 //!
-//! **Threads.** Two besides the engine's own:
+//! **Threads**, besides the engine's own:
 //! - "ambient-dictations" opens the engine, tells it of the dictations in the
 //!   order they happened, and closes it. It may be held up for seconds, which
 //!   nobody waits for.
 //! - "ambient-orders" does what the user asks ([`Listening::order`]), so that
 //!   the key never waits for a dictation, and the window for neither.
+//! - "ambient-windows" is told of the lock, sleep and so on, and "ambient-pc"
+//!   does what follows from it ([`pc`]).
 
 mod app;
+pub(crate) mod pc;
 pub(crate) mod reports;
 #[cfg(test)]
 mod tests;
@@ -37,11 +40,11 @@ use std::{
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
-    on_a_thread, Dictated, Engine, Parts, Running, Status, Turned,
+    on_a_thread, Away, Dictated, Engine, Parts, Running, Status, Turned,
 };
 
 pub(crate) use self::app::Devices;
-use self::{app::Scribe, reports::Report};
+use self::{app::Scribe, pc::Pc, reports::Report};
 use crate::{backend::BackendState, core::Core, host::Host, paths::Paths, settings::AppSettings};
 
 /// Set to true by the pull request that brings the Timeline and Listening
@@ -277,7 +280,8 @@ struct Work {
 
 impl Work {
     fn run(self) {
-        let (engine, app) = match self.open() {
+        let away = self.devices.pc.is_locked().then_some(Away::Locked);
+        let (engine, app) = match self.open(away) {
             Ok(open) => open,
             Err(error) => {
                 log::error!("All-day listening can't open: {error}");
@@ -290,6 +294,17 @@ impl Work {
                 return;
             }
         };
+        let backend = self.backend.clone();
+        let follows_default = move || {
+            let settings = backend.db().and_then(|db| db.get_settings());
+            settings.is_ok_and(|settings| settings.selected_mic_id.is_none())
+        };
+        // Before anybody can turn it on: it must not go on listening on a
+        // locked PC.
+        let following = pc::follow(self.devices.pc.as_ref(), &engine, away, follows_default);
+        if let Err(error) = &following {
+            log::error!("All-day listening can't follow the PC: {error}");
+        }
         *lock(&self.engine) = Some(Arc::clone(&engine));
         let orders = {
             let (engine, orders) = (Arc::clone(&engine), self.orders);
@@ -302,6 +317,7 @@ impl Work {
         }
         // Scribe closes: the orders end with their sender, and the engine
         // with its last handle.
+        drop(following);
         match orders {
             Ok(orders) => {
                 if orders.join().is_err() {
@@ -321,7 +337,7 @@ impl Work {
         }
     }
 
-    fn open(&self) -> Result<(Arc<Running>, Arc<Scribe>), String> {
+    fn open(&self, away: Option<Away>) -> Result<(Arc<Running>, Arc<Scribe>), String> {
         let voice_detector = (self.devices.load_voice_detector)()?;
         // Of a phrase that was being transcribed in a crash.
         let _ = fs::remove_file(self.folder.join(app::PHRASE_FILE));
@@ -340,6 +356,7 @@ impl Work {
             disk: Arc::new(RealDisk::new(move || crate::storage::free_space(&drive))),
             clock: Arc::new(SystemClock::default()),
             rules: Rules::default(),
+            away,
         };
         let engine = Running::start(parts, on_a_thread()).map_err(|error| error.to_string())?;
         Ok((Arc::new(engine), app))

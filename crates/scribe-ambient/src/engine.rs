@@ -41,6 +41,9 @@ pub struct Parts {
     pub disk: Arc<dyn Disk>,
     pub clock: Arc<dyn Clock>,
     pub rules: Rules,
+    /// Why it must not listen from its first moment on, as
+    /// [`Engine::set_away`]: Windows may start Scribe on a locked PC.
+    pub away: Option<Away>,
 }
 
 #[derive(Debug)]
@@ -266,6 +269,7 @@ impl Engine {
         );
         let scorer = Mutex::new(parts.app.voice_detector());
         let may = parts.app.may_listen();
+        let away = parts.away;
         let engine = Self {
             parts,
             hire,
@@ -276,7 +280,7 @@ impl Engine {
             switch: Mutex::new(Switch {
                 mode,
                 unsaved: false,
-                away: None,
+                away,
                 may,
                 told: None,
                 check_due: now.steady + CHECK,

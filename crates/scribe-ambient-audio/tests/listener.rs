@@ -357,6 +357,45 @@ fn a_sleep_that_never_came_does_not_leave_it_deaf() {
     assert!(world.room().open.is_some());
 }
 
+/// The time asleep is no time awake: the PC may be locked, and says so a
+/// moment after it woke.
+#[test]
+fn a_pc_that_just_woke_waits_to_be_told() {
+    let mut world = World::new();
+    world.start();
+    world.play(&noise(&mut Dice(1), ROOM, 3.0));
+    world.listener.sleep();
+    world.wait(1.0);
+    world.clock.forward(Duration::from_secs(8 * 3600));
+    world.wait(59.0);
+    assert!(world.room().open.is_none());
+    world.wait(2.0);
+    assert!(world.room().open.is_some(), "nobody told it");
+}
+
+/// The key, or another microphone, in the moment before the PC sleeps.
+#[test]
+fn a_start_while_the_pc_goes_to_sleep_waits_until_it_wakes() {
+    let mut world = World::new();
+    world.start();
+    world.play(&noise(&mut Dice(1), ROOM, 3.0));
+    world.listener.sleep();
+    world.stop(Reason::Paused);
+    world.listener.start();
+    world.wait(1.0);
+    assert!(world.room().open.is_none());
+    let state = world.listener.state();
+    assert!(matches!(
+        state,
+        State::NotHearing {
+            reason: Reason::Asleep,
+            ..
+        }
+    ));
+    world.listener.wake();
+    assert!(world.room().open.is_some());
+}
+
 #[test]
 fn a_paused_listener_stays_paused_over_a_sleep() {
     let mut world = World::new();

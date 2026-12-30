@@ -16,7 +16,11 @@ use scribe_ambient::{
     App, NoText, Phrase, Said, Speech, Stop, Turned,
 };
 
-use super::{app::Scribe, *};
+use super::{
+    app::Scribe,
+    pc::{PcEvent, Tell},
+    *,
+};
 use crate::{
     app_state::AppStatus,
     core::test_core::TestCore,
@@ -36,6 +40,33 @@ struct Room {
     opened: AtomicUsize,
     loaded: AtomicUsize,
     transcribed: AtomicUsize,
+    /// The PC in it: whether it is locked, how often anybody asked to be told
+    /// what happens to it, and who is told now.
+    locked: AtomicBool,
+    watched: AtomicUsize,
+    watching: Mutex<Option<Tell>>,
+}
+
+struct RoomPc(Arc<Room>);
+
+struct Unwatch(Arc<Room>);
+
+impl Drop for Unwatch {
+    fn drop(&mut self) {
+        *lock(&self.0.watching) = None;
+    }
+}
+
+impl Pc for RoomPc {
+    fn is_locked(&self) -> bool {
+        self.0.locked.load(Ordering::SeqCst)
+    }
+
+    fn watch(&self, tell: Tell) -> Result<Box<dyn Send>, String> {
+        self.0.watched.fetch_add(1, Ordering::SeqCst);
+        *lock(&self.0.watching) = Some(tell);
+        Ok(Box::new(Unwatch(Arc::clone(&self.0))))
+    }
 }
 
 struct RoomMicrophone(Arc<Room>);
@@ -103,7 +134,18 @@ impl Room {
                 Ok(Box::new(|| Box::new(ByLoudness)))
             }),
             speech: Arc::new(RoomSpeech(Arc::clone(self))),
+            pc: Arc::new(RoomPc(Arc::clone(self))),
         }
+    }
+
+    /// The PC tells of it, and goes on when that is done.
+    fn tell(&self, event: PcEvent) {
+        let tell = lock(&self.watching).clone();
+        tell.expect("somebody is told")(event);
+    }
+
+    fn opened(&self) -> usize {
+        self.opened.load(Ordering::SeqCst)
     }
 
     fn is_open(&self) -> bool {
@@ -276,7 +318,8 @@ fn without_the_setup_nothing_of_it_exists() {
         assert!(lock(&core.listening().0).open.is_none(), "{when}: open");
         assert!(core.listening().status().is_none(), "{when}: a status");
         assert!(!core.backend().reports().listened_to(), "{when}: reports");
-        for count in [&bench.room.opened, &bench.room.loaded] {
+        let room = &bench.room;
+        for count in [&room.opened, &room.loaded, &room.watched] {
             assert_eq!(count.load(Ordering::SeqCst), 0, "{when}: devices");
         }
         #[cfg(target_os = "linux")]
@@ -608,6 +651,288 @@ fn the_keys_turn_it_on_and_off_and_delete_the_last_minutes() {
     assert_eq!(bench.status(), AppStatus::Recording, "dictation goes on");
     bench.end(Intent::Cancel);
     core.shutdown();
+}
+
+/// Turns it on and waits until the microphone is open.
+fn turn_on(bench: &Bench) {
+    bench.listen();
+    bench.core().listening().toggle();
+    until("the microphone is open", || bench.room.is_open());
+}
+
+/// Long enough for what must not happen to have happened.
+fn a_moment() {
+    thread::sleep(Duration::from_millis(400));
+}
+
+const OUT_AND_BACK: [(PcEvent, PcEvent); 3] = [
+    (PcEvent::Locked, PcEvent::Unlocked),
+    (PcEvent::UserLeft, PcEvent::UserBack),
+    (PcEvent::Sleeps, PcEvent::Woke),
+];
+
+#[test]
+fn the_lock_and_sleep_close_the_microphone_until_they_are_over() {
+    let bench = Bench::new();
+    turn_on(&bench);
+    let (room, listening) = (&bench.room, bench.core().listening());
+    for (out, back) in OUT_AND_BACK {
+        room.tell(out);
+        if out == PcEvent::Sleeps {
+            assert!(!room.is_open(), "Windows sleeps now");
+        }
+        until("it is closed", || !room.is_open());
+        room.tell(back);
+        until("it is open again", || room.is_open());
+    }
+
+    // Woken at the lock screen, which the PC may say before or after.
+    let away = Some(Status::Away(Away::Locked));
+    for events in [
+        [PcEvent::Sleeps, PcEvent::Locked, PcEvent::Woke],
+        [PcEvent::Locked, PcEvent::Sleeps, PcEvent::Woke],
+    ] {
+        let opened = room.opened();
+        events.into_iter().for_each(|event| room.tell(event));
+        until("it is away", || listening.status() == away);
+        a_moment();
+        assert_eq!(room.opened(), opened, "{events:?}");
+        // Another user came and went: it is still locked.
+        room.tell(PcEvent::UserLeft);
+        room.tell(PcEvent::UserBack);
+        a_moment();
+        assert_eq!(room.opened(), opened);
+        room.tell(PcEvent::Unlocked);
+        until("it is open again", || room.is_open());
+    }
+
+    // The screen alone pauses nothing.
+    let opened = room.opened();
+    room.tell(PcEvent::ScreenOff);
+    a_moment();
+    room.tell(PcEvent::ScreenOn);
+    a_moment();
+    assert!(room.is_open() && room.opened() == opened);
+
+    bench.core().shutdown();
+    assert!(lock(&room.watching).is_none(), "nobody is told any more");
+    assert_eq!(room.watched.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn paused_stays_paused_over_a_lock_and_sleep() {
+    let bench = Bench::new();
+    turn_on(&bench);
+    let (room, listening) = (&bench.room, bench.core().listening());
+    let paused = Some(Status::Paused { until: None });
+    listening.toggle();
+    until("it is paused", || listening.status() == paused);
+    let opened = room.opened();
+    for (out, back) in OUT_AND_BACK {
+        room.tell(out);
+        a_moment();
+        room.tell(back);
+        a_moment();
+        assert_eq!(listening.status(), paused, "{back:?}");
+    }
+    assert_eq!(room.opened(), opened);
+
+    // Paused with the key while it is locked: the same.
+    listening.toggle();
+    until("it is open", || room.is_open());
+    room.tell(PcEvent::Locked);
+    until("it is closed", || !room.is_open());
+    listening.toggle();
+    until("it is paused", || listening.status() == paused);
+    let opened = room.opened();
+    room.tell(PcEvent::Unlocked);
+    a_moment();
+    assert_eq!((listening.status(), room.opened()), (paused, opened));
+    bench.core().shutdown();
+}
+
+/// What the user asked before may take long; the PC does not wait for it.
+#[test]
+fn sleep_and_the_lock_wait_for_no_order() {
+    let bench = Bench::new();
+    turn_on(&bench);
+    let (room, listening) = (&bench.room, bench.core().listening());
+    let (go_on, held) = unbounded::<()>();
+    listening.order(move |_| {
+        let _ = held.recv();
+    });
+    listening.toggle();
+    let from = Instant::now();
+    room.tell(PcEvent::Sleeps);
+    let took = from.elapsed();
+    assert!(!room.is_open());
+    println!("ready for sleep after {took:?}, behind a slow order");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    room.tell(PcEvent::Woke);
+    until("it is open again", || room.is_open());
+    room.tell(PcEvent::Locked);
+    until("it is closed", || !room.is_open());
+    room.tell(PcEvent::Unlocked);
+    until("it is open again", || room.is_open());
+    // Then the order's turn comes, and that of the key after it.
+    drop(go_on);
+    until("the key is done", || {
+        listening.status() == Some(Status::Paused { until: None })
+    });
+    bench.core().shutdown();
+}
+
+/// The worst order: the key, held up by a database somebody else writes to.
+/// Listening is about to be on, and the PC goes to sleep.
+#[test]
+fn a_key_that_hangs_opens_nothing_on_a_sleeping_pc() {
+    let bench = Bench::new();
+    turn_on(&bench);
+    let (room, listening) = (&bench.room, bench.core().listening());
+    let writer = rusqlite::Connection::open(bench.folder().join("ambient.sqlite3")).unwrap();
+    let hold = || {
+        writer.busy_timeout(Duration::from_secs(5)).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    };
+
+    // On, and it can't write down what it heard: closed at once all the same.
+    hold();
+    thread::scope(|scope| {
+        let from = Instant::now();
+        scope.spawn(|| room.tell(PcEvent::Sleeps));
+        until("it is closed", || !room.is_open());
+        let took = from.elapsed();
+        println!("closed after {took:?}, with the database held");
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        writer.execute_batch("COMMIT").unwrap();
+    });
+    room.tell(PcEvent::Woke);
+    until("it is open again", || room.is_open());
+
+    listening.toggle();
+    until("it is paused", || {
+        listening.status() == Some(Status::Paused { until: None })
+    });
+    a_moment();
+    let opened = room.opened();
+    hold();
+    listening.toggle();
+    thread::sleep(Duration::from_millis(100));
+    thread::scope(|scope| {
+        scope.spawn(|| room.tell(PcEvent::Sleeps));
+        thread::sleep(Duration::from_millis(100));
+        writer.execute_batch("COMMIT").unwrap();
+    });
+    a_moment();
+    assert_eq!(room.opened(), opened, "it sleeps");
+    room.tell(PcEvent::Woke);
+    until("it is open, as asked", || room.is_open());
+    bench.core().shutdown();
+}
+
+/// Only when Settings leaves the choice to Windows.
+#[test]
+fn a_new_default_microphone_is_taken_when_it_is_the_one_in_use() {
+    let bench = Bench::new();
+    turn_on(&bench);
+    let room = &bench.room;
+    let opened = room.opened();
+    room.tell(PcEvent::NewDefaultMicrophone);
+    until("the new one is open", || {
+        room.is_open() && room.opened() == opened + 1
+    });
+    let choose = |microphone: serde_json::Value| {
+        let patch = serde_json::json!({ "selectedMicId": microphone });
+        crate::settings_store::patch_settings_now(bench.core(), patch.as_object().unwrap())
+            .unwrap();
+    };
+    choose("another".into());
+    until("the chosen one is open", || {
+        room.is_open() && room.opened() == opened + 2
+    });
+    room.tell(PcEvent::NewDefaultMicrophone);
+    a_moment();
+    assert_eq!(room.opened(), opened + 2);
+    bench.core().shutdown();
+}
+
+/// Windows starts the apps again after an update, on a locked PC.
+#[test]
+fn a_start_on_a_locked_pc_waits_for_the_unlock() {
+    let bench = Bench::new();
+    bench.room.locked.store(true, Ordering::SeqCst);
+    bench.listen();
+    let listening = bench.core().listening();
+    listening.toggle();
+    until("it is away", || {
+        listening.status() == Some(Status::Away(Away::Locked))
+    });
+    a_moment();
+    assert_eq!(bench.room.opened(), 0);
+    bench.room.tell(PcEvent::Unlocked);
+    until("the microphone is open", || bench.room.is_open());
+    bench.core().shutdown();
+}
+
+/// With the real window: Windows' own messages, sent as Windows sends them.
+#[cfg(windows)]
+#[test]
+fn windows_messages_close_the_microphone_and_open_it_again() {
+    use crate::platform::Watch;
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{
+            SendMessageW, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, WM_POWERBROADCAST,
+            WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+        },
+    };
+
+    struct RealPc(Arc<Mutex<isize>>);
+
+    impl Pc for RealPc {
+        fn is_locked(&self) -> bool {
+            false
+        }
+
+        fn watch(&self, tell: Tell) -> Result<Box<dyn Send>, String> {
+            let watch = Watch::start(tell)?;
+            *lock(&self.0) = watch.window();
+            Ok(Box::new(watch))
+        }
+    }
+
+    let bench = Bench::new();
+    let window: Arc<Mutex<isize>> = Arc::default();
+    bench.change_settings(|settings| settings.listening_set_up = true);
+    let mut devices = bench.room.devices();
+    devices.pc = Arc::new(RealPc(Arc::clone(&window)));
+    let listening = bench.core().listening();
+    listening.start_with(bench.core(), devices);
+    until("the engine is open", || listening.status().is_some());
+    let window = *lock(&window);
+    let send = |message, what: u32| {
+        let window = HWND(window as *mut _);
+        // SAFETY: the window is there until the shutdown below.
+        unsafe { SendMessageW(window, message, WPARAM(what as usize), LPARAM(0)) };
+    };
+    // A runner may count as locked.
+    send(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+    listening.toggle();
+    until("the microphone is open", || bench.room.is_open());
+
+    let from = Instant::now();
+    send(WM_POWERBROADCAST, PBT_APMSUSPEND);
+    println!("Windows may sleep after {:?}", from.elapsed());
+    assert!(!bench.room.is_open(), "closed when Windows goes on");
+    send(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
+    send(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+    until("it is open again", || bench.room.is_open());
+    send(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+    until("it is closed", || !bench.room.is_open());
+    send(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+    until("it is open again", || bench.room.is_open());
+    bench.core().shutdown();
+    assert!(!bench.room.is_open());
 }
 
 /// The setup can be completed while Scribe runs.

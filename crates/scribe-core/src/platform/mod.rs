@@ -25,6 +25,9 @@
 //!   `microphone_label` (which devices to offer and how to name them;
 //!   recording itself is cross-platform through cpal).
 //!
+//! Windows alone has `ThisPc` too: its lock, sleep and default microphone, for
+//! all-day listening (`crate::ambient::pc::Pc`).
+//!
 //! Linux adds the session plumbing (`init`, `note_window_focus`, the
 //! Wayland portals); callers reach it under `cfg(target_os = "linux")`.
 //!

@@ -19,7 +19,7 @@ use scribe_ambient::{
         AmbientStore, Item, Keep, KeepFor, Moment, NewDictation, Phrase as Stored, SavedAs,
         Timeline,
     },
-    App, Dictated, Ears, Engine, Hire, MayListen, News, NoText, OnEvent, Parts, Phrase, Said,
+    App, Away, Dictated, Ears, Engine, Hire, MayListen, News, NoText, OnEvent, Parts, Phrase, Said,
     Speech, Stop,
 };
 
@@ -217,6 +217,8 @@ pub struct World {
     pub deaf: Vec<Time>,
     /// Do the background work as time goes by.
     pub busy: bool,
+    /// Why the next start of Scribe must not listen.
+    pub away: Option<Away>,
     tenths: u64,
     count: usize,
 }
@@ -249,6 +251,7 @@ impl World {
             dice: Dice(7),
             deaf: Vec::new(),
             busy: true,
+            away: None,
             tenths: 0,
             count: 0,
         };
@@ -271,6 +274,7 @@ impl World {
             disk: Arc::clone(&self.disk) as Arc<dyn Disk>,
             clock: Arc::clone(&self.clock) as _,
             rules: Rules::default(),
+            away: self.away,
         }
     }
 

@@ -9,12 +9,16 @@ mod layouts;
 #[cfg(test)]
 mod letter_keys_proof;
 mod mic_state;
+mod pc_state;
 
 pub use self::clipboard_loan::{lend_clipboard_file, lend_clipboard_text, ClipboardLoan};
 pub use self::file_description::file_description;
 pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
 pub(crate) use self::layouts::types_a_character;
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
+pub(crate) use self::pc_state::ThisPc;
+#[cfg(test)]
+pub(crate) use self::pc_state::Watch;
 use super::{
     app_process, choose_stop_target, file_drop::file_list, in_front_for_the_paste, window_kind,
     PasteTarget, SeenWindow, StackedWindow, StopTarget, WindowId, WindowKind, UWP_FRAME_CLASS,

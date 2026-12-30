@@ -246,6 +246,42 @@ fn being_away_has_its_reason() {
     assert_eq!(world.engine().status(), Status::Paused { until: None });
 }
 
+/// Windows starts the apps again after an update and locks the PC first.
+#[test]
+fn a_start_on_a_locked_pc_opens_no_microphone() {
+    let mut world = World::listening();
+    let before = world.say(2.0);
+    world.close();
+    world.quiet(5.0);
+    let opened = world.room().tries.len();
+    world.away = Some(Away::Locked);
+    world.open();
+    world.say(3.0);
+    assert_eq!(world.room().tries.len(), opened);
+    assert_eq!(world.engine().status(), Status::Away(Away::Locked));
+    world.engine().set_away(None).unwrap();
+    let after = world.say(2.0);
+    world.quiet(5.0);
+    assert_eq!(world.talk(), [before, after]);
+}
+
+/// The key goes on working while the PC goes to sleep, and opens nothing.
+#[test]
+fn nothing_opens_the_microphone_while_the_pc_goes_to_sleep() {
+    let mut world = World::listening();
+    world.quiet(1.0);
+    world.engine().toggle().unwrap();
+    world.engine().sleep().unwrap();
+    world.engine().toggle().unwrap();
+    world.engine().set_away(Some(Away::Locked)).unwrap();
+    world.engine().set_away(None).unwrap();
+    world.engine().device_changed().unwrap();
+    world.quiet(1.0);
+    assert!(world.room().open.is_none());
+    world.engine().wake().unwrap();
+    assert!(world.room().open.is_some());
+}
+
 #[test]
 fn a_microphone_that_is_gone_is_a_problem_with_a_name() {
     let mut world = World::listening();

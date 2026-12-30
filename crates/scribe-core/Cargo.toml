@@ -74,7 +74,12 @@ unicode-segmentation = "1.13"
 # Reads the sign-in entry and Windows' Startup apps switch for it
 # (src/autostart.rs); scribe-desktop writes the entry.
 windows-registry = "0.6"
+# What `windows::core::implement` writes names this crate: Windows calls back
+# when the default microphone changes (src/platform/windows/pc_state.rs).
+# Always the version `windows` itself uses.
+windows-core = "0.58"
 windows = { version = "0.58", features = [
+    "implement",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     # The ANSI code page a replacements.txt may be saved in (src/replacements_file.rs).
@@ -110,7 +115,11 @@ windows = { version = "0.58", features = [
     # The speech engine's graphics card memory ("GPU Process Memory" counters, src/process_info.rs).
     "Win32_System_Performance",
     "Win32_System_Pipes",
+    # Sleep, the screen and the lock, for all-day listening
+    # (src/platform/windows/pc_state.rs).
+    "Win32_System_Power",
     "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
 ] }
 
