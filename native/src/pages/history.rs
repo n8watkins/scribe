@@ -12,6 +12,7 @@
 //!   page's buttons wired back.
 //!
 //! - `outstanding`: the confirmed deletes still running, for the quit.
+//! - `space`: the space the recordings take, and the question a delete asks.
 //!
 //! [`HistoryController`] holds the model and runs its engine calls on one
 //! thread of its own, in order, so the interface never waits on the
@@ -20,9 +21,10 @@
 //! History opens and drops it when the page or the window closes, so the
 //! page's memory goes back.
 //!
-//! Two kinds of call do not run there. An analysis can take minutes (a
+//! Three kinds of call do not run there. An analysis can take minutes (a
 //! local LLM), so analyses have a queue of their own and hold up nothing.
-//! And a confirmed delete or clear starts at once on its own thread, which
+//! Measuring the space reads whole folders, on a thread of its own. And a
+//! confirmed delete or clear starts at once on its own thread, which
 //! holds the engine: it happens whatever the page is doing and even when
 //! the page closes, and never late, when it could meet newer dictations.
 
@@ -33,6 +35,7 @@ pub mod model;
 pub mod outstanding;
 pub mod player;
 pub mod show;
+pub mod space;
 #[cfg(test)]
 mod tests;
 pub mod words;
@@ -42,13 +45,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use chrono::{NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use scribe_core::{error::CommandError, events::CoreEvent, transcript::TranscriptSort};
 
-use engine::{HistoryEngine, HistorySettings};
+use engine::HistoryEngine;
 use model::{HistoryModel, PAGE_SIZE, Tab, Zone, error_text};
 use outstanding::Outstanding;
 use player::ClipPlayer;
+use space::{Removal, SpaceRead, Target};
 
 /// How long typing (and any other filter change) waits before the search
 /// runs, as today's view debounces it.
@@ -56,6 +60,17 @@ pub const DEBOUNCE: Duration = Duration::from_millis(180);
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
+
+/// Whether the space is being measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Measuring {
+    #[default]
+    Idle,
+    Running,
+    /// Something changed since it began: its answer is old, and it reads
+    /// once more.
+    Again,
+}
 
 struct Inner {
     engine: Arc<dyn HistoryEngine>,
@@ -74,6 +89,9 @@ struct Inner {
     analyses: Mutex<crate::jobs::Sender<Job>>,
     /// The analyses asked for and not answered yet (`wait_idle`).
     analyzing: Outstanding,
+    measuring: Mutex<Measuring>,
+    /// The measuring that runs (`wait_idle`).
+    measures: Outstanding,
     /// The confirmed deletes, which outlive the page.
     deletes: Outstanding,
     debounce: Duration,
@@ -156,6 +174,8 @@ impl HistoryController {
                 jobs: queue("history"),
                 analyses: queue("history-analysis"),
                 analyzing: Outstanding::default(),
+                measuring: Mutex::default(),
+                measures: Outstanding::default(),
                 deletes,
                 debounce,
                 debouncing: Mutex::new(Vec::new()),
@@ -171,6 +191,7 @@ impl HistoryController {
         let show: Job = Box::new(move || match weak.upgrade() {
             Some(this) => {
                 this.reload_now();
+                this.measure();
                 if error.is_some() {
                     this.change(|m| m.error = error);
                 }
@@ -293,10 +314,89 @@ impl HistoryController {
             let _ = done.send(());
         });
         let _ = wait.recv_timeout(Duration::from_secs(20));
+        // What those jobs changed is measured last.
+        self.inner.measures.wait_until(until);
     }
 
-    /// The page opened: the settings, then the first page.
+    // ---- the space ------------------------------------------------------------
+
+    /// Measures the space History takes and shows it, once more when
+    /// something changes meanwhile. The old numbers stay until then.
+    fn measure(&self) {
+        let mut measuring = lock(&self.inner.measuring);
+        if *measuring != Measuring::Idle {
+            *measuring = Measuring::Again;
+            return;
+        }
+        let engine = self.inner.engine.clone();
+        let page = self.downgrade();
+        let running = self.inner.measures.begin("measuring History");
+        let spawned = crate::jobs::spawn("history-space", move || {
+            let _running = running;
+            loop {
+                let space = engine.space();
+                let Some(page) = page.upgrade() else {
+                    return;
+                };
+                let mut measuring = lock(&page.inner.measuring);
+                if *measuring == Measuring::Again {
+                    *measuring = Measuring::Running;
+                    continue;
+                }
+                *measuring = Measuring::Idle;
+                let space = match space {
+                    Ok(space) => SpaceRead::Read(space),
+                    Err(error) => {
+                        log::warn!("History could not measure its space: {}", error.message);
+                        SpaceRead::Failed
+                    }
+                };
+                // Still under the lock: a later answer comes after this one.
+                page.change(|m| m.space = space);
+                return;
+            }
+        });
+        match spawned {
+            Ok(()) => *measuring = Measuring::Running,
+            Err(error) => log::warn!("The History page could not measure its space: {error}"),
+        }
+    }
+
+    /// Reads how large the recordings of the page that was just shown are.
+    /// One look at one file each, on the page's engine thread.
+    fn read_sizes(&self) {
+        let ids: Vec<String> = lock(&self.inner.model)
+            .transcripts
+            .iter()
+            .filter(|t| t.audio_path.is_some())
+            .map(|t| t.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        match self.inner.engine.recording_sizes(&ids) {
+            Ok(sizes) => self.change(|m| m.sized(&ids, &sizes)),
+            Err(error) => log::warn!(
+                "History could not read the recordings' sizes: {}",
+                error.message
+            ),
+        }
+    }
+
+    /// The menu's "Open folder".
+    pub fn open_audio_folder(&self) {
+        self.change(|m| m.error = None);
+        self.run(|this| {
+            if let Err(error) = this.inner.engine.open_audio_folder() {
+                this.change(|m| m.error = Some(error_text(&error)));
+            }
+        });
+    }
+
+    /// The page opened: the settings, then the first page; the space beside
+    /// them.
     pub fn start(&self) {
+        self.measure();
         self.run(|this| match this.inner.engine.settings() {
             Ok(settings) => this.change(|m| m.settings = settings),
             Err(error) => log::warn!("History could not read the settings: {}", error.message),
@@ -400,6 +500,7 @@ impl HistoryController {
             }
             m.loading = false;
         });
+        self.read_sizes();
     }
 
     /// While a word is being fixed no load moves the list: it is made when
@@ -423,13 +524,12 @@ impl HistoryController {
     /// are taken.
     pub fn on_event(&self, event: &CoreEvent) {
         match event {
-            CoreEvent::DictationTranscribed(_) => self.reload(),
+            CoreEvent::DictationTranscribed(_) => {
+                self.reload();
+                self.measure();
+            }
             CoreEvent::SettingsChanged(settings) => {
-                let settings = HistorySettings {
-                    history_enabled: settings.history_enabled,
-                    notes_analysis_enabled: settings.notes_analysis_enabled,
-                };
-                self.change(|m| m.settings = settings);
+                self.change(|m| m.settings = settings.into());
             }
             _ => {}
         }
@@ -589,75 +689,205 @@ impl HistoryController {
         });
     }
 
-    /// Deletes a row (after the shell's confirm dialog), also when the page
-    /// closes meanwhile; `done` runs once it is gone and the page, if still
+    /// Show file: the recording in the system's file manager. One that is
+    /// gone is said on the error line, as Play says it.
+    pub fn show_file(&self, id: &str) {
+        let id = id.to_string();
+        self.change(|m| m.error = None);
+        self.run(move |this| {
+            if let Err(error) = this.inner.engine.show_file(&id) {
+                this.change(|m| m.error = Some(error_text(&error)));
+            }
+        });
+    }
+
+    // ---- deletes --------------------------------------------------------------
+
+    /// Asks "Audio only" or "Text and audio" ([`HistoryModel::ask_delete`],
+    /// [`HistoryModel::ask_clear`]).
+    pub fn ask(&self, removal: Removal) {
+        self.change(|m| m.removal = Some(removal));
+    }
+
+    /// One of the two choices.
+    pub fn choose_removal(&self, with_text: bool) {
+        self.change(|m| {
+            if let Some(removal) = m.removal.as_mut().filter(|removal| !removal.busy) {
+                removal.with_text = with_text;
+            }
+        });
+    }
+
+    /// Cancel, Escape or a click outside; not while the delete runs.
+    pub fn cancel_removal(&self) {
+        self.change(|m| {
+            m.removal.take_if(|removal| !removal.busy);
+        });
+    }
+
+    /// The question's red button. It stays open, busy, until the delete is
+    /// done.
+    pub fn confirm_removal(&self) {
+        let removal = {
+            let mut m = lock(&self.inner.model);
+            let Some(removal) = m.removal.as_mut().filter(|removal| !removal.busy) else {
+                return;
+            };
+            removal.busy = true;
+            removal.clone()
+        };
+        let weak = self.downgrade();
+        let done = move || {
+            if let Some(this) = weak.upgrade() {
+                this.change(|m| m.removal = None);
+            }
+        };
+        match (removal.target, removal.with_text) {
+            (Target::Entries(ids), true) => self.delete(&ids, done),
+            (Target::Entries(ids), false) => self.delete_audio(&ids, done),
+            (Target::Tab, true) => self.clear(done),
+            (Target::Tab, false) => self.clear_audio(done),
+        }
+    }
+
+    /// Deletes entries (after the question), also when the page closes
+    /// meanwhile; `done` runs once they are gone and the page, if still
     /// open, is fresh, whatever happened, as today's dialog closes in
     /// `finally`.
-    pub fn delete(&self, id: &str, done: impl FnOnce() + Send + 'static) {
-        let id = id.to_string();
-        if lock(&self.inner.model).playing.as_deref() == Some(id.as_str()) {
+    pub fn delete(&self, ids: &[String], done: impl FnOnce() + Send + 'static) {
+        let refused = if ids.len() == 1 {
+            "The entry could not be deleted."
+        } else {
+            "Not every entry could be deleted."
+        };
+        let gone = ids.to_vec();
+        self.change(|m| m.analyzing.retain(|a| !gone.contains(a)));
+        self.delete_from(ids, refused, |engine, ids| engine.delete(ids), done);
+    }
+
+    /// Deletes the recordings of entries and keeps their text. As
+    /// [`Self::delete`].
+    pub fn delete_audio(&self, ids: &[String], done: impl FnOnce() + Send + 'static) {
+        let refused = "The audio could not be deleted.";
+        self.delete_from(ids, refused, |engine, ids| engine.delete_audio(ids), done);
+    }
+
+    fn delete_from(
+        &self,
+        ids: &[String],
+        refused: &'static str,
+        act: fn(&dyn HistoryEngine, &[String]) -> Result<(), CommandError>,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        let ids = ids.to_vec();
+        let playing = lock(&self.inner.model).playing.clone();
+        if playing.is_some_and(|playing| ids.contains(&playing)) {
             self.stop_playback();
         }
         self.change(|m| {
-            m.busy = Some(id.clone());
-            m.analyzing.retain(|a| *a != id);
+            if let [id] = ids.as_slice() {
+                m.busy = Some(id.clone());
+            }
             m.error = None;
         });
-        let row = id.clone();
+        let rows = ids.clone();
         self.run_confirmed(
-            "The entry could not be deleted.",
-            move |engine| engine.delete(&id),
+            refused,
+            move |engine| act(engine, &ids),
             move |this, result| {
-                match result {
-                    Ok(()) => {
-                        this.change(|m| m.deselect(&row));
-                        this.reload_now();
-                    }
-                    Err(error) => this.change(|m| m.error = Some(error)),
+                if result.is_ok() {
+                    this.change(|m| m.selected.retain(|id| !rows.contains(id)));
                 }
-                this.change(|m| m.free(&row));
+                // Also after a failure: those before it are gone.
+                this.reload_now();
+                this.measure();
+                this.change(|m| {
+                    if let Err(error) = result {
+                        m.error = Some(error);
+                    }
+                    for id in &rows {
+                        m.free(id);
+                    }
+                });
             },
             done,
         );
     }
 
-    /// Clears the tab's history as it is now (after the confirm dialog):
-    /// what is dictated from here on stays. `done` as for [`Self::delete`].
+    /// Clears the tab's history as it is now (after the question): what is
+    /// dictated from here on stays. `done` as for [`Self::delete`].
     pub fn clear(&self, done: impl FnOnce() + Send + 'static) {
         let confirmed = Utc::now();
-        self.stop_playback();
         let notes = lock(&self.inner.model).notes_only();
-        self.change(|m| {
-            m.clearing = true;
-            m.error = None;
-            if notes {
-                m.analyzing.clear();
-            }
-        });
-        self.run_confirmed(
+        if notes {
+            self.change(|m| m.analyzing.clear());
+        }
+        self.clear_tab(
+            confirmed,
             if notes {
                 "The notes could not be cleared."
             } else {
                 "The transcript history could not be cleared."
             },
-            move |engine| {
+            move |engine, confirmed| {
                 if notes {
                     engine.clear_notes(confirmed)
                 } else {
                     engine.clear_history(confirmed)
                 }
             },
-            |this, result| {
+            |m| {
+                m.offset = 0;
+                m.selected.clear();
+            },
+            done,
+        );
+    }
+
+    /// Deletes the tab's audio as it is now and keeps every text. As
+    /// [`Self::clear`].
+    pub fn clear_audio(&self, done: impl FnOnce() + Send + 'static) {
+        let notes = lock(&self.inner.model).notes_only();
+        self.clear_tab(
+            Utc::now(),
+            "The audio could not be deleted.",
+            move |engine, confirmed| {
+                if notes {
+                    engine.clear_notes_audio(confirmed)
+                } else {
+                    engine.clear_history_audio(confirmed)
+                }
+            },
+            |_| {},
+            done,
+        );
+    }
+
+    fn clear_tab(
+        &self,
+        confirmed: DateTime<Utc>,
+        refused: &'static str,
+        act: impl FnOnce(&dyn HistoryEngine, DateTime<Utc>) -> Result<(), CommandError> + Send + 'static,
+        cleared: impl FnOnce(&mut HistoryModel) + Send + 'static,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        self.stop_playback();
+        self.change(|m| {
+            m.clearing = true;
+            m.error = None;
+        });
+        self.run_confirmed(
+            refused,
+            move |engine| act(engine, confirmed),
+            move |this, result| {
                 match result {
                     Ok(()) => {
-                        this.change(|m| {
-                            m.offset = 0;
-                            m.selected.clear();
-                        });
+                        this.change(cleared);
                         this.reload_now();
                     }
                     Err(error) => this.change(|m| m.error = Some(error)),
                 }
+                this.measure();
                 this.change(|m| m.clearing = false);
             },
             done,

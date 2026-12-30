@@ -19,7 +19,7 @@ Scribe is free and open source under the MIT license.
 - **Paste the audio (new Windows app):** start with the `` ` `` key and tap `A` while you talk. The pill turns green, and when you stop Scribe pastes the recording as a `.wav` file, for AI chats that can listen, instead of the text.
   Tap `A` again for text.
   The transcript is in History as always.
-  When the app takes no files, when it is a terminal, or when **Save audio clips** is off, Scribe types the text and says why.
+  When the app takes no files, when it is a terminal, or when **Save audio** is off on **Your data**, Scribe types the text and says why.
 - **Paste last transcript:** a hotkey re-inserts your most recent dictation anywhere, instantly.
 - **Instant clipboard paste with restore:** insertion borrows the clipboard for a single paste and then puts back what you had copied (text, images, and files).
   When Scribe can't put it back, such as files copied from inside a zip folder, it leaves the clipboard alone and types the text instead.
@@ -43,7 +43,7 @@ Scribe is free and open source under the MIT license.
 **Keep and find your words**
 
 - **History & stats:** searchable transcript history in a local SQLite database: search by text and **date range**, sort newest / oldest / longest, expand entries inline, open in an external editor, and **multi-select → combine** into one merged entry.
-- **Separate retention for transcripts and notes:** transcripts auto-prune on a window you choose; notes default to **keep forever** (they're deliberate saves) and are never auto-deleted.
+- **Separate retention for transcripts and notes:** both are kept **forever** unless you choose a window, and their recordings go sooner than their text.
 
 **Sync, back up, export**
 
@@ -142,15 +142,16 @@ The text holds a private key, so don't share it.
 
 Your audio is recorded and transcribed on your PC, and Scribe never uploads it.
 A recording leaves your PC only when you paste it somewhere yourself, such as an AI chat: by tapping `A` while you talk, or with **Copy audio** in History.
-By default Scribe keeps each recording with its transcript so you can play it back, and deletes both automatically after 30 days.
-Notes keep their text until you delete them, but their recordings are deleted after the same 30 days.
+By default Scribe keeps the text of dictations and notes until you delete it, and each recording for 30 days so you can play it back.
+A Scribe installed before audio had its own time keeps what you had, until you change it: recordings are deleted together with old dictations, and a note's text stays.
+**History** shows the space your recordings take, and a delete there can take the audio only and keep the text.
 Recordings that no transcript points at any more move to the `clips-set-aside` folder in the data folder, and are deleted after 30 days or with **Clear history**.
 **Copy audio** in History makes a copy of the recording for other apps to paste: it is deleted at once when you delete the entry, and when the recording is deleted automatically it goes with the next dictation or start of Scribe, though never within an hour of being copied.
-The sound file of a dictation you paste as your voice is such a copy too, and is deleted by the same rules.
+The sound file of a dictation you paste as audio is such a copy too, and is deleted by the same rules.
 A copy that another program holds open is deleted at the next of those clean-ups after the program lets go of it.
 A copy you renamed, or a file you saved beside it, is yours and stays.
 Recordings that fail to transcribe are kept (up to 20) so you can retry them, and are deleted on the same schedule.
-The **Your data** page sets how long history is kept, and turning off **Save audio clips** stops Scribe keeping new recordings once they are transcribed.
+The **Your data** page sets how long text and audio are kept, for dictations and for notes, shows the space each takes, and turning off **Save audio** there stops Scribe keeping new recordings once they are transcribed.
 Transcripts live in a local SQLite database under `%APPDATA%\com.natkins.scribe\`.
 **Your data** can also open the folder, turn history off, or clear history, which deletes every dictation with its audio and the copies **Copy audio** made of it, failed recordings and copies opened in an editor, and keeps your notes.
 

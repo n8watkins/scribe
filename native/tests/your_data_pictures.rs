@@ -6,9 +6,13 @@
 //! tolerance as History's: a pixel differs when a channel moves by more than
 //! 8 of 255, and a picture fails when more than 0.1% of its pixels do.
 //!
-//! Scenes: `default` (today's defaults, 1120 x 760), `history-off` (Keep
-//! history off: the notes under two settings), `error` (a folder that
-//! could not be opened: the card's error line), `exported` (the export's
+//! Scenes: `default` (the defaults, 1120 x 760), `loading` (the sizes are
+//! not read yet), `old-install` (from before audio had its own time: it
+//! follows its text's 30 days), `history-off` (Keep history off: the note
+//! in the box of the times), `error` (a folder that could not be opened:
+//! the card's error line), `audio` (All audio's danger dialog),
+//! `shorter-audio` (a shorter time for audio alone asks), `exported` (the
+//! export's
 //! result line), `restore` (the restore dialog, nothing already here),
 //! `restore-replace` (the same with two transcripts already here: the
 //! replace choice), `restore-older` (with dictations older than they are
@@ -18,7 +22,9 @@
 //!
 //! `default-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `default` scene at 125 percent (1120 x 760 logical px) and 150 percent
-//! (960 x 660, the most a small laptop leaves).
+//! (960 x 660, the most a small laptop leaves). `long-midnight-150` and
+//! `long-narrow-midnight-150` are the longest sizes at 150 percent, the
+//! second in the narrowest window with two columns (881 x 660).
 //!
 //! Refresh with `SCRIBE_YOUR_DATA_GOLDENS=1 cargo test --test your_data_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -34,7 +40,7 @@ use scribe_native::nav::Page;
 use scribe_native::pages::your_data::{
     YourDataController,
     engine::Folder,
-    fixtures::{DATA_DIR, FixtureYourData},
+    fixtures::{FixtureYourData, long_sizes, old_install},
     show,
 };
 use scribe_native::state::ShellState;
@@ -49,10 +55,14 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes and the window size each is drawn at.
-const SCENES: [(&str, (u32, u32)); 10] = [
+const SCENES: [(&str, (u32, u32)); 14] = [
     ("default", (1120, 760)),
+    ("loading", (1120, 760)),
+    ("old-install", (1120, 760)),
     ("history-off", (1120, 760)),
     ("error", (1120, 760)),
+    ("audio", (1120, 760)),
+    ("shorter-audio", (1120, 760)),
     ("exported", (1120, 760)),
     ("restore", (1120, 760)),
     ("restore-replace", (1120, 760)),
@@ -63,9 +73,7 @@ const SCENES: [(&str, (u32, u32)); 10] = [
 ];
 
 /// What Scribe says when the data folder cannot be opened.
-fn open_failed() -> String {
-    format!("Could not open folder {DATA_DIR}. Access is denied. (os error 5)")
-}
+const OPEN_FAILED: &str = "Could not open folder C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe. Access is denied. (os error 5)";
 
 struct Headless {
     windows: Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>,
@@ -153,8 +161,17 @@ fn stage(ui: &ScribeWindow, page: &YourDataController, engine: &FixtureYourData,
             data.invoke_keep_history_changed(false);
         }
         "error" => {
-            engine.fail_next(&open_failed());
-            page.open(Folder::Data);
+            engine.fail_next(OPEN_FAILED);
+            page.open(Folder::Text);
+        }
+        "audio" => data.invoke_delete_audio(),
+        "shorter-audio" => {
+            engine.set_past(0, 212);
+            data.set_keep_dictation_audio(0);
+            data.invoke_keep_dictation_audio_changed(0);
+            page.wait_idle();
+            // The window asks from the event loop, which does not run here.
+            data.invoke_ask_shorter();
         }
         "exported" => page.export(),
         "restore" | "restore-replace" => {
@@ -194,6 +211,10 @@ fn draw_all() -> Vec<(String, Picture)> {
         for (scene, size) in SCENES {
             let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
             let engine = Arc::new(FixtureYourData::new(None));
+            engine.hold_sizes(scene == "loading");
+            if scene == "old-install" {
+                engine.set_settings(old_install());
+            }
             main.use_your_data(engine.clone());
             main.open_without_focus().unwrap();
             let window = windows.borrow_mut().pop().expect("the window's adapter");
@@ -205,7 +226,11 @@ fn draw_all() -> Vec<(String, Picture)> {
             main.navigate(Page::YourData);
             let page = main.your_data().expect("the page opened");
             let settle = || {
-                page.wait_idle();
+                if scene == "loading" {
+                    page.wait_jobs();
+                } else {
+                    page.wait_idle();
+                }
                 show::show(&ui, &page.model());
                 advance(Duration::from_secs(1));
             };
@@ -215,14 +240,24 @@ fn draw_all() -> Vec<(String, Picture)> {
             render(&window, size);
             advance(Duration::from_secs(1));
             pictures.push((format!("{scene}-{theme_name}"), render(&window, size)));
+            engine.hold_sizes(false);
             main.close();
             advance(Duration::from_millis(50));
         }
     }
     // The layout on a scaled screen.
-    for (scale, w, h) in [(1.25f32, 1120u32, 760u32), (1.5, 960, 660)] {
+    for (scene, scale, w, h) in [
+        ("default", 1.25f32, 1120u32, 760u32),
+        ("default", 1.5, 960, 660),
+        ("long", 1.5, 960, 660),
+        ("long-narrow", 1.5, 881, 660),
+    ] {
         let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-        main.use_your_data(Arc::new(FixtureYourData::new(None)));
+        let engine = Arc::new(FixtureYourData::new(None));
+        if scene != "default" {
+            engine.set_sizes(Ok(long_sizes()));
+        }
+        main.use_your_data(engine);
         main.open_without_focus().unwrap();
         let window = windows.borrow_mut().pop().expect("the window's adapter");
         let ui = main.window().unwrap();
@@ -248,7 +283,7 @@ fn draw_all() -> Vec<(String, Picture)> {
         render(&window, size);
         advance(Duration::from_secs(1));
         pictures.push((
-            format!("default-midnight-{}", (scale * 100.0).round() as u32),
+            format!("{scene}-midnight-{}", (scale * 100.0).round() as u32),
             render(&window, size),
         ));
         main.close();
@@ -277,7 +312,11 @@ fn check(name: &str, actual: &Picture) -> Option<String> {
     }
     let golden = match Picture::read(&path) {
         Ok(golden) => golden,
-        Err(e) => return Some(format!("{name}: {e}")),
+        Err(e) => {
+            // A new scene: its picture, to look at and keep.
+            actual.write(&diffs().join(format!("{name}-actual.png")));
+            return Some(format!("{name}: {e}"));
+        }
     };
     if (golden.width, golden.height) != (actual.width, actual.height) {
         actual.write(&diffs().join(format!("{name}-actual.png")));

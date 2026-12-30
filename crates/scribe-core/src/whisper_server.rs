@@ -1873,6 +1873,10 @@ mod tests {
             Ok(())
         }
 
+        fn show_file(&self, _path: &std::path::Path) -> Result<(), String> {
+            Ok(())
+        }
+
         fn open_url(&self, _url: &str) -> Result<(), String> {
             Ok(())
         }
@@ -2896,6 +2900,10 @@ mod tests {
 
         fn open_path(&self, path: &std::path::Path) -> Result<(), String> {
             self.inner.open_path(path)
+        }
+
+        fn show_file(&self, path: &std::path::Path) -> Result<(), String> {
+            self.inner.show_file(path)
         }
 
         fn open_url(&self, url: &str) -> Result<(), String> {

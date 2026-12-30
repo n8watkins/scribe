@@ -133,7 +133,7 @@ impl NoVoice {
     pub fn message(self) -> &'static str {
         match self {
             NoVoice::NotKept => {
-                "Scribe sent text instead of your audio, because Save audio clips is off."
+                "Scribe sent text instead of your audio, because saving audio is turned off."
             }
             NoVoice::Failed => {
                 "Scribe sent text instead of your audio, because it couldn't make the sound file."

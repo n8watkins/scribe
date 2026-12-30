@@ -15,6 +15,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use super::fix::FixView;
 use super::model::{Confirm, HistoryView, RowView, Tab};
+use super::space::{Ask, RemovalView, SpaceView};
 use super::{HistoryController, WeakHistory, words};
 use crate::nav::Page;
 use crate::ui::{Day, FixRule, HistoryData, HistoryRow, ScribeWindow, WordSpan};
@@ -197,6 +198,30 @@ fn show_fix(data: &HistoryData, fix: Option<&FixView>) {
     data.set_fix_stage(stage);
 }
 
+/// The header's button and its menu.
+fn show_space(data: &HistoryData, space: &SpaceView) {
+    data.set_space_size(space.size.as_str().into());
+    data.set_space_about(space.about.as_str().into());
+    data.set_audio_size(space.audio_size.as_str().into());
+    data.set_audio_rule(space.audio_rule.as_str().into());
+    data.set_text_size(space.text_size.as_str().into());
+    data.set_text_rule(space.text_rule.as_str().into());
+}
+
+/// The question before a delete. Its words stay as it closes.
+fn show_removal(data: &HistoryData, removal: Option<&RemovalView>) {
+    if let Some(removal) = removal {
+        data.set_removal_title(removal.title.as_str().into());
+        data.set_removal_audio_note(removal.audio_note.as_str().into());
+        data.set_removal_text_note(removal.text_note.as_str().into());
+        data.set_removal_foot(removal.foot.as_str().into());
+        data.set_removal_confirm(removal.confirm.as_str().into());
+        data.set_removal_with_text(removal.with_text);
+        data.set_removal_busy(removal.busy);
+    }
+    data.set_removal_open(removal.is_some());
+}
+
 /// Draws `view` on the window.
 pub fn show(ui: &ScribeWindow, view: &HistoryView) {
     let data = ui.global::<HistoryData>();
@@ -204,6 +229,10 @@ pub fn show(ui: &ScribeWindow, view: &HistoryView) {
         Tab::Dictations => 0,
         Tab::Notes => 1,
     });
+    show_space(&data, &view.space);
+    show_removal(&data, view.removal.as_ref());
+    data.set_delete_enabled(view.delete_enabled);
+    data.set_delete_text(view.delete_text.as_str().into());
     data.set_heading(view.heading.as_str().into());
     data.set_records(view.records.as_str().into());
     data.set_notes_hint(view.notes_hint);
@@ -242,6 +271,25 @@ pub fn show(ui: &ScribeWindow, view: &HistoryView) {
     }
 }
 
+/// Asks before these entries are deleted: the page's own question when there
+/// is audio, else the window's dialog.
+fn ask_delete(controller: &HistoryController, ids: Vec<String>, shell: &dyn PageShell) {
+    let confirm = match controller.model().ask_delete(&ids) {
+        Some(Ask::Choice(removal)) => return controller.ask(removal),
+        Some(Ask::Plain(confirm)) => confirm,
+        None => return,
+    };
+    let page = controller.downgrade();
+    shell.confirm(
+        confirm,
+        true,
+        Box::new(move |done| match page.upgrade() {
+            Some(page) => page.delete(&ids, done),
+            None => done(),
+        }),
+    );
+}
+
 /// Wires the window's History page to `controller`: a fresh view (today's
 /// page starts empty each time it opens), every control to its action, and
 /// each change of the model drawn. Every callback holds the controller
@@ -267,6 +315,7 @@ pub fn bind_with(
     data.set_sort(0);
     data.set_today(day(Some(controller.model().zone.today())));
     data.set_rows(ModelRc::new(VecModel::<HistoryRow>::default()));
+    data.set_space_open(false);
     data.on_words(|text| {
         let spans = words::words(&text).into_iter().map(|word| WordSpan {
             start: int(word.start),
@@ -299,7 +348,12 @@ pub fn bind_with(
 
     let with = |weak: &WeakHistory| weak.upgrade();
     let w = controller.downgrade();
+    let weak_ui = ui.as_weak();
     data.on_tab_changed(move |tab| {
+        // The menu is the other tab's.
+        if let Some(ui) = weak_ui.upgrade() {
+            ui.global::<HistoryData>().set_space_open(false);
+        }
         if let Some(c) = with(&w) {
             c.set_tab(if tab == 1 {
                 Tab::Notes
@@ -336,7 +390,10 @@ pub fn bind_with(
     let s = shell.clone();
     data.on_clear_all(move || {
         let Some(c) = with(&w) else { return };
-        let confirm = c.model().clear_confirm();
+        let confirm = match c.model().ask_clear() {
+            Ask::Choice(removal) => return c.ask(removal),
+            Ask::Plain(confirm) => confirm,
+        };
         let w = c.downgrade();
         s.confirm(
             confirm,
@@ -432,22 +489,51 @@ pub fn bind_with(
         }
     });
     let w = controller.downgrade();
-    let s = shell;
+    let s = shell.clone();
     data.on_delete(move |id| {
-        let Some(c) = with(&w) else { return };
-        let Some(confirm) = c.model().delete_confirm(&id) else {
-            return;
-        };
-        let w = c.downgrade();
-        s.confirm(
-            confirm,
-            true,
-            Box::new(move |done| match w.upgrade() {
-                Some(c) => c.delete(&id, done),
-                None => done(),
-            }),
-        );
+        if let Some(c) = with(&w) {
+            ask_delete(&c, vec![id.to_string()], s.as_ref());
+        }
     });
+    let w = controller.downgrade();
+    let s = shell.clone();
+    data.on_delete_selected(move || {
+        if let Some(c) = with(&w) {
+            ask_delete(&c, c.model().selected, s.as_ref());
+        }
+    });
+    let w = controller.downgrade();
+    data.on_choose_removal(move |with_text| {
+        if let Some(c) = with(&w) {
+            c.choose_removal(with_text);
+        }
+    });
+    let w = controller.downgrade();
+    data.on_cancel_removal(move || {
+        if let Some(c) = with(&w) {
+            c.cancel_removal();
+        }
+    });
+    let w = controller.downgrade();
+    data.on_confirm_removal(move || {
+        if let Some(c) = with(&w) {
+            c.confirm_removal();
+        }
+    });
+    let w = controller.downgrade();
+    data.on_show_file(move |id| {
+        if let Some(c) = with(&w) {
+            c.show_file(&id);
+        }
+    });
+    let w = controller.downgrade();
+    data.on_open_audio_folder(move || {
+        if let Some(c) = with(&w) {
+            c.open_audio_folder();
+        }
+    });
+    let s = shell;
+    data.on_change_times(move || s.navigate(Page::YourData));
     let w = controller.downgrade();
     data.on_analyze(move |id| {
         if let Some(c) = with(&w) {

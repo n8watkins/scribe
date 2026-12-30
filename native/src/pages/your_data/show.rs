@@ -2,19 +2,20 @@
 //! through its `YourDataData` global) and the page's controls back to the
 //! controller. Runs on the interface thread; the controller's changes
 //! arrive from its engine thread and are drawn through the event loop.
-//! "All history" asks through the frame's danger dialog (the window's
-//! [`PageShell`], as History's deletes do).
+//! "All audio" and "All history" ask through the frame's danger dialog (the
+//! window's [`PageShell`], as History's deletes do).
 
 use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use super::engine::{Change, ExportFormat, ExportScope, Folder, RETENTIONS};
+use super::engine::{Change, ExportFormat, ExportScope, Folder, RETENTIONS, Retention};
 use super::fixtures::{Dialogs, FixtureYourData};
 use super::model::{
     CLEAR_CONFIRM, CLEAR_MESSAGE, CLEAR_TITLE, REMOVE_BACKUP_CONFIRM, REMOVE_BACKUP_MESSAGE,
-    REMOVE_BACKUP_TITLE, YourDataModel, import_message, keep_older_label, older_message,
-    retention_index, shorter_confirm, switch_backup_note,
+    REMOVE_BACKUP_TITLE, YourDataModel, audio_choices, audio_confirm, free_text, import_message,
+    keep_older_label, older_message, retention_index, shorter_confirm, size_texts,
+    switch_backup_note,
 };
 use super::{WeakYourData, YourDataController};
 use crate::pages::history::model::Confirm;
@@ -53,20 +54,24 @@ pub fn remove_backup_confirm() -> Confirm {
 pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
     let data = ui.global::<YourDataData>();
     let s = &model.settings;
+    // The times as they work, not as stored: audio goes with its text.
+    let kept = s.windows();
     data.set_keep_history(s.keep_history);
-    data.set_keep_dictations(retention_index(s.keep_dictations) as i32);
-    data.set_keep_notes(retention_index(s.keep_notes) as i32);
+    data.set_keep_dictations(retention_index(kept.dictations) as i32);
+    data.set_dictation_audio_choices(audio_choices(kept.dictations) as i32);
+    data.set_keep_dictation_audio(retention_index(kept.dictation_audio) as i32);
+    data.set_keep_notes(retention_index(kept.notes) as i32);
+    data.set_note_audio_choices(audio_choices(kept.notes) as i32);
+    data.set_keep_note_audio(retention_index(kept.note_audio) as i32);
     data.set_save_clips(s.save_clips);
     data.set_saving(model.saving);
     data.set_error(model.error.as_deref().unwrap_or_default().into());
     data.set_data_error(model.data_error.as_deref().unwrap_or_default().into());
-    let paths: Vec<slint::SharedString> = Folder::ALL
-        .iter()
-        .map(|f| model.path(*f).unwrap_or_default().into())
-        .collect();
-    data.set_paths(ModelRc::new(VecModel::from(paths)));
-    let copies: Vec<i32> = model.copies.iter().map(|n| *n as i32).collect();
-    data.set_copies(ModelRc::new(VecModel::from(copies)));
+    let sizes = model.sizes.as_ref();
+    data.set_measured(sizes.is_some());
+    let texts = size_texts(sizes).map(slint::SharedString::from);
+    data.set_sizes(ModelRc::new(VecModel::from(texts.to_vec())));
+    data.set_free(free_text(sizes).into());
     data.set_backup_note(
         model
             .switch_backup
@@ -77,6 +82,7 @@ pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
     );
     data.set_removing_backup(model.removing_backup);
     data.set_clearing_last(model.clearing_last);
+    data.set_deleting_audio(model.deleting_audio);
     data.set_clearing_history(model.clearing_history);
     data.set_export_format(index_of(&ExportFormat::ALL, &model.export_format));
     data.set_export_scope(index_of(&ExportScope::ALL, &model.export_scope));
@@ -113,10 +119,12 @@ pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
 /// - `conflicts on|off`: whether the backup holds transcripts already here;
 /// - `older <dictations>`: how many of the backup's are past the window;
 /// - `past <entries> <recordings>`: what a shorter window would delete;
-/// - `reset`: today's defaults stored again (the next opening shows them);
-/// - `keep-history on|off`, `open <row>`, `export`, `choose`, `clear`:
-///   the History card's first switch, a folder's open button, Export…,
-///   Choose backup… and All history, as a click does.
+/// - `reset`: the defaults stored again (the next opening shows them);
+/// - `old-install`: the settings of one from before audio had its own time;
+/// - `keep-history on|off`, `open <row>`, `export`, `choose`, `clear`,
+///   `delete-audio`: the History card's first switch, a folder's open
+///   button, Export…, Choose backup…, All history and All audio, as a click
+///   does.
 pub fn proof_request(ui: Option<&ScribeWindow>, fixture: &FixtureYourData, words: &[&str]) {
     let data = ui.map(|ui| ui.global::<YourDataData>());
     match (words, data) {
@@ -133,6 +141,7 @@ pub fn proof_request(ui: Option<&ScribeWindow>, fixture: &FixtureYourData, words
             recordings.parse().unwrap_or(0),
         ),
         (["reset"], _) => fixture.set_settings(FixtureYourData::new(None).stored()),
+        (["old-install"], _) => fixture.set_settings(super::fixtures::old_install()),
         (["keep-history", on], Some(data)) => {
             let on = *on == "on";
             data.set_keep_history(on);
@@ -145,6 +154,7 @@ pub fn proof_request(ui: Option<&ScribeWindow>, fixture: &FixtureYourData, words
         (["export"], Some(data)) => data.invoke_export(),
         (["choose"], Some(data)) => data.invoke_choose_backup(),
         (["clear"], Some(data)) => data.invoke_clear_history(),
+        (["delete-audio"], Some(data)) => data.invoke_delete_audio(),
         _ => log::warn!("Proof run: no such Your data request: {}", words.join(" ")),
     }
 }
@@ -208,24 +218,22 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
             c.set(Change::SaveClips(on));
         }
     });
-    let w = controller.downgrade();
-    data.on_keep_dictations_changed(move |i| {
-        if let (Some(c), Some(r)) = (
-            with(&w),
-            usize::try_from(i).ok().and_then(|i| RETENTIONS.get(i)),
-        ) {
-            c.set(Change::KeepDictations(*r));
+    // The four times: a drop-down's row is the choice's place in `RETENTIONS`.
+    let keep = |change: fn(Retention) -> Change| {
+        let w = controller.downgrade();
+        move |i: i32| {
+            if let (Some(c), Some(r)) = (
+                with(&w),
+                usize::try_from(i).ok().and_then(|i| RETENTIONS.get(i)),
+            ) {
+                c.set(change(*r));
+            }
         }
-    });
-    let w = controller.downgrade();
-    data.on_keep_notes_changed(move |i| {
-        if let (Some(c), Some(r)) = (
-            with(&w),
-            usize::try_from(i).ok().and_then(|i| RETENTIONS.get(i)),
-        ) {
-            c.set(Change::KeepNotes(*r));
-        }
-    });
+    };
+    data.on_keep_dictations_changed(keep(Change::KeepDictations));
+    data.on_keep_dictation_audio_changed(keep(Change::KeepDictationAudio));
+    data.on_keep_notes_changed(keep(Change::KeepNotes));
+    data.on_keep_note_audio_changed(keep(Change::KeepNoteAudio));
     let w = controller.downgrade();
     data.on_retry(move || {
         if let Some(c) = with(&w) {
@@ -236,12 +244,6 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
     data.on_open_folder(move |i| {
         if let (Some(c), Some(f)) = (with(&w), folder(i)) {
             c.open(f);
-        }
-    });
-    let w = controller.downgrade();
-    data.on_copy_path(move |i| {
-        if let (Some(c), Some(f)) = (with(&w), folder(i)) {
-            c.copy(f);
         }
     });
     // "Remove now": the danger dialog first, as "All history"; "Working…"
@@ -267,6 +269,23 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
         if let Some(c) = with(&w) {
             c.clear_last();
         }
+    });
+    // "All audio": the same dialog, with how much it frees.
+    let w = controller.downgrade();
+    let audio_shell = shell.clone();
+    data.on_delete_audio(move || {
+        let Some(page) = with(&w) else {
+            return;
+        };
+        let w = w.clone();
+        audio_shell.confirm(
+            audio_confirm(page.model().sizes.as_ref()),
+            true,
+            Box::new(move |done| match w.upgrade() {
+                Some(c) => c.delete_audio(move |_| done()),
+                None => done(),
+            }),
+        );
     });
     // "All history": the danger dialog, "Working…" while it clears, closed
     // when done. A failure is said on the card's error line; today's dialog

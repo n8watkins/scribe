@@ -322,19 +322,25 @@ impl Entries {
     }
 }
 
-/// What is at `path` itself, unless it is a link of any kind: a symbolic
-/// link, and on Windows any reparse point, which a junction is.
-fn unlinked(path: &Path) -> Option<fs::Metadata> {
-    let about = fs::symlink_metadata(path).ok()?;
+/// What is at `path` itself, unless it is a link of any kind.
+pub(crate) fn unlinked(path: &Path) -> Option<fs::Metadata> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|about| !is_link(about))
+}
+
+/// A symbolic link, and on Windows any reparse point, which a junction is.
+/// `about` is what is known of the thing itself, not of where it leads.
+pub(crate) fn is_link(about: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
         if about.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return None;
+            return true;
         }
     }
-    (!about.is_symlink()).then_some(about)
+    about.is_symlink()
 }
 
 fn is_own_folder(path: &Path) -> bool {

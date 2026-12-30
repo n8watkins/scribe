@@ -84,7 +84,7 @@ Rebind them on the **Hotkeys** page, which reports conflicts.
 Each is a switch: tap it again and you get text as usual, or tap the other one to change your mind.
 You keep recording until you stop as always, and the pill says what you will get.
 While you record, Scribe keeps the plain letters `q` and `a` for this, so the app in front doesn't get them; `Shift+A`, `Ctrl+A` and `Ctrl+Q` still reach it.
-`A` stays an ordinary key while **Save audio clips** is off or **After dictation** doesn't paste.
+`A` stays an ordinary key while **Save audio** (on **Your data**) is off or **After dictation** doesn't paste.
 With hold to talk on `Ctrl+Win`, only `A` works: Windows keeps `Ctrl+Win+Q` for Quick Assist, so start a note with `` ` ``.
 
 ## Where your data lives
