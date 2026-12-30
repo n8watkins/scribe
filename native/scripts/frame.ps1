@@ -52,7 +52,7 @@ $started = Get-Date
 # A Dev build's window title (ui/frame/frame.slint).
 $WINDOW_TITLE = "Scribe Dev"
 $PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
-  "Local AI", "GitHub backup", "Your data", "Appearance", "General", "About")
+  "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 
 # The helpers every proof of the main window shares: the Windows calls,
 # the report, keys and mouse, the shell, UI Automation and memory.

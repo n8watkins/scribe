@@ -260,6 +260,17 @@ pub const INDEX: &[Entry] = &[
         "sync history github backup",
     ),
     e(
+        "Connected assistants",
+        Assistants,
+        "claude codex mcp ai assistant add setup key access disconnect dictations notes",
+    ),
+    t(
+        "Assistant activity",
+        Assistants,
+        "Activity",
+        "claude codex mcp ai log read saved notes undo suggestions review",
+    ),
+    e(
         "Keep history",
         YourData,
         "save history privacy transcripts off",
@@ -535,12 +546,12 @@ mod tests {
         names
     }
 
-    /// Rows that show something and set nothing.
-    const NOT_SETTINGS: [&str; 1] = ["Connected account"];
+    /// Rows that show something and set nothing, and what the Assistants
+    /// page's dialog asks.
+    const NOT_SETTINGS: [&str; 2] = ["Connected account", "Which assistant?"];
 
     /// Every setting is found by typing its name, on the page that has it.
     /// The Developer page's rows are left out: it is for working on Scribe.
-    /// So are an unfinished page's, until users see the page.
     #[test]
     fn every_setting_is_found_by_its_name() {
         let mut count = 0;
@@ -568,19 +579,25 @@ mod tests {
         assert!(count >= 40, "only {count} settings were read");
     }
 
-    /// No search leads to a page still being built, whatever is typed.
+    /// The Assistants page is found by its name and by the names of what
+    /// connects there, first among the results.
     #[test]
-    fn an_unfinished_page_is_never_found() {
-        let queries = INDEX.iter().map(|entry| entry.label);
-        for query in queries.chain(["assistants", "assistant", "claude", "codex", "mcp"]) {
-            for developer in [false, true] {
-                assert!(
-                    !search(query, developer)
-                        .iter()
-                        .any(|entry| crate::nav::unfinished(entry.page)),
-                    "{query:?}"
-                );
-            }
+    fn assistants_are_found_by_their_names() {
+        for query in [
+            "assistants",
+            "assistant",
+            "Claude",
+            "Codex",
+            "MCP",
+            "connect claude",
+            "disconnect claude",
+        ] {
+            let hits = search(query, false);
+            assert_eq!(
+                hits.first().map(|entry| entry.page),
+                Some(Assistants),
+                "{query:?}"
+            );
         }
     }
 

@@ -44,10 +44,6 @@ pub struct Args {
     /// for the Stage 3 proofs CI runs (`scripts/frame.ps1`). Nothing else
     /// changes.
     pub frame_proof: bool,
-    /// `--unfinished-pages`: a test copy's sidebar also has the pages still
-    /// being built (`nav::unfinished`). The installed copy ignores it
-    /// (`ThisCopy::unfinished_pages`), so no user meets one.
-    pub unfinished_pages: bool,
     /// The program name and every argument the shell does not know, in
     /// order: what the engine's remote commands and the sign-in flag are
     /// read from.
@@ -76,8 +72,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Args {
             parsed.proof_screen = true;
         } else if text == "--frame-proof" {
             parsed.frame_proof = true;
-        } else if text == "--unfinished-pages" {
-            parsed.unfinished_pages = true;
         } else if text == "--no-dialog" {
             parsed.unattended = true;
         } else if text == "--exit-after-ms" {
@@ -203,15 +197,6 @@ mod tests {
         let args = parse_line("scribe-native --frame-proof --data-dir /tmp/a");
         assert!(args.frame_proof && !args.proof_screen);
         assert_eq!(args.rest, ["scribe-native"]);
-    }
-
-    #[test]
-    fn unfinished_pages_are_only_on_request() {
-        assert!(!parse_line("scribe-native --data-dir /tmp/a --frame-proof").unfinished_pages);
-        let args = parse_line("scribe-native --unfinished-pages --data-dir /tmp/a toggle");
-        assert!(args.unfinished_pages && !args.frame_proof);
-        // The flag is the shell's own, not a remote command.
-        assert_eq!(args.rest, ["scribe-native", "toggle"]);
     }
 
     #[test]

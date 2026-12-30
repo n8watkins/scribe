@@ -155,8 +155,6 @@ export component PageHost {
         compact: root.compact;
         narrow: root.narrow;
     }
-    // Only a test copy started with `--unfinished-pages` can open it yet
-    // (`nav::unfinished`).
     if root.kind == PageKind.assistants: AssistantsPage {
         width: 100%;
         height: 100%;

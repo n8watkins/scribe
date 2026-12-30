@@ -52,6 +52,7 @@ Left out of the sidebar and the settings search:
 | Microphone | It records from a microphone and plays a test clip; its fixtures wait on threads. |
 | Local AI | It reaches a model server on the network. |
 | GitHub backup | It signs in to GitHub and reaches the network. |
+| Assistants | It connects other programs on the visitor's computer. |
 | Your data | It opens, exports and clears the user's folders and files. |
 | About | Its release notes, update check and diagnostics come from the network and the PC. |
 | Developer | A developer-only page. |
