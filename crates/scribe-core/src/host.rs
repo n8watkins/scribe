@@ -169,6 +169,13 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
+    /// Whether this app has all-day listening ([`crate::ambient`]), and so
+    /// hotkeys for it. False unless a host says otherwise: the old Tauri app
+    /// never gets it.
+    fn listens_all_day(&self) -> bool {
+        false
+    }
+
     /// Whether the system starts this app at sign-in: the startup entry
     /// exists (on Windows, the `Run` value named after
     /// [`Flavor::product_name`], starting this exe).
@@ -278,6 +285,7 @@ pub struct RecordingHost {
     hotkeys_off: std::sync::atomic::AtomicBool,
     voice_on: std::sync::atomic::AtomicBool,
     letters_on: std::sync::atomic::AtomicBool,
+    listens_all_day: std::sync::atomic::AtomicBool,
     levels_off: std::sync::atomic::AtomicBool,
 }
 
@@ -309,6 +317,7 @@ impl RecordingHost {
             hotkeys_off: std::sync::atomic::AtomicBool::new(false),
             voice_on: std::sync::atomic::AtomicBool::new(false),
             letters_on: std::sync::atomic::AtomicBool::new(false),
+            listens_all_day: std::sync::atomic::AtomicBool::new(false),
             levels_off: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -339,6 +348,13 @@ impl RecordingHost {
     /// in the native app.
     pub fn turn_letters_on(&self) {
         self.letters_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// From now on the host has all-day listening ([`Host::listens_all_day`]),
+    /// as the native app.
+    pub fn listen_all_day(&self) {
+        self.listens_all_day
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -534,6 +550,11 @@ impl Host for RecordingHost {
 
     fn letters_choose(&self) -> bool {
         self.letters_on.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn listens_all_day(&self) -> bool {
+        self.listens_all_day
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn launch_at_login(&self) -> Result<bool, String> {

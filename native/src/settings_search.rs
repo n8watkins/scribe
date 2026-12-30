@@ -596,8 +596,8 @@ mod tests {
             }
         }
         if page == Hotkeys {
-            use crate::pages::hotkeys::model::{ACTIONS, label};
-            names.extend(ACTIONS.map(|action| label(action).to_string()));
+            use crate::pages::hotkeys::model::{actions, label};
+            names.extend(actions().map(|action| label(action).to_string()));
         }
         names
     }

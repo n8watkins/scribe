@@ -52,6 +52,8 @@ const PICKS: &[(&str, &str, &[&str])] = &[
             "CoreEvent",
         ],
     ),
+    // Whether all-day listening has its pages, and so its hotkeys.
+    ("ambient", "ambient/mod.rs", &["PAGES_EXIST"]),
     (
         "hotkeys",
         "hotkeys.rs",
@@ -59,6 +61,7 @@ const PICKS: &[(&str, &str, &[&str])] = &[
             "HotkeyAction",
             "impl HotkeyAction",
             "HOTKEY_ACTIONS",
+            "actions",
             "HotkeyStatus",
             "PortalState",
             "HotkeyBindingStatus",

@@ -176,12 +176,27 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 ### All-day listening is set up (`listeningSetUp`)
 
 - Connects to: the all-day listening engine (`crates/scribe-core/src/ambient/`), which the native app opens at start when this is on.
-- Off by default, and no page or hotkey can turn it on yet.
+- Off by default, and no page can turn it on yet.
   Until its pages exist the engine stays closed whatever is stored: no folder, database, thread, microphone or hotkey comes from it.
 - Implications:
   - Listening uses the model that is loaded for dictation. It never loads another one, and it never keeps one loaded longer than "Unload the model after" says.
   - It uses the microphone chosen for dictation (`selectedMicId`), through a stream of its own.
+    When Windows chooses (`selectedMicId` is `null`), it takes a new default microphone at once.
+  - While the engine is open, Windows tells it of the lock, other users, sleep, the screen and the default microphone (`ambient/pc.rs`, `platform/windows/pc_state.rs`).
+    A locked PC, another user and sleep close the microphone; when that is over it opens again only if listening was on, so Paused stays paused.
+    The screen going off pauses nothing by itself.
 - The old Tauri app never opens it.
+
+### All-day listening and Delete the last 10 minutes (`hotkeys.toggleListening`, `hotkeys.deleteLastMinutes`)
+
+- Connects to: the all-day listening engine.
+- Not there yet: until the pages of all-day listening exist (`PAGES_EXIST` in `ambient/mod.rs`) nothing decides them, saves them, registers them or lists them on Hotkeys, whatever is stored.
+  From then on the native app has them; the old Tauri app never does.
+- Values: as for Paste last audio and Paste last note below, and given in the same way: `Ctrl+Alt+L` and `Ctrl+Alt+Backspace` (Scribe Dev: with Shift).
+- The first turns listening on and off, during a dictation too, and never touches the dictation.
+  Before setup, and while the guest check waits, it turns nothing on.
+- The second deletes what listening heard in the last 10 minutes.
+- Neither counts on Stats.
 
 ## Dictation output
 

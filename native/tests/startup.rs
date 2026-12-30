@@ -133,6 +133,12 @@ fn the_engine_starts_and_stops_under_the_native_host() {
     core.listening().toggle();
     assert!(core.listening().status().is_none());
     assert!(!root.join("cache/ambient").exists());
+    // Nor are its hotkeys decided, or listed on Hotkeys.
+    assert_eq!(set_up.hotkeys.toggle_listening, None);
+    assert_eq!(set_up.hotkeys.delete_last_minutes, None);
+    let listed = scribe_core::hotkeys::saved_status(&core).unwrap().bindings;
+    assert_eq!(listed.len(), 8);
+    assert!(!listed.iter().any(|row| row.action.is_for_listening()));
 
     // The shell's exit path: the engine stops in time, and takes its
     // discovery file with it.

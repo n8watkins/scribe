@@ -132,7 +132,8 @@ const TELL_HEARD: Duration = Duration::from_secs(60);
 /// A program that didn't run for this long was asleep with the PC.
 const SLEPT: Duration = Duration::from_secs(10);
 /// A PC that has been awake this long after it said it goes to sleep stayed
-/// awake, or woke without saying so.
+/// awake, or woke without saying so. The time it slept does not count: just
+/// woken it may be locked, which is told a moment later.
 const AWAKE_AFTER: Duration = Duration::from_secs(60);
 /// Sound this many microseconds later than its count says means some was
 /// lost.
@@ -148,7 +149,8 @@ pub struct Listener {
     rules: Rules,
     folder: PathBuf,
     wanted: bool,
-    /// Asleep since this moment of the steady clock.
+    /// The PC said it goes to sleep. Awake since this moment of the steady
+    /// clock, as far as this program ran.
     asleep: Option<Duration>,
     stream: Option<Stream>,
     /// The open gap. None only while sound arrives.
@@ -259,13 +261,16 @@ impl Listener {
         std::mem::take(&mut self.events)
     }
 
-    /// Opens the microphone and listens until [`Listener::stop`].
+    /// Opens the microphone and listens until [`Listener::stop`]. While the
+    /// PC goes to sleep, or is just waking, [`Listener::wake`] opens it.
     pub fn start(&mut self) {
         if !self.wanted {
             self.wanted = true;
-            self.asleep = None;
             self.trouble = None;
-            self.open();
+            match self.asleep {
+                Some(_) => self.not_heard(Reason::Asleep, None),
+                None => self.open(),
+            }
         }
         self.rest();
     }
@@ -317,13 +322,15 @@ impl Listener {
     /// times a second is enough.
     pub fn step(&mut self) {
         let now = self.clock.now().steady;
+        let idle = now.saturating_sub(self.rested);
         if let Some(since) = self.asleep {
-            if now.saturating_sub(since) >= AWAKE_AFTER {
+            if idle >= SLEPT {
+                self.asleep = Some(now);
+            } else if now.saturating_sub(since) >= AWAKE_AFTER {
                 self.wake();
             }
             return self.rest();
         }
-        let idle = now.saturating_sub(self.rested);
         if idle >= SLEPT {
             self.slept(idle);
         }

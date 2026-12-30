@@ -87,6 +87,10 @@ pub mod events {
     include!(concat!(env!("OUT_DIR"), "/events.rs"));
 }
 
+pub mod ambient {
+    include!(concat!(env!("OUT_DIR"), "/ambient.rs"));
+}
+
 pub mod hotkeys {
     use std::str::FromStr;
 

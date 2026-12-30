@@ -133,7 +133,7 @@ fn the_page_runs_on_the_real_engine() {
     // With the keys of Paste last audio and Paste last note, which the engine
     // gives where they type nothing.
     let mut defaults = HotkeySettings::dev_defaults();
-    scribe_core::hotkeys::give_new_keys(&mut defaults, true);
+    scribe_core::hotkeys::give_new_keys(&mut defaults, core.host().as_ref(), true);
 
     // A copy without --hotkeys says so, and no row is a failure.
     assert!(page.model().hotkeys_off);

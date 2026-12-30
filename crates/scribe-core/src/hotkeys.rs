@@ -39,6 +39,10 @@ pub enum HotkeyAction {
     TransformSelection,
     PasteLastAudio,
     PasteLastNote,
+    /// Turns all-day listening on and off.
+    ToggleListening,
+    /// Deletes the last 10 minutes of all-day listening.
+    DeleteLastMinutes,
 }
 
 impl HotkeyAction {
@@ -60,6 +64,12 @@ impl HotkeyAction {
             }
             "pasteLastAudio" | "paste_last_audio" | "paste-last-audio" => Ok(Self::PasteLastAudio),
             "pasteLastNote" | "paste_last_note" | "paste-last-note" => Ok(Self::PasteLastNote),
+            "toggleListening" | "toggle_listening" | "toggle-listening" => {
+                Ok(Self::ToggleListening)
+            }
+            "deleteLastMinutes" | "delete_last_minutes" | "delete-last-minutes" => {
+                Ok(Self::DeleteLastMinutes)
+            }
             _ => Err(CommandError::new(
                 "invalid_hotkey_action",
                 format!("Unknown hotkey action '{}'.", value),
@@ -77,12 +87,19 @@ impl HotkeyAction {
             Self::TransformSelection => "transform_selection",
             Self::PasteLastAudio => "paste_last_audio",
             Self::PasteLastNote => "paste_last_note",
+            Self::ToggleListening => "toggle_listening",
+            Self::DeleteLastMinutes => "delete_last_minutes",
         }
     }
 
     /// Whether this action may have no shortcut. The others always have one.
     pub fn can_be_unset(self) -> bool {
-        matches!(self, Self::PasteLastAudio | Self::PasteLastNote)
+        matches!(self, Self::PasteLastAudio | Self::PasteLastNote) || self.is_for_listening()
+    }
+
+    /// Whether this action is part of all-day listening ([`actions`]).
+    pub fn is_for_listening(self) -> bool {
+        matches!(self, Self::ToggleListening | Self::DeleteLastMinutes)
     }
 
     /// Whether this action has no shortcut, which is no failure.
@@ -101,6 +118,8 @@ impl HotkeyAction {
             Self::TransformSelection => &hotkeys.transform_selection,
             Self::PasteLastAudio => hotkeys.paste_last_audio.as_deref().unwrap_or_default(),
             Self::PasteLastNote => hotkeys.paste_last_note.as_deref().unwrap_or_default(),
+            Self::ToggleListening => hotkeys.toggle_listening.as_deref().unwrap_or_default(),
+            Self::DeleteLastMinutes => hotkeys.delete_last_minutes.as_deref().unwrap_or_default(),
         }
     }
 
@@ -114,6 +133,8 @@ impl HotkeyAction {
             Self::TransformSelection => hotkeys.transform_selection = shortcut,
             Self::PasteLastAudio => hotkeys.paste_last_audio = Some(shortcut),
             Self::PasteLastNote => hotkeys.paste_last_note = Some(shortcut),
+            Self::ToggleListening => hotkeys.toggle_listening = Some(shortcut),
+            Self::DeleteLastMinutes => hotkeys.delete_last_minutes = Some(shortcut),
         }
     }
 
@@ -130,6 +151,8 @@ impl HotkeyAction {
             Self::TransformSelection => Some(hotkeys.transform_selection_trigger),
             Self::PasteLastAudio => Some(hotkeys.paste_last_audio_trigger),
             Self::PasteLastNote => Some(hotkeys.paste_last_note_trigger),
+            Self::ToggleListening => Some(hotkeys.toggle_listening_trigger),
+            Self::DeleteLastMinutes => Some(hotkeys.delete_last_minutes_trigger),
         }
     }
 
@@ -166,12 +189,21 @@ impl HotkeyAction {
                 hotkeys.paste_last_note_trigger = edge;
                 true
             }
+            Self::ToggleListening => {
+                hotkeys.toggle_listening_trigger = edge;
+                true
+            }
+            Self::DeleteLastMinutes => {
+                hotkeys.delete_last_minutes_trigger = edge;
+                true
+            }
         }
     }
 }
 
-/// Every action, in the order the Hotkeys page lists them.
-const HOTKEY_ACTIONS: [HotkeyAction; 8] = [
+/// Every action, in the order the Hotkeys page lists them. What an app has of
+/// them: [`actions`].
+const HOTKEY_ACTIONS: [HotkeyAction; 10] = [
     HotkeyAction::HoldToTalk,
     HotkeyAction::ToggleDictation,
     HotkeyAction::PasteLastTranscript,
@@ -180,7 +212,26 @@ const HOTKEY_ACTIONS: [HotkeyAction; 8] = [
     HotkeyAction::OpenDashboard,
     HotkeyAction::DiscardDictation,
     HotkeyAction::TransformSelection,
+    HotkeyAction::ToggleListening,
+    HotkeyAction::DeleteLastMinutes,
 ];
+
+/// The actions of an app that listens all day or doesn't
+/// ([`Host::listens_all_day`]), in the order the Hotkeys page lists them.
+///
+/// An app without all-day listening has no keys for it, and until the pages of
+/// all-day listening exist no app has it: the two are given no shortcut, not
+/// registered and not listed, whatever is stored.
+pub fn actions(listens_all_day: bool) -> impl Iterator<Item = HotkeyAction> {
+    let listens = listens_all_day && crate::ambient::PAGES_EXIST;
+    HOTKEY_ACTIONS
+        .into_iter()
+        .filter(move |action| listens || !action.is_for_listening())
+}
+
+fn actions_of(host: &dyn Host) -> impl Iterator<Item = HotkeyAction> {
+    actions(host.listens_all_day())
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -253,7 +304,7 @@ pub struct HotkeyRegistrationFailure {
 }
 
 /// Notifies the frontend that one or more hotkey bindings could not be
-/// registered. No-op when `failures` is empty. Of the two shortcuts Scribe gave
+/// registered. No-op when `failures` is empty. Of the shortcuts Scribe gave
 /// people by itself ([`give_new_keys`]) only the Hotkeys page tells: a key they
 /// never asked for must not greet them with a notice at every start.
 pub fn emit_registration_failures(host: &dyn Host, failures: &[HotkeyRegistrationFailure]) {
@@ -543,8 +594,7 @@ pub fn setup(
         log::info!("Hotkeys are delivered by the desktop's GlobalShortcuts portal");
         return Ok(());
     }
-    let active = HOTKEY_ACTIONS
-        .into_iter()
+    let active = actions_of(core.host().as_ref())
         .filter(|action| action_enabled(*action, transform_enabled))
         .filter(|action| !action.is_unset(hotkeys))
         .count();
@@ -856,6 +906,9 @@ fn code_to_vk(code: Code) -> Option<i32> {
     Some(vk)
 }
 
+/// Whether the set can be used: every shortcut can be read, and no two are the
+/// same. It looks at every action, also at one this app does not have: what
+/// another version of Scribe stored must not clash the day it comes back.
 pub fn validate_hotkeys(hotkeys: &HotkeySettings) -> Result<(), CommandError> {
     let mut seen = HashMap::<BindingKey, HotkeyAction>::new();
 
@@ -880,57 +933,71 @@ pub fn validate_hotkeys(hotkeys: &HotkeySettings) -> Result<(), CommandError> {
     Ok(())
 }
 
-/// Gives Paste Last Audio and Paste Last Note their first shortcuts, Ctrl+Alt+A
-/// and Ctrl+Alt+Q (with Shift too in Scribe Dev). One stays without a shortcut
-/// when another action has those keys, or when they type a character on one of
-/// the user's keyboard layouts, as AltGr+Q types "@" on a German one: Windows
-/// reads AltGr as Ctrl+Alt, and Scribe would take that character away.
+/// Whether Delete the last 10 minutes is given Ctrl+Alt+Backspace. With `false`
+/// here it starts without a shortcut, and the user can still give it one on
+/// Hotkeys. Nothing else has to change.
+const DELETE_LAST_MINUTES_GETS_A_KEY: bool = true;
+
+/// Gives the actions that came later their first shortcuts (with Shift too in
+/// Scribe Dev): Paste Last Audio Ctrl+Alt+A and Paste Last Note Ctrl+Alt+Q, and
+/// in an app with all-day listening ([`actions`]) its own two, Ctrl+Alt+L to
+/// turn it on and off and Ctrl+Alt+Backspace to delete the last 10 minutes
+/// ([`DELETE_LAST_MINUTES_GETS_A_KEY`]). Those come before its setup: the key is
+/// one way to it. One stays without a shortcut when another action has those
+/// keys, or when they type a character on one of the user's keyboard layouts, as
+/// AltGr+Q types "@" on a German one: Windows reads AltGr as Ctrl+Alt, and
+/// Scribe would take that character away.
 ///
 /// Decided once, at the first start that has them and by Reset to defaults, and
 /// saved either way, so a shortcut the user took away stays away. Only on
 /// Windows, the one system where the layouts can be asked. True when anything
 /// was decided; the caller saves the settings.
-pub fn give_new_keys(hotkeys: &mut HotkeySettings, dev: bool) -> bool {
+pub fn give_new_keys(hotkeys: &mut HotkeySettings, host: &dyn Host, dev: bool) -> bool {
     #[cfg(windows)]
-    return give_new_keys_in(hotkeys, dev, crate::platform::types_a_character);
+    return give_new_keys_in(hotkeys, host, dev, crate::platform::types_a_character);
     #[cfg(not(windows))]
     {
-        let _ = (hotkeys, dev);
+        let _ = (hotkeys, host, dev);
         false
     }
 }
 
-/// [`give_new_keys`] with `types`: whether a letter types something with Ctrl
-/// and Alt held, and Shift when that is true.
+/// [`give_new_keys`] with `types`: whether the key with this number (Windows'
+/// virtual keys) types something with Ctrl and Alt held, and Shift when that is
+/// true.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn give_new_keys_in(
     hotkeys: &mut HotkeySettings,
+    host: &dyn Host,
     dev: bool,
-    types: impl Fn(char, bool) -> bool,
+    types: impl Fn(u8, bool) -> bool,
 ) -> bool {
+    const VK_BACK: u8 = 0x08;
     let mut decided = false;
-    for (action, letter) in [
-        (HotkeyAction::PasteLastAudio, 'A'),
-        (HotkeyAction::PasteLastNote, 'Q'),
-    ] {
-        let undecided = match action {
-            HotkeyAction::PasteLastAudio => hotkeys.paste_last_audio.is_none(),
-            _ => hotkeys.paste_last_note.is_none(),
+    for action in actions_of(host) {
+        let (given, key, number) = match action {
+            HotkeyAction::PasteLastAudio => (&hotkeys.paste_last_audio, "A", b'A'),
+            HotkeyAction::PasteLastNote => (&hotkeys.paste_last_note, "Q", b'Q'),
+            HotkeyAction::ToggleListening => (&hotkeys.toggle_listening, "L", b'L'),
+            HotkeyAction::DeleteLastMinutes if DELETE_LAST_MINUTES_GETS_A_KEY => {
+                (&hotkeys.delete_last_minutes, "Backspace", VK_BACK)
+            }
+            _ => continue,
         };
-        if !undecided {
+        if given.is_some() {
             continue;
         }
         decided = true;
         let shortcut = if dev {
-            format!("Ctrl+Alt+Shift+{letter}")
+            format!("Ctrl+Alt+Shift+{key}")
         } else {
-            format!("Ctrl+Alt+{letter}")
+            format!("Ctrl+Alt+{key}")
         };
         let mut next = hotkeys.clone();
         action.set_shortcut(&mut next, shortcut.clone());
         let why_not = if validate_hotkeys(&next).is_err() {
             Some("another action has it")
-        } else if types(letter, dev) {
+        } else if types(number, dev) {
             Some("it types a character on one of the keyboard layouts")
         } else {
             None
@@ -1100,7 +1167,7 @@ pub fn store_default_set(
 ) -> Result<HotkeyStatus, CommandError> {
     // The production set can be loaded into Scribe Dev: its keys, not Dev's.
     let dev = next_hotkeys == HotkeySettings::dev_defaults();
-    give_new_keys(&mut next_hotkeys, dev);
+    give_new_keys(&mut next_hotkeys, core.host().as_ref(), dev);
     let state = core.backend();
     let _writes = settings_store::lock(state.settings_writes());
     let mut settings = state.db()?.get_settings()?;
@@ -1347,7 +1414,7 @@ fn register_bindings(
     }
 
     let transform_enabled = transform_enabled(runtime);
-    for action in HOTKEY_ACTIONS {
+    for action in actions_of(host) {
         if !action_enabled(action, transform_enabled) || action.is_unset(hotkeys) {
             continue;
         }
@@ -1554,11 +1621,12 @@ pub fn saved_status(core: &Core) -> Result<HotkeyStatus, CommandError> {
 /// [`status`] over the parts it reads: the portal's status when the
 /// portal owns the hotkeys, else what the host holds.
 fn status_in(host: &dyn Host, runtime: &HotkeyRuntime, hotkeys: &HotkeySettings) -> HotkeyStatus {
+    let actions = actions_of(host);
     #[cfg(target_os = "linux")]
     if portal_owns_hotkeys(runtime) {
-        return wayland::status(runtime, hotkeys);
+        return wayland::status(runtime, hotkeys, actions);
     }
-    native_status(runtime, hotkeys, |shortcut| {
+    native_status(runtime, hotkeys, actions, |shortcut| {
         host.is_shortcut_registered(shortcut)
     })
 }
@@ -1568,12 +1636,13 @@ fn status_in(host: &dyn Host, runtime: &HotkeyRuntime, hotkeys: &HotkeySettings)
 fn native_status(
     runtime: &HotkeyRuntime,
     hotkeys: &HotkeySettings,
+    actions: impl Iterator<Item = HotkeyAction>,
     is_registered: impl Fn(HotKey) -> bool,
 ) -> HotkeyStatus {
     let transform_enabled = transform_enabled(runtime);
     let mut bindings = Vec::new();
 
-    for action in HOTKEY_ACTIONS {
+    for action in actions {
         let shortcut = action.shortcut(hotkeys);
         if !action_enabled(action, transform_enabled) {
             bindings.push(HotkeyBindingStatus {
@@ -1698,6 +1767,10 @@ pub(crate) trait ActionTarget {
     /// Whether the Open Dashboard hotkey hides a dashboard already in front
     /// (the setting; true when it can't be read).
     fn dashboard_hotkey_toggles(&self) -> bool;
+    /// Turns all-day listening on or off, and returns at once.
+    fn toggle_listening(&self);
+    /// Deletes the last 10 minutes of all-day listening, and returns at once.
+    fn delete_last_minutes(&self);
 }
 
 impl ActionTarget for Core {
@@ -1723,6 +1796,14 @@ impl ActionTarget for Core {
             .and_then(|db| db.get_settings())
             .map(|settings| settings.dashboard_hotkey_toggles)
             .unwrap_or(true)
+    }
+
+    fn toggle_listening(&self) {
+        self.listening().toggle();
+    }
+
+    fn delete_last_minutes(&self) {
+        self.listening().delete_last_minutes();
     }
 }
 
@@ -1783,6 +1864,16 @@ pub(crate) fn run_action(target: &(impl ActionTarget + ?Sized), action: HotkeyAc
         }
         HotkeyAction::PasteLastNote => {
             target.submit(Intent::PasteLastNote);
+            Ok(())
+        }
+        // Not dictation work: they go past its worker, so they work during a
+        // dictation too.
+        HotkeyAction::ToggleListening => {
+            target.toggle_listening();
+            Ok(())
+        }
+        HotkeyAction::DeleteLastMinutes => {
+            target.delete_last_minutes();
             Ok(())
         }
         HotkeyAction::OpenDashboard => {
@@ -2178,9 +2269,9 @@ mod wayland {
     use std::sync::{atomic::Ordering, Arc};
 
     use super::{
-        action_enabled, handle_press_edge, handle_release_edge, run_action, transform_enabled,
-        HotkeyAction, HotkeyBindingStatus, HotkeyRuntime, HotkeyStatus, PortalState,
-        HOTKEY_ACTIONS,
+        action_enabled, actions_of, handle_press_edge, handle_release_edge, run_action,
+        transform_enabled, HotkeyAction, HotkeyBindingStatus, HotkeyRuntime, HotkeyStatus,
+        PortalState,
     };
     use crate::{
         core::Core,
@@ -2202,12 +2293,16 @@ mod wayland {
             HotkeyAction::TransformSelection => "Transform the selected text (Scribe)",
             HotkeyAction::PasteLastAudio => "Paste the last audio (Scribe)",
             HotkeyAction::PasteLastNote => "Paste the last note (Scribe)",
+            HotkeyAction::ToggleListening => "Turn all-day listening on or off (Scribe)",
+            HotkeyAction::DeleteLastMinutes => "Delete the last 10 minutes heard (Scribe)",
         }
     }
 
-    pub(super) fn specs(hotkeys: &HotkeySettings) -> Vec<ShortcutSpec> {
-        HOTKEY_ACTIONS
-            .into_iter()
+    pub(super) fn specs(
+        hotkeys: &HotkeySettings,
+        actions: impl Iterator<Item = HotkeyAction>,
+    ) -> Vec<ShortcutSpec> {
+        actions
             .filter(|action| !action.is_unset(hotkeys))
             .map(|action| ShortcutSpec {
                 id: action.event_name().to_string(),
@@ -2228,7 +2323,7 @@ mod wayland {
         }
         let callback_core = core.clone();
         let owns = shortcuts::start(
-            specs(hotkeys),
+            specs(hotkeys, actions_of(core.host().as_ref())),
             Arc::new(move |id: &str, down: bool| on_portal_event(&callback_core, id, down)),
         );
         log::info!(
@@ -2275,7 +2370,11 @@ mod wayland {
         }
     }
 
-    pub(super) fn status(runtime: &HotkeyRuntime, hotkeys: &HotkeySettings) -> HotkeyStatus {
+    pub(super) fn status(
+        runtime: &HotkeyRuntime,
+        hotkeys: &HotkeySettings,
+        actions: impl Iterator<Item = HotkeyAction>,
+    ) -> HotkeyStatus {
         let portal = shortcuts::status().unwrap_or_default();
         let state = match portal.state {
             PortalShortcutsState::Starting => PortalState::Starting,
@@ -2284,8 +2383,7 @@ mod wayland {
             PortalShortcutsState::Active => PortalState::Active,
         };
         let transform_enabled = transform_enabled(runtime);
-        let bindings = HOTKEY_ACTIONS
-            .into_iter()
+        let bindings = actions
             .map(|action| {
                 let trigger = portal
                     .triggers
@@ -2352,6 +2450,8 @@ pub(crate) mod test_target {
         pub(crate) dashboard_toggles: bool,
         submitted: Mutex<Vec<(Intent, usize)>>,
         pub(crate) counted: Mutex<Vec<HotkeyUse>>,
+        /// What all-day listening was asked, oldest first.
+        pub(crate) listening: Mutex<Vec<&'static str>>,
     }
 
     impl Recorder {
@@ -2365,6 +2465,7 @@ pub(crate) mod test_target {
                 dashboard_toggles: true,
                 submitted: Mutex::new(Vec::new()),
                 counted: Mutex::default(),
+                listening: Mutex::default(),
             }
         }
 
@@ -2408,6 +2509,14 @@ pub(crate) mod test_target {
 
         fn dashboard_hotkey_toggles(&self) -> bool {
             self.dashboard_toggles
+        }
+
+        fn toggle_listening(&self) {
+            self.listening.lock().unwrap().push("toggle");
+        }
+
+        fn delete_last_minutes(&self) {
+            self.listening.lock().unwrap().push("delete");
         }
     }
 }
@@ -2517,14 +2626,28 @@ mod tests {
         }
     }
 
-    /// The same with the two that may have none.
+    /// The same with the ones that may have none.
     fn all_keyed_hotkeys() -> HotkeySettings {
         HotkeySettings {
             paste_last_audio: Some("Ctrl+Alt+A".to_string()),
             paste_last_note: Some("Ctrl+Alt+Q".to_string()),
+            toggle_listening: Some("Ctrl+Alt+L".to_string()),
+            delete_last_minutes: Some("Ctrl+Alt+Backspace".to_string()),
             ..keyed_hotkeys()
         }
     }
+
+    /// The native app: it has all-day listening.
+    fn listening_host() -> crate::host::RecordingHost {
+        let host = recording_host();
+        host.listen_all_day();
+        host
+    }
+
+    const LISTENING: [HotkeyAction; 2] = [
+        HotkeyAction::ToggleListening,
+        HotkeyAction::DeleteLastMinutes,
+    ];
 
     fn binding(status: &HotkeyStatus, action: HotkeyAction) -> &HotkeyBindingStatus {
         status
@@ -2541,7 +2664,7 @@ mod tests {
         let runtime = HotkeyRuntime::default();
         let hotkeys = keyed_hotkeys();
 
-        let status = native_status(&runtime, &hotkeys, |_| true);
+        let status = native_status(&runtime, &hotkeys, actions(true), |_| true);
         assert_eq!(status.bindings.len(), HOTKEY_ACTIONS.len());
         let transform = binding(&status, HotkeyAction::TransformSelection);
         assert!(!transform.registered);
@@ -2558,7 +2681,7 @@ mod tests {
             shortcut: hotkeys.paste_last_transcript.clone(),
             message: "Taken.".into(),
         }]);
-        let status = native_status(&runtime, &hotkeys, |_| false);
+        let status = native_status(&runtime, &hotkeys, actions(true), |_| false);
         let transform = binding(&status, HotkeyAction::TransformSelection);
         assert_eq!(transform.disabled_reason, None);
         assert!(!transform.registered);
@@ -2568,25 +2691,27 @@ mod tests {
         assert_eq!(binding(&status, HotkeyAction::ToggleDictation).error, None);
     }
 
-    /// Without a shortcut the two actions that may do without are neither
+    /// Without a shortcut the actions that may do without are neither
     /// registered nor failed, and an empty one is no duplicate of another.
     #[test]
     fn an_action_without_a_shortcut_is_left_out() {
         for none in [None, Some(String::new())] {
             let hotkeys = HotkeySettings {
                 paste_last_audio: none.clone(),
-                paste_last_note: none,
+                paste_last_note: none.clone(),
+                toggle_listening: none.clone(),
+                delete_last_minutes: none,
                 ..keyed_hotkeys()
             };
             validate_hotkeys(&hotkeys).unwrap();
-            let host = recording_host();
+            let host = listening_host();
             let runtime = HotkeyRuntime::default();
             let registration = register_bindings(&host, &runtime, &hotkeys);
             assert!(registration.failures.is_empty());
             assert_eq!(host.calls().len(), 5);
 
-            let status = native_status(&runtime, &hotkeys, |_| true);
-            for action in [HotkeyAction::PasteLastAudio, HotkeyAction::PasteLastNote] {
+            let status = native_status(&runtime, &hotkeys, actions(true), |_| true);
+            for action in HOTKEY_ACTIONS.into_iter().filter(|a| a.can_be_unset()) {
                 let binding = binding(&status, action);
                 assert_eq!(binding.shortcut, "");
                 assert_eq!(binding.normalized_shortcut, None);
@@ -2610,16 +2735,84 @@ mod tests {
         [&hotkeys.paste_last_audio, &hotkeys.paste_last_note].map(|key| key.as_deref())
     }
 
+    fn listening_keys(hotkeys: &HotkeySettings) -> [Option<&str>; 2] {
+        [&hotkeys.toggle_listening, &hotkeys.delete_last_minutes].map(|key| key.as_deref())
+    }
+
+    /// The keys of all-day listening are given in the same way, at the first
+    /// start of an app that has it.
+    #[test]
+    fn the_listening_keys_go_only_where_nothing_uses_them() {
+        let nothing = |_, _| false;
+        let delete = |key| DELETE_LAST_MINUTES_GETS_A_KEY.then_some(key);
+        let (without, with) = (recording_host(), listening_host());
+        let mut hotkeys = keyed_hotkeys();
+        assert!(give_new_keys_in(&mut hotkeys, &without, false, nothing));
+        assert_eq!(listening_keys(&hotkeys), [None, None], "nothing decided");
+        // The user has used Scribe since, with keys of their own.
+        assert!(give_new_keys_in(&mut hotkeys, &with, false, nothing));
+        assert_eq!(
+            listening_keys(&hotkeys),
+            [Some("Ctrl+Alt+L"), delete("Ctrl+Alt+Backspace")]
+        );
+        assert!(
+            !give_new_keys_in(&mut hotkeys, &with, false, nothing),
+            "once"
+        );
+        validate_hotkeys(&hotkeys).unwrap();
+
+        let mut dev = HotkeySettings::dev_defaults();
+        assert!(give_new_keys_in(&mut dev, &with, true, nothing));
+        assert_eq!(
+            listening_keys(&dev),
+            [Some("Ctrl+Alt+Shift+L"), delete("Ctrl+Alt+Shift+Backspace")]
+        );
+        validate_hotkeys(&dev).unwrap();
+
+        // Polish: AltGr+L types its crossed l. And a key of the user's own.
+        let polish = |key, shift: bool| key == b'L' && !shift;
+        let mut hotkeys = HotkeySettings {
+            discard_dictation: "Ctrl+Alt+Backspace".into(),
+            ..keyed_hotkeys()
+        };
+        assert!(give_new_keys_in(&mut hotkeys, &with, false, polish));
+        assert_eq!(listening_keys(&hotkeys), [Some(""), delete("")]);
+        assert!(!give_new_keys_in(&mut hotkeys, &with, false, nothing));
+        assert_eq!(hotkeys.discard_dictation, "Ctrl+Alt+Backspace");
+    }
+
+    /// The old app, which has no all-day listening: whatever the native one
+    /// stored, it takes no key for it and lists none.
+    #[test]
+    fn an_app_without_all_day_listening_has_no_keys_for_it() {
+        let host = recording_host();
+        let runtime = HotkeyRuntime::default();
+        let hotkeys = all_keyed_hotkeys();
+        register_bindings(&host, &runtime, &hotkeys);
+        for action in LISTENING {
+            let key = plugin_shortcut(action.shortcut(&hotkeys));
+            assert!(!host.is_shortcut_registered(key));
+            assert_eq!(runtime.action_for(&key), None);
+        }
+        let listed = status_in(&host, &runtime, &hotkeys).bindings;
+        assert_eq!(listed.len(), HOTKEY_ACTIONS.len() - LISTENING.len());
+        assert!(!listed.iter().any(|row| row.action.is_for_listening()));
+    }
+
     #[test]
     fn the_new_keys_go_only_where_nothing_uses_them() {
         let nothing = |_, _| false;
+        let host = recording_host();
         let mut hotkeys = keyed_hotkeys();
-        assert!(give_new_keys_in(&mut hotkeys, false, nothing));
+        assert!(give_new_keys_in(&mut hotkeys, &host, false, nothing));
         assert_eq!(new_keys(&hotkeys), [Some("Ctrl+Alt+A"), Some("Ctrl+Alt+Q")]);
-        assert!(!give_new_keys_in(&mut hotkeys, false, nothing), "once");
+        assert!(
+            !give_new_keys_in(&mut hotkeys, &host, false, nothing),
+            "once"
+        );
 
         let mut dev = HotkeySettings::dev_defaults();
-        assert!(give_new_keys_in(&mut dev, true, nothing));
+        assert!(give_new_keys_in(&mut dev, &host, true, nothing));
         assert_eq!(
             new_keys(&dev),
             [Some("Ctrl+Alt+Shift+A"), Some("Ctrl+Alt+Shift+Q")]
@@ -2631,16 +2824,19 @@ mod tests {
             open_dashboard: "alt + control + q".into(),
             ..keyed_hotkeys()
         };
-        assert!(give_new_keys_in(&mut hotkeys, false, nothing));
+        assert!(give_new_keys_in(&mut hotkeys, &host, false, nothing));
         assert_eq!(new_keys(&hotkeys), [Some("Ctrl+Alt+A"), Some("")]);
         assert_eq!(hotkeys.open_dashboard, "alt + control + q");
 
         // German: AltGr+Q types "@".
-        let german = |letter, shift: bool| letter == 'Q' && !shift;
+        let german = |key, shift: bool| key == b'Q' && !shift;
         let mut hotkeys = keyed_hotkeys();
-        assert!(give_new_keys_in(&mut hotkeys, false, german));
+        assert!(give_new_keys_in(&mut hotkeys, &host, false, german));
         assert_eq!(new_keys(&hotkeys), [Some("Ctrl+Alt+A"), Some("")]);
-        assert!(!give_new_keys_in(&mut hotkeys, false, nothing), "decided");
+        assert!(
+            !give_new_keys_in(&mut hotkeys, &host, false, nothing),
+            "decided"
+        );
 
         // One the user took away, or chose, is left alone.
         let mut hotkeys = HotkeySettings {
@@ -2648,7 +2844,7 @@ mod tests {
             paste_last_note: Some("Ctrl+Alt+N".into()),
             ..keyed_hotkeys()
         };
-        assert!(!give_new_keys_in(&mut hotkeys, false, nothing));
+        assert!(!give_new_keys_in(&mut hotkeys, &host, false, nothing));
         assert_eq!(new_keys(&hotkeys), [Some(""), Some("Ctrl+Alt+N")]);
     }
 
@@ -2656,7 +2852,7 @@ mod tests {
     /// and no notice does. A shortcut of the user's still sends one.
     #[test]
     fn a_taken_new_key_is_told_of_on_the_page_only() {
-        let host = recording_host();
+        let host = listening_host();
         host.fail(Failing::RegisterShortcut);
         let runtime = HotkeyRuntime::default();
         let hotkeys = all_keyed_hotkeys();
@@ -2665,20 +2861,20 @@ mod tests {
         let ours = |failure: &&HotkeyRegistrationFailure| failure.action.can_be_unset();
 
         let only: Vec<_> = failures.iter().filter(ours).cloned().collect();
-        assert_eq!(only.len(), 2);
+        assert_eq!(only.len(), 4);
         emit_registration_failures(&host, &only);
         assert!(host.events().is_empty());
-        let status = native_status(&runtime, &hotkeys, |_| false);
-        assert!(binding(&status, HotkeyAction::PasteLastNote)
-            .error
-            .is_some());
+        let status = native_status(&runtime, &hotkeys, actions(true), |_| false);
+        for failure in &only {
+            assert!(binding(&status, failure.action).error.is_some());
+        }
 
         emit_registration_failures(&host, &failures);
         let told = host.events();
         let [CoreEvent::HotkeyRegistrationFailed(told)] = &told[..] else {
             panic!("{told:?}");
         };
-        assert_eq!(told.failures.len(), failures.len() - 2);
+        assert_eq!(told.failures.len(), failures.len() - only.len());
         assert!(!told.failures.iter().any(|failure| ours(&failure)));
     }
 
@@ -3063,6 +3259,24 @@ mod tests {
         assert!(target.host.calls().is_empty());
     }
 
+    /// The two of all-day listening go past the dictation worker, so they work
+    /// during a dictation, and past the counts on Stats.
+    #[test]
+    fn the_listening_keys_are_no_dictation_work() {
+        let target = Recorder::new();
+        for action in LISTENING {
+            run_action(&target, action);
+        }
+        assert_eq!(*target.listening.lock().unwrap(), ["toggle", "delete"]);
+        assert_eq!(
+            target.event_names(),
+            ["toggle_listening", "delete_last_minutes"]
+        );
+        assert!(target.submitted().is_empty());
+        assert!(target.counted.lock().unwrap().is_empty());
+        assert!(target.host.calls().is_empty());
+    }
+
     /// The toggle clears its pressed mark, so a key that sends no release
     /// still toggles on its next press.
     #[test]
@@ -3228,7 +3442,7 @@ mod tests {
     /// action order, and found again by its shortcut id; nothing is sent.
     #[test]
     fn bindings_are_registered_through_the_host_in_action_order() {
-        let host = recording_host();
+        let host = listening_host();
         let runtime = HotkeyRuntime::default();
         let hotkeys = all_keyed_hotkeys();
 
@@ -3568,7 +3782,7 @@ mod tests {
 
     #[test]
     fn a_capture_releases_every_hotkey_and_resuming_registers_them_again() {
-        let host = recording_host();
+        let host = listening_host();
         let runtime = HotkeyRuntime::default();
         let watchers = FakeWatchers {
             host: &host,
@@ -3705,7 +3919,7 @@ mod tests {
         test.core.shutdown();
     }
 
-    /// An empty shortcut takes the key away from the two actions that may do
+    /// An empty shortcut takes the key away from the actions that may do
     /// without, for good; the others keep theirs.
     #[test]
     fn a_shortcut_can_be_taken_away_and_stays_away() {
@@ -3718,7 +3932,7 @@ mod tests {
         assert!(!test.host.is_shortcut_registered(key));
         let mut stored = stored_hotkeys(&test);
         assert_eq!(stored.paste_last_note.as_deref(), Some(""));
-        give_new_keys_in(&mut stored, false, |_, _| false);
+        give_new_keys_in(&mut stored, &recording_host(), false, |_, _| false);
         assert_eq!(new_keys(&stored), [Some("Ctrl+Alt+A"), Some("")]);
 
         let error = rebind(&test.core, HotkeyAction::OpenDashboard, String::new()).unwrap_err();
@@ -3794,12 +4008,13 @@ mod tests {
     /// nothing and announces nothing.
     #[test]
     fn a_reset_registers_and_stores_the_defaults_or_rolls_back() {
-        // On Windows a reset gives Paste last audio and note their keys too.
+        // On Windows a reset gives the newer actions their keys too.
         let mut defaults = AppSettings::default().hotkeys;
-        give_new_keys(&mut defaults, false);
+        give_new_keys(&mut defaults, &listening_host(), false);
 
         // A refused save first: the working set comes back.
         let test = keyed_engine();
+        test.host.listen_all_day();
         test.core.backend().db().unwrap().fail_settings_saves();
         let events = test.host.events().len();
         reset_to_defaults(&test.core).unwrap_err();
@@ -3826,6 +4041,7 @@ mod tests {
 
         // Then a reset that saves.
         let test = keyed_engine();
+        test.host.listen_all_day();
         let status = reset_to_defaults(&test.core).unwrap();
         let stored = test.core.backend().db().unwrap().get_settings().unwrap();
         assert_eq!(stored.hotkeys, defaults);
