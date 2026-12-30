@@ -62,7 +62,7 @@ test("the native end-to-end run's default hotkeys are still the ones scribe-core
   const hotkeys = readFileSync(new URL("../../crates/scribe-core/src/hotkeys.rs", import.meta.url), "utf8");
   const given = (letter, dev) => {
     const keys = dev ? "Ctrl+Alt+Shift+" : "Ctrl+Alt+";
-    assert.ok(hotkeys.includes(`format!("${keys}{letter}")`) && hotkeys.includes(`, '${letter}'),`), `${keys}${letter} is in hotkeys.rs`);
+    assert.ok(hotkeys.includes(`format!("${keys}{key}")`) && hotkeys.includes(`, "${letter}", b'${letter}'),`), `${keys}${letter} is in hotkeys.rs`);
     return `${keys}${letter}`;
   };
   for (const [name, dictation] of [["SHIPPED_HOTKEYS", "DEFAULT_DICTATION_BINDS"], ["DEV_HOTKEYS", "DEV_DICTATION_BINDS"]]) {
