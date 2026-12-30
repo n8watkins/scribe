@@ -64,6 +64,7 @@ It sends and fetches in one go.
 
 `base` is the `rev` this device last had from the hub for that entry, and 0 when it never had one.
 Every version is sent whole, so a missing `summary` means that there is none.
+`"again": true` marks an entry that wasn't changed on this device and is only sent because of `start_over` (rule 8).
 
 ```json
 {
@@ -97,7 +98,7 @@ One entry that can't be stored never holds up the others.
 5. A device's own changes of this request aren't repeated in `changes`, though they may appear in a later one. An entry with a `rev` the device already has is nothing new.
 6. A missing entry never means "deleted". Only `removed: true` does, in either direction.
 7. A deleted id is remembered for good. It can't come back, however old the device is that still has it.
-8. `start_over: true` means that this isn't the database the cursor came from, for example after it was restored. `changes` then start from the beginning, and the device sends everything it has again, with the `base` it knows. Nothing is deleted because of it.
+8. `start_over: true` means that this isn't the database the cursor came from, for example after it was restored. `changes` then start from the beginning, and the device sends everything it has again, with the `base` it knows, and with `again` for what it hasn't changed itself. The hub takes those only if it has no newer version. Nothing is deleted because of it.
 9. Offline for a year is like offline for a minute: the cursor still works, and deletions of that year are still there.
 
 **Status codes**
@@ -111,8 +112,8 @@ Every other failure is treated like no connection.
 The hub compares the `base` of what arrives with the `rev` it has.
 
 1. **Nobody changed it in between** (`base` is the newest): the new version is stored.
-2. **The words are an older version** that the hub had before: it is out of date, and the hub's version stays. This happens when an answer got lost or a device's data was restored from a backup. The hub remembers short marks (hashes) of the last 20 versions for it.
-3. **The same words, but something else differs:** nothing is lost. A note stays a note if either says so, and a summary is kept if either has one.
+2. **The words are an older version** that the hub had before, or marked `again`: no words are lost, and the hub's words stay. What only the sender has besides them is kept as in rule 3. This happens when an answer got lost or a device's data was restored from a backup. The hub remembers marks (hashes) of the last 20 versions for it.
+3. **The same words, but something else differs:** both are kept. A note stays a note if either says so, and a summary is kept if either has one.
 4. **Different words:** the version that reached the hub first keeps the entry. The other becomes an entry of its own with `copy_of`, and the page marks it "Other version". Its id is made from the entry's id and the words, so repeating the request makes no second copy.
 
 **Deleting wins over changing.**
@@ -175,17 +176,18 @@ This is why assistants can't delete or change anything here.
 
 ## 7. What it costs: the free plan
 
-Read on December 30, 2026. "Used" is measured on Cloudflare's local simulator with made-up entries of about 40 words.
+Read on December 30, 2026. The last column is measured on Cloudflare's local simulator with made-up entries of about 40 words.
+A test (`hub/test/cost.test.ts`) keeps the database numbers true.
 
 | Limit on the Free plan | Amount | What the hub uses |
 | --- | --- | --- |
 | Requests to the Worker [1] | 100,000 a day | One for each sync, page action or assistant question. The page's own files don't count [6] |
-| Processor time [1] | 10 ms a request | See "Processor time" below |
-| Calls to Cloudflare services in one request [1] | 1,000 | Under 20 |
-| Rows written in D1 [2] | 100,000 a day | 5 for each new entry, plus 1 for each request |
-| Rows read in D1 [2] | 5 million a day | 1 to 2 for each entry shown, up to 2 for each entry a search finds |
-| Size of one D1 database [4] | 500 MB | About 0.4 KB for a short entry with its search index |
-| Size of one row [4] | 2 MB | 550 KB at most |
+| Processor time [1] | 10 ms a request | About 2 to 10 ms, see below |
+| Calls to Cloudflare services in one request [1] | 1,000 | Under 20. A batch of 50 entries is one call |
+| Rows written in D1 [2] | 100,000 a day | 5 for each new entry, plus 1 for each request that changes something |
+| Rows read in D1 [2] | 5 million a day | 1 for each entry shown, 4 for each one a device fetches, up to 2 for each entry that has a searched word |
+| Size of one D1 database [4] | 500 MB | About 1 KB for an entry of 40 words with its search index, so room for some 500,000 |
+| Size of one row [4] | 2 MB | 552 KB at most |
 | Durable Object requests [5] | 100,000 a day | One or two for each sign-in, one for each assistant question |
 | KV writes [7] | 1,000 a day | A few for each time an assistant signs in or renews its sign-in |
 | Timers [1] | 5 for an account | 1 |
@@ -194,7 +196,23 @@ Read on December 30, 2026. "Used" is measured on Cloudflare's local simulator wi
 - **Past a daily amount** Cloudflare answers with errors until midnight UTC. It doesn't charge anything on the Free plan.
 - **D1's own export** doesn't work for databases with a search index [8]. Your devices are the second copy.
 
-PROCESSOR_TIME
+**Processor time** is the limit to watch.
+The simulator can't measure it as Cloudflare does: its numbers include its own web server and the database, which Cloudflare runs elsewhere and doesn't count here.
+So these are upper bounds, with 10,000 entries in the hub, after taking off the 4.5 ms that a request costs there that does nothing:
+
+| Request | Processor time |
+| --- | --- |
+| Sync with nothing new | 3 ms |
+| Sync that sends 50 new entries | 7 to 10 ms |
+| Sync that fetches 200 entries | 5 ms |
+| The page's list, one entry or settings | 2 to 3 ms |
+| Search for a rare word | 4 to 6 ms |
+| Search for a word that nearly every entry has | 18 ms, nearly all of it in the database |
+| An assistant's search | 9 to 10 ms |
+
+Cloudflare lets a Worker run over the limit now and then, and stops it with error 1102 if that happens all the time [1].
+If a device is stopped that way, it sends half as many entries the next time (section 8).
+Whether all of this holds on Cloudflare itself has to be looked at once, right after the first setup, under "Metrics" of the Worker.
 
 ## 8. What Scribe must do
 
@@ -207,7 +225,7 @@ Only `https` addresses, redirects off, and an answer larger than 8 MB is refused
 
 **What to remember, in the database**
 
-- For each entry: `base` (0 until the first `saved`), and whether it changed since. Set "changed" in the same transaction as the change itself.
+- For each entry: `base` (0 until the first `saved`), whether it changed here since, and whether it only waits to be sent `again`. Set "changed" in the same transaction as the change itself.
 - For each entry deleted by hand: its id, until the hub answers `removed`. "Clear all" and age limits write nothing here.
 - The cursor, stored in the same transaction as the changes it covers.
 
@@ -217,6 +235,7 @@ Only `https` addresses, redirects off, and an answer larger than 8 MB is refused
 2. Handle the results as in [section 3](#3-how-devices-sync). If the entry was changed again while the request ran, store `rev` as `base` and leave it marked as changed.
 3. Handle the changes. Skip an entry that has a change of its own waiting: the next round settles it. Skip one with the same `rev`.
 4. Store the cursor. Go on while there is `more` or something left to send.
+5. After an answer without JSON, such as Cloudflare's own error page, send half as many entries the next time, down to one.
 
 **Rules**
 

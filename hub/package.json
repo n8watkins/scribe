@@ -1,0 +1,52 @@
+{
+  "name": "scribe-hub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Your own Scribe notes and transcriptions, on every device, from your own Cloudflare account.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "preview": "node preview/build.mjs",
+    "types": "tsc --noEmit && tsc -p tsconfig.page.json",
+    "test": "vitest run",
+    "mutants": "node test/mutants.mjs",
+    "check-page": "node test/check-page.mjs",
+    "build": "wrangler deploy --dry-run --outdir dist"
+  },
+  "cloudflare": {
+    "bindings": {
+      "HUB_PASSWORD": {
+        "description": "A new password of at least 16 characters, best made by your password manager."
+      },
+      "DB": {
+        "description": "Holds your notes and transcriptions."
+      },
+      "OAUTH_KV": {
+        "description": "Remembers which assistants are signed in. It never holds notes."
+      },
+      "GATE": {
+        "description": "Counts wrong passwords, so that nobody can keep guessing."
+      }
+    }
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.13.2",
+    "@cloudflare/workers-types": "5.20261223.1",
+    "@modelcontextprotocol/client": "2.6.0",
+    "axe-core": "4.14.1",
+    "playwright-core": "1.66.1",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2",
+    "wrangler": "4.177.0"
+  }
+}
