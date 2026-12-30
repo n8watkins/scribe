@@ -7,12 +7,14 @@
 
   /** @type {Api} */
   const talk = async (method, path, body) => {
+    // Sound goes as it is, everything else as JSON.
+    const [type, content] = body instanceof Blob ? [body.type, body] : ["application/json", JSON.stringify(body ?? {})];
     const send = () =>
       fetch(`/api/${path}`, {
         method,
         cache: "no-store",
         credentials: "same-origin",
-        ...(method !== "GET" && { headers: { "content-type": "application/json", "x-hub-token": token }, body: JSON.stringify(body ?? {}) }),
+        ...(method !== "GET" && { headers: { "content-type": type, "x-hub-token": token }, body: content }),
       });
     let response = await send();
     let data = await response.json();
@@ -27,5 +29,7 @@
     return { status: response.status, data };
   };
 
-  startHub(talk);
+  /** @type {(talk: Api, microphone: typeof openMicrophone, sounds: ReturnType<typeof openSounds>) => void} */
+  const start = startHub;
+  start(talk, openMicrophone, openSounds());
 }

@@ -60,5 +60,9 @@ jobs:
       - name: Use the page in a browser
         run: npm run check-page
 
+      # With a made-up sound as the microphone, muted.
+      - name: Record in a browser
+        run: npm run check-microphone
+
       - name: Look for known holes in the packages
         run: npm audit
