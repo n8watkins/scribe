@@ -30,7 +30,10 @@
 #                    0.99.0-rc.2. For longer than the setup waits: the setup
 #                    fails, every file and the Installed apps entry stay
 #                    0.99.0-rc.1's, and it is started again. The same when a
-#                    file is taken while the setup writes the new version;
+#                    file is taken while the setup writes the new version.
+#                    Programs that have Scribe.exe open but let it be renamed
+#                    (Windows itself and Explorer do for a moment now and
+#                    then) hold nothing up, and are not closed;
 #   going back       the switches off, the beta uninstalled, the newest
 #                    published release installed, which stays, with the data
 #                    kept. Always the newest one, Tauri or native: this checks
@@ -273,8 +276,15 @@ function Test-Assistant {
 # rename or delete it. It is opened through this machine's own file share, so
 # Windows itself holds it: the setup ends an ordinary program that has
 # Scribe.exe open, and no scanner lets it do that.
-function Open-Hold([string] $path) {
-  [IO.File]::Open("\\localhost\$($path.Substring(0, 1))`$$($path.Substring(2))", "Open", "Read", "Read")
+# With $share "ReadWrite, Delete" others may do all of that too.
+function Open-Hold([string] $path, [string] $share = "Read") {
+  [IO.File]::Open("\\localhost\$($path.Substring(0, 1))`$$($path.Substring(2))", "Open", "Read", $share)
+}
+
+# The note a setup that failed leaves behind (.onInstFailed in hooks.nsh).
+function Setup-Note {
+  $file = Join-Path $env:TEMP "scribe-setup-failed.txt"
+  if (Test-Path -LiteralPath $file) { (Get-Content -LiteralPath $file) -join " | " } else { "none" }
 }
 
 # Every file in the install folder with its hash.
@@ -296,6 +306,7 @@ function Check-Setup([string] $name, [string] $setup, [int] $code) {
   $since = Get-Date
   $result = Invoke-Limited $setup "/S /UPDATE" -folders $stable.Folder
   Write-Host "        the setup took $([math]::Round(((Get-Date) - $since).TotalSeconds, 1)) s"
+  if ($result.ExitCode -ne 0) { Write-Host "        the setup's note: $(Setup-Note)" }
   Check "$name`: the setup's exit code is $code" ($result.ExitCode -eq $code) $result.Detail
 }
 
@@ -307,6 +318,29 @@ function Check-NoneAside([string] $name) {
 function Test-HeldFiles {
   Write-Host "Scenario: another program holds Scribe's files during an update"
   $settings = @{ betaUpdates = $true; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true; selectedModelId = "base.en" }
+
+  # Open in Windows itself and in an ordinary program, both of which let it be
+  # renamed: the update goes on at once, and the program is left alone. (The
+  # setup used to end here with exit code 2, or close the program.)
+  Install-Rc1 $settings
+  $offset = Log-Length $stable.Log
+  $reader = Start-Process "powershell.exe" -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command", "`$f = [IO.File]::Open('$($stable.Exe)', 'Open', 'Read', 'ReadWrite, Delete'); Set-Content '$env:RUNNER_TEMP\reader.txt' ready; Start-Sleep 600"
+  $reading = [datetime]::UtcNow.AddSeconds(60)
+  while (-not (Test-Path "$env:RUNNER_TEMP\reader.txt") -and [datetime]::UtcNow -lt $reading) { Start-Sleep -Milliseconds 200 }
+  Check "open but free: the other program has Scribe.exe open" (Test-Path "$env:RUNNER_TEMP\reader.txt")
+  $hold = Open-Hold $stable.Exe "ReadWrite, Delete"
+  try {
+    $process = Start-App $stable.Exe "$base/nextbeta"
+    $exited = $process.WaitForExit(180000)
+    Check "open but free: 0.99.0-rc.1 exits with 0" ($exited -and $process.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
+    Check-Updated "open but free" "0.99.0-rc.2" $offset
+    Check-Mcp "open but free" "0.99.0-rc.2"
+    Check "open but free: the other program still runs" (-not $reader.HasExited) "(the setup's note: $(Setup-Note))"
+  } finally {
+    $hold.Dispose()
+    if (-not $reader.HasExited) { $reader.Kill() }
+  }
+  Check-NoneAside "open but free"
 
   # Let go of while the setup waits.
   Install-Rc1 $settings
@@ -350,6 +384,8 @@ function Test-HeldFiles {
     Check-Kept "held for long" $before "0.99.0-rc.1"
     Stop-Scribe
     Check-Setup "held for long, the setup by itself" $SetupRc2 2
+    $why = Setup-Note
+    Check "held for long, the setup by itself: its note names the step and who held the file" ($why -like "*Step: setting the old files aside*held: Scribe.exe*System*") "($why)"
     Check-Kept "held for long, the setup by itself" $before "0.99.0-rc.1"
   } finally { $hold.Dispose() }
   Check-Setup "let go of" $SetupRc2 0
