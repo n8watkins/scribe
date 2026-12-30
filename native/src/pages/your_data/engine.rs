@@ -27,6 +27,7 @@ use scribe_core::{
     settings::AppSettings,
     settings_store,
     transcript::TranscriptSort,
+    usage_stats,
 };
 use serde_json::{Map, Value, json};
 
@@ -49,6 +50,7 @@ pub enum Change {
     KeepNotes(Retention),
     KeepNoteAudio(Retention),
     SaveClips(bool),
+    KeepUsageStats(bool),
 }
 
 /// The stored names of the two audio timers.
@@ -64,13 +66,16 @@ impl Change {
             Change::KeepNotes(_) => "notesRetentionDays",
             Change::KeepNoteAudio(_) => AUDIO_KEYS[1],
             Change::SaveClips(_) => "saveAudioClips",
+            Change::KeepUsageStats(_) => "keepUsageStats",
         }
     }
 
     /// The value stored under [`Self::key`].
     pub fn value(self) -> Value {
         match self {
-            Change::KeepHistory(on) | Change::SaveClips(on) => json!(on),
+            Change::KeepHistory(on) | Change::SaveClips(on) | Change::KeepUsageStats(on) => {
+                json!(on)
+            }
             Change::KeepDictations(r)
             | Change::KeepDictationAudio(r)
             | Change::KeepNotes(r)
@@ -92,6 +97,7 @@ impl Change {
         match self {
             Change::KeepHistory(on) => settings.history_enabled = on,
             Change::SaveClips(on) => settings.save_audio_clips = on,
+            Change::KeepUsageStats(on) => settings.keep_usage_stats = on,
             Change::KeepDictations(r) => {
                 settings.keep_audio_windows();
                 settings.history_retention_days = r;
@@ -160,6 +166,8 @@ pub struct DataSettings {
     pub keep_notes: Retention,
     pub keep_note_audio: AudioRetention,
     pub save_clips: bool,
+    /// Off: no dictation, app, replacement or hotkey is counted.
+    pub keep_usage_stats: bool,
 }
 
 impl DataSettings {
@@ -171,6 +179,7 @@ impl DataSettings {
             keep_notes: settings.notes_retention_days,
             keep_note_audio: settings.notes_audio_retention_days,
             save_clips: settings.save_audio_clips,
+            keep_usage_stats: settings.keep_usage_stats,
         }
     }
 
@@ -183,6 +192,7 @@ impl DataSettings {
             notes_retention_days: self.keep_notes,
             notes_audio_retention_days: self.keep_note_audio,
             save_audio_clips: self.save_clips,
+            keep_usage_stats: self.keep_usage_stats,
             ..AppSettings::default()
         }
     }
@@ -336,6 +346,9 @@ pub trait YourDataEngine: Send + Sync + 'static {
     /// transcript, failed recordings and editor copies, as they were when
     /// the user agreed to it at `confirmed`; notes are kept.
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
+    /// Every daily total, the names of the apps and the counts of the
+    /// hotkeys (`scribe_core::usage_stats::delete_all`).
+    fn delete_usage_stats(&self) -> Result<(), CommandError>;
     /// `export_transcripts`: the saved file's path, or `None` when the save
     /// dialog was cancelled.
     fn export(
@@ -385,7 +398,10 @@ impl YourDataEngine for CoreYourData {
     }
 
     fn past_window(&self, change: Change) -> Result<PastWindow, CommandError> {
-        if matches!(change, Change::KeepHistory(_) | Change::SaveClips(_)) {
+        if matches!(
+            change,
+            Change::KeepHistory(_) | Change::SaveClips(_) | Change::KeepUsageStats(_)
+        ) {
             return Ok(PastWindow::default());
         }
         let state = self.0.backend();
@@ -425,6 +441,10 @@ impl YourDataEngine for CoreYourData {
 
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         data_hygiene::clear_history_confirmed(self.0.backend(), confirmed)
+    }
+
+    fn delete_usage_stats(&self) -> Result<(), CommandError> {
+        usage_stats::delete_all(self.0.backend())
     }
 
     fn export(

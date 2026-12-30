@@ -11,6 +11,7 @@ use crate::assistants::suggestions::{self, Place};
 use crate::core::test_core::TestCore;
 use crate::data_hygiene;
 use crate::github_backup::fake_github::FakeGitHub;
+use crate::usage_stats::tests::{have_secrets, tells_secrets};
 
 const REPO: &str = "alice/notes";
 
@@ -607,5 +608,19 @@ fn clearing_and_age_leave_the_backup_as_it_is() {
     backup.sync_now();
     let all = backup.all();
     assert!(all.contains("\ncleared\n") && all.contains("a cleared note"));
+    backup.done();
+}
+
+/// The usage stats are for this computer alone.
+#[test]
+fn the_backup_has_none_of_the_usage_stats() {
+    let backup = Backup::new();
+    let entry = Transcript::new_last_buffer("the small lamp", Some(900), None, None).unwrap();
+    backup.save(&entry);
+    have_secrets(&backup.db(), entry.created_at.date_naive());
+    backup.sync_now();
+    let all = backup.all();
+    assert!(all.contains("the small lamp"), "{all}");
+    assert!(!tells_secrets(&all), "{all}");
     backup.done();
 }

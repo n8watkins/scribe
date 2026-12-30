@@ -449,6 +449,7 @@ impl PageShell for Shell {
             danger,
             start_on_cancel: false,
             busy: false,
+            option: Default::default(),
         };
         with_frame(|frame| {
             frame.ask(

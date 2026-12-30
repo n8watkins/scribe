@@ -101,7 +101,7 @@ fn clearing_history_on_your_data_removes_the_backup() {
         assert!(page.model().switch_backup.is_some(), "{action}");
         match action {
             "last transcript" => page.clear_last(),
-            "all history" => page.clear_history(|ok| assert!(ok)),
+            "all history" => page.clear_history(false, |ok| assert!(ok)),
             _ => page.set(Change::KeepHistory(false)),
         }
         page.wait_jobs();

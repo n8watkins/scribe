@@ -92,6 +92,7 @@ static TEST_HEAP: test_heap::Counting = test_heap::Counting;
 pub mod text_replace;
 pub mod transcript;
 pub mod updates;
+pub mod usage_stats;
 pub mod voice;
 pub mod voice_files;
 pub mod whisper;

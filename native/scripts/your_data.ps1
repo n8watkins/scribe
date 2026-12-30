@@ -102,8 +102,8 @@ function Times-Shown($h) {
 }
 
 # Every control of the page, in the order Tab reaches them.
-$TAB_ORDER = @("Keep history") + $TIMES + @("Save audio", "Open the audio folder", "Open the data folder", "Open the models folder", "Open the logs folder",
-  "Open the failed recordings folder", "Delete last transcript", "Delete all audio", "Delete all history", "Export format", "What to export", $EXPORT, $CHOOSE)
+$TAB_ORDER = @("Keep history") + $TIMES + @("Save audio", "Keep usage stats", "Open the audio folder", "Open the data folder", "Open the models folder", "Open the logs folder",
+  "Open the failed recordings folder", "Delete usage stats", "Delete last transcript", "Delete all audio", "Delete all history", "Export format", "What to export", $EXPORT, $CHOOSE)
 
 # ---- the proofs ------------------------------------------------------------------
 function Run-Proofs {
@@ -151,9 +151,11 @@ function Run-Proofs {
     $shown = $first -eq "Forever, 30 days, Forever, 30 days" -and $then -eq "365 days, 90 days, 365 days, 7 days"
     Click-El (Control $h "Save audio"); $clips = Heard "set saveAudioClips=false"
     Press "Space"; $clipsBack = Heard "set saveAudioClips=true"
+    Press "Tab"; Press "Space"; $stats = Heard "set keepUsageStats=false"
+    Press "Space"; $stats = $stats -and (Heard "set keepUsageStats=true")
     Click-El (Control $h "Keep history"); $on = Heard "set historyEnabled=true"
-    $ok = $off -and $note -and $text -and $audio -and $notes -and $noteAudio -and $shown -and $clips -and $clipsBack -and $on
-    Check "D" "settings" "The History card's settings and four times, by mouse and keyboard, each reach the engine" (Verdict $ok) "Keep history off by click: $off (its note in the tree: $note); by Tab and the arrows, dictation text $text and audio $audio, note text $notes and audio $noteAudio; shown before '$first', after '$then'; Save audio by click $clips and back by Space $clipsBack; Keep history on again $on"
+    $ok = $off -and $note -and $text -and $audio -and $notes -and $noteAudio -and $shown -and $clips -and $clipsBack -and $stats -and $on
+    Check "D" "settings" "The History card's settings and four times, by mouse and keyboard, each reach the engine" (Verdict $ok) "Keep history off by click: $off (its note in the tree: $note); by Tab and the arrows, dictation text $text and audio $audio, note text $notes and audio $noteAudio; shown before '$first', after '$then'; Save audio by click $clips and back by Space $clipsBack; Keep usage stats off and on by Tab and Space $stats; Keep history on again $on"
   }
 
   Try-Check "D" "old-install" "An older install's audio keeps its time when its text is kept forever" {
@@ -226,8 +228,18 @@ function Run-Proofs {
     Click-El (Btn $h "Delete all history"); Start-Sleep -Milliseconds 400; Press "Tab"; Press "Enter"
     $cleared = Heard "clear-history"; Start-Sleep -Milliseconds 400
     $closed = -not (Find-El $h "Clear transcript history?" "Group")
-    $ok = $last -and $audio -and $dialog -and $f.name -eq "Cancel" -and $kept -and $cleared -and $closed
-    Check "D" "deletes" "Last transcript, and All audio and All history with their danger dialogs" (Verdict $ok) "Last transcript by click: $last; All audio asked $asked with $(Short $g) focused, Escape kept everything $audioKept, then a click, Tab and Enter deleted: $audio; All history by keyboard opened the dialog $dialog with $(Short $f) focused; Escape kept everything: $kept; a click, Tab and Enter cleared: $cleared and closed it: $closed"
+    # The usage stats: kept by that clear, their own button, and the choice
+    # in the clear's dialog (Tab from the confirm button, Space).
+    $statsKept = (Times "delete-usage-stats") -eq 0
+    Click-El (Btn $h "Delete usage stats"); Start-Sleep -Milliseconds 400
+    $statsAsked = [bool](Find-El $h "Delete usage stats?" "Group"); $s = Focused
+    Press "Tab"; Press "Enter"; $statsGone = Heard "delete-usage-stats"; Start-Sleep -Milliseconds 400
+    Click-El (Btn $h "Delete all history"); Start-Sleep -Milliseconds 400
+    Press "Tab"; Press "Tab"; $box = Focused; Press "Space"; Shot-Client $h "clear-stats" | ForEach-Object { $_.Dispose() }
+    Press "Tab" @("Shift"); Press "Enter"; $both = (Heard "clear-history" 2) -and (Heard "delete-usage-stats" 2); Start-Sleep -Milliseconds 400
+    $statsOk = $statsKept -and $statsAsked -and $s.name -eq "Cancel" -and $statsGone -and $box.name -eq "Also delete usage stats" -and $both
+    $ok = $statsOk -and $last -and $audio -and $dialog -and $f.name -eq "Cancel" -and $kept -and $cleared -and $closed
+    Check "D" "deletes" "Last transcript, and All audio and All history with their danger dialogs" (Verdict $ok) "Last transcript by click: $last; All audio asked $asked with $(Short $g) focused, Escape kept everything $audioKept, then a click, Tab and Enter deleted: $audio; All history by keyboard opened the dialog $dialog with $(Short $f) focused; Escape kept everything: $kept; a click, Tab and Enter cleared: $cleared and closed it: $closed; that kept the usage stats: $statsKept; their own button asked $statsAsked with $(Short $s) focused and deleted them: $statsGone; the clear's choice $(Short $box), ticked with Space, took them too: $both"
   }
 
   Try-Check "D" "export" "Export asks for the format and scope chosen and says where it went" {

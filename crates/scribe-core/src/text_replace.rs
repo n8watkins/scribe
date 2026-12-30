@@ -38,6 +38,17 @@ pub struct TextReplacement {
 /// mixes byte offsets between a lowercased copy and the original (which would be
 /// unsound: `char::to_lowercase` is not length-preserving, e.g. `İ`).
 pub fn apply(text: &str, replacements: &[TextReplacement]) -> String {
+    apply_counting(text, replacements, |_, _| {})
+}
+
+/// [`apply`], telling `changed` of each replacement that changed something, and
+/// how many times. One that found its own result ("Scribe" for "scribe", said
+/// at the start of a sentence) changed nothing.
+pub fn apply_counting(
+    text: &str,
+    replacements: &[TextReplacement],
+    mut changed: impl FnMut(&TextReplacement, usize),
+) -> String {
     // Longest `from` first; skip empty/whitespace-only entries. Sorting a
     // clone of the references keeps the caller's Vec order untouched.
     let mut ordered: Vec<&TextReplacement> = replacements
@@ -48,7 +59,10 @@ pub fn apply(text: &str, replacements: &[TextReplacement]) -> String {
 
     let mut text = IndexedText::new(text.chars().collect());
     for replacement in ordered {
-        text.replace(&replacement.from, &replacement.to);
+        let times = text.replace(&replacement.from, &replacement.to);
+        if times > 0 {
+            changed(replacement, times);
+        }
     }
     text.chars.into_iter().collect()
 }
@@ -86,11 +100,14 @@ impl IndexedText {
     /// before it is left. Everything is counted in the original chars, so no
     /// byte offset is ever taken from a lowercased copy (which would be
     /// unsound: `to_lowercase` can change a char's byte width).
-    fn replace(&mut self, needle: &str, replacement: &str) {
+    ///
+    /// Returns how many of them the text did not have that way already.
+    fn replace(&mut self, needle: &str, replacement: &str) -> usize {
         let needle: Vec<char> = needle.chars().collect();
         let Some(starts) = self.starts.get(&first_word(&needle)) else {
-            return;
+            return 0;
         };
+        let mut changed = 0;
         let chars = &self.chars;
         let mut out = Vec::new();
         let mut copied = 0; // the chars before it are in `out`
@@ -104,6 +121,8 @@ impl IndexedText {
             if chars.get(end).is_none_or(|after| !after.is_alphanumeric()) {
                 out.extend_from_slice(&chars[copied..start]);
                 out.extend(replacement.chars());
+                let same = chars[start..end].iter().copied().eq(replacement.chars());
+                changed += usize::from(!same);
                 copied = end;
             }
         }
@@ -111,6 +130,7 @@ impl IndexedText {
             out.extend_from_slice(&chars[copied..]);
             *self = Self::new(out);
         }
+        changed
     }
 }
 
@@ -187,6 +207,18 @@ mod tests {
             ),
             "send a@b.com"
         );
+    }
+
+    #[test]
+    fn what_changed_is_counted() {
+        let rules = [rep("scribe", "Scribe"), rep("no", "know"), rep("x", "y")];
+        let mut counted = Vec::new();
+        let text = apply_counting("Scribe, scribe: no no SCRIBE", &rules, |rule, times| {
+            counted.push((rule.from.clone(), times));
+        });
+        assert_eq!(text, "Scribe, Scribe: know know Scribe");
+        // The first was that way already.
+        assert_eq!(counted, [("scribe".to_string(), 2), ("no".to_string(), 2)]);
     }
 
     #[test]
