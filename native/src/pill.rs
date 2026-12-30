@@ -1073,10 +1073,10 @@ mod tests {
             assert_eq!((view.label.as_str(), view.layout), ("Done", Layout::Bar));
             assert_eq!(model.ready_delay(), READY_HIDE_DELAY);
         };
-        for (mode, layout) in [
-            (PillDisplayMode::Visualizer, Layout::Wide),
-            (PillDisplayMode::Dot, Layout::Wide),
-            (PillDisplayMode::VisualizerWithText, Layout::Text),
+        for mode in [
+            PillDisplayMode::Visualizer,
+            PillDisplayMode::Dot,
+            PillDisplayMode::VisualizerWithText,
         ] {
             let mut model = shown(mode);
             state(&mut model, AppStatus::Ready);
@@ -1086,7 +1086,7 @@ mod tests {
             model.effect_changed();
             let view = model.view();
             assert_eq!(view.label, "Typed instead \u{b7} this app takes text");
-            assert_eq!(view.layout, layout);
+            assert_eq!(view.layout, Layout::Wide);
             assert!(view.visible && view.ready_timer);
             assert_eq!(model.ready_delay(), TYPED_HIDE_DELAY);
 

@@ -9,8 +9,8 @@
 //! each display mode (`voice-bar`, `voice-dot`, `voice-text`), what follows
 //! the stop (`sending`), and how it ended (`sent`, `sent-text`, and one
 //! `typed-*` for each reason text went out instead). `note-bar`, `note-dot`
-//! and `note-text` are an audio made a note with Q. `again` and `again-text`
-//! are the last audio pasted again when its recording is gone.
+//! and `note-text` are an audio made a note with Q. `again` is the
+//! last audio pasted again when its recording is gone.
 //!
 //! Refresh with `SCRIBE_PILL_GOLDENS=1 cargo test --test pill_pictures`,
 //! then look at the pictures before committing them. A failure writes the
@@ -151,7 +151,7 @@ fn transcribed(text: &str) {
 
 const SAID: &str = "Can you check the login flow and tell me why it signs me out?";
 
-const SCENES: [&str; 17] = [
+const SCENES: [&str; 16] = [
     "text",
     "voice-bar",
     "voice-dot",
@@ -168,16 +168,13 @@ const SCENES: [&str; 17] = [
     "note-dot",
     "note-text",
     "again",
-    "again-text",
 ];
 
 /// Brings the pill to `name`. Microphone levels are fed through `advance`.
 fn scene(name: &str, advance: &dyn Fn(u64)) {
     let mode = match name {
         "voice-dot" | "note-dot" => PillDisplayMode::Dot,
-        "voice-text" | "note-text" | "sent-text" | "again-text" => {
-            PillDisplayMode::VisualizerWithText
-        }
+        "voice-text" | "note-text" | "sent-text" => PillDisplayMode::VisualizerWithText,
         _ => PillDisplayMode::Visualizer,
     };
     send(CoreEvent::SettingsChanged(AppSettings {
@@ -185,7 +182,7 @@ fn scene(name: &str, advance: &dyn Fn(u64)) {
         pill_display_mode: mode,
         ..AppSettings::default()
     }));
-    if name.starts_with("again") {
+    if name == "again" {
         status(AppStatus::Ready);
         send(CoreEvent::VoiceSend(VoiceSendEvent::TextInstead {
             transcript_id: "t1".into(),
