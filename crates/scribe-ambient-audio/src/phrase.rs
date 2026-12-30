@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use chrono::NaiveDate;
 use uuid::Uuid;
 
 use crate::{
@@ -287,7 +288,12 @@ pub fn recover(
     known: &dyn Fn(Uuid) -> bool,
 ) -> io::Result<Vec<Phrase>> {
     let mut found = Vec::new();
-    let days = names(&folder.join("audio"))?;
+    let mut days = names(&folder.join("audio"))?;
+    // Windows may put files of its own there.
+    days.retain(|day| {
+        NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok()
+            && folder.join("audio").join(day).is_dir()
+    });
     for day in days.iter().rev().take(DAYS_BACK).rev() {
         for name in names(&folder.join("audio").join(day))? {
             let id = name
@@ -324,7 +330,11 @@ pub fn recover(
         }
         match mend(&file, longest) {
             Ok(Some(mended)) => {
-                let heard = scores(&file, rules, scorer)?;
+                // One that can't be scored is worth a try at its text.
+                let heard = scores(&file, rules, scorer).unwrap_or_else(|error| {
+                    log::error!("The phrase {path} can't be scored: {error}");
+                    (1.0, Duration::ZERO)
+                });
                 phrases.push(Phrase {
                     id: *id,
                     start: mended.start,
@@ -339,15 +349,22 @@ pub fn recover(
                 });
             }
             // Nothing in it.
-            Ok(None) => fs::remove_file(&file)?,
+            Ok(None) => remove(&file),
             // One bad file must not keep the rest from being found.
             Err(error) => log::error!("The phrase {path} can't be recovered: {error}"),
         }
     }
     for at in redundant {
-        fs::remove_file(folder.join(&found[at].1))?;
+        remove(&folder.join(&found[at].1));
     }
     Ok(phrases)
+}
+
+/// A file another program holds is found again at the next start.
+fn remove(file: &Path) {
+    if let Err(error) = fs::remove_file(file) {
+        log::warn!("{} can't be removed yet: {error}", file.display());
+    }
 }
 
 /// The names in a folder, in order; none when there is no such folder.
@@ -548,5 +565,33 @@ mod tests {
         assert_eq!(find(folder.path(), &[]), []);
         assert!(!empty.exists() && damaged.exists());
         assert!(day.join("notes.txt").exists());
+    }
+
+    /// Damage in one phrase's first sound: that file stays, for it has more,
+    /// and the others are found, whatever else lies in the folder.
+    #[test]
+    fn a_damaged_phrase_is_kept_and_keeps_none_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for start in [0, 100_000] {
+            let mut saver = saver(folder.path());
+            let cuts = vec![Cut::Begin { start }, Cut::Sound(sound(50_000))];
+            feed(&mut saver, cuts);
+            paths.push(saver.open.as_ref().unwrap().path.clone());
+            std::mem::forget(saver);
+        }
+        for name in ["desktop.ini", "x", "y", "z"] {
+            fs::write(folder.path().join("audio").join(name), "Windows").unwrap();
+        }
+        let damaged = folder.path().join(&paths[0]);
+        let mut bytes = fs::read(&damaged).unwrap();
+        // The headers are some 170 bytes, and the first page some 1,500.
+        bytes[600] ^= 0xff;
+        fs::write(&damaged, &bytes).unwrap();
+
+        let found = find(folder.path(), &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, paths[1]);
+        assert_eq!(fs::read(&damaged).unwrap(), bytes);
     }
 }

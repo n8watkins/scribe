@@ -413,9 +413,18 @@ pub(crate) fn extent(path: &Path) -> io::Result<Extent> {
     })
 }
 
+/// Whether a whole page of the stream is anywhere in `bytes`.
+fn goes_on(bytes: &[u8], serial: u32) -> bool {
+    bytes
+        .windows(5)
+        .enumerate()
+        .filter(|(_, mark)| mark == b"OggS\0")
+        .any(|(at, _)| ogg::read_page(&bytes[at..]).is_some_and(|page| page.serial == serial))
+}
+
 /// Finishes a file a crash left, after at most `longest` samples; one that
-/// was finished stays as it is. `None` when
-/// there is no sound in it.
+/// was finished stays as it is. `None` when there is no sound in it, so the
+/// caller may remove it; a damaged one that may still hold sound is an error.
 pub(crate) fn mend(path: &Path, longest: u64) -> io::Result<Option<Mended>> {
     let mut file: File = OpenOptions::new().read(true).write(true).open(path)?;
     let mut bytes = Vec::new();
@@ -428,9 +437,13 @@ pub(crate) fn mend(path: &Path, longest: u64) -> io::Result<Option<Mended>> {
         Err(error) => return Err(error),
     };
     let length = parsed.length.min(longest);
-    let Some(start) = parsed.start.filter(|_| length > 0) else {
+    if parsed.length == 0 && goes_on(&bytes[parsed.end as usize..], parsed.serial) {
+        return Err(damaged("its first sound can't be read, but more follows"));
+    }
+    if length == 0 {
         return Ok(None);
-    };
+    }
+    let start = parsed.start.ok_or_else(|| damaged("no start time"))?;
     let whole = parsed.finished && parsed.end == bytes.len() as u64;
     let size = if whole && length == parsed.length {
         parsed.end
