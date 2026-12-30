@@ -401,10 +401,7 @@ fn a_file_someone_holds_is_erased_later_and_not_taken_in_again() {
     assert!(!erased.log_held && audio.exists());
 
     let mut room = room.restart();
-    let recovered = room
-        .store
-        .recover(None, |stray| panic!("{} is deleted", stray.path))
-        .unwrap();
+    let recovered = room.store.recover().unwrap();
     assert!(!recovered.erased && audio.exists());
     drop(held);
     assert!(!room.on_disk("turnips"));
@@ -534,4 +531,30 @@ fn with_audio_off_each_file_goes_once_its_text_exists() {
     let audio = room.path(&room.get(waiting).audio.unwrap());
     let _ = room.store.keep(off, now).unwrap();
     assert!(!audio.exists());
+}
+
+#[test]
+fn on_a_full_drive_only_sound_that_has_its_text_goes() {
+    let mut room = Room::new();
+    let done = room.say("09:00", "one");
+    let waiting = room.hear("09:01", Arrival::Pending);
+    let faint = room.hear("09:02", Arrival::Faint);
+    let noise = room.hear("09:03", Arrival::Pending);
+    room.store.finish_phrase(noise, &Outcome::NoText).unwrap();
+    let made_up = room.hear("09:04", Arrival::Pending);
+    let outcome = Outcome::Filtered("thank you for watching".into());
+    room.store.finish_phrase(made_up, &outcome).unwrap();
+    let dictated = room.hear("09:05", Arrival::Held);
+    room.dictate("h1", "09:05", "09:06", "a letter", &[dictated]);
+    let old = room.say("08:00", "not asked for");
+
+    let paths = [done, waiting, faint, noise, made_up, dictated, old]
+        .map(|phrase| room.path(&room.get(phrase).audio.unwrap()));
+    room.store
+        .drop_audio(&[done, waiting, faint, noise, made_up, dictated])
+        .unwrap();
+    let there = paths.map(|path| path.exists());
+    assert_eq!(there, [false, true, true, true, true, false, true]);
+    assert_eq!(room.get(done).audio, None);
+    assert_eq!(room.get(done).text.as_deref(), Some("one"));
 }

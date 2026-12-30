@@ -4230,6 +4230,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "scribe-ambient"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crossbeam-channel",
+ "hound",
+ "log",
+ "rusqlite",
+ "scribe-ambient-audio",
+ "scribe-ambient-store",
+ "tempfile",
+]
+
+[[package]]
 name = "scribe-ambient-audio"
 version = "0.1.0"
 dependencies = [

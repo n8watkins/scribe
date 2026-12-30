@@ -1,0 +1,22 @@
+[package]
+name = "scribe-ambient"
+# Not the app's version: nothing outside this repo uses the crate.
+version = "0.1.0"
+description = "The engine of Scribe's all-day listening: it joins the microphone, the database and the speech engine."
+authors = ["Nat Atkins"]
+license = "MIT"
+edition = "2021"
+publish = false
+
+[dependencies]
+log = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+crossbeam-channel = "0.5"
+scribe-ambient-audio = { path = "../scribe-ambient-audio" }
+scribe-ambient-store = { path = "../scribe-ambient-store" }
+
+[dev-dependencies]
+tempfile = "3"
+# For the audio crate's fakes, which the tests share.
+hound = "3.5"
+rusqlite = { version = "0.41", features = ["bundled"] }

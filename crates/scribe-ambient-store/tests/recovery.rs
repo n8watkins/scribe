@@ -3,112 +3,68 @@
 
 mod common;
 
-use chrono::{NaiveDate, TimeDelta};
+use chrono::TimeDelta;
 use common::{at, utc, Room};
 use scribe_ambient_store::*;
 use uuid::Uuid;
 
-/// Every file lasted 10 seconds.
-fn ten_seconds(stray: &StrayAudio) -> Option<Rescued> {
-    Some(Rescued {
-        ended_at: stray.started_at.to_utc() + TimeDelta::seconds(10),
-        source: Source::Room,
-        audio: stray.path.clone(),
-    })
-}
-
 #[test]
-fn a_file_without_a_phrase_is_taken_in_and_waits_for_its_text() {
+fn a_phrase_is_known_once_it_was_stored_and_also_when_it_is_deleted() {
     let mut room = Room::new();
-    room.say("09:00", "one");
-    let uuid = Uuid::new_v4();
-    let path = room.record(at("09:01"), uuid);
-    let mut room = room.restart();
-    let recovered = room.store.recover(None, ten_seconds).unwrap();
-    assert_eq!(recovered.taken_in.len(), 1);
-    assert!(recovered.erased);
-    let phrase = room.get(recovered.taken_in[0]);
-    assert_eq!(phrase.uuid, uuid.to_string());
-    assert_eq!(phrase.state, State::Pending);
-    assert_eq!(phrase.started_at, at("09:01"));
-    assert_eq!(phrase.audio, Some(path));
-    assert_eq!(room.day().conversations.len(), 1);
-    // The next start finds nothing more.
-    let again = room.restart().store.recover(None, ten_seconds).unwrap();
-    assert!(again.taken_in.is_empty());
+    let stored = room.phrase(at("09:00"), 10, Arrival::Pending);
+    let deleted = room.phrase(at("09:01"), 10, Arrival::Pending);
+    let mut ids = Vec::new();
+    for phrase in [&stored, &deleted] {
+        assert!(!room.store.knows(phrase.uuid).unwrap());
+        match room.store.add_phrase(phrase).unwrap() {
+            Added::Kept(id) => ids.push(id),
+            Added::Deleted => panic!(),
+        }
+    }
+    let deletion = room.delete(&[Item::Phrase(ids[1])]);
+    assert!(room.store.knows(deleted.uuid).unwrap());
+    let _ = room.store.erase(deletion.id).unwrap();
+    let room = room.restart();
+    assert!(room.store.knows(stored.uuid).unwrap());
+    assert!(room.store.knows(deleted.uuid).unwrap());
+    assert!(!room.store.knows(Uuid::new_v4()).unwrap());
 }
 
 #[test]
-fn an_unfinished_file_can_be_repaired_under_another_name() {
-    let mut room = Room::new();
-    let uuid = Uuid::new_v4();
-    let part = audio_path(at("09:01"), uuid, "opus.part");
-    let whole = room.record(at("09:01"), uuid);
-    std::fs::rename(room.path(&whole), room.path(&part)).unwrap();
-    let folder = room.path("");
-    let recovered = room
-        .store
-        .recover(None, |stray| {
-            assert_eq!(stray.path, part);
-            std::fs::rename(folder.join(&stray.path), folder.join(&whole)).unwrap();
-            Some(Rescued {
-                audio: whole.clone(),
-                ..ten_seconds(stray)?
-            })
-        })
-        .unwrap();
-    let phrase = room.get(recovered.taken_in[0]);
-    assert_eq!(phrase.audio, Some(whole));
-}
-
-#[test]
-fn what_cannot_be_read_and_what_is_not_ours_stays() {
+fn what_nobody_could_read_and_what_is_not_ours_stays() {
     let mut room = Room::new();
     let broken = room.record(at("09:01"), Uuid::new_v4());
-    let backwards = room.record(at("09:02"), Uuid::new_v4());
     let foreign = room.path("audio/2026-12-28/shopping.txt");
     std::fs::write(&foreign, "list").unwrap();
     std::fs::create_dir_all(room.path("audio/other")).unwrap();
-    let recovered = room
-        .store
-        .recover(None, |stray| {
-            if stray.path == broken {
-                return None;
-            }
-            Some(Rescued {
-                ended_at: utc("08:00"),
-                ..ten_seconds(stray)?
-            })
-        })
-        .unwrap();
-    assert_eq!(recovered.unreadable, [broken.clone(), backwards]);
+    let recovered = room.store.recover().unwrap();
+    assert_eq!(recovered.deleted, 0);
     assert!(room.path(&broken).exists() && foreign.exists());
     assert!(room.day().phrases.is_empty());
 }
 
 #[test]
-fn a_file_from_deleted_minutes_is_erased_and_not_taken_in() {
+fn a_file_from_deleted_minutes_is_erased() {
     let mut room = Room::new();
     let deletion = room.delete_range("09:00", "09:10");
     let _ = room.store.erase(deletion.id).unwrap();
+    // Never opened, so it may as well be a damaged one.
     let inside = room.record(at("09:05"), Uuid::new_v4());
     // It began before them and reached into them.
-    let across = room.record(at("08:59:55"), Uuid::new_v4());
-    let after = room.record(at("09:10"), Uuid::new_v4());
+    let across = room.phrase(at("08:59:55"), 10, Arrival::Pending);
+    let after = room.phrase(at("09:10"), 10, Arrival::Pending);
     let mut room = room.restart();
-    let mut asked = Vec::new();
-    let recovered = room
-        .store
-        .recover(None, |stray| {
-            asked.push(stray.path.clone());
-            ten_seconds(stray)
-        })
-        .unwrap();
-    assert_eq!((recovered.deleted, recovered.taken_in.len()), (2, 1));
-    // Not even opened.
-    assert!(!asked.contains(&inside));
-    assert!(!room.path(&inside).exists() && !room.path(&across).exists());
-    assert!(room.path(&after).exists());
+    assert_eq!(room.store.add_phrase(&across).unwrap(), Added::Deleted);
+    assert!(matches!(
+        room.store.add_phrase(&after).unwrap(),
+        Added::Kept(_)
+    ));
+    let recovered = room.store.recover().unwrap();
+    assert!(recovered.erased);
+    assert!(!room.path(&inside).exists());
+    assert!(!room.path(&across.audio.unwrap()).exists());
+    assert!(room.path(&after.audio.unwrap()).exists());
+    assert_eq!(room.day().phrases.len(), 1);
 }
 
 #[test]
@@ -122,24 +78,28 @@ fn a_deleted_phrase_whose_file_turns_up_again_is_erased() {
     let _ = room.store.erase(deletion.id).unwrap();
     // A restored backup, say.
     let path = room.record(at("09:00"), phrase.uuid);
-    let recovered = room
-        .store
-        .recover(None, |_| panic!("it is deleted"))
-        .unwrap();
+    let recovered = room.store.recover().unwrap();
     assert_eq!(recovered.deleted, 1);
     assert!(!room.path(&path).exists());
     assert_eq!(room.store.add_phrase(&phrase).unwrap(), Added::Deleted);
 }
 
 #[test]
-fn only_the_days_asked_for_are_looked_through() {
+fn only_the_newest_three_days_are_looked_through() {
     let mut room = Room::new();
-    let old = room.record(at("09:00") - TimeDelta::days(3), Uuid::new_v4());
-    room.record(at("09:00"), Uuid::new_v4());
-    let since = NaiveDate::from_ymd_opt(2026, 12, 27);
-    let recovered = room.store.recover(since, ten_seconds).unwrap();
-    assert_eq!(recovered.taken_in.len(), 1);
-    assert!(room.path(&old).exists());
+    let mut paths = Vec::new();
+    for days in 0..4 {
+        let phrase = room.phrase(at("09:00") - TimeDelta::days(days), 10, Arrival::Pending);
+        let Added::Kept(id) = room.store.add_phrase(&phrase).unwrap() else {
+            panic!()
+        };
+        let deletion = room.delete(&[Item::Phrase(id)]);
+        let _ = room.store.erase(deletion.id).unwrap();
+        paths.push(room.record(phrase.started_at, phrase.uuid));
+    }
+    assert_eq!(room.store.recover().unwrap().deleted, 3);
+    let there: Vec<bool> = paths.iter().map(|path| room.path(path).exists()).collect();
+    assert_eq!(there, [false, false, false, true]);
 }
 
 #[test]
@@ -148,7 +108,7 @@ fn a_phrase_whose_sound_is_gone_does_not_wait_forever() {
     let lost = room.hear("09:00", Arrival::Pending);
     let fine = room.hear("09:01", Arrival::Pending);
     std::fs::remove_file(room.path(&room.get(lost).audio.unwrap())).unwrap();
-    let recovered = room.store.recover(None, ten_seconds).unwrap();
+    let recovered = room.store.recover().unwrap();
     assert_eq!(recovered.lost, 1);
     assert_eq!(room.get(lost).state, State::Failed);
     assert_eq!(room.store.next_pending().unwrap().unwrap().id, fine);
@@ -156,43 +116,21 @@ fn a_phrase_whose_sound_is_gone_does_not_wait_forever() {
 }
 
 #[test]
-fn sound_that_was_out_of_reach_is_kept_and_waits_again() {
+fn sound_that_was_out_of_reach_waits_again_when_it_is_back() {
     let mut room = Room::new();
     let phrase = room.hear("09:00", Arrival::Pending);
     let path = room.get(phrase).audio.unwrap();
     let elsewhere = room.path("elsewhere.opus");
     std::fs::rename(room.path(&path), &elsewhere).unwrap();
-    assert_eq!(room.store.recover(None, ten_seconds).unwrap().lost, 1);
+    assert_eq!(room.store.recover().unwrap().lost, 1);
 
     std::fs::rename(&elsewhere, room.path(&path)).unwrap();
     let mut room = room.restart();
-    let recovered = room.store.recover(None, |_| panic!("it is known")).unwrap();
-    assert_eq!(recovered.lost, 0);
+    let recovered = room.store.recover().unwrap();
+    assert_eq!((recovered.lost, recovered.back), (0, 1));
     assert!(room.path(&path).exists());
     let found = room.get(phrase);
     assert_eq!((found.state, found.audio), (State::Pending, Some(path)));
-}
-
-#[test]
-fn a_renamed_file_is_found_and_a_second_one_is_removed() {
-    let mut room = Room::new();
-    let one = room.phrase(at("09:00"), 10, Arrival::Pending);
-    let two = room.phrase(at("09:01"), 10, Arrival::Pending);
-    for phrase in [&one, &two] {
-        room.store.add_phrase(phrase).unwrap();
-    }
-    let renamed = audio_path(at("09:00"), one.uuid, "ogg");
-    std::fs::rename(room.path(one.audio.as_ref().unwrap()), room.path(&renamed)).unwrap();
-    let second = audio_path(at("09:01"), two.uuid, "part");
-    std::fs::write(room.path(&second), "half").unwrap();
-    let recovered = room
-        .store
-        .recover(None, |_| panic!("both are known"))
-        .unwrap();
-    assert_eq!(recovered.lost, 0);
-    assert_eq!(room.day().phrases[0].audio, Some(renamed));
-    assert_eq!(room.day().phrases[1].audio, two.audio);
-    assert!(!room.path(&second).exists());
 }
 
 #[test]
@@ -200,7 +138,7 @@ fn held_phrases_are_the_apps_to_decide() {
     let mut room = Room::new();
     let held = room.hear("09:00", Arrival::Held);
     let mut room = room.restart();
-    let recovered = room.store.recover(None, ten_seconds).unwrap();
+    let recovered = room.store.recover().unwrap();
     assert_eq!(recovered.held, [held]);
     assert!(room.day().phrases.is_empty());
     room.store.release(&recovered.held).unwrap();
@@ -213,7 +151,54 @@ fn quitting_before_the_time_to_undo_is_over_finishes_the_deletion() {
     let one = room.say("09:00", "turnips");
     room.delete(&[Item::Phrase(one)]);
     let mut room = room.restart();
-    assert!(room.store.recover(None, ten_seconds).unwrap().erased);
+    assert!(room.store.recover().unwrap().erased);
     assert!(!room.on_disk("turnips"));
     assert!(room.day().phrases.is_empty());
+}
+
+#[test]
+fn a_stretch_told_twice_is_one() {
+    let mut room = Room::new();
+    let reason = Some(Reason::NotRunning);
+    for to in ["09:05", "09:07", "09:06"] {
+        room.store
+            .add_stretch(StretchKind::Gap, reason, at("09:00"), utc(to))
+            .unwrap();
+    }
+    let stretches = room.day().stretches;
+    assert_eq!(stretches.len(), 1);
+    assert_eq!(stretches[0].ended_at.unwrap(), utc("09:07"));
+    assert!(room.store.open_stretches().unwrap().is_empty());
+}
+
+#[test]
+fn what_is_remembered_survives_a_restart() {
+    let mut room = Room::new();
+    assert_eq!(room.store.recall("mode").unwrap(), None);
+    room.store.remember("mode", Some("on")).unwrap();
+    room.store.remember("mode", Some("paused")).unwrap();
+    room.store.remember("other", Some("1")).unwrap();
+    room.store.remember("other", None).unwrap();
+    let room = room.restart();
+    assert_eq!(room.store.recall("mode").unwrap().unwrap(), "paused");
+    assert_eq!(room.store.recall("other").unwrap(), None);
+}
+
+#[test]
+fn a_dictation_is_found_by_its_time_also_while_it_is_being_deleted() {
+    let mut room = Room::new();
+    let id = room.dictate("h1", "09:00", "09:02", "a letter", &[]);
+    let over = |room: &Room, from, to| room.store.dictations_over(utc(from), utc(to)).unwrap();
+    let found = [DictationSpan {
+        id,
+        started_at: utc("09:00"),
+        ended_at: utc("09:02"),
+    }];
+    assert_eq!(over(&room, "09:01", "09:05"), found);
+    assert!(over(&room, "09:02", "09:05").is_empty());
+    assert!(over(&room, "08:00", "09:00").is_empty());
+    let deletion = room.delete(&[Item::Dictation(id)]);
+    assert_eq!(over(&room, "09:01", "09:05"), found);
+    let _ = room.store.erase(deletion.id).unwrap();
+    assert!(over(&room, "09:01", "09:05").is_empty());
 }

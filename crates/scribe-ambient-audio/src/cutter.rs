@@ -73,6 +73,10 @@ impl Default for Rules {
 const QUIET_STEP: usize = RATE as usize / 100;
 const QUIET_STEPS: usize = 10;
 
+/// Enough for the soft beginning of a word, and too little to make a short
+/// phrase look as if it began before the cut: 0.2 s.
+const CUT_LEAD: u64 = RATE as u64 / 5;
+
 /// What a finished phrase is, in samples since the start of the stream.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ended {
@@ -189,11 +193,15 @@ impl Cutter {
 
     /// Ends the phrase being spoken, if there is one, with the sound heard
     /// so far. The stream goes on; if the voice does too, the next phrase
-    /// begins right where this one ended.
+    /// begins right where this one ended. If nobody speaks just now, the next
+    /// phrase reaches back over this moment by [`CUT_LEAD`] at most, so that
+    /// it belongs to what comes after the cut.
     pub fn end_phrase(&mut self, out: &mut Vec<Cut>) {
-        let Some(phrase) = &self.phrase else { return };
-        let end = self.keep_until(phrase, self.scored);
-        self.end_at(end, Why::Asked, out);
+        if let Some(phrase) = &self.phrase {
+            let end = self.keep_until(phrase, self.scored);
+            self.end_at(end, Why::Asked, out);
+        }
+        self.not_before(self.scored.saturating_sub(CUT_LEAD));
     }
 
     /// The stream is over: scores what is left of it (filled up with zeros,

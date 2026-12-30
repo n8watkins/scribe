@@ -52,11 +52,11 @@ fn it_listens_on_its_own_until_it_is_stopped_or_dropped() {
             sink.sound(tenth.to_vec(), Duration::ZERO);
         }
     };
-    service.start();
+    service.start().unwrap();
     speak(ROOM, 0.5);
     speak(VOICE, 1.0);
     // Stopped when the call returns, with the phrase already told.
-    service.stop(Reason::Paused);
+    service.stop(Reason::Paused).unwrap();
     assert!(room.lock().unwrap().open.is_none());
     assert_eq!(phrases().len(), 1);
     let paused = events.lock().unwrap().iter().any(|event| {
@@ -65,9 +65,9 @@ fn it_listens_on_its_own_until_it_is_stopped_or_dropped() {
     });
     assert!(paused);
 
-    service.start();
+    service.start().unwrap();
     speak(VOICE, 1.0);
-    service.cut();
+    service.cut().unwrap();
     assert_eq!(phrases().len(), 2);
     speak(VOICE, 1.0);
     let dropped = Instant::now();

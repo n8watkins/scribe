@@ -92,7 +92,7 @@ fn a_big_store_is_quick() {
     let mut store = AmbientStore::open(folder.path()).unwrap();
     report("open", 500, begin.elapsed());
     let begin = Instant::now();
-    let recovered = store.recover(None, |_| None).unwrap();
+    let recovered = store.recover().unwrap();
     assert!(recovered.erased);
     report("recover, no files", 2_000, begin.elapsed());
     measure(&mut store, "500,000 phrases", &vocabulary, DAYS);
