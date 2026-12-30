@@ -1,0 +1,60 @@
+name: Connector
+
+# The cloud connector (connector/). It shares no code with the PC app, so it
+# runs for its own files only, and its files start none of the PC app's jobs
+# (`docsOnly` in .github/scripts/native-ci.mjs). Not a required check: a
+# workflow with a path filter would leave a required one waiting forever.
+#
+# It deploys nothing: everybody runs the connector in their own account.
+on:
+  push:
+    branches: [main]
+    paths: ["connector/**", ".github/workflows/connector.yml"]
+  pull_request:
+    paths: ["connector/**", ".github/workflows/connector.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connector-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Cloud connector
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: connector
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: connector/package-lock.json
+
+      - run: npm ci
+
+      - name: Check the types
+        run: npm run types
+
+      - name: Test
+        run: npm test
+
+      - name: Check that the tests notice a missing safeguard
+        run: npm run mutants
+
+      - name: Build
+        run: npm run build
+
+      - name: Look for known holes in the packages
+        run: npm audit

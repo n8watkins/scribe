@@ -163,6 +163,18 @@ test("a pull request of documents only runs neither the app's jobs nor the nativ
   }
 });
 
+test("the Android app and the cloud connector start none of the PC app's jobs", () => {
+  for (const files of [
+    ["android/app/build.gradle.kts", ".github/workflows/android.yml"],
+    ["connector/src/index.ts", "connector/package-lock.json", ".github/workflows/connector.yml", "docs/PHONE-CONNECTOR.md"],
+  ]) {
+    const { app, native, rustAudit, jobs } = decide("pull_request", { files, pages });
+    assert.deepEqual({ app, native, rustAudit, jobs }, { app: false, native: false, rustAudit: false, jobs: [] }, files.join());
+    assert.equal(decide("pull_request", { files: [...files, "crates/scribe-core/src/lib.rs"], pages }).app, true);
+  }
+  assert.equal(docsOnly(["xconnector/src/index.ts"]), false);
+});
+
 test("a file that code reads is never documents only, alone or among documents", () => {
   for (const f of [
     "CHANGELOG.md", // the app and the native About and update pages

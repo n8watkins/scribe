@@ -1,0 +1,3 @@
+# Not real values. The connector refuses to run until both are replaced.
+GITHUB_TOKEN="paste-your-github-token-here"
+CONNECTOR_PASSWORD="choose-a-long-password-here"

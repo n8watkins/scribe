@@ -1,0 +1,48 @@
+{
+  "name": "scribe-connector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lets Claude on a phone or on the web read your own Scribe notes, from your own Cloudflare account.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "types": "tsc --noEmit",
+    "test": "vitest run",
+    "mutants": "node test/mutants.mjs",
+    "build": "wrangler deploy --dry-run --outdir dist"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SHARE_DICTATIONS": {
+        "description": "Leave `no` to share only your notes. `yes` also lets Claude read your dictations."
+      },
+      "CONNECTOR_PASSWORD": {
+        "description": "A new password of at least 16 characters, best made by your password manager. You type it once, when you connect Claude."
+      },
+      "OAUTH_KV": {
+        "description": "Remembers which apps are signed in. It never holds notes."
+      },
+      "GATE": {
+        "description": "Counts wrong passwords, so that nobody can keep guessing."
+      }
+    }
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.13.2",
+    "@cloudflare/workers-types": "5.20261223.1",
+    "@modelcontextprotocol/client": "2.6.0",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2",
+    "wrangler": "4.177.0"
+  }
+}
