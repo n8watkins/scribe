@@ -44,7 +44,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::pill::{
     COPIED_RESET, DRAG_THRESHOLD_PX, EffectKey, Layout, MOVE_PERSIST_DEBOUNCE, PillModel,
-    PillSettings, PillView, READY_HIDE_DELAY, TEXT_MAX_HEIGHT, Tone, browser_text_height, hex_rgb,
+    PillSettings, PillView, TEXT_MAX_HEIGHT, Tone, browser_text_height, hex_rgb,
 };
 use crate::place::{self, Rect};
 use crate::state::ShellState;
@@ -461,7 +461,7 @@ impl Controller {
         }
         if effect_ran && view.ready_timer {
             self.ready_timer
-                .start(TimerMode::SingleShot, READY_HIDE_DELAY, || {
+                .start(TimerMode::SingleShot, self.model.ready_delay(), || {
                     with(|pill| {
                         pill.model.ready_expired();
                         pill.refresh();

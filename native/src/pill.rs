@@ -21,6 +21,9 @@ use scribe_core::{
 
 /// `READY_HIDE_DELAY_MS`: "Done" hides itself after this long.
 pub const READY_HIDE_DELAY: Duration = Duration::from_millis(2000);
+/// The same for why text was pasted in place of the last audio: a sentence to
+/// read, with nothing to press.
+pub const TYPED_HIDE_DELAY: Duration = Duration::from_millis(4000);
 /// `CONFIRM_HIDE_DELAY_MS`: the "Transcribed" confirmation lingers this long.
 pub const CONFIRM_HIDE_DELAY: Duration = Duration::from_millis(8000);
 /// "Sent your audio" is short news: the file is there to see in the app.
@@ -177,6 +180,8 @@ struct VoiceResult {
     transcript_id: String,
     sent: bool,
     label: String,
+    /// It was shown for its time: the next paste says nothing of it.
+    told: bool,
 }
 
 impl VoiceResult {
@@ -198,12 +203,14 @@ impl VoiceResult {
                         seconds / 60,
                         seconds % 60
                     ),
+                    told: false,
                 })
             }
             VoiceSendEvent::TextInstead { transcript_id, why } => Some(Self {
                 transcript_id: transcript_id.clone(),
                 sent: false,
                 label: why.label().to_string(),
+                told: false,
             }),
         }
     }
@@ -342,7 +349,12 @@ impl PillModel {
     /// nothing; the microphone level goes to the waveform, not here.
     pub fn event(&mut self, event: &CoreEvent) -> Follow {
         match event {
-            CoreEvent::AppState(snapshot) => self.app_state = Some(snapshot.clone()),
+            CoreEvent::AppState(snapshot) => {
+                if snapshot.status != AppStatus::Ready {
+                    self.voice_result = self.voice_result.take().filter(|voice| !voice.told);
+                }
+                self.app_state = Some(snapshot.clone());
+            }
             CoreEvent::SettingsChanged(settings) => self.settings = Some(settings.into()),
             CoreEvent::PartialTranscript(partial) => self.partial = partial.text.clone(),
             CoreEvent::OutputStarted(started) => {
@@ -351,6 +363,13 @@ impl PillModel {
                     OutputAction::CopyClipboard | OutputAction::CopyAudio
                 );
                 self.undelivered = None;
+                // Only the text in place of a voice follows its result; the
+                // confirmation's Copy changes nothing it says.
+                if self.confirmation.is_none() {
+                    self.voice_result = self.voice_result.take().filter(|voice| {
+                        !voice.sent && voice.transcript_id == started.transcript_id
+                    });
+                }
             }
             CoreEvent::OutputCompleted(result) => {
                 self.undelivered = (result.status == OutputStatus::PasteSkipped)
@@ -426,11 +445,37 @@ impl PillModel {
         }
     }
 
+    /// Why the text is there and not the audio, once it is pasted. For the
+    /// last audio pasted again this is all the pill says; after a dictation
+    /// the confirmation follows with the same.
+    fn typed_instead(&self) -> Option<&str> {
+        let ready = self
+            .app_state
+            .as_ref()
+            .is_some_and(|state| state.status == AppStatus::Ready);
+        self.voice_result
+            .as_ref()
+            .filter(|voice| {
+                !voice.sent && ready && self.confirmation.is_none() && self.undelivered.is_none()
+            })
+            .map(|voice| voice.label.as_str())
+    }
+
+    /// How long "Done", or what stands in its place, stays.
+    pub fn ready_delay(&self) -> Duration {
+        if self.typed_instead().is_some() {
+            TYPED_HIDE_DELAY
+        } else {
+            READY_HIDE_DELAY
+        }
+    }
+
     /// `pillLayout()`, with room for what became of a voice.
     fn layout(&self, mode: &PillDisplayMode, status: Option<&AppStatus>) -> Layout {
         let confirming = self.confirmation.is_some();
         match layout_for(mode, status, confirming) {
             Layout::Bar if confirming && self.voice_result.is_some() => Layout::Wide,
+            Layout::Bar | Layout::Dot if self.typed_instead().is_some() => Layout::Wide,
             layout => layout,
         }
     }
@@ -449,6 +494,9 @@ impl PillModel {
     pub fn ready_expired(&mut self) {
         self.ready_hidden = true;
         self.partial.clear();
+        if let Some(voice) = &mut self.voice_result {
+            voice.told = true;
+        }
     }
 
     /// The values the show-hide effect follows.
@@ -503,7 +551,10 @@ impl PillModel {
         let label = match undelivered {
             Some(problem) if !confirming => problem.to_string(),
             _ => match (&self.voice_result, status.as_ref()) {
-                (Some(voice), Some(AppStatus::Ready)) => voice.short().to_string(),
+                (Some(voice), Some(AppStatus::Ready)) => self
+                    .typed_instead()
+                    .unwrap_or_else(|| voice.short())
+                    .to_string(),
                 (None, Some(AppStatus::Pasting)) if self.voice && !self.note_session => {
                     "Sending...".to_string()
                 }
@@ -997,6 +1048,87 @@ mod tests {
         model.event(&sent("t1"));
         model.event(&transcribed("t2", "Ask."));
         assert_eq!(model.view().confirm_label, "Transcribed");
+    }
+
+    /// Paste last audio has no confirmation, so the bar itself says why the
+    /// text went out, and the paste after it says nothing of that.
+    #[test]
+    fn the_last_audio_pasted_as_text_says_why_in_full() {
+        let started = |id: &str| {
+            CoreEvent::OutputStarted(scribe_core::output::OutputStartedPayload {
+                transcript_id: id.into(),
+                action: OutputAction::Paste,
+                output_mode: scribe_core::settings::OutputMode::AutoPaste,
+                paste_method: None,
+            })
+        };
+        let paste = |model: &mut PillModel, id: &str| {
+            state(model, AppStatus::Pasting);
+            model.event(&started(id));
+            model.event(&output(OutputStatus::Completed));
+            state(model, AppStatus::Ready);
+        };
+        let done = |model: &mut PillModel| {
+            let view = model.view();
+            assert_eq!((view.label.as_str(), view.layout), ("Done", Layout::Bar));
+            assert_eq!(model.ready_delay(), READY_HIDE_DELAY);
+        };
+        for (mode, layout) in [
+            (PillDisplayMode::Visualizer, Layout::Wide),
+            (PillDisplayMode::Dot, Layout::Wide),
+            (PillDisplayMode::VisualizerWithText, Layout::Text),
+        ] {
+            let mut model = shown(mode);
+            state(&mut model, AppStatus::Ready);
+            model.ready_expired();
+            model.event(&typed("t1"));
+            paste(&mut model, "t1");
+            model.effect_changed();
+            let view = model.view();
+            assert_eq!(view.label, "Typed instead \u{b7} this app takes text");
+            assert_eq!(view.layout, layout);
+            assert!(view.visible && view.ready_timer);
+            assert_eq!(model.ready_delay(), TYPED_HIDE_DELAY);
+
+            // Hiding is no change that would show it again.
+            let key = model.effect_key();
+            model.ready_expired();
+            assert_eq!(model.effect_key(), key);
+            assert!(!model.view().visible);
+        }
+
+        // The same text pasted later, on purpose.
+        let mut model = shown(PillDisplayMode::Visualizer);
+        model.event(&typed("t1"));
+        paste(&mut model, "t1");
+        model.ready_expired();
+        paste(&mut model, "t1");
+        done(&mut model);
+
+        // Another one while the reason still shows.
+        model.event(&typed("t1"));
+        paste(&mut model, "t1");
+        paste(&mut model, "n1");
+        done(&mut model);
+
+        // The last text, right after its audio was sent.
+        model.event(&sent("t1"));
+        state(&mut model, AppStatus::Ready);
+        assert_eq!(model.view().label, "Sent your audio");
+        paste(&mut model, "t1");
+        done(&mut model);
+
+        // The text did not arrive either.
+        model.event(&typed("t1"));
+        state(&mut model, AppStatus::Pasting);
+        model.event(&started("t1"));
+        model.event(&output(OutputStatus::PasteSkipped));
+        state(&mut model, AppStatus::Ready);
+        let view = model.view();
+        assert_eq!(
+            (view.label.as_str(), view.layout),
+            ("Not pasted", Layout::Bar)
+        );
     }
 
     #[test]
