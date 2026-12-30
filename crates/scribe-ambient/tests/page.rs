@@ -40,7 +40,7 @@ fn deleting_hides_at_once_and_erases_after_ten_seconds() {
     assert_eq!(world.audio_files(), 2);
     let item = world.phrase_with(&first);
     let deletion = world.engine().delete(&[item]).unwrap().unwrap();
-    assert_eq!(world.talk(), [second.clone()]);
+    assert_eq!(world.talk(), ["word2"]);
     world.quiet(8.0);
     assert_eq!(world.audio_files(), 2);
     assert!(world.engine().undo(deletion.id).unwrap());

@@ -204,7 +204,7 @@ fn text_does_not_wait_for_ever_for_a_dictation() {
     world.quiet(1.0);
     assert!(world.talk().is_empty());
     world.quiet(10.0);
-    assert_eq!(world.talk(), [after.clone()]);
+    assert_eq!(world.talk(), ["word2"]);
     world.save_dictation("one", from, to);
     assert_eq!(world.dictations(), ["word1"]);
     assert_eq!(world.talk(), [after]);

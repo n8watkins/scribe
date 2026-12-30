@@ -8,6 +8,7 @@ use std::time::Duration;
 use common::World;
 use scribe_ambient::{
     audio::{Reason, ServiceError, Space, Time},
+    store::DATABASE_FILE,
     Away, Error, MayListen, News, Problem, Status, Turned,
 };
 
@@ -396,4 +397,33 @@ fn a_full_drive_is_told_once_and_stops_it() {
     assert!(news.contains(&News::Space(Space::Full)));
     let spaces = news.iter().filter(|one| matches!(one, News::Space(_)));
     assert_eq!(spaces.count(), 2);
+}
+
+/// Another program holds the database: what is heard waits in line, and the
+/// key still closes the microphone first.
+#[test]
+fn a_database_that_is_held_loses_nothing() {
+    let mut world = World::listening();
+    world.busy = false;
+    world.quiet(0.3);
+    let file = world.folder.path().join(DATABASE_FILE);
+    let holder = rusqlite::Connection::open(file).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    world.say(0.8);
+    world.engine().work();
+    let status = world.engine().status();
+    assert_eq!(status, Status::Listening, "nothing to store yet");
+    assert_eq!(world.engine().toggle().unwrap(), Turned::Off);
+    assert!(world.room().open.is_none());
+    assert!(world.timeline().phrases.is_empty());
+    holder.execute_batch("ROLLBACK").unwrap();
+    drop(holder);
+    world.engine().work();
+    world.crash();
+    let tries = world.room().tries.len();
+    world.open();
+    world.quiet(1.0);
+    assert_eq!(world.room().tries.len(), tries, "it forgot that it is off");
+    world.catch_up();
+    assert_eq!(world.talk(), ["word1"]);
 }
