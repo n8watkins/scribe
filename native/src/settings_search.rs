@@ -523,6 +523,8 @@ mod tests {
         match page {
             Home => &["ui/pages/home.slint"],
             History => &["ui/pages/history.slint"],
+            // Its file goes here with the page (`nav::unfinished`).
+            Timeline => &[],
             Stats => &["ui/pages/stats.slint"],
             TranscribeFile => &["ui/pages/transcribe.slint"],
             Dictation => &["ui/pages/dictation_page.slint"],
@@ -608,6 +610,7 @@ mod tests {
 
     /// Every setting is found by typing its name, on the page that has it.
     /// The Developer page's rows are left out: it is for working on Scribe.
+    /// So are an unfinished page's, until users see the page.
     #[test]
     fn every_setting_is_found_by_its_name() {
         let mut count = 0;
@@ -633,6 +636,22 @@ mod tests {
         // The rows are read from the pages' files: far fewer means the
         // reading broke, not that the settings went.
         assert!(count >= 40, "only {count} settings were read");
+    }
+
+    /// No search leads to a page still being built, whatever is typed.
+    #[test]
+    fn an_unfinished_page_is_never_found() {
+        let queries = INDEX.iter().map(|entry| entry.label);
+        for query in queries.chain(["timeline", "listening", "what was said", "gap"]) {
+            for developer in [false, true] {
+                assert!(
+                    !search(query, developer)
+                        .iter()
+                        .any(|entry| crate::nav::unfinished(entry.page)),
+                    "{query:?}"
+                );
+            }
+        }
     }
 
     /// The Assistants page is found by its name and by the names of what

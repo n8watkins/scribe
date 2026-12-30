@@ -48,6 +48,7 @@ Left out of the sidebar and the settings search:
 
 | Page | Why |
 | --- | --- |
+| Timeline | It listens to the room all day, and it is still being built. |
 | Transcribe a file | It opens files from the visitor's computer. |
 | Microphone | It records from a microphone and plays a test clip; its fixtures wait on threads. |
 | Local AI | It reaches a model server on the network. |
