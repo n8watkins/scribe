@@ -3,24 +3,27 @@
 // fewer to more words (`HeatMap` in `src/pages/stats/model.rs` decides the
 // levels and each day's words).
 //
+// All days of one shade are one shape. An element a day is some 20 small
+// blocks of memory each, which the window's memory kept feeling after it
+// closed; Home shows 180 days whenever it is open.
+//
 // Pointing at a day shows its numbers in the window's tooltip. The keyboard
 // gets the same: the map is one Tab stop, Left and Right go a week back and
 // on, Up and Down a day, Home and End to the first day and to today. To a
 // screen reader it is one control whose value is the day it stands on.
 import { Theme, Presets, Label, Pressable, FocusRing, Tip } from "../../kit/kit.slint";
 
-// A day: its level (0 none, 1 to 4 fewer to more), whether the numbers
-// beside the map leave it out, and what is said of it.
-export struct HeatDay {
-    level: int,
-    faded: bool,
-    text: string,
-}
-
 // A month's name over the week it starts in.
 export struct HeatLabel {
     week: int,
     name: string,
+}
+
+// The outline of all days of one shade (`squares` in
+// `src/pages/stats/model.rs`): `pitch` apart and `side` wide, on whole
+// pixels of a screen with `dot` pixels to the unit.
+export global HeatSquares {
+    pure callback outline(shades: string, shade: int, pitch: float, side: float, dot: float) -> string;
 }
 
 // The colors of the days and of the bars beside them, all of the theme's
@@ -82,7 +85,12 @@ export component HeatLegend {
 
 export component HeatMap {
     in property <int> weeks: 1;
-    in property <[HeatDay]> days;
+    // What is said of each day, a week after another from its Sunday; the
+    // last one is today.
+    in property <[string]> days;
+    // A digit a day: 0 none, 1 to 4 fewer to more; 5 more for a day the
+    // numbers beside the map leave out.
+    in property <string> shades;
     in property <[HeatLabel]> months;
     in property <string> label;
     // As wide as it is given, up to this height.
@@ -99,6 +107,10 @@ export component HeatMap {
     pure function at(n: int) -> length {
         return round(n * root.pitch / 1px * root.dot) * 1px / root.dot;
     }
+    // A rectangle is drawn on whole pixels wherever it stands; a path is not.
+    pure function on-pixel(place: length) -> length {
+        return round(place / 1px * root.dot) * 1px / root.dot;
+    }
     out property <length> natural-height: root.above + root.at(6) + root.side;
 
     property <int> count: root.days.length;
@@ -107,7 +119,7 @@ export component HeatMap {
     property <int> chosen: max(0, root.count - 1 - root.back);
     property <int> pointed: touch.over < root.count ? touch.over : -1;
     property <int> shown: root.pointed >= 0 ? root.pointed : press.focus-visible && root.count > 0 ? root.chosen : -1;
-    property <string> said: root.shown >= 0 ? root.days[root.shown].text : "";
+    property <string> said: root.shown >= 0 ? root.days[root.shown] : "";
     property <length> shown-x: root.left + root.at(floor(max(0, root.shown) / 7));
     property <length> shown-y: root.above + root.at(mod(max(0, root.shown), 7));
     // What this map put in the tooltip, so it takes away only its own.
@@ -115,7 +127,7 @@ export component HeatMap {
 
     accessible-role: slider;
     accessible-label: root.label;
-    accessible-value: root.count > 0 ? root.days[root.chosen].text : "";
+    accessible-value: root.count > 0 ? root.days[root.chosen] : "";
     accessible-description: "Left and Right arrow keys move a week, Up and Down a day";
     accessible-action-increment => { root.move(-1); }
     accessible-action-decrement => { root.move(1); }
@@ -200,13 +212,15 @@ export component HeatMap {
             return reject;
         }
     }
-    for day[i] in root.days: Rectangle {
-        x: root.left + root.at(floor(i / 7));
-        y: root.above + root.at(mod(i, 7));
-        width: root.side;
-        height: root.side;
-        border-radius: root.side * 0.2;
-        background: StatsColors.day(day.level, day.faded);
+    for shade in 10: Path {
+        x: root.on-pixel(root.absolute-position.x + root.left) - root.absolute-position.x;
+        y: root.on-pixel(root.absolute-position.y + root.above) - root.absolute-position.y;
+        width: root.at(root.weeks - 1) + root.side;
+        height: root.at(6) + root.side;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        commands: HeatSquares.outline(root.shades, shade, root.pitch / 1px, root.side / 1px, root.dot);
+        fill: StatsColors.day(mod(shade, 5), shade >= 5);
     }
     if root.shown >= 0: Rectangle {
         x: root.shown-x;

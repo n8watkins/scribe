@@ -12,8 +12,8 @@ use scribe_core::usage_stats::{DayTotal, Kind};
 use super::StatsController;
 use super::fixtures::{FixtureStats, Scene, read, today, year_of_days};
 use super::model::{
-    Day, Days, HOME_WEEKS, Numbers, Range, Read, View, YEAR_WEEKS, days, heat_map, streak_text,
-    view,
+    Day, Days, HOME_WEEKS, Numbers, Range, Read, View, YEAR_WEEKS, days, heat_map, squares,
+    streak_text, view,
 };
 
 fn date(text: &str) -> NaiveDate {
@@ -493,4 +493,31 @@ fn homes_fixture_days_are_the_pages_year() {
     year.retain(|t| matches!(t.kind, Kind::Words | Kind::Dictations | Kind::SpokenMs));
     assert_eq!(days, year);
     assert_eq!(days.capacity(), days.len());
+}
+
+/// Every day is in the shape of its shade alone, on whole pixels.
+#[test]
+fn the_days_of_a_shade_are_one_shape() {
+    let map = heat_map(
+        &days(&read(Scene::Year).stats.totals),
+        today(),
+        HOME_WEEKS,
+        today() - Duration::days(6),
+    );
+    let shades = map.shades();
+    assert_eq!(shades.len(), map.cells.len());
+    let mut squares_drawn = 0;
+    for shade in 0..10 {
+        let path = squares(&shades, shade, 14.3, 11.2, 1.25);
+        let cells = map.cells.iter();
+        let of_it = cells.filter(|c| c.level + 5 * u8::from(c.faded) == shade);
+        assert_eq!(path.matches('M').count(), of_it.count(), "shade {shade}");
+        squares_drawn += path.matches('M').count();
+    }
+    assert_eq!(squares_drawn, map.cells.len());
+
+    // The second week's Tuesday, 10 wide with corners of 2.
+    let path = squares("000000000100", 1, 10.4, 10.0, 2.0);
+    assert!(path.starts_with("M12.5 21h6a2 2 0 0 1 2 2v6"), "{path}");
+    assert_eq!(path.matches('M').count(), 1);
 }

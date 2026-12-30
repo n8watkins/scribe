@@ -19,7 +19,7 @@ import {
     Button, ButtonKind, IconButton, LinkButton, Badge, BadgeKind, StatusDot, DotKind, Kbd,
     InlineNotice, NoticeKind, ScrollArea, TextButton,
 } from "../kit/kit.slint";
-import { HeatMap, HeatLegend, HeatDay, HeatLabel } from "stats/heat_map.slint";
+import { HeatMap, HeatLegend, HeatLabel } from "stats/heat_map.slint";
 
 // Where a card or a cell leads (the shell's navigation).
 export enum HomeTarget { dictation, microphone, models, words, hotkeys, stats }
@@ -110,7 +110,8 @@ export global HomeData {
     // The words of each day of the last six months.
     in property <HomeHeat> heat;
     in property <int> heat-weeks: 1;
-    in property <[HeatDay]> heat-days;
+    in property <[string]> heat-days;
+    in property <string> heat-shades;
     in property <[HeatLabel]> heat-months;
     // "6-day streak", or what there is to say without one.
     in property <string> heat-note;
@@ -697,6 +698,7 @@ component HeatCard inherits Rectangle {
         at-most: clamp(root.room - root.above - root.pad, 60px, 250px);
         weeks: HomeData.heat-weeks;
         days: HomeData.heat-days;
+        shades: HomeData.heat-shades;
         months: HomeData.heat-months;
         label: "Words by day";
     }

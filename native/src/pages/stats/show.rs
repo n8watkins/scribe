@@ -2,16 +2,16 @@
 //! `StatsData` global) and its controls, the range in the top bar included,
 //! back to the controller. Runs on the interface thread; the controller's
 //! changes arrive from its engine thread and are drawn through the event
-//! loop. The heat map's rows are Home's too ([`heat_days`]).
+//! loop. The heat map's days are Home's too ([`heat_days`]).
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::StatsController;
 use super::fixtures::{FixtureStats, Scene};
-use super::model::{Bar, HeatMap, Numbers, Range, Row, StatsModel, View};
+use super::model::{Bar, HeatMap, Numbers, Range, Row, StatsModel, View, squares};
 use crate::ui::{
-    HeatDay, HeatLabel, ScribeWindow, SegmentOption, StatsBar, StatsData, StatsLine, StatsState,
-    StatsTile,
+    HeatLabel, HeatSquares, ScribeWindow, SegmentOption, StatsBar, StatsData, StatsLine,
+    StatsState, StatsTile,
 };
 use scribe_core::app_state::{AppStateSnapshot, AppStatus};
 use scribe_core::events::CoreEvent;
@@ -38,14 +38,20 @@ pub fn sync<T: Clone + PartialEq + 'static>(
     }
 }
 
-pub fn heat_days(map: &HeatMap) -> Vec<HeatDay> {
+/// Lets the window's maps ask for their squares: before a page with one
+/// shows its days.
+pub fn draw_heat_maps(ui: &ScribeWindow) {
+    ui.global::<HeatSquares>()
+        .on_outline(|shades, shade, pitch, side, dot| {
+            let shade = u8::try_from(shade).unwrap_or_default();
+            squares(&shades, shade, pitch, side, dot).into()
+        });
+}
+
+pub fn heat_days(map: &HeatMap) -> Vec<SharedString> {
     map.cells
         .iter()
-        .map(|cell| HeatDay {
-            level: i32::from(cell.level),
-            faded: cell.faded,
-            text: cell.text.as_str().into(),
-        })
+        .map(|cell| cell.text.as_str().into())
         .collect()
 }
 
@@ -91,6 +97,7 @@ fn show_numbers(data: &StatsData, numbers: &Numbers) {
     sync(data.get_days(), heat_days(&numbers.map), |m| {
         data.set_days(m);
     });
+    data.set_shades(numbers.map.shades().into());
     sync(data.get_months(), heat_labels(&numbers.map), |m| {
         data.set_months(m);
     });
@@ -150,6 +157,7 @@ pub fn clear(ui: &ScribeWindow) {
     show(ui, &StatsModel::default());
     data.set_tiles(ModelRc::default());
     data.set_days(ModelRc::default());
+    data.set_shades(SharedString::default());
     data.set_months(ModelRc::default());
     data.set_apps(ModelRc::default());
     data.set_sent(ModelRc::default());
@@ -162,6 +170,7 @@ pub fn clear(ui: &ScribeWindow) {
 /// Wires the open page to `controller`: what it shows follows the model,
 /// and its controls reach the controller.
 pub fn bind(ui: &ScribeWindow, controller: &StatsController) {
+    draw_heat_maps(ui);
     let data = ui.global::<StatsData>();
     let ranges: Vec<SegmentOption> = Range::ALL
         .iter()

@@ -16,9 +16,9 @@ import {
     Theme, IconName, Icon, Label, SpokenLabel, CardFace, SectionHeading, Segmented, SegmentOption,
     Button, ButtonKind, InlineNotice, NoticeKind, ScrollArea,
 } from "../kit/kit.slint";
-import { HeatMap, HeatLegend, HeatDay, HeatLabel, StatsColors } from "stats/heat_map.slint";
+import { HeatMap, HeatLegend, HeatLabel, HeatSquares, StatsColors } from "stats/heat_map.slint";
 
-export { HeatDay, HeatLabel }
+export { HeatLabel, HeatSquares }
 
 // What there is to show: nothing yet (the first read runs), stats turned
 // off with none left, none so far, or numbers.
@@ -53,7 +53,8 @@ export global StatsData {
     in property <int> range;
     in property <[StatsTile]> tiles;
     in property <int> weeks: 1;
-    in property <[HeatDay]> days;
+    in property <[string]> days;
+    in property <string> shades;
     in property <[HeatLabel]> months;
     in property <string> map-hint;
     in property <[StatsBar]> apps;
@@ -570,6 +571,7 @@ export component StatsPage {
             at-most: 240px;
             weeks: StatsData.weeks;
             days: root.numbers ? StatsData.days : [];
+            shades: root.numbers ? StatsData.shades : "";
             months: StatsData.months;
             label: "Words by day";
         }

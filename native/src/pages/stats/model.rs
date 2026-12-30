@@ -153,6 +153,39 @@ pub struct HeatMap {
     pub months: Vec<HeatMonth>,
 }
 
+impl HeatMap {
+    /// A digit a day, as the window's map takes them: its level, and 5 more
+    /// when it is faded.
+    pub fn shades(&self) -> String {
+        self.cells
+            .iter()
+            .map(|cell| char::from(b'0' + cell.level + if cell.faded { 5 } else { 0 }))
+            .collect()
+    }
+}
+
+/// The outline of every day of one shade as an SVG path: rounded squares
+/// `side` wide, `pitch` apart, each on whole pixels of a screen with `dot`
+/// pixels to the unit (`at` in `ui/pages/stats/heat_map.slint`).
+pub fn squares(shades: &str, shade: u8, pitch: f32, side: f32, dot: f32) -> String {
+    let at = |n: usize| (n as f32 * pitch * dot).round() / dot;
+    let r = side * 0.2;
+    let line = side - 2.0 * r;
+    let square = format!(
+        "h{line}a{r} {r} 0 0 1 {r} {r}v{line}a{r} {r} 0 0 1 -{r} {r}\
+         h-{line}a{r} {r} 0 0 1 -{r} -{r}v-{line}a{r} {r} 0 0 1 {r} -{r}z"
+    );
+    let mut path = String::new();
+    for (day, _) in shades
+        .bytes()
+        .enumerate()
+        .filter(|(_, s)| *s == b'0' + shade)
+    {
+        path += &format!("M{} {}{square}", at(day / 7) + r, at(day % 7));
+    }
+    path
+}
+
 /// The words that make a day one of the brightest: nine in ten of the days
 /// have at most this many, so one marathon does not darken all the others.
 fn busy(words: impl Iterator<Item = u64>) -> u64 {

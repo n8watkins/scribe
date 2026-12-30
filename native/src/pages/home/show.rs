@@ -16,10 +16,10 @@ use super::engine::Fix;
 use super::model::{Busy, Dot, HalfYear, HomeModel, Tone};
 use super::{HomeController, WeakHome};
 use crate::nav::Page;
-use crate::pages::stats::show::{heat_days, heat_labels};
+use crate::pages::stats::show::{draw_heat_maps, heat_days, heat_labels};
 use crate::ui::{
-    HeatDay, HeatLabel, HomeBusy, HomeCard, HomeCell, HomeData, HomeDot, HomeHeat, HomeHotkey,
-    HomeStat, HomeTarget, HomeTone, ScribeWindow,
+    HeatLabel, HomeBusy, HomeCard, HomeCell, HomeData, HomeDot, HomeHeat, HomeHotkey, HomeStat,
+    HomeTarget, HomeTone, ScribeWindow,
 };
 
 pub fn target_of(page: Page) -> HomeTarget {
@@ -263,6 +263,7 @@ fn show_half_year(data: &HomeData, model: &HomeModel) {
     sync_places(data.get_heat_days(), heat_days(&half_year.map), |m| {
         data.set_heat_days(m);
     });
+    data.set_heat_shades(half_year.map.shades().into());
     sync_places(data.get_heat_months(), heat_labels(&half_year.map), |m| {
         data.set_heat_months(m);
     });
@@ -300,6 +301,7 @@ pub fn unbind() {
 /// is over.
 pub fn bind(ui: &ScribeWindow, controller: &HomeController, navigate: Rc<dyn Fn(Page)>) {
     SHOWN.with(|shown| *shown.borrow_mut() = Some(controller.downgrade()));
+    draw_heat_maps(ui);
     // The page's own lists, which every change updates in place.
     let data = ui.global::<HomeData>();
     data.set_cards(ModelRc::new(VecModel::<HomeCard>::default()));
@@ -307,7 +309,7 @@ pub fn bind(ui: &ScribeWindow, controller: &HomeController, navigate: Rc<dyn Fn(
     data.set_stats(ModelRc::new(VecModel::<HomeStat>::default()));
     data.set_meta(ModelRc::new(VecModel::<SharedString>::default()));
     data.set_hotkeys(ModelRc::new(VecModel::<HomeHotkey>::default()));
-    data.set_heat_days(ModelRc::new(VecModel::<HeatDay>::default()));
+    data.set_heat_days(ModelRc::new(VecModel::<SharedString>::default()));
     data.set_heat_months(ModelRc::new(VecModel::<HeatLabel>::default()));
     DRAWN.with(|drawn| drawn.borrow_mut().take());
     show(ui, &controller.model());
