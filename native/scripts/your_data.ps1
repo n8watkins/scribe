@@ -90,6 +90,7 @@ function Fresh-Page($h) {
   Request "your-data reset"
   Request "your-data dialogs choose"
   Request "your-data conflicts on"
+  Request "your-data past 0 0"
   Open-Page $h "Your data"
   [void](Wait-Until "the sizes" { Has-Text $h "118 GB free on C:" } 10)
   Mouse-Away
@@ -101,7 +102,7 @@ function Times-Shown($h) {
 }
 
 # Every control of the page, in the order Tab reaches them.
-$STOPS = @("Keep history") + $TIMES + @("Save audio", "Open the audio folder", "Open the data folder", "Open the models folder", "Open the logs folder",
+$TAB_ORDER = @("Keep history") + $TIMES + @("Save audio", "Open the audio folder", "Open the data folder", "Open the models folder", "Open the logs folder",
   "Open the failed recordings folder", "Delete last transcript", "Delete all audio", "Delete all history", "Export format", "What to export", $EXPORT, $CHOOSE)
 
 # ---- the proofs ------------------------------------------------------------------
@@ -113,7 +114,7 @@ function Run-Proofs {
 
   Try-Check "K" "names" "Every control and folder is named for a screen reader" {
     Dump-Tree $h "your-data"
-    $want = $STOPS
+    $want = $TAB_ORDER
     $missing = @($want | Where-Object { -not (Control $h $_) })
     $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
     # The folders are groups named after them.
@@ -132,7 +133,7 @@ function Run-Proofs {
       if ($f.name -eq $CHOOSE -or $f.type -eq "(none)") { break }
     }
     $names = @($stops | ForEach-Object { ($_ -split " '", 2)[1].TrimEnd("'") })
-    $ok = ($names -join "|") -eq ($STOPS -join "|")
+    $ok = ($names -join "|") -eq ($TAB_ORDER -join "|")
     Check "K" "tab-order" "Tab reaches every control in today's order" (Verdict $ok) "from Keep history: $($stops -join ', ')"
     Set-Content (Join-Path $out "tab-stops.txt") $stops -Encoding utf8
   }
@@ -166,6 +167,28 @@ function Run-Proofs {
     $then = Times-Shown $h
     $ok = $stored -and $forever -and $first -eq "30 days, 30 days, Forever, 30 days" -and $then -eq "Forever, 30 days, Forever, 30 days"
     Check "D" "old-install" "An older install's audio keeps its time when its text is kept forever" (Verdict $ok) "shown before '$first', after '$then'; the first change stored both audio times: $stored; text forever: $forever"
+  }
+
+  Try-Check "D" "shorter-audio" "A shorter time for audio that deletes something asks first" {
+    Fresh-Page $h
+    Request "your-data past 0 212"
+    $title = "Delete the audio of dictations older than 7 days?"; $call = "set historyAudioRetentionDays=7"
+    $had = Times $call
+    # Keep history, then Tab to the text's time and the audio's.
+    Click-El (Control $h "Keep history"); Press "Tab" @() 2; $box = Focused; Press "Up"
+    $asked = [bool](Wait-Until "the question" { Find-El $h $title "Group" } 5); $f = Focused
+    Shot-Client $h "shorter-audio" | ForEach-Object { $_.Dispose() }
+    $says = [bool](@(Find-All $h "Text" | Where-Object { try { $_.Current.Name -like "*212 recordings older than 7 days*The text of every dictation stays.*" } catch { $false } }).Count)
+    Press "Escape"; Start-Sleep -Milliseconds 400
+    $shown = Times-Shown $h
+    $kept = -not (Find-El $h $title "Group") -and (Times $call) -eq $had -and $shown -eq "Forever, 30 days, Forever, 30 days"
+    Click-El (Control $h "Keep history"); Press "Tab" @() 2; Press "Up"
+    [void](Wait-Until "the question again" { Find-El $h $title "Group" } 5)
+    Press "Tab"; $red = Focused; Press "Enter"
+    $stored = Heard $call ($had + 1); Start-Sleep -Milliseconds 400; $then = Times-Shown $h
+    Request "your-data past 0 0"
+    $ok = $box.name -eq "Keep dictation audio for" -and $asked -and $says -and $f.name -eq "Cancel" -and $kept -and $red.name -eq "Delete older audio" -and $stored -and $then -eq "Forever, 7 days, Forever, 30 days"
+    Check "D" "shorter-audio" "A shorter time for audio that deletes something asks first" (Verdict $ok) "Up on $(Short $box) asked: $asked, with $(Short $f) focused, naming 212 recordings and that the text stays: $says; Escape stored nothing and still shows '$shown': $kept; asked again, Tab reached $(Short $red) and Enter stored it: $stored, now '$then'"
   }
 
   Try-Check "D" "folders" "Each folder opens, by mouse and keyboard" {

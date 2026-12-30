@@ -294,8 +294,9 @@ function Run-Proofs {
     Check "H" "save-combined" "Save as new entry saves the combined text and lists it first" (Verdict ($saved -and $listed -and $gone)) "saved: $saved; 13 entries now: $listed; the preview closed: $gone"
   }
 
-  Try-Check "H" "row-buttons" "Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" {
+  Try-Check "H" "row-buttons" "Show file, Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" {
     Fresh-History $h
+    Click-El (Btns $h "Show file")[0]; $file = Heard "show-file fx00001"
     Click-El (Btns $h "Copy audio")[0]; $audio = Heard "copy-audio fx00001"
     Click-El (Btns $h "Copy to clipboard")[0]; $copy = Heard "copy fx00001"
     Click-El (Btns $h "Open in external editor")[0]; $open = Heard "open fx00001"
@@ -304,7 +305,7 @@ function Run-Proofs {
     $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[0]
     Click-El $box; Press "Tab" @() 7; $f = Focused; Press "Enter"; $paste = Heard "paste fx00001"
     Click-El $box
-    Check "H" "row-buttons" "Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($audio -and $copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Copy audio: $audio; Copy to clipboard: $copy; Open in external editor: $open; seven Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
+    Check "H" "row-buttons" "Show file, Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($file -and $audio -and $copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Show file: $file; Copy audio: $audio; Copy to clipboard: $copy; Open in external editor: $open; seven Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
   }
 
   Try-Check "H" "playback" "Play plays the clip and goes back when it ends; Space plays and stops" {
@@ -336,18 +337,44 @@ function Run-Proofs {
     Check "H" "delete" "Delete asks what goes: Escape keeps the entry, the keyboard deletes text and audio" (Verdict ([bool]$dialog -and $keys -and $kept -and $deleted -and $fewer -and $closed)) "the question opened with the focus on $(Short $f); Escape closed it and deleted nothing: $kept; Shift+Tab reached $(Short $first), Down $(Short $second), two Tabs $(Short $red), and Enter deleted fx00001: $deleted, 11 left: $fewer, and it closed: $closed"
   }
 
-  Try-Check "H" "delete-audio" "Delete (n) with Audio only keeps the entries" {
+  # "Audio only" is chosen when the question opens, so none of these clicks it.
+  Try-Check "H" "delete-audio-one" "An entry's delete button takes its audio only, by keyboard" {
     Fresh-History $h
-    $files = @(Btns $h "Show file").Count
-    $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[0]
-    Click-El $box
-    [void](Wait-Until "Delete (1)" { Btn $h "Delete (1)" } 5)
-    Click-El (Btn $h "Delete (1)"); Start-Sleep -Milliseconds 500
-    Click-El (Btn $h "Delete audio")
+    $files = @(Btns $h "Show file").Count; $deletes = @(Calls | Where-Object { $_ -like "delete fx*" }).Count
+    Click-El (Btns $h "Delete transcript")[0]; Start-Sleep -Milliseconds 500
+    Press "Tab"; $f = Focused; Press "Enter"
     $heard = Heard "delete-audio fx00001"
     $one = [bool](Wait-Until "the row's Show file to go" { @(Btns $h "Show file").Count -eq ($files - 1) } 5)
+    $same = (Records $h) -eq "1-12 of 12 local records" -and @(Calls | Where-Object { $_ -like "delete fx*" }).Count -eq $deletes
+    Check "H" "delete-audio-one" "An entry's delete button takes its audio only, by keyboard" (Verdict ($f.name -eq "Delete audio" -and $heard -and $one -and $same)) "Tab reached $(Short $f) and Enter reached the engine: $heard; one Show file button of $files went: $one; all 12 entries stayed: $same"
+  }
+
+  Try-Check "H" "delete-audio" "Delete (n) with Audio only takes several recordings and keeps the entries" {
+    Fresh-History $h
+    $files = @(Btns $h "Show file").Count
+    Click-El (Btn $h "Select all")
+    [void](Wait-Until "Delete (12)" { Btn $h "Delete (12)" } 5)
+    Click-El (Btn $h "Delete (12)"); Start-Sleep -Milliseconds 500
+    Shot-Client $h "history-delete-several" | ForEach-Object { $_.Dispose() }
+    Click-El (Btn $h "Delete audio")
+    $heard = Heard-Like "delete-audio *fx00001*fx00004*"
+    $gone = [bool](Wait-Until "every Show file to go" { @(Btns $h "Show file").Count -eq 0 } 5)
     $same = (Records $h) -eq "1-12 of 12 local records"
-    Check "H" "delete-audio" "Delete (n) with Audio only keeps the entries" (Verdict ($heard -and $one -and $same)) "the engine heard it: $heard; its Show file button went: $one; 12 entries left: $same"
+    Check "H" "delete-audio" "Delete (n) with Audio only takes several recordings and keeps the entries" (Verdict ($files -ge 2 -and $heard -and $gone -and $same)) "all 12 selected, the engine heard several: $heard; the $files Show file buttons went: $gone; all 12 entries stayed: $same"
+  }
+
+  Try-Check "H" "clear-all-audio" "Clear all with Audio only keeps every entry" {
+    Fresh-History $h
+    $files = @(Btns $h "Show file").Count; $clears = @(Calls | Where-Object { $_ -eq "clear-history" }).Count
+    Click-El (Btn $h "Clear all"); Start-Sleep -Milliseconds 500
+    $dialog = [bool](Find-El $h "Clear all dictations?" "Group")
+    Shot-Client $h "history-clear-audio" | ForEach-Object { $_.Dispose() }
+    Click-El (Btn $h "Delete all audio")
+    $heard = Heard "clear-history-audio"
+    # One of the four entries with a recording is a note (fx00010).
+    $fewer = [bool](Wait-Until "the dictations' Show file to go" { @(Btns $h "Show file").Count -eq 1 } 5)
+    $same = (Records $h) -eq "1-12 of 12 local records" -and @(Calls | Where-Object { $_ -eq "clear-history" }).Count -eq $clears
+    Check "H" "clear-all-audio" "Clear all with Audio only keeps every entry" (Verdict ($dialog -and $files -eq 4 -and $heard -and $fewer -and $same)) "the dialog: $dialog; the engine heard it: $heard; Show file buttons before: $files, only the note's left: $fewer; all 12 entries stayed: $same"
   }
 
   Try-Check "H" "space" "The space button opens its menu by mouse and keyboard, and the menu does what it says" {
