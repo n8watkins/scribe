@@ -364,10 +364,7 @@ fn a_delete_takes_all_of_it_for_good() {
     {
         let db = core.backend().db().unwrap();
         assert!(db.get_transcript_by_id(&old.id).unwrap().is_some());
-        // Its log goes into the file, for the look below.
-        db.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-            .unwrap();
+        db.clean_up().finish();
     }
     let data = core.backend().dirs().data_dir.clone();
     for file in std::fs::read_dir(data).unwrap().flatten() {

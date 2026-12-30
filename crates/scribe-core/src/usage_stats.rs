@@ -25,6 +25,7 @@ use crate::{
     backend::BackendState,
     core::Core,
     db::{optional_date, run_in_transaction, Database, HOTKEY_USES_SINCE_KEY},
+    deleted_text::TextRemoved,
     error::CommandError,
     hotkey_uses::HotkeyUses,
     output::{OutputAction, OutputResult, StopTarget},
@@ -479,7 +480,8 @@ pub fn fill_from_history(state: &BackendState) -> Result<(), CommandError> {
 pub fn delete_all(state: &BackendState) -> Result<(), CommandError> {
     let db = state.db()?;
     db.delete_usage_stats(Utc::now())?;
-    db.vacuum()
+    db.clean_up_after(TextRemoved::OnRequest);
+    Ok(())
 }
 
 impl Database {
@@ -625,7 +627,8 @@ impl Database {
                 "UPDATE settings SET value = ?1, updated_at = ?1 WHERE key IN (?2, ?3)",
                 [&now.to_rfc3339(), SINCE_KEY, HOTKEY_USES_SINCE_KEY],
             )?;
-            mark_filled(tx)
+            mark_filled(tx)?;
+            crate::deleted_text::mark(tx)
         })
     }
 }

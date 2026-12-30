@@ -752,8 +752,8 @@ pub fn clear_last_transcript(state: &BackendState) -> Result<(), CommandError> {
 
 /// "Clear history": the History rows and everything that still holds a copy
 /// of them: the Last Transcript Buffer, failed recordings, the last "Nothing
-/// heard" recording, editor copies and the dictations' voice files; then
-/// compacts the database. Notes are kept.
+/// heard" recording, editor copies and the dictations' voice files. The
+/// database is compacted soon after (`deleted_text`). Notes are kept.
 pub fn clear_history(state: &BackendState) -> Result<(), CommandError> {
     clear_history_confirmed(state, Utc::now())
 }
@@ -774,7 +774,7 @@ pub fn clear_history_confirmed(
     clear_voice_files(state, false);
     let notes_clips = state.db()?.referenced_clip_paths()?;
     remove_unknown_clips(state.dirs(), &notes_clips, SystemTime::now() - ORPHAN_GRACE);
-    state.db()?.vacuum()
+    Ok(())
 }
 
 /// The files "Clear history" removes, but for the voice files.
@@ -810,7 +810,7 @@ fn clear_voice_files(state: &BackendState, notes: bool) {
 }
 
 /// "Clear notes": the notes with their voice files, and a kept "Nothing
-/// heard" recording that was a note; then compacts the database.
+/// heard" recording that was a note. The database is compacted soon after.
 pub fn clear_notes(state: &BackendState) -> Result<(), CommandError> {
     clear_notes_confirmed(state, Utc::now())
 }
@@ -824,7 +824,7 @@ pub fn clear_notes_confirmed(
     state.db()?.clear_confirmed(true, confirmed)?;
     crate::nothing_heard::forget_confirmed(state.dirs(), Cleared::Note, confirmed);
     clear_voice_files(state, true);
-    state.db()?.vacuum()
+    Ok(())
 }
 
 /// Restores a backup's entries, doing with those older than their window as
