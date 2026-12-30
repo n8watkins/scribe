@@ -115,6 +115,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # Before the long build: installs nothing and takes seconds.
+      - name: Check the scenarios' time limits
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./.github/scripts/updater/limits.test.ps1
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -215,6 +221,7 @@ jobs:
       # setup only), with the test feature and one version each. Each gets
       # its own marked copy of scribe-mcp.exe, so an update of it shows.
       - name: Build, package and sign 0.99.0-rc.1, 0.99.0-rc.2 and 0.99.0
+        id: setups
         shell: pwsh
         env:
           SCRIBE_NATIVE_FLAVOR: stable
@@ -251,22 +258,46 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Signing $version failed" }
           }
 
-      - name: Run the scenarios
-        timeout-minutes: 40
+      # A step for each scenario. GitHub has lost its connection to the machine
+      # in the middle of them (at least three times in December 2026), and then
+      # the log is gone and only the state of the steps is left, which names
+      # the scenario. All six take about 3 minutes. The script ends itself when
+      # nothing in it finishes for 7 minutes, and says what ran; the limit here
+      # is a second one. One that fails does not keep the others from running.
+      - name: "Scenario: a changed download is refused"
+        timeout-minutes: 20
         shell: pwsh
-        run: |
-          $setups = "$env:RUNNER_TEMP\updater-setups"
-          ./.github/scripts/updater/native.ps1 `
-            -Work "$env:RUNNER_TEMP\updater-feeds" `
-            -SetupRc "$setups\Scribe_0.99.0-rc.1_x64-setup.exe" `
-            -SetupRc2 "$setups\Scribe_0.99.0-rc.2_x64-setup.exe" `
-            -Setup99 "$setups\Scribe_0.99.0_x64-setup.exe" `
-            -OldSetup "${{ steps.old.outputs.setup }}" `
-            -OldVersion "${{ steps.old.outputs.version }}" `
-            -PubKey "$env:RUNNER_TEMP\updater-keys\test.key.pub" `
-            -ModelDir "$env:RUNNER_TEMP\parakeet-model" `
-            -McpDir "$setups\mcp" `
-            -Port $env:FEED_PORT
+        run: ./.github/scripts/updater/native.ps1 -Scenario "refused" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
+
+      - name: "Scenario: beta to beta, with a speech model loaded"
+        if: ${{ !cancelled() && steps.setups.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./.github/scripts/updater/native.ps1 -Scenario "beta to beta" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
+
+      - name: "Scenario: beta to final"
+        if: ${{ !cancelled() && steps.setups.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./.github/scripts/updater/native.ps1 -Scenario "beta to final" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
+
+      - name: "Scenario: a beta that fails to start is repaired"
+        if: ${{ !cancelled() && steps.setups.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./.github/scripts/updater/native.ps1 -Scenario "repair" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
+
+      - name: "Scenario: updates and an uninstall while an assistant is open"
+        if: ${{ !cancelled() && steps.setups.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./.github/scripts/updater/native.ps1 -Scenario "assistant" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
+
+      - name: "Scenario: going back to the published release"
+        if: ${{ !cancelled() && steps.setups.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./.github/scripts/updater/native.ps1 -Scenario "going back" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
 
       - name: Collect logs
         if: always()
