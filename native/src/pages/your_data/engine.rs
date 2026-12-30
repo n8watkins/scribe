@@ -1,17 +1,21 @@
-//! What the Your data page asks of the engine: the four History settings
+//! What the Your data page asks of the engine: the History card's settings
 //! (`patch_settings`, through `actions.updateSettings` in `app/src/App.tsx`),
-//! the four folders and opening them, clearing the last transcript and the
-//! whole history, export to a file, and restore from a backup, each the
-//! body of today's Tauri command (`app/src-tauri/src/commands/data.rs`,
-//! `commands/models.rs`). [`CoreYourData`] is the real engine; a proof run
-//! gets the fixture engine (`fixtures::FixtureYourData`) and the tests
-//! their own, so a test or a proof never deletes anything real.
+//! how much space everything takes, the folders and opening them, deleting
+//! the last transcript, all audio and the whole history, export to a file,
+//! and restore from a backup. What today's app has is the body of its Tauri
+//! command (`app/src-tauri/src/commands/data.rs`, `commands/models.rs`); the
+//! sizes and the times to keep audio are this app's alone.
+//! [`CoreYourData`] is the real engine; a proof run gets the fixture engine
+//! (`fixtures::FixtureYourData`) and the tests their own, so a test or a
+//! proof never deletes anything real.
 
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
 pub use scribe_core::before_native::BackupInfo;
 pub use scribe_core::db::{OlderEntries, PastWindow};
+pub use scribe_core::settings::{AudioRetention, RetentionWindows};
+pub use scribe_core::storage::{FilesSize, StorageSizes};
 use scribe_core::{
     before_native,
     core::Core,
@@ -21,35 +25,104 @@ use scribe_core::{
     import::{ImportReport, TranscriptImportPreview, load_transcript_import, verify_fingerprint},
     model_manager,
     settings::AppSettings,
+    settings_store,
     transcript::TranscriptSort,
 };
+use serde_json::{Map, Value, json};
 
-/// "Keep dictations for" and "Keep notes for": a number of days, or
-/// forever (`None`), as the setting stores it.
+/// How long something is kept: a number of days, or forever (`None`), as
+/// the setting stores it.
 pub type Retention = Option<u16>;
 
-/// The choices of both retention drop-downs, in today's order.
+/// The choices of the "Keep for" drop-downs, in today's order. An audio one
+/// lists them up to its text's window (`model::audio_choices`).
 pub const RETENTIONS: [Retention; 5] = [Some(7), Some(30), Some(90), Some(365), None];
 
 /// One setting change, as the page sends it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     KeepHistory(bool),
+    /// The text of dictations; their audio never outlives it.
     KeepDictations(Retention),
+    KeepDictationAudio(Retention),
+    /// The text of notes.
     KeepNotes(Retention),
+    KeepNoteAudio(Retention),
     SaveClips(bool),
 }
 
+/// The stored names of the two audio timers.
+const AUDIO_KEYS: [&str; 2] = ["historyAudioRetentionDays", "notesAudioRetentionDays"];
+
 impl Change {
-    /// The setting's camelCase name and value, as the frontend patches it.
-    pub fn patch(self) -> (&'static str, serde_json::Value) {
-        let days = |r: Retention| r.map_or(serde_json::Value::Null, |d| d.into());
+    /// The stored name of the setting the person changed.
+    pub fn key(self) -> &'static str {
         match self {
-            Change::KeepHistory(on) => ("historyEnabled", on.into()),
-            Change::KeepDictations(r) => ("historyRetentionDays", days(r)),
-            Change::KeepNotes(r) => ("notesRetentionDays", days(r)),
-            Change::SaveClips(on) => ("saveAudioClips", on.into()),
+            Change::KeepHistory(_) => "historyEnabled",
+            Change::KeepDictations(_) => "historyRetentionDays",
+            Change::KeepDictationAudio(_) => AUDIO_KEYS[0],
+            Change::KeepNotes(_) => "notesRetentionDays",
+            Change::KeepNoteAudio(_) => AUDIO_KEYS[1],
+            Change::SaveClips(_) => "saveAudioClips",
         }
+    }
+
+    /// The value stored under [`Self::key`].
+    pub fn value(self) -> Value {
+        match self {
+            Change::KeepHistory(on) | Change::SaveClips(on) => json!(on),
+            Change::KeepDictations(r)
+            | Change::KeepDictationAudio(r)
+            | Change::KeepNotes(r)
+            | Change::KeepNoteAudio(r) => json!(r),
+        }
+    }
+
+    /// Whether it is about notes, not dictations.
+    pub fn of_notes(self) -> bool {
+        matches!(self, Change::KeepNotes(_) | Change::KeepNoteAudio(_))
+    }
+
+    /// The settings after it. A time for text first stores the times audio
+    /// is kept now as the person's choices, so the audio column of the page
+    /// never moves by itself: an install from before audio had its own time
+    /// follows the dictations until then, and text set from 30 days to
+    /// Forever would have taken its audio along.
+    pub fn apply(self, settings: &mut AppSettings) {
+        match self {
+            Change::KeepHistory(on) => settings.history_enabled = on,
+            Change::SaveClips(on) => settings.save_audio_clips = on,
+            Change::KeepDictations(r) => {
+                settings.keep_audio_windows();
+                settings.history_retention_days = r;
+            }
+            Change::KeepNotes(r) => {
+                settings.keep_audio_windows();
+                settings.notes_retention_days = r;
+            }
+            Change::KeepDictationAudio(r) => settings.history_audio_retention_days = r.into(),
+            Change::KeepNoteAudio(r) => settings.notes_audio_retention_days = r.into(),
+        }
+    }
+
+    /// The settings patch for it on the `stored` settings: the one changed,
+    /// and the audio times it stores along ([`Self::apply`]).
+    pub fn patch(self, stored: &AppSettings) -> Map<String, Value> {
+        let audio =
+            |s: &AppSettings| [s.history_audio_retention_days, s.notes_audio_retention_days];
+        let mut after = stored.clone();
+        self.apply(&mut after);
+        let mut patch = Map::new();
+        patch.insert(self.key().into(), self.value());
+        for (key, (was, is)) in AUDIO_KEYS
+            .into_iter()
+            .zip(audio(stored).into_iter().zip(audio(&after)))
+        {
+            if was != is {
+                patch.insert(key.into(), json!(is));
+            }
+        }
+        patch
     }
 }
 
@@ -77,12 +150,15 @@ impl Older {
     }
 }
 
-/// The settings the page shows.
+/// The settings the page shows. The audio times are as stored; what the
+/// page shows of them, and what is deleted, is [`Self::windows`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DataSettings {
     pub keep_history: bool,
     pub keep_dictations: Retention,
+    pub keep_dictation_audio: AudioRetention,
     pub keep_notes: Retention,
+    pub keep_note_audio: AudioRetention,
     pub save_clips: bool,
 }
 
@@ -91,18 +167,35 @@ impl DataSettings {
         Self {
             keep_history: settings.history_enabled,
             keep_dictations: settings.history_retention_days,
+            keep_dictation_audio: settings.history_audio_retention_days,
             keep_notes: settings.notes_retention_days,
+            keep_note_audio: settings.notes_audio_retention_days,
             save_clips: settings.save_audio_clips,
         }
     }
 
-    pub fn apply(&mut self, change: Change) {
-        match change {
-            Change::KeepHistory(on) => self.keep_history = on,
-            Change::KeepDictations(r) => self.keep_dictations = r,
-            Change::KeepNotes(r) => self.keep_notes = r,
-            Change::SaveClips(on) => self.save_clips = on,
+    /// The engine's settings with these in them, for its rules.
+    pub fn to_settings(self) -> AppSettings {
+        AppSettings {
+            history_enabled: self.keep_history,
+            history_retention_days: self.keep_dictations,
+            history_audio_retention_days: self.keep_dictation_audio,
+            notes_retention_days: self.keep_notes,
+            notes_audio_retention_days: self.keep_note_audio,
+            save_audio_clips: self.save_clips,
+            ..AppSettings::default()
         }
+    }
+
+    pub fn apply(&mut self, change: Change) {
+        let mut settings = self.to_settings();
+        change.apply(&mut settings);
+        *self = Self::from_settings(&settings);
+    }
+
+    /// How long each thing is really kept.
+    pub fn windows(self) -> RetentionWindows {
+        self.to_settings().retention_windows()
     }
 }
 
@@ -112,23 +205,41 @@ impl Default for DataSettings {
     }
 }
 
+/// How much space everything takes ("On this device").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sizes {
+    pub storage: StorageSizes,
+    /// The letter of the drive the data is on, when it is on one.
+    pub drive: Option<char>,
+}
+
 /// The folders of "On this device" that open from the page, in the page's
 /// order (their words are `ui/pages/your_data.slint`'s).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Folder {
-    Data,
+    /// The saved recordings.
+    Audio,
+    /// The data folder, which holds the database.
+    Text,
     Models,
     Logs,
     Failed,
 }
 
 impl Folder {
-    pub const ALL: [Folder; 4] = [Folder::Data, Folder::Models, Folder::Logs, Folder::Failed];
+    pub const ALL: [Folder; 5] = [
+        Folder::Audio,
+        Folder::Text,
+        Folder::Models,
+        Folder::Logs,
+        Folder::Failed,
+    ];
 
     /// The word a journal and a proof use.
     pub fn key(self) -> &'static str {
         match self {
-            Folder::Data => "data",
+            Folder::Audio => "audio",
+            Folder::Text => "text",
             Folder::Models => "models",
             Folder::Logs => "logs",
             Folder::Failed => "failed",
@@ -198,26 +309,29 @@ impl ExportFormat {
 pub trait YourDataEngine: Send + Sync + 'static {
     /// `get_settings`.
     fn settings(&self) -> Result<DataSettings, CommandError>;
-    /// `patch_settings` with the one field: the stored settings after it.
+    /// Stores the change ([`Change::patch`]): the stored settings after it.
     fn set(&self, change: Change) -> Result<DataSettings, CommandError>;
-    /// What a shorter "Keep dictations for" or "Keep notes for" deletes as
-    /// it is stored. Nothing by default, and for any other change.
+    /// What a shorter time to keep something deletes as it is stored.
+    /// Nothing by default, and for a change of no time.
     fn past_window(&self, _change: Change) -> Result<PastWindow, CommandError> {
         Ok(PastWindow::default())
     }
-    /// `get_data_dir`: the data folder the user chose, else the app's.
-    fn data_dir(&self) -> Result<String, CommandError>;
-    /// `get_logs_dir`.
-    fn logs_dir(&self) -> Result<String, CommandError>;
-    /// `get_failed_recordings_dir`.
-    fn failed_dir(&self) -> Result<String, CommandError>;
-    /// `open_data_folder`, `open_models_folder`, `open_logs_folder`,
-    /// `open_failed_recordings_folder`.
+    /// How much space everything takes. It reads whole folders, so the page
+    /// asks on a thread of its own. Nothing by default.
+    fn sizes(&self) -> Result<Sizes, CommandError> {
+        Ok(Sizes::default())
+    }
+    /// Opens the folder in the system's file manager (today's
+    /// `open_data_folder`, `open_models_folder`, `open_logs_folder` and
+    /// `open_failed_recordings_folder`).
     fn open(&self, folder: Folder) -> Result<(), CommandError>;
-    /// A folder's path to the clipboard (today's `navigator.clipboard`).
-    fn copy_text(&self, text: &str) -> Result<(), CommandError>;
     /// `clear_last_transcript`.
     fn clear_last_transcript(&self) -> Result<(), CommandError>;
+    /// The audio of every dictation, as it was when the user agreed to it
+    /// at `confirmed`, with the recordings no entry has: failed ones, a kept
+    /// "Nothing heard" one and clips nothing points at. Every text is kept,
+    /// and so is the audio of notes.
+    fn delete_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
     /// `clear_transcript_history`: every dictation with its audio, the last
     /// transcript, failed recordings and editor copies, as they were when
     /// the user agreed to it at `confirmed`; notes are kept.
@@ -264,64 +378,49 @@ impl YourDataEngine for CoreYourData {
     }
 
     fn set(&self, change: Change) -> Result<DataSettings, CommandError> {
-        let (key, value) = change.patch();
-        let mut patch = serde_json::Map::new();
-        patch.insert(key.to_string(), value);
-        let stored = scribe_core::settings_store::patch_settings_now(&self.0, &patch)?;
+        // The patch is made from the stored settings under the write lock.
+        let stored =
+            settings_store::patch_settings_now_with(&self.0, |stored| Ok(change.patch(stored)))?;
         Ok(DataSettings::from_settings(&stored))
     }
 
     fn past_window(&self, change: Change) -> Result<PastWindow, CommandError> {
-        let state = self.0.backend();
-        match change {
-            Change::KeepDictations(Some(days)) => data_hygiene::dictations_past(state, days),
-            Change::KeepNotes(Some(days)) => state.db()?.notes_past(days),
-            _ => Ok(PastWindow::default()),
+        if matches!(change, Change::KeepHistory(_) | Change::SaveClips(_)) {
+            return Ok(PastWindow::default());
         }
+        let state = self.0.backend();
+        let mut after = state.db()?.get_settings()?;
+        change.apply(&mut after);
+        data_hygiene::past_retention(state, change.of_notes(), &after)
     }
 
-    fn data_dir(&self) -> Result<String, CommandError> {
-        Ok(effective_data_dir(&self.0).to_string_lossy().into_owned())
-    }
-
-    fn logs_dir(&self) -> Result<String, CommandError> {
-        Ok(logs_dir(self.0.host().as_ref())
-            .to_string_lossy()
-            .into_owned())
-    }
-
-    fn failed_dir(&self) -> Result<String, CommandError> {
-        Ok(failed_recordings_dir(&self.0)
-            .to_string_lossy()
-            .into_owned())
+    fn sizes(&self) -> Result<Sizes, CommandError> {
+        Ok(Sizes {
+            storage: scribe_core::storage::storage_sizes(&self.0)?,
+            drive: drive_letter(&self.0.backend().dirs().data_dir),
+        })
     }
 
     fn open(&self, folder: Folder) -> Result<(), CommandError> {
         let core = &self.0;
         let host = core.host();
+        let dirs = core.backend().dirs();
         match folder {
-            Folder::Data => open_folder(host.as_ref(), effective_data_dir(core)),
+            Folder::Audio => open_folder(host.as_ref(), dirs.clips()),
+            // Where the database is, whatever folder was chosen for exports.
+            Folder::Text => open_folder(host.as_ref(), dirs.data_dir.clone()),
             Folder::Models => model_manager::open_models_folder(host.as_ref()),
             Folder::Logs => open_folder(host.as_ref(), logs_dir(host.as_ref())),
             Folder::Failed => open_folder(host.as_ref(), failed_recordings_dir(core)),
         }
     }
 
-    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
-        let failed = |error: arboard::Error| {
-            CommandError::new(
-                "clipboard_write_failed",
-                format!("Could not write the clipboard. {error}"),
-            )
-        };
-        arboard::Clipboard::new()
-            .map_err(failed)?
-            .set_text(text.to_string())
-            .map_err(failed)
-    }
-
     fn clear_last_transcript(&self) -> Result<(), CommandError> {
         data_hygiene::clear_last_transcript(self.0.backend())
+    }
+
+    fn delete_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        data_hygiene::delete_dictation_audio_confirmed(self.0.backend(), confirmed)
     }
 
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
@@ -379,6 +478,21 @@ impl YourDataEngine for CoreYourData {
                     format!("Could not remove the backup from before the update: {why}."),
                 )
             })
+    }
+}
+
+/// The letter of the drive `path` is on ("C" of `C:\Users`); none for a
+/// network folder, and none outside Windows.
+pub fn drive_letter(path: &Path) -> Option<char> {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            Some(char::from(letter).to_ascii_uppercase())
+        }
+        _ => None,
     }
 }
 

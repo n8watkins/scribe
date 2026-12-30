@@ -463,8 +463,7 @@ pub fn run() {
                 settings.output_mode,
                 settings.selected_model_id
             );
-            db.enforce_history_retention(settings.history_retention_days)?;
-            db.enforce_notes_retention(settings.notes_retention_days)?;
+            db.enforce_retention(&settings.retention_windows())?;
             // Bring the sign-in entry and "Launch at startup" into step: repair
             // an entry an older install left pointing at a missing program,
             // write a missing one, and follow the switch in Windows' Startup

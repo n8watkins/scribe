@@ -203,7 +203,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     press(&ui, Key::DownArrow);
     press(&ui, Key::Return);
     assert_eq!(ui.get_page_title(), "Your data");
-    assert_eq!(ui.get_landed_on(), "Keep notes for");
+    assert_eq!(ui.get_landed_on(), "Keep for");
     // Escape empties the field and leaves it: typing goes nowhere.
     ctrl_k(&ui);
     type_text(&ui, "x");

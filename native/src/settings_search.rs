@@ -275,26 +275,40 @@ pub const INDEX: &[Entry] = &[
         YourData,
         "save history privacy transcripts off",
     ),
-    e(
+    t(
         "Keep dictations for",
         YourData,
-        "transcript retention delete days auto-delete cleanup privacy",
+        "Keep for",
+        "transcript text retention delete days auto-delete cleanup privacy",
     ),
-    e(
+    t(
         "Keep notes for",
         YourData,
-        "notes retention delete days auto-delete cleanup",
+        "Keep for",
+        "notes text retention delete days auto-delete cleanup",
+    ),
+    t(
+        "Keep audio for",
+        YourData,
+        "Keep for",
+        "recordings wav retention delete days auto-delete cleanup privacy space",
     ),
     e(
-        "Save audio clips",
+        "Save audio",
         YourData,
-        "raw audio recordings privacy keep playback wav",
+        "raw audio clips recordings privacy keep playback wav",
     ),
     t(
         "Folders on this device",
         YourData,
         "On this device",
-        "folder location path logs models data directory local failed recordings",
+        "folder location path logs models data directory local failed recordings audio text",
+    ),
+    t(
+        "Space used",
+        YourData,
+        "On this device",
+        "storage size disk drive free gigabytes megabytes gb mb",
     ),
     e(
         "Export to a file",
@@ -622,8 +636,10 @@ mod tests {
         }
         assert_eq!(
             labels("retention"),
-            ["Keep dictations for", "Keep notes for"]
+            ["Keep dictations for", "Keep notes for", "Keep audio for"]
         );
+        assert_eq!(labels("audio retention"), ["Keep audio for"]);
+        assert_eq!(labels("disk space")[0], "Space used");
         for wanted in ["Delete data", "Keep dictations for", "Keep notes for"] {
             assert!(labels("delete").contains(&wanted));
         }

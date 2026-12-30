@@ -8,13 +8,14 @@
 //! - `fixtures`: a fixture engine for the proofs; nothing real is read,
 //!   opened or deleted.
 //! - `show`: the model handed to Slint (`ui/pages/your_data.slint`) and its
-//!   controls wired back, with the frame's danger dialog for "All history".
+//!   controls wired back, with the frame's danger dialog for the deletes.
 //!
 //! [`YourDataController`] holds the model and runs every engine call off
 //! the interface thread: one job thread, in order, for the settings, the
-//! folders, the clipboard and the deletes; and a thread of its own for each
-//! file dialog (export, choose a backup), as today's `on_dialog_thread`
-//! does, so an open dialog never holds up a save or a clear. The window
+//! folders and the deletes; a thread of its own for the sizes, which reads
+//! whole folders and so must not hold up a save; and one for each file
+//! dialog (export, choose a backup), as today's `on_dialog_thread` does, so
+//! an open dialog never holds up a save or a clear. The window
 //! builds one when the page opens and drops it when the page or the window
 //! closes; what was already asked of the engine still reaches it then (a
 //! queued job holds the engine, and only the page's model weakly).
@@ -44,13 +45,26 @@ use crate::pages::history::outstanding::Outstanding;
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
 
+/// The read of the sizes, one at a time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Measuring {
+    #[default]
+    Idle,
+    Running,
+    /// Something was deleted since it began: its answer is old, and it
+    /// reads once more.
+    Again,
+}
+
 struct Inner {
     engine: Arc<dyn YourDataEngine>,
     model: Mutex<YourDataModel>,
     changed: Mutex<Option<Hook>>,
     jobs: Mutex<mpsc::Sender<Job>>,
-    /// The file dialogs' threads, each until it is waited for.
-    dialogs: Mutex<Vec<JoinHandle<()>>>,
+    /// The threads of the file dialogs and of the sizes, each until it is
+    /// waited for.
+    others: Mutex<Vec<JoinHandle<()>>>,
+    measuring: Mutex<Measuring>,
     /// The deletes asked for and not done yet, which a quit waits for.
     deletes: Outstanding,
 }
@@ -97,6 +111,14 @@ impl Task {
         }
     }
 
+    /// Reads how much space everything takes, on its own thread (the page
+    /// opened, Refresh, and after anything that deletes or adds).
+    fn measure(&self) {
+        if let Some(inner) = self.page.upgrade() {
+            YourDataController { inner }.measure();
+        }
+    }
+
     /// Reads whether the backup from before the native switch is kept, and
     /// shows it (the page opened, and after anything that removes it).
     fn read_backup(&self) {
@@ -119,8 +141,7 @@ impl Task {
     /// Shows what became of `save`.
     fn answer(&self, save: Save, answer: Result<DataSettings, CommandError>) {
         if let Err(error) = &answer {
-            let (key, _) = save.change.patch();
-            log::warn!("Could not change {key}. {}", error.message);
+            log::warn!("Could not change {}. {}", save.change.key(), error.message);
         }
         let again = self.change(|m| {
             m.saved(save, answer);
@@ -174,7 +195,8 @@ impl YourDataController {
                 model: Mutex::new(YourDataModel::default()),
                 changed: Mutex::new(None),
                 jobs: Mutex::new(send),
-                dialogs: Mutex::new(Vec::new()),
+                others: Mutex::new(Vec::new()),
+                measuring: Mutex::default(),
                 deletes,
             }),
         }
@@ -247,6 +269,7 @@ impl YourDataController {
             }
             task.refresh();
             task.read_backup();
+            task.measure();
             if error.is_some() {
                 task.change(|m| m.data_error = error);
             }
@@ -261,8 +284,59 @@ impl YourDataController {
             .name("your-data-dialog".into())
             .spawn(move || job(&task))
         {
-            Ok(handle) => lock(&self.inner.dialogs).push(handle),
+            Ok(handle) => self.keep(handle),
             Err(error) => log::warn!("The Your data page's dialog could not start: {error}"),
+        }
+    }
+
+    /// Keeps a thread to wait for, and lets go of those that ended.
+    fn keep(&self, handle: JoinHandle<()>) {
+        let mut others = lock(&self.inner.others);
+        others.retain(|other| !other.is_finished());
+        others.push(handle);
+    }
+
+    /// See [`Task::measure`]. Asked for while a read runs, that read is made
+    /// again: its answer may be from before a delete.
+    fn measure(&self) {
+        let mut measuring = lock(&self.inner.measuring);
+        if *measuring != Measuring::Idle {
+            *measuring = Measuring::Again;
+            return;
+        }
+        let engine = self.inner.engine.clone();
+        let page = self.downgrade();
+        let spawned = std::thread::Builder::new()
+            .name("your-data-sizes".into())
+            .spawn(move || {
+                loop {
+                    let sizes = engine.sizes();
+                    let Some(page) = page.upgrade() else {
+                        return;
+                    };
+                    let mut measuring = lock(&page.inner.measuring);
+                    if *measuring == Measuring::Again {
+                        *measuring = Measuring::Running;
+                        continue;
+                    }
+                    *measuring = Measuring::Idle;
+                    if let Err(error) = &sizes {
+                        log::warn!(
+                            "Could not measure the space Scribe takes. {}",
+                            error.message
+                        );
+                    }
+                    // Still under the lock: a later read's answer comes after.
+                    page.change(|m| m.sized(sizes));
+                    return;
+                }
+            });
+        match spawned {
+            Ok(handle) => {
+                *measuring = Measuring::Running;
+                self.keep(handle);
+            }
+            Err(error) => log::warn!("The Your data page's sizes could not start: {error}"),
         }
     }
 
@@ -275,12 +349,12 @@ impl YourDataController {
         let _ = wait.recv_timeout(Duration::from_secs(20));
     }
 
-    /// Waits until every job queued so far has run and every file dialog
-    /// asked for has closed (tests and proofs).
+    /// Waits until every job queued so far has run, every file dialog asked
+    /// for has closed and the sizes are read (tests and proofs).
     pub fn wait_idle(&self) {
         self.wait_jobs();
         loop {
-            let open: Vec<JoinHandle<()>> = lock(&self.inner.dialogs).drain(..).collect();
+            let open: Vec<JoinHandle<()>> = lock(&self.inner.others).drain(..).collect();
             if open.is_empty() {
                 break;
             }
@@ -291,9 +365,7 @@ impl YourDataController {
         self.wait_jobs();
     }
 
-    /// The page opened: the stored settings and the folders
-    /// (`loadDataDir`; a logs or failed-recordings folder that cannot be
-    /// read only leaves its row without a path).
+    /// The page opened: the stored settings, and the sizes.
     pub fn start(&self) {
         let (weak, deletes) = (self.downgrade(), self.inner.deletes.clone());
         self.run(move |_| {
@@ -304,24 +376,6 @@ impl YourDataController {
         self.refresh();
         let deletes = self.inner.deletes.clone();
         self.run(move |task| {
-            let engine = &task.engine;
-            let data = engine.data_dir();
-            let logs = engine.logs_dir().ok();
-            let failed = engine.failed_dir().ok();
-            task.change(|m| {
-                match data {
-                    Ok(dir) => m.data_dir = Some(dir),
-                    Err(error) => {
-                        log::warn!(
-                            "Your data could not read the data folder: {}",
-                            error.message
-                        );
-                        m.data_error = Some(error_text(&error));
-                    }
-                }
-                m.logs_dir = logs;
-                m.failed_dir = failed;
-            });
             task.read_backup();
             if let Some(error) = deletes.take_left() {
                 task.change(|m| m.data_error = Some(error));
@@ -363,16 +417,20 @@ impl YourDataController {
                 }
             });
             task.read_backup();
+            task.measure();
             done();
             error
         });
     }
 
-    /// Refresh (either error line's): the stored settings again. Today's
-    /// `refresh` reloads all the window's data; this page shows only its
-    /// settings from it. The error lines stay, as today's do.
+    /// Refresh (either error line's): the stored settings and the sizes
+    /// again. Today's `refresh` reloads all the window's data; this page
+    /// shows only these from it. The error lines stay, as today's do.
     pub fn refresh(&self) {
-        self.run(|task| task.refresh());
+        self.run(|task| {
+            task.refresh();
+            task.measure();
+        });
     }
 
     /// The user changed a setting. A shorter window that would delete
@@ -423,9 +481,10 @@ impl YourDataController {
             let answer = task.engine.set(save.change);
             let error = answer.as_ref().err().map(|error| {
                 let why = error_text(error);
-                format!("The shorter time to keep entries could not be saved. {why}")
+                format!("The shorter time could not be saved. {why}")
             });
             task.saved(save, answer);
+            task.measure();
             if error.is_some() {
                 task.change(|m| m.error = error.clone());
             }
@@ -446,24 +505,6 @@ impl YourDataController {
                 );
                 task.change(|m| m.data_error = Some(error_text(&error)));
             }
-        });
-    }
-
-    /// A folder's copy button: its path to the clipboard; the button shows
-    /// its check when it got there. A failure is quiet, as today's.
-    pub fn copy(&self, folder: Folder) {
-        let Some(path) = self.model().path(folder) else {
-            return;
-        };
-        self.run(move |task| match task.engine.copy_text(&path) {
-            Ok(()) => {
-                task.change(|m| m.copied(folder));
-            }
-            Err(error) => log::warn!(
-                "Could not copy the {} folder's path. {}",
-                folder.key(),
-                error.message
-            ),
         });
     }
 
@@ -497,6 +538,38 @@ impl YourDataController {
                 }
             });
             task.read_backup();
+            task.measure();
+            error
+        });
+    }
+
+    /// "Delete all audio" in the dialog: as [`Self::clear_history`], for the
+    /// recordings alone.
+    pub fn delete_audio(&self, done: impl FnOnce(bool) + Send + 'static) {
+        let confirmed = Utc::now();
+        self.change(|m| {
+            m.deleting_audio = true;
+            m.data_error = None;
+        });
+        self.run_delete(move |task| {
+            let result = task.engine.delete_audio(confirmed);
+            if let Err(error) = &result {
+                log::warn!("Could not delete the audio. {}", error.message);
+            }
+            let ok = result.is_ok();
+            let error = result.err().map(|error| {
+                let why = error_text(&error);
+                format!("The audio could not be deleted. {why}")
+            });
+            task.change(|m| {
+                m.deleting_audio = false;
+                if error.is_some() {
+                    m.data_error = error.clone();
+                }
+            });
+            task.read_backup();
+            task.measure();
+            done(ok);
             error
         });
     }
@@ -535,6 +608,7 @@ impl YourDataController {
             // Clearing the history removes the backup from before the
             // native switch, which holds it too.
             task.read_backup();
+            task.measure();
             done(ok);
             error
         });
@@ -668,6 +742,7 @@ impl YourDataController {
             // page shows of it: the settings.
             if result.is_ok() {
                 let _ = task.reload();
+                task.measure();
             }
             task.change(|m| {
                 m.importing = false;

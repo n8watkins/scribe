@@ -1,15 +1,16 @@
 # The Stage 4 proofs of the native Your data page (docs/PARITY.md, "Your
 # data, behavior by behavior"), on a hosted Windows runner: the release
 # exe's real window on the fixture Your data engine (`--frame-proof`: its
-# settings and folders in memory, nothing opened, copied, cleared, exported
+# settings and sizes in memory, nothing opened, cleared, exported
 # or restored for real, every command it hears written to
 # your-data-calls.txt), driven with real keys and mouse (SendInput) and read
 # back through UI Automation and the screen.
 #
-#   D  every behavior of today's page: the four History settings, the
-#      folders' open and copy buttons, the card's error line, "Last
-#      transcript" and "All history" with its danger dialog, export and
-#      restore with its dialog, by keyboard and by mouse;
+#   D  every behavior of the page: the History settings with the four times
+#      text and audio are kept, an older install's among them, the folders'
+#      open buttons, the card's error line, "Last transcript", "All audio"
+#      and "All history" with their danger dialogs, export and restore with
+#      its dialog, by keyboard and by mouse;
 #   K  every control reached by Tab in today's order and named for a
 #      screen reader;
 #   M  memory: the window open on Home, the page open, left, and the window
@@ -51,7 +52,8 @@ $report = [ordered]@{
 }
 . (Join-Path $PSScriptRoot "proof-kit.ps1")
 
-# The fixture's folders and files (src/pages/your_data/fixtures.rs).
+# The fixture's files (src/pages/your_data/fixtures.rs), and a folder for a
+# made-up refusal.
 $DATA_DIR = "C:\Users\you\AppData\Roaming\com.natkins.scribe"
 $EXPORTED = "Exported to C:\Users\you\Documents\scribe-export-2026-12-08.md"
 $BACKUP = "C:\Users\you\Documents\scribe-export-2026-12-01.json"
@@ -88,10 +90,20 @@ function Fresh-Page($h) {
   Request "your-data reset"
   Request "your-data dialogs choose"
   Request "your-data conflicts on"
+  Request "your-data past 0 0"
   Open-Page $h "Your data"
-  [void](Wait-Until "the folders" { Find-El $h "Data" "Group" } 10)
+  [void](Wait-Until "the sizes" { Has-Text $h "118 GB free on C:" } 10)
   Mouse-Away
 }
+# What the four "Keep for" drop-downs show, in the page's order.
+$TIMES = @("Keep dictation text for", "Keep dictation audio for", "Keep note text for", "Keep note audio for")
+function Times-Shown($h) {
+  (@(foreach ($n in $TIMES) { "$((Describe (Find-El $h $n "ComboBox")).value)" }) -join ", ")
+}
+
+# Every control of the page, in the order Tab reaches them.
+$TAB_ORDER = @("Keep history") + $TIMES + @("Save audio", "Open the audio folder", "Open the data folder", "Open the models folder", "Open the logs folder",
+  "Open the failed recordings folder", "Delete last transcript", "Delete all audio", "Delete all history", "Export format", "What to export", $EXPORT, $CHOOSE)
 
 # ---- the proofs ------------------------------------------------------------------
 function Run-Proofs {
@@ -102,15 +114,12 @@ function Run-Proofs {
 
   Try-Check "K" "names" "Every control and folder is named for a screen reader" {
     Dump-Tree $h "your-data"
-    $want = @("Keep history", "Keep dictations for", "Keep notes for", "More", "Save audio clips", "Open data", "Open models", "Open logs",
-      "Open failed recordings", "Copy path", "Delete last transcript", "Delete all history", "Export format", "What to export", $EXPORT, $CHOOSE)
+    $want = $TAB_ORDER
     $missing = @($want | Where-Object { -not (Control $h $_) })
     $nameless = @(foreach ($e in (All-Els $h)) { try { $t = Type-Name $e; if ($t -in @("Button", "Edit", "CheckBox", "ComboBox") -and -not $e.Current.Name) { "$t at $((Rect-Of $e) | ConvertTo-Json -Compress)" } } catch {} })
-    # The folders are groups named after them (their path is their
-    # accessible description, which UI Automation's HelpText does not
-    # carry; tests/your_data.rs checks it headless).
-    $rows = @(foreach ($n in @("Data", "Models", "Logs", "Failed recordings")) { if (Find-El $h $n "Group") { $n } })
-    Check "K" "names" "Every control and folder is named for a screen reader" (Verdict ($missing.Count -eq 0 -and $nameless.Count -eq 0 -and $rows.Count -eq 4)) "missing: $(if ($missing.Count) { $missing -join ', ' } else { 'none' }); nameless: $(if ($nameless.Count) { $nameless -join '; ' } else { 'none' }); folder groups: $($rows -join ', ')"
+    # The folders are groups named after them.
+    $rows = @(foreach ($n in @("Audio", "Text", "Models", "Logs", "Failed recordings")) { if (Find-El $h $n "Group") { $n } })
+    Check "K" "names" "Every control and folder is named for a screen reader" (Verdict ($missing.Count -eq 0 -and $nameless.Count -eq 0 -and $rows.Count -eq 5)) "missing: $(if ($missing.Count) { $missing -join ', ' } else { 'none' }); nameless: $(if ($nameless.Count) { $nameless -join '; ' } else { 'none' }); folder groups: $($rows -join ', ')"
   }
 
   Try-Check "K" "tab-order" "Tab reaches every control in today's order" {
@@ -124,69 +133,106 @@ function Run-Proofs {
       if ($f.name -eq $CHOOSE -or $f.type -eq "(none)") { break }
     }
     $names = @($stops | ForEach-Object { ($_ -split " '", 2)[1].TrimEnd("'") })
-    $want = @("Keep history", "Keep dictations for", "Keep notes for", "More", "Save audio clips", "Open data", "Copy path", "Open models", "Copy path",
-      "Open logs", "Copy path", "Open failed recordings", "Copy path", "Delete last transcript", "Delete all history", "Export format", "What to export", $EXPORT, $CHOOSE)
-    $ok = ($names -join "|") -eq ($want -join "|")
+    $ok = ($names -join "|") -eq ($TAB_ORDER -join "|")
     Check "K" "tab-order" "Tab reaches every control in today's order" (Verdict $ok) "from Keep history: $($stops -join ', ')"
     Set-Content (Join-Path $out "tab-stops.txt") $stops -Encoding utf8
   }
 
-  Try-Check "D" "settings" "The History card's four settings, by mouse and keyboard, each reach the engine" {
+  Try-Check "D" "settings" "The History card's settings and four times, by mouse and keyboard, each reach the engine" {
     Fresh-Page $h
     Click-El (Control $h "Keep history"); $off = Heard "set historyEnabled=false"
     $note = [bool](Wait-Until "the Keep history note" { Has-Text $h "Keep history is off: new dictations aren't saved, notes still are." } 5)
-    Press "Tab"; Press "Down"; $days = Heard "set historyRetentionDays=90"
+    $first = Times-Shown $h
+    Press "Tab"; Press "Up"; $text = Heard "set historyRetentionDays=365"
+    Press "Tab"; Press "Down"; $audio = Heard "set historyAudioRetentionDays=90"
     Press "Tab"; Press "Up"; $notes = Heard "set notesRetentionDays=365"
-    Press "Tab"; Press "Enter"; Start-Sleep -Milliseconds 400
-    # Opened, "More" gives way to the sentence after it.
-    $more = -not (Control $h "More")
-    Click-El (Control $h "Save audio clips"); $clips = Heard "set saveAudioClips=false"
+    Press "Tab"; Press "Up"; $noteAudio = Heard "set notesAudioRetentionDays=7"
+    $then = Times-Shown $h
+    $shown = $first -eq "Forever, 30 days, Forever, 30 days" -and $then -eq "365 days, 90 days, 365 days, 7 days"
+    Click-El (Control $h "Save audio"); $clips = Heard "set saveAudioClips=false"
     Press "Space"; $clipsBack = Heard "set saveAudioClips=true"
     Click-El (Control $h "Keep history"); $on = Heard "set historyEnabled=true"
-    $ok = $off -and $note -and $days -and $notes -and $more -and $clips -and $clipsBack -and $on
-    Check "D" "settings" "The History card's four settings, by mouse and keyboard, each reach the engine" (Verdict $ok) "Keep history off by click: $off (the note under two rows said in the tree: $note); Tab, Down: 90 days $days; Tab, Up: notes 365 days $notes; Tab, Enter opened More: $more; Save audio clips by click $clips and back by Space $clipsBack; Keep history on again $on"
+    $ok = $off -and $note -and $text -and $audio -and $notes -and $noteAudio -and $shown -and $clips -and $clipsBack -and $on
+    Check "D" "settings" "The History card's settings and four times, by mouse and keyboard, each reach the engine" (Verdict $ok) "Keep history off by click: $off (its note in the tree: $note); by Tab and the arrows, dictation text $text and audio $audio, note text $notes and audio $noteAudio; shown before '$first', after '$then'; Save audio by click $clips and back by Space $clipsBack; Keep history on again $on"
   }
 
-  Try-Check "D" "folders" "Each folder opens and copies its path, by mouse and keyboard" {
+  Try-Check "D" "old-install" "An older install's audio keeps its time when its text is kept forever" {
     Fresh-Page $h
-    $opened = @(); foreach ($p in @(@("Open data", "data"), @("Open models", "models"), @("Open logs", "logs"), @("Open failed recordings", "failed"))) { Click-El (Btn $h $p[0]); if (Heard "open $($p[1])") { $opened += $p[1] } }
-    $copies = @(Find-All $h "Button" | Where-Object { $_.Current.Name -eq "Copy path" } | Sort-Object { (Rect-Of $_).y })
-    Click-El $copies[0]; $copied = Heard "copy $DATA_DIR"; $check = [bool](Btn $h "Path copied")
-    Start-Sleep -Milliseconds 1900; $back = -not (Btn $h "Path copied")
-    # Keyboard: from Open data, Tab and Space copy; Shift+Tab and Enter open.
-    Click-El (Btn $h "Open data"); Press "Tab"; Press "Space"; $copiedKey = Heard "copy $DATA_DIR" 2
-    Press "Tab" @("Shift"); Press "Enter"; $openKey = Heard "open data" 3
-    $ok = $opened.Count -eq 4 -and $copied -and $check -and $back -and $copiedKey -and $openKey
-    Check "D" "folders" "Each folder opens and copies its path, by mouse and keyboard" (Verdict $ok) "opened by click: $($opened -join ', '); copy: $copied, its check shown $check and gone after 1.6 s $back; by keyboard, copy $copiedKey and open $openKey"
+    Open-Page $h "Home"; Request "your-data old-install"; Open-Page $h "Your data"
+    [void](Wait-Until "the sizes" { Has-Text $h "118 GB free on C:" } 10)
+    $first = Times-Shown $h
+    Click-El (Control $h "Keep history"); [void](Heard "set historyEnabled=false" 3)
+    Press "Tab"; Press "Down"; $stored = Heard "set historyRetentionDays=90 historyAudioRetentionDays=30 notesAudioRetentionDays=30"
+    Press "Down"; Press "Down"; $forever = Heard "set historyRetentionDays=null"
+    $then = Times-Shown $h
+    $ok = $stored -and $forever -and $first -eq "30 days, 30 days, Forever, 30 days" -and $then -eq "Forever, 30 days, Forever, 30 days"
+    Check "D" "old-install" "An older install's audio keeps its time when its text is kept forever" (Verdict $ok) "shown before '$first', after '$then'; the first change stored both audio times: $stored; text forever: $forever"
+  }
+
+  Try-Check "D" "shorter-audio" "A shorter time for audio that deletes something asks first" {
+    Fresh-Page $h
+    Request "your-data past 0 212"
+    $title = "Delete the audio of dictations older than 7 days?"; $call = "set historyAudioRetentionDays=7"
+    $had = Times $call
+    # Keep history, then Tab to the text's time and the audio's.
+    Click-El (Control $h "Keep history"); Press "Tab" @() 2; $box = Focused; Press "Up"
+    $asked = [bool](Wait-Until "the question" { Find-El $h $title "Group" } 5); $f = Focused
+    Shot-Client $h "shorter-audio" | ForEach-Object { $_.Dispose() }
+    # A screen reader reads a dialog's message as the description of its group.
+    $says = [bool](@(Uia-Elements $h | Where-Object { $_.name -eq $title -and $_.description -like "*212 recordings older than 7 days*The text of every dictation stays.*" }).Count)
+    Press "Escape"; Start-Sleep -Milliseconds 400
+    $shown = Times-Shown $h
+    $kept = -not (Find-El $h $title "Group") -and (Times $call) -eq $had -and $shown -eq "Forever, 30 days, Forever, 30 days"
+    Click-El (Control $h "Keep history"); Press "Tab" @() 2; Press "Up"
+    [void](Wait-Until "the question again" { Find-El $h $title "Group" } 5)
+    Press "Tab"; $red = Focused; Press "Enter"
+    $stored = Heard $call ($had + 1); Start-Sleep -Milliseconds 400; $then = Times-Shown $h
+    Request "your-data past 0 0"
+    $ok = $box.name -eq "Keep dictation audio for" -and $asked -and $says -and $f.name -eq "Cancel" -and $kept -and $red.name -eq "Delete older audio" -and $stored -and $then -eq "Forever, 7 days, Forever, 30 days"
+    Check "D" "shorter-audio" "A shorter time for audio that deletes something asks first" (Verdict $ok) "Up on $(Short $box) asked: $asked, with $(Short $f) focused, naming 212 recordings and that the text stays: $says; Escape stored nothing and still shows '$shown': $kept; asked again, Tab reached $(Short $red) and Enter stored it: $stored, now '$then'"
+  }
+
+  Try-Check "D" "folders" "Each folder opens, by mouse and keyboard" {
+    Fresh-Page $h
+    $opened = @(); foreach ($p in @(@("audio", "audio"), @("data", "text"), @("models", "models"), @("logs", "logs"), @("failed recordings", "failed"))) { Click-El (Btn $h "Open the $($p[0]) folder"); if (Heard "open $($p[1])") { $opened += $p[1] } }
+    # Keyboard: Shift+Tab from the last to the logs, and Enter.
+    Press "Tab" @("Shift"); Press "Enter"; $openKey = Heard "open logs" 2
+    Check "D" "folders" "Each folder opens, by mouse and keyboard" (Verdict ($opened.Count -eq 5 -and $openKey)) "opened by click: $($opened -join ', '); the logs by keyboard: $openKey"
   }
 
   Try-Check "D" "error" "A folder that cannot be opened: the card's error line with Refresh" {
     Fresh-Page $h
     Request "your-data fail $OPEN_FAILED"
-    Click-El (Btn $h "Open data")
+    Click-El (Btn $h "Open the data folder")
     $said = [bool](Wait-Until "the error line" { Has-Text $h $OPEN_FAILED } 10)
     Shot-Client $h "error" | ForEach-Object { $_.Dispose() }
     $before = Times "settings"; Click-El (Btn $h "Refresh"); $refresh = Heard "settings" ($before + 1)
     Check "D" "error" "A folder that cannot be opened: the card's error line with Refresh" (Verdict ($said -and $refresh)) "the line said '$OPEN_FAILED': $said; Refresh read the settings again: $refresh"
   }
 
-  Try-Check "D" "deletes" "Last transcript, and All history with its danger dialog" {
+  Try-Check "D" "deletes" "Last transcript, and All audio and All history with their danger dialogs" {
     Fresh-Page $h
     Click-El (Btn $h "Delete last transcript"); $last = Heard "clear-last"
     Press "Tab"; Press "Enter"; Start-Sleep -Milliseconds 500
+    $asked = [bool](Find-El $h "Delete all dictation audio?" "Group"); $g = Focused
+    Press "Escape"; Start-Sleep -Milliseconds 400
+    $audioKept = -not (Find-El $h "Delete all dictation audio?" "Group") -and (Times "delete-audio") -eq 0
+    Click-El (Btn $h "Delete all audio"); Start-Sleep -Milliseconds 400; Press "Tab"; Press "Enter"
+    $audio = $asked -and $g.name -eq "Cancel" -and $audioKept -and (Heard "delete-audio"); Start-Sleep -Milliseconds 400
+    Click-El (Btn $h "Delete last transcript"); Press "Tab"; Press "Tab"; Press "Enter"; Start-Sleep -Milliseconds 500
     $dialog = [bool](Find-El $h "Clear transcript history?" "Group"); $f = Focused
     Press "Escape"; Start-Sleep -Milliseconds 400
     $kept = -not (Find-El $h "Clear transcript history?" "Group") -and (Times "clear-history") -eq 0
     Click-El (Btn $h "Delete all history"); Start-Sleep -Milliseconds 400; Press "Tab"; Press "Enter"
     $cleared = Heard "clear-history"; Start-Sleep -Milliseconds 400
     $closed = -not (Find-El $h "Clear transcript history?" "Group")
-    $ok = $last -and $dialog -and $f.name -eq "Cancel" -and $kept -and $cleared -and $closed
-    Check "D" "deletes" "Last transcript, and All history with its danger dialog" (Verdict $ok) "Last transcript by click: $last; Tab, Enter opened the dialog $dialog with $(Short $f) focused; Escape kept everything: $kept; a click, Tab and Enter cleared: $cleared and closed it: $closed"
+    $ok = $last -and $audio -and $dialog -and $f.name -eq "Cancel" -and $kept -and $cleared -and $closed
+    Check "D" "deletes" "Last transcript, and All audio and All history with their danger dialogs" (Verdict $ok) "Last transcript by click: $last; All audio asked $asked with $(Short $g) focused, Escape kept everything $audioKept, then a click, Tab and Enter deleted: $audio; All history by keyboard opened the dialog $dialog with $(Short $f) focused; Escape kept everything: $kept; a click, Tab and Enter cleared: $cleared and closed it: $closed"
   }
 
   Try-Check "D" "export" "Export asks for the format and scope chosen and says where it went" {
     Fresh-Page $h
-    Click-El (Btn $h "Delete last transcript"); Press "Tab"; Press "Tab"; Press "Down"; Press "Tab"; Press "Down"
+    Click-El (Btn $h "Delete last transcript"); Press "Tab"; Press "Tab"; Press "Tab"; Press "Down"; Press "Tab"; Press "Down"
     Click-El (Btn $h $EXPORT)
     $heard = Heard "export notes csv"
     $said = Has-Text $h "Exported to C:\Users\you\Documents\scribe-export-2026-12-08.csv"

@@ -6,7 +6,8 @@
 //!
 //! `filled-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `filled` scene at 125 percent (1120 x 760 logical px) and 150 percent
-//! (960 x 660, the most a small laptop leaves). The box that fixes a word
+//! (960 x 660, the most a small laptop leaves); `long*` have the longest
+//! numbers in little room. The box that fixes a word
 //! (`fix*`) is pictured in both themes at 100, 125 and 150 percent.
 //!
 //! As the update screens' golden pictures: a pixel differs when a channel
@@ -24,11 +25,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::FixedOffset;
+use scribe_core::settings::{AppSettings, AudioRetention};
 use scribe_native::nav::Page;
 use scribe_native::pages::history::{
+    engine::Space,
     fixtures::{FixtureHistory, FixturePlayer},
     model::{Tab, Zone},
     show,
+    space::SpaceRead,
 };
 use scribe_native::state::ShellState;
 use scribe_native::ui::{HistoryData, Theme, ThemeName};
@@ -44,7 +48,7 @@ const PIXEL_SHARE: f64 = 0.001;
 
 /// The states pictured: the window opened on History, then what the scene
 /// does to it.
-pub const SCENES: [&str; 8] = [
+pub const SCENES: [&str; 12] = [
     "empty",
     "filled",
     "search",
@@ -52,7 +56,26 @@ pub const SCENES: [&str; 8] = [
     "open",
     "notes",
     "combine",
+    // A question before a delete: an entry with a recording, several, and
+    // the whole tab.
     "delete",
+    "delete-several",
+    "clear",
+    // The space button's menu, and one with the space not read yet.
+    "space",
+    "space-loading",
+];
+
+/// The states with the most to fit in, with the longest numbers: on a small
+/// screen at 150 percent (960 x 660) every entry ticked, the menu, the
+/// longest question and the Notes tab; and in the smallest window (820 x
+/// 540), where Delete and Combine have a line of their own.
+pub const LONG_SCENES: [(&str, f32, u32, u32); 5] = [
+    ("long", 1.5, 960, 660),
+    ("long-space", 1.5, 960, 660),
+    ("long-clear", 1.5, 960, 660),
+    ("long-notes", 1.5, 960, 660),
+    ("long-smallest", 1.0, 820, 540),
 ];
 
 /// The box that fixes a word: what should this say, the question after it
@@ -211,9 +234,24 @@ fn draw_all() -> Vec<(String, Picture)> {
                     page.combine();
                 }
                 "delete" => data.invoke_delete("fx00001".into()),
+                "delete-several" => {
+                    for id in ["fx00001", "fx00003", "fx00004"] {
+                        page.toggle_select(id);
+                    }
+                    data.invoke_delete_selected();
+                    page.choose_removal(true);
+                }
+                "clear" => data.invoke_clear_all(),
+                "space" | "space-loading" => data.set_space_open(true),
                 _ => {}
             }
             settle();
+            if scene == "space-loading" {
+                let mut model = page.model();
+                model.space = SpaceRead::NotYet;
+                show::show(&ui, &model.view());
+                advance(Duration::from_secs(1));
+            }
             assert_eq!(page.model().tab == Tab::Notes, scene == "notes");
             render(&window, SIZE);
             advance(Duration::from_secs(1));
@@ -265,6 +303,76 @@ fn draw_all() -> Vec<(String, Picture)> {
             format!("filled-midnight-{}", (scale * 100.0).round() as u32),
             render(&window, size),
         ));
+        main.close();
+        advance(Duration::from_millis(50));
+    }
+    // The longest numbers, in little room.
+    for (scene, scale, w, h) in LONG_SCENES {
+        let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
+        let engine = Arc::new(FixtureHistory::new(12_000, None));
+        const GB: u64 = 1024 * 1024 * 1024;
+        engine.set_space(Some(Space {
+            dictation_audio: 8_888 * GB,
+            note_audio: 8_888 * GB,
+            loose_audio: GB,
+            text: 888 * GB,
+        }));
+        let settings = AppSettings {
+            history_retention_days: Some(365),
+            notes_retention_days: Some(365),
+            history_audio_retention_days: AudioRetention::Days(365),
+            notes_audio_retention_days: AudioRetention::Days(365),
+            ..AppSettings::default()
+        };
+        engine.set_settings((&settings).into());
+        main.use_history(engine, Arc::new(FixturePlayer::new(None, true)));
+        main.set_history_zone(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
+        main.open_without_focus().unwrap();
+        let window = windows.borrow_mut().pop().expect("the window's adapter");
+        let ui = main.window().unwrap();
+        let t = ui.global::<Theme>();
+        t.set_name(ThemeName::Midnight);
+        t.set_font_family("Inter".into());
+        t.set_ascent(1984.0 / 2048.0);
+        t.set_descent(494.0 / 2048.0);
+        t.set_static_weights(false);
+        t.set_mono_family("DejaVu Sans Mono".into());
+        t.set_mono_ascent(1901.0 / 2048.0);
+        t.set_mono_descent(483.0 / 2048.0);
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        let size = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        window.set_size(PhysicalSize::new(size.0, size.1));
+        main.navigate(Page::History);
+        let page = main.history().expect("the page opened");
+        let settle = || {
+            page.wait_idle();
+            show::show(&ui, &page.model().view());
+            advance(Duration::from_secs(1));
+        };
+        settle();
+        if scale != 1.0 {
+            t.set_device_scale(scale);
+        }
+        let data = ui.global::<HistoryData>();
+        match scene {
+            "long-space" => data.set_space_open(true),
+            "long-clear" => data.invoke_clear_all(),
+            "long-notes" => page.set_tab(Tab::Notes),
+            _ => {}
+        }
+        settle();
+        if scene != "long-clear" && scene != "long-space" {
+            page.toggle_select_all();
+        }
+        settle();
+        render(&window, size);
+        advance(Duration::from_secs(1));
+        pictures.push((format!("{scene}-midnight"), render(&window, size)));
         main.close();
         advance(Duration::from_millis(50));
     }

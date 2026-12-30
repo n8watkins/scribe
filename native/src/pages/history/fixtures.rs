@@ -25,7 +25,7 @@ use scribe_core::{
 };
 
 use super::engine::{
-    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, WrittenBy,
+    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, WrittenBy,
     transcript_audio_missing,
 };
 use super::player::{ClipPlayer, tone_wav};
@@ -246,10 +246,32 @@ pub struct FixtureHistory {
     transcripts: Mutex<Vec<Transcript>>,
     settings: Mutex<HistorySettings>,
     rules: Mutex<Vec<Rule>>,
+    /// What everything takes, the entries that are not on a page included;
+    /// None fails to be read.
+    space: Mutex<Option<Space>>,
+    /// Entries whose recording's file is gone.
+    lost: Mutex<Vec<String>>,
     /// The next call fails with this message (a proof of the error line).
     fail_next: Mutex<Option<String>>,
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
+}
+
+/// The space the fixture's history takes: "1.8 GB" of dictation audio,
+/// "42 MB" of the notes' and "3 MB" of text.
+pub fn space() -> Space {
+    Space {
+        dictation_audio: 1_800 * 1024 * 1024,
+        note_audio: 42 * 1024 * 1024,
+        loose_audio: 1200 * 1024,
+        text: 3 * 1024 * 1024,
+    }
+}
+
+/// How large a recording is: 16,000 samples of two bytes a second, and the
+/// file's header.
+fn recording_size(t: &Transcript) -> u64 {
+    u64::from(t.duration_ms.unwrap_or_default()) * 32 + 44
 }
 
 impl FixtureHistory {
@@ -257,19 +279,23 @@ impl FixtureHistory {
         Self {
             transcripts: Mutex::new(history(count)),
             settings: Mutex::new(HistorySettings {
-                history_enabled: true,
                 notes_analysis_enabled: true,
+                ..HistorySettings::default()
             }),
             rules: Mutex::new(Vec::new()),
+            space: Mutex::new(Some(space())),
+            lost: Mutex::new(Vec::new()),
             fail_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,
         }
     }
 
-    /// Another scene's transcripts from now on.
+    /// Another scene's transcripts from now on, and the space of a history
+    /// nobody deleted from.
     pub fn set_count(&self, count: usize) {
         *lock(&self.transcripts) = history(count);
+        self.set_space(Some(space()));
     }
 
     /// The scene for fixing a word, with its rules as they were at first.
@@ -308,6 +334,40 @@ impl FixtureHistory {
 
     pub fn set_settings(&self, settings: HistorySettings) {
         *lock(&self.settings) = settings;
+    }
+
+    /// What everything takes from now on; None can not be read.
+    pub fn set_space(&self, space: Option<Space>) {
+        *lock(&self.space) = space;
+    }
+
+    /// The file of this entry's recording is gone, as when somebody deleted
+    /// it in the folder.
+    pub fn lose_file(&self, id: &str) {
+        lock(&self.lost).push(id.into());
+    }
+
+    fn has_file(&self, id: &str) -> bool {
+        let has = |t: &Transcript| t.id == id && t.audio_path.is_some();
+        lock(&self.transcripts).iter().any(has) && !lock(&self.lost).iter().any(|gone| gone == id)
+    }
+
+    /// The recordings of the entries `which` picks are gone, and the space
+    /// they took is free.
+    fn drop_audio(&self, which: impl Fn(&Transcript) -> bool) {
+        let mut space = lock(&self.space);
+        for t in lock(&self.transcripts).iter_mut().filter(|t| which(t)) {
+            if t.audio_path.take().is_some()
+                && let Some(space) = space.as_mut()
+            {
+                let taken = if t.is_note {
+                    &mut space.note_audio
+                } else {
+                    &mut space.dictation_audio
+                };
+                *taken = taken.saturating_sub(recording_size(t));
+            }
+        }
     }
 
     /// The next command fails with `message`.
@@ -452,46 +512,94 @@ impl HistoryEngine for FixtureHistory {
         self.record(format!("open {id}"))
     }
 
-    fn delete(&self, id: &str) -> Result<(), CommandError> {
-        self.record(format!("delete {id}"))?;
-        let mut all = lock(&self.transcripts);
-        let before = all.len();
-        all.retain(|t| t.id != id);
-        if all.len() == before {
-            return Err(not_found(id));
-        }
+    fn delete(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.record(format!("delete {}", ids.join(",")))?;
+        self.drop_audio(|t| ids.contains(&t.id));
+        lock(&self.transcripts).retain(|t| !ids.contains(&t.id));
+        Ok(())
+    }
+
+    fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.record(format!("delete-audio {}", ids.join(",")))?;
+        self.drop_audio(|t| ids.contains(&t.id));
         Ok(())
     }
 
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.record("clear-history".into())?;
+        if let Some(space) = lock(&self.space).as_mut() {
+            (space.dictation_audio, space.loose_audio) = (0, 0);
+        }
         lock(&self.transcripts).retain(|t| t.is_note || t.created_at > confirmed);
         Ok(())
     }
 
     fn clear_notes(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.record("clear-notes".into())?;
+        if let Some(space) = lock(&self.space).as_mut() {
+            space.note_audio = 0;
+        }
         lock(&self.transcripts).retain(|t| !t.is_note || t.created_at > confirmed);
         Ok(())
     }
 
+    fn clear_history_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        self.record("clear-history-audio".into())?;
+        self.drop_audio(|t| !t.is_note && t.created_at <= confirmed);
+        if let Some(space) = lock(&self.space).as_mut() {
+            (space.dictation_audio, space.loose_audio) = (0, 0);
+        }
+        Ok(())
+    }
+
+    fn clear_notes_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        self.record("clear-notes-audio".into())?;
+        self.drop_audio(|t| t.is_note && t.created_at <= confirmed);
+        if let Some(space) = lock(&self.space).as_mut() {
+            space.note_audio = 0;
+        }
+        Ok(())
+    }
+
+    // Not in the journal: the page asks for these on its own, at any moment.
+
+    fn space(&self) -> Result<Space, CommandError> {
+        lock(&self.space)
+            .ok_or_else(|| CommandError::new("fixture_failure", "The folder could not be read."))
+    }
+
+    fn recording_sizes(&self, ids: &[String]) -> Result<Vec<Option<u64>>, CommandError> {
+        let size = |id: &String| {
+            let has = self.has_file(id);
+            let all = lock(&self.transcripts);
+            let entry = all.iter().find(|t| &t.id == id)?;
+            has.then(|| recording_size(entry))
+        };
+        Ok(ids.iter().map(size).collect())
+    }
+
+    fn show_file(&self, id: &str) -> Result<(), CommandError> {
+        self.record(format!("show-file {id}"))?;
+        let has = self.has_file(id);
+        has.then_some(()).ok_or_else(transcript_audio_missing)
+    }
+
+    fn open_audio_folder(&self) -> Result<(), CommandError> {
+        self.record("open-audio-folder".into())
+    }
+
     fn clip(&self, id: &str) -> Result<Vec<u8>, CommandError> {
         self.record(format!("clip {id}"))?;
-        let has = lock(&self.transcripts)
-            .iter()
-            .find(|t| t.id == id)
-            .and_then(|t| t.audio_path.clone());
-        match has {
-            Some(_) => Ok(tone_wav(1.5)),
-            None => Err(transcript_audio_missing()),
+        if self.has_file(id) {
+            Ok(tone_wav(1.5))
+        } else {
+            Err(transcript_audio_missing())
         }
     }
 
     fn copy_audio(&self, id: &str) -> Result<(), CommandError> {
         self.record(format!("copy-audio {id}"))?;
-        let has = lock(&self.transcripts)
-            .iter()
-            .any(|t| t.id == id && t.audio_path.is_some());
+        let has = self.has_file(id);
         has.then_some(()).ok_or_else(transcript_audio_missing)
     }
 
