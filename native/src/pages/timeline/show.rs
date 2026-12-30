@@ -145,6 +145,7 @@ pub fn show(ui: &ScribeWindow, model: &TimelineModel) {
         Main::TurnOn => TimelineMain::TurnOn,
         Main::SetUp => TimelineMain::SetUp,
     });
+    data.set_behind(model.behind_text().into());
     data.set_key(model.key_text().into());
     data.set_can_delete_last(model.now.status.is_some());
     let question = model.question();

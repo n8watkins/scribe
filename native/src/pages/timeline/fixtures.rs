@@ -57,7 +57,7 @@ impl Scene {
 pub fn now_named(name: &str) -> Option<Now> {
     let since = time(at(28, 15, 5, 0).to_utc());
     let (status, about) = match name {
-        "listening" => (Status::Listening, None),
+        "listening" | "behind" => (Status::Listening, None),
         "paused" => (Status::Paused { until: None }, None),
         "paused-until" => {
             let until = time(at(28, 15, 21, 0).to_utc());
@@ -81,6 +81,7 @@ pub fn now_named(name: &str) -> Option<Now> {
     Some(Now {
         status: Some(status),
         question: about.map(|about| Asked { about, since }),
+        behind: if name == "behind" { 4 } else { 0 },
         asks_when_away: false,
         key: KEY.into(),
     })

@@ -38,6 +38,8 @@ pub struct Now {
     /// `None` before the setup is complete.
     pub status: Option<Status>,
     pub question: Option<Asked>,
+    /// By how many whole minutes the text is behind the talk.
+    pub behind: i64,
     /// Whether it asks "Are you still here?", so that there is something
     /// "Don't ask if I'm still here" can turn off.
     pub asks_when_away: bool,
@@ -180,6 +182,10 @@ impl TimelineEngine for CoreTimeline {
                 about: question.about,
                 since: question.since,
             }),
+            behind: listening
+                .engine()
+                .and_then(|engine| engine.behind().ok().flatten())
+                .map_or(0, |behind| behind.by.num_minutes()),
             // The place for the setting: true when it is on, once the engine
             // asks that (`TimelineEngine::stay`).
             asks_when_away: false,

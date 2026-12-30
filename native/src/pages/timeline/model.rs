@@ -112,7 +112,10 @@ fn short_day(day: NaiveDate, today: NaiveDate) -> String {
 
 /// "38 min", "1 h 12 min". Never none: somebody spoke.
 fn length(from: Moment, to: Moment) -> String {
-    let minutes = ((to - from).num_seconds() as f64 / 60.0).round().max(1.0) as i64;
+    minutes_text(((to - from).num_seconds() as f64 / 60.0).round().max(1.0) as i64)
+}
+
+fn minutes_text(minutes: i64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, minutes) => format!("{minutes} min"),
         (hours, 0) => format!("{hours} h"),
@@ -828,6 +831,14 @@ impl TimelineModel {
 
     pub fn question(&self) -> Option<QuestionView> {
         self.now.question.as_ref().map(question)
+    }
+
+    /// "Text is 4 min behind", or "" while it keeps up.
+    pub fn behind_text(&self) -> String {
+        match self.now.behind {
+            ..1 => String::new(),
+            minutes => format!("Text is {} behind", minutes_text(minutes)),
+        }
     }
 
     /// The pausing key as its keycap shows it: "Ctrl Alt L".

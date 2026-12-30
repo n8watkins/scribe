@@ -234,6 +234,25 @@ fn the_header_says_why_and_never_marks_two_things_alike() {
 }
 
 #[test]
+fn the_header_says_how_far_text_is_behind() {
+    let open = open(Scene::Day);
+    assert_eq!(open.page.model().behind_text(), "", "it keeps up");
+    let mut now = now_named("behind").unwrap();
+    for (minutes, text) in [
+        (4, "Text is 4 min behind"),
+        (65, "Text is 1 h 5 min behind"),
+        (0, ""),
+    ] {
+        now.behind = minutes;
+        open.engine.set_now(now.clone());
+        open.page.refresh();
+        open.page.wait_idle();
+        assert_eq!(open.page.model().behind_text(), text);
+        assert_eq!(open.page.model().header().mark, Mark::Listening);
+    }
+}
+
+#[test]
 fn nothing_is_said_of_listening_before_it_was_read() {
     let model = TimelineModel::new(zone(), super::fixtures::now());
     assert_eq!(model.header().text, "");

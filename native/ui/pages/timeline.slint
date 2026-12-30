@@ -67,6 +67,8 @@ export global TimelineData {
     // The header.
     in property <TimelineMark> mark;
     in property <string> status;
+    // "Text is 4 min behind", or "".
+    in property <string> behind;
     in property <TimelineMain> main;
     // The key that pauses, "" for none.
     in property <string> key;
@@ -1037,6 +1039,17 @@ component Header inherits Panel {
             clicked => {
                 TimelineData.ask-delete-last();
             }
+        }
+    }
+    // Under the status and not beside it: the smallest window has no room.
+    if TimelineData.behind != "": HorizontalLayout {
+        padding-left: TimelineData.mark == TimelineMark.none ? 0px : 21px;
+        Label {
+            text: TimelineData.behind;
+            font-size: Theme.text-small;
+            color: Theme.p.text-muted;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
         }
     }
     if TimelineData.question != "": VerticalLayout {

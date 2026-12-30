@@ -390,7 +390,10 @@ fn the_timeline_works_on_the_fixture_engine() {
     main.timeline().unwrap().go_to_today();
     pump(&main);
     ui.window().set_size(slint::LogicalSize::new(1120.0, 620.0));
-    main.timeline().unwrap().open_found("p4063");
+    // Far down in its conversation, past what shows at first.
+    main.timeline().unwrap().search("screws");
+    pump(&main);
+    main.timeline().unwrap().open_found("p4059");
     pump(&main);
     pump(&main);
     let list = with_role(&ui, "Timeline of Mon, Dec 28", AccessibleRole::List).unwrap();
@@ -406,7 +409,7 @@ fn the_timeline_works_on_the_fixture_engine() {
         .into_iter()
         .filter(|e| {
             e.accessible_label()
-                .is_some_and(|l| l.starts_with("2:29:45"))
+                .is_some_and(|l| l.starts_with("2:28:45"))
         })
         .any(|e| {
             let y = e.absolute_position().y;

@@ -10,8 +10,8 @@
 //!
 //! Scenes, 1120 x 760 unless said: `day` (every conversation closed), `open`
 //! (one open, two phrases ticked), `off`, `quiet`; the header `paused`,
-//! `away`, `problem`, `turned-off`, and with their questions `call` and
-//! `guest`; `long` (every kind of phrase and gap, a text of several lines, a
+//! `away`, `problem`, `behind`, `turned-off`, and with their questions `call`
+//! and `guest`; `long` (every kind of phrase and gap, a text of several lines, a
 //! long title), `search`, `search-none`, `refused` (the error line),
 //! `deleted` (the notice with Undo); the menus `pause-menu`, `row-menu` and
 //! `ticked-menu`; the dialogs `edit`, `title`, `last`, `last-heard` and
@@ -58,7 +58,7 @@ const WINDOW: (u32, u32) = (1120, 760);
 const COMPACT: (u32, u32) = (960, 660);
 
 /// Each picture: its name, what is on the Timeline and the window's size.
-const SCENES: [(&str, Scene, (u32, u32)); 25] = [
+const SCENES: [(&str, Scene, (u32, u32)); 26] = [
     ("day", Scene::Day, WINDOW),
     ("open", Scene::Day, WINDOW),
     ("off", Scene::Off, WINDOW),
@@ -66,6 +66,7 @@ const SCENES: [(&str, Scene, (u32, u32)); 25] = [
     ("paused", Scene::Day, WINDOW),
     ("away", Scene::Day, WINDOW),
     ("problem", Scene::Day, WINDOW),
+    ("behind", Scene::Day, WINDOW),
     ("turned-off", Scene::Day, WINDOW),
     ("call", Scene::Day, WINDOW),
     ("guest", Scene::Day, WINDOW),
@@ -391,6 +392,7 @@ fn open_scene(
         "paused" => Some("paused"),
         "away" => Some("locked"),
         "problem" => Some("no-microphone"),
+        "behind" => Some("behind"),
         "turned-off" => Some("off"),
         "call" => Some("call"),
         "guest" => Some("guest"),
