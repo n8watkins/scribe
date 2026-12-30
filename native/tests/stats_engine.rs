@@ -63,7 +63,9 @@ fn the_page_s_calls_answer_on_the_real_engine() {
         "{:?}",
         first.models
     );
-    assert_eq!(first.paste_again, "Ctrl+Alt+V");
+    // The default, which is another one in this flavor.
+    let settings = core.backend().db().unwrap().get_settings().unwrap();
+    assert_eq!(first.paste_again, settings.hotkeys.paste_last_transcript);
 
     // A replacement is found under the key it is counted under.
     core.replacements()

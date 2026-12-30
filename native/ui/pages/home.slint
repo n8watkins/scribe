@@ -660,6 +660,8 @@ component HeatCard inherits Rectangle {
         font-size: root.off ? 12px : 11.5px;
         line-height: 1.25;
         color: Theme.p.text-muted;
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
     }
     turn-on := TextButton {
         visible: root.off;

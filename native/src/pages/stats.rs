@@ -152,7 +152,10 @@ impl StatsController {
             // From here on another event needs another read.
             page.inner.reading.store(false, Ordering::SeqCst);
             match engine.read() {
-                Ok(read) => page.change(|m| m.read = Some(Arc::new(read))),
+                Ok(read) => page.change(|m| {
+                    m.read = Some(Arc::new(read));
+                    m.error = None;
+                }),
                 Err(error) => {
                     log::warn!("Could not read the usage stats ({})", error.code);
                     page.change(|m| m.error = Some(friendly_message(&error)));
@@ -185,11 +188,14 @@ impl StatsController {
             let Some(page) = page.upgrade() else {
                 return;
             };
+            let turned_on = answer.is_ok();
             page.change(|m| {
                 m.turning_on = false;
                 m.error = answer.err().map(|error| friendly_message(&error));
             });
-            page.refresh();
+            if turned_on {
+                page.refresh();
+            }
         });
     }
 

@@ -220,7 +220,14 @@ fn the_stats_page_works_on_the_fixture_engine() {
             error: None,
             updated_at: chrono::Utc::now(),
         }));
-    pump(&main);
+    // The page reads a moment after the event, on the real clock.
+    for _ in 0..100 {
+        pump(&main);
+        if day(&ui) != back(0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_ne!(day(&ui), back(0), "today has more words");
     assert_eq!(day(&ui), numbers(&main).map.cells.last().unwrap().text);
 

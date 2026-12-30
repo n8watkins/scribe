@@ -458,6 +458,15 @@ fn a_failed_read_is_said_and_can_be_tried_again() {
     page.wait_idle();
     assert_eq!(page.model().error, None);
     assert!(page.model().view().is_some());
+
+    // A later read that works takes the line away without Refresh.
+    engine.fail_next("The database is locked.");
+    page.refresh();
+    page.wait_idle();
+    assert!(page.model().error.is_some());
+    page.refresh();
+    page.wait_idle();
+    assert_eq!(page.model().error, None);
 }
 
 /// "Turn on" clicked just before the page closed still reaches the engine.
