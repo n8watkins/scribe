@@ -6,8 +6,9 @@
 #   a fresh install; two updates in a row while the program of each runs; an
 #   update after one of them ended; an update with every old name taken by a
 #   running one; an update while another program keeps the file from being
-#   renamed at all; an uninstall while two run. A scribe-mcp.exe that runs from
-#   another folder must live through all of it. The space also covers the
+#   renamed at all, which fails and changes nothing; an uninstall while two
+#   run. A scribe-mcp.exe that runs from another folder must live through all
+#   of it. The space also covers the
 #   hooks' two older stops: a speech engine that runs during an update, and
 #   (the command alone, not through the setup) the old app's WebView2.
 # The MSI: an earlier MSI (only native-installer.yml builds one) updated while
@@ -157,13 +158,22 @@ function Assistant-Setup-Scenario {
   Check-Still-Open $elsewhere "an update with every old name taken: the scribe-mcp.exe in another folder"
 
   # Another program holds the file, so it can be neither renamed nor written:
-  # Scribe is updated all the same, and the older program stays.
+  # the setup waits, then fails, and the older version stays whole, never a
+  # new Scribe with an old program. Once it is let go of, the update works.
   Write-Marked $NativeExe (Join-Path $assistantDir "Scribe.exe") "held"
   Write-Marked $mcpExe $program "held"
-  $heldHash = Hash-Of $program
+  $heldBefore = @(Files-Under $assistantDir | ForEach-Object { "$_ $(Hash-Of (Join-Path $assistantDir $_))" })
   $hold = [IO.File]::Open($program, "Open", "Read", "Read")
-  try { Update-Setup "an update while the file is held" $assistantDir } finally { $hold.Dispose() }
-  Check "an update while the file is held: the older program is still there, alone" ((Hash-Of $program) -eq $heldHash -and (Assistant-Files $assistantDir) -eq "scribe-mcp.exe") "(found: $(Assistant-Files $assistantDir))"
+  try {
+    $since = Get-Date
+    $code = Run-Wait $Setup "/S /UPDATE"
+    Note "an update while the file is held took $([int]((Get-Date) - $since).TotalSeconds) s"
+    Check "an update while the file is held: the setup's exit code is 2" ($code -eq 2) "(was $code)"
+  } finally { $hold.Dispose() }
+  $changed = @(Compare-Object $heldBefore @(Files-Under $assistantDir | ForEach-Object { "$_ $(Hash-Of (Join-Path $assistantDir $_))" }) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
+  Check "an update while the file is held: every file is the older version's" ($changed.Count -eq 0) "($($changed -join ' | '))"
+  Update-Setup "the update once it is let go of" $assistantDir
+  Check-Files "the update once it is let go of" $assistantDir @("scribe-mcp.exe")
 
   # An uninstall while two run, one of them renamed by an update.
   $renamed = Open-Older $assistantDir "renamed"
