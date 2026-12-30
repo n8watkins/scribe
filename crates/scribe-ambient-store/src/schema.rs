@@ -15,9 +15,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../migrations/001_initial.sql")),
     (2, include_str!("../migrations/002_remembered.sql")),
     (3, include_str!("../migrations/003_guest_checks.sql")),
+    (4, include_str!("../migrations/004_unconfirmed.sql")),
 ];
 
-pub(crate) const VERSION: i32 = 3;
+pub(crate) const VERSION: i32 = 4;
 
 pub(crate) fn prepare(conn: &Connection) -> Result<()> {
     conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -65,7 +66,7 @@ fn upgrade(conn: &Connection, target: i32, sql: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AmbientStore, DATABASE_FILE};
+    use crate::{AmbientStore, StretchKind, DATABASE_FILE};
 
     #[test]
     fn opening_twice_keeps_the_version_and_the_settings() {
@@ -104,20 +105,49 @@ mod tests {
                 upgrade(&conn, *target, sql).unwrap();
             }
             conn.execute(
-                "INSERT INTO spans (kind, reason, started_at, utc_offset)
-                 VALUES ('away', 'guest', 5, 0)",
+                "INSERT INTO spans (id, kind, reason, started_at, utc_offset)
+                 VALUES (3, 'away', 'guest', 5, 0), (9, 'gap', 'muted', 7, 0)",
                 [],
             )
             .unwrap();
+            // Its id is not given to another one.
+            conn.execute("DELETE FROM spans WHERE id = 9", []).unwrap();
             drop(conn);
-            let store = AmbientStore::open(folder.path()).unwrap();
+            let mut store = AmbientStore::open(folder.path()).unwrap();
             assert_eq!(version(&store.conn).unwrap(), VERSION);
             assert_eq!(store.last_guest_check().unwrap(), None);
-            let spans: i64 = store
-                .conn
-                .query_row("SELECT count(*) FROM spans", [], |row| row.get(0))
+            let at = |ms| crate::moment(ms, 0);
+            store
+                .add_stretch(StretchKind::Unconfirmed, None, at(8), at(20).to_utc())
                 .unwrap();
-            assert_eq!(spans, 1);
+            let spans: Vec<(i64, String, Option<String>, i64)> = store
+                .conn
+                .prepare("SELECT id, kind, reason, started_at FROM spans ORDER BY id")
+                .unwrap()
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .unwrap()
+                .map(rusqlite::Result::unwrap)
+                .collect();
+            let guest = Some("guest".to_string());
+            assert_eq!(
+                spans,
+                [
+                    (3, "away".into(), guest, 5),
+                    (10, "unconfirmed".into(), None, 8)
+                ]
+            );
+            let indexes: i64 = store
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master
+                     WHERE type = 'index' AND tbl_name = 'spans' AND name LIKE 'spans\\_%' ESCAPE '\\'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(indexes, 2);
         }
     }
 

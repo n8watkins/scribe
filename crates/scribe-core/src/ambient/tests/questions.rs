@@ -13,7 +13,7 @@ const PAUSED: Option<Status> = Some(Status::Paused { until: None });
 
 impl Bench {
     /// Set up, with its key.
-    fn with_the_key() -> Self {
+    pub fn with_the_key() -> Self {
         let bench = Self::new();
         bench.give_the_key();
         bench.listen();
@@ -29,7 +29,7 @@ impl Bench {
         crate::hotkeys::setup(self.core(), &hotkeys, false).unwrap();
     }
 
-    fn press_the_key(&self) {
+    pub fn press_the_key(&self) {
         let key: HotKey = "Ctrl+Alt+L".parse().unwrap();
         for state in [HotKeyState::Pressed, HotKeyState::Released] {
             let id = key.id();
@@ -37,7 +37,7 @@ impl Bench {
         }
     }
 
-    fn opens(&self) {
+    pub fn opens(&self) {
         let patience = Instant::now() + Duration::from_secs(30);
         while !self.room.is_open() {
             let (status, question) = (self.listening().status(), self.listening().question());
@@ -50,7 +50,7 @@ impl Bench {
     }
 
     /// Scribe is closed and started again.
-    fn restarted(self) -> Self {
+    pub fn restarted(self) -> Self {
         self.core().shutdown();
         assert!(!self.room.is_open());
         let Self { test, room } = self;
@@ -63,21 +63,23 @@ impl Bench {
         bench
     }
 
-    fn listening(&self) -> &Listening {
+    pub fn listening(&self) -> &Listening {
         self.core().listening()
     }
 
-    fn asked(&self) -> QuestionId {
+    #[track_caller]
+    pub fn asked(&self) -> QuestionId {
         until("it asks", || self.listening().question().is_some());
         self.listening().question().unwrap().id
     }
 
-    fn answer(&self, answer: Answer) {
+    pub fn answer(&self, answer: Answer) {
         self.listening().answer(self.asked(), answer);
     }
 
     /// Somebody talks, and it is written down.
-    fn talk(&self) {
+    #[track_caller]
+    pub fn talk(&self) {
         let before = self.room.transcribed.load(Ordering::SeqCst);
         self.room.sounds(true, 1.0);
         self.room.sounds(false, 1.5);
@@ -89,7 +91,7 @@ impl Bench {
     }
 
     /// What is heard in every phrase, in the order of the day.
-    fn heard(&self) -> Vec<String> {
+    pub fn heard(&self) -> Vec<String> {
         let mut phrases = self.timeline().phrases;
         assert!(phrases.is_sorted_by_key(|one| one.started_at));
         phrases

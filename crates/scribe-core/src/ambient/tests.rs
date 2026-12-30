@@ -18,6 +18,7 @@ use scribe_ambient::{
 };
 
 mod questions;
+mod still_there;
 
 use super::{
     app::Scribe,
@@ -49,6 +50,12 @@ struct Room {
     locked: AtomicBool,
     watched: AtomicUsize,
     watching: Mutex<Option<Tell>>,
+    /// Since when nobody touches the PC, and for how long nobody had by then.
+    /// `None`: it is in use all the time. And how often anybody asked.
+    left: Mutex<Option<(Instant, Duration)>>,
+    asked_for_input: AtomicUsize,
+    /// What the next phrase says, if it is no words of its own.
+    says: Mutex<Option<String>>,
     /// Which other apps have a microphone open, how often anybody looked, and
     /// who is told.
     apps: Mutex<Vec<MicrophoneUser>>,
@@ -96,6 +103,12 @@ impl Drop for Unwatch {
 impl Pc for RoomPc {
     fn is_locked(&self) -> bool {
         self.0.locked.load(Ordering::SeqCst)
+    }
+
+    fn last_input(&self) -> Option<Duration> {
+        self.0.asked_for_input.fetch_add(1, Ordering::SeqCst);
+        let ago = lock(&self.0.left).map(|(since, before)| since.elapsed() + before);
+        Some(ago.unwrap_or_default())
     }
 
     fn watch(&self, tell: Tell) -> Result<Box<dyn Send>, String> {
@@ -159,7 +172,8 @@ impl Speech for RoomSpeech {
             return Err(NoText::NotNow);
         }
         let before = self.0.transcribed.fetch_add(1, Ordering::SeqCst);
-        Ok(Said::Text(words(before)))
+        let says = lock(&self.0.says).take();
+        Ok(Said::Text(says.unwrap_or_else(|| words(before))))
     }
 
     fn step_aside(&self) {}
@@ -351,6 +365,7 @@ fn read(folder: &Path) -> Timeline {
     store.read(DateTime::UNIX_EPOCH, tomorrow).unwrap()
 }
 
+#[track_caller]
 fn until(what: &str, done: impl Fn() -> bool) {
     let patience = Instant::now() + Duration::from_secs(30);
     while !done() {
@@ -388,7 +403,13 @@ fn without_the_setup_nothing_of_it_exists() {
         assert!(core.listening().status().is_none(), "{when}: a status");
         assert!(!core.backend().reports().listened_to(), "{when}: reports");
         let room = &bench.room;
-        for count in [&room.opened, &room.loaded, &room.watched, &room.looked] {
+        for count in [
+            &room.opened,
+            &room.loaded,
+            &room.watched,
+            &room.looked,
+            &room.asked_for_input,
+        ] {
             assert_eq!(count.load(Ordering::SeqCst), 0, "{when}: devices");
         }
         #[cfg(target_os = "linux")]
@@ -539,6 +560,7 @@ fn scribe(bench: &Bench) -> Scribe {
         set_up: Arc::new(AtomicBool::new(true)),
         microphone: devices.microphone,
         voice_detector: Box::new(|| Box::new(ByLoudness)),
+        pc: devices.pc,
     }
 }
 
@@ -614,7 +636,7 @@ fn it_listens_beside_dictation_and_closes_with_scribe() {
     assert_eq!(
         day.phrases.len(),
         1,
-        "what was dictated is not talk as well"
+        "what was dictated is not talk as well: {day:#?}"
     );
 
     // One that is discarded is ordinary talk.
@@ -783,13 +805,14 @@ fn the_lock_and_sleep_close_the_microphone_until_they_are_over() {
         until("it is open again", || room.is_open());
     }
 
-    // The screen alone pauses nothing.
+    // The screen alone pauses nothing, and somebody is at the PC.
     let opened = room.opened();
     room.tell(PcEvent::ScreenOff);
     a_moment();
     room.tell(PcEvent::ScreenOn);
     a_moment();
     assert!(room.is_open() && room.opened() == opened);
+    assert_eq!(listening.question(), None);
 
     bench.core().shutdown();
     assert!(lock(&room.watching).is_none(), "nobody is told any more");
@@ -914,6 +937,10 @@ fn without_the_pcs_word_it_does_not_listen() {
             false
         }
 
+        fn last_input(&self) -> Option<Duration> {
+            None
+        }
+
         fn watch(&self, _: Tell) -> Result<Box<dyn Send>, String> {
             Err("no window".into())
         }
@@ -998,6 +1025,11 @@ fn windows_messages_close_the_microphone_and_open_it_again() {
     impl Pc for RealPc {
         fn is_locked(&self) -> bool {
             false
+        }
+
+        /// Nobody touches a runner.
+        fn last_input(&self) -> Option<Duration> {
+            Some(Duration::ZERO)
         }
 
         fn watch(&self, tell: Tell) -> Result<Box<dyn Send>, String> {

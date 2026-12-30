@@ -8,6 +8,8 @@ use std::{
 use scribe_ambient_audio::{Input, Scorer, ServiceError, Space};
 use scribe_ambient_store::{Keep, NewDictation};
 
+use crate::questions::QuestionId;
+
 /// The app around the engine. It is asked and told from the engine's threads
 /// and from whichever thread calls the engine. **None of these may call the
 /// engine**, and all should come back soon.
@@ -34,6 +36,13 @@ pub trait App: Send + Sync {
     /// lost holds nothing up for good. `session` is what
     /// [`crate::Engine::dictation_started`] was given, maybe before a crash.
     fn dictation(&self, session: &str) -> Dictated;
+
+    /// How long ago the keyboard or the mouse was last used, and `None` when
+    /// that can't be told. Asked only when the away rule needs to know: a few
+    /// times an hour, and once a second while it asks or the user is away.
+    /// Never while listening is off, paused or kept to locking alone. It must
+    /// not wait for anything.
+    fn last_input(&self) -> Option<Duration>;
 
     /// Something the user should hear of. The engine holds no lock then.
     fn tell(&self, news: News);
@@ -133,4 +142,7 @@ pub enum News {
     /// [`Space::TextOnly`] (audio goes once its text exists) or
     /// [`Space::Full`] (it stopped listening).
     Space(Space),
+    /// Is anybody still there? The time to ask it out loud:
+    /// [`crate::Engine::prompt_begins`] says how.
+    StillThere(QuestionId),
 }

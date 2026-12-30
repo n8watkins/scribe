@@ -19,7 +19,8 @@
 //! first, before any dictation has it: `questions.rs` says since when, and
 //! whether it is kept. Any part of a phrase in that time is enough. That it
 //! is to be held is written down before anything else is, so no text is made
-//! of it, and a crash finds what to erase.
+//! of it, and a crash finds what to erase. The same goes for what is heard
+//! while Scribe itself speaks, and that is always erased.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -42,6 +43,7 @@ use crate::{
     engine::{lock, Parts, Shown},
     memory::{self, Memory, Mode, OpenGap, Session},
     questions::{Fate, Held, Questions},
+    still_there::Unconfirmed,
 };
 
 /// How long a deletion can be undone.
@@ -73,6 +75,8 @@ pub(crate) struct Core {
     /// Everything before this was heard or is in a gap.
     heard_until: Option<Time>,
     gap: Option<OpenGap>,
+    /// Nobody had said yet that somebody was there when Scribe ended.
+    unconfirmed: Option<Unconfirmed>,
     /// Since when this listener hears nothing. The gap may be older: it goes
     /// on over a restart.
     deaf_since: Option<Time>,
@@ -106,7 +110,8 @@ pub(crate) struct TextQueue {
 /// Who a phrase belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Owner {
-    /// Nobody yet: it was heard since an app opened the microphone.
+    /// Nobody yet: it was heard since an app opened the microphone, or while
+    /// Scribe spoke.
     Call,
     /// A dictation that is not settled, by its place in the list.
     Session(usize),
@@ -146,6 +151,7 @@ impl Core {
             waiting: VecDeque::new(),
             heard_until: memory.heard_until,
             gap: memory.gap,
+            unconfirmed: memory.unanswered.and_then(|left| left.unconfirmed),
             deaf_since: None,
             sessions: memory.sessions,
             wanted: false,
@@ -204,6 +210,14 @@ impl Core {
         let Some(mut until) = self.heard_until else {
             return Ok(now);
         };
+        if let Some(Unconfirmed { from, until: end }) = self.unconfirmed {
+            // It was open until the gap began, or up to the last thing heard.
+            // In a gap from before it nothing was heard to be confirmed.
+            let heard = found.iter().map(|phrase| phrase.end).fold(until, Time::max);
+            let end = end.or(self.gap.map(|gap| gap.since)).unwrap_or(heard);
+            self.add_unconfirmed(from, end.min(now))?;
+            self.unconfirmed = None;
+        }
         let paused = mode != Mode::On;
         // A pause simply goes on while Scribe is not running.
         let goes_on = |gap: OpenGap| paused && gap.reason == Reason::Paused;
@@ -367,6 +381,19 @@ impl Core {
         self.store.add_stretch(kind, Some(reason), from, utc(to))
     }
 
+    /// "Not at the PC".
+    fn add_unconfirmed(&mut self, from: Time, to: Time) -> store::Result<()> {
+        self.add_over_talk(StretchKind::Unconfirmed, from, to)
+    }
+
+    fn add_over_talk(&mut self, kind: StretchKind, from: Time, to: Time) -> store::Result<()> {
+        if to <= from {
+            return Ok(());
+        }
+        let from = self.moment(from);
+        self.store.add_stretch(kind, None, from, utc(to))
+    }
+
     fn mark(&mut self, until: Time) -> store::Result<()> {
         self.heard_until = Some(until);
         memory::save_heard_until(&mut self.store, until)
@@ -418,18 +445,38 @@ impl Core {
         Ok(())
     }
 
-    /// The oldest phrase that waits for its text.
+    /// The oldest phrase that waits for its text, or first the oldest that
+    /// may be the answer to the question whether anybody is there.
     pub fn next_pending(&self) -> store::Result<Option<store::Phrase>> {
-        // One of a call may still be among them.
-        if lock(&self.questions).held_to_write().is_some() {
-            return Ok(None);
+        let asked = {
+            let questions = lock(&self.questions);
+            // One of a call may still be among them.
+            if questions.held_to_write().is_some() {
+                return Ok(None);
+            }
+            questions.still_there.listens_since()
+        };
+        if let Some(asked) = asked {
+            let answer = self.store.next_pending_since(utc(asked))?;
+            if answer.is_some() {
+                return Ok(answer);
+            }
         }
         self.store.next_pending()
     }
 
-    /// Writes down what was pressed in the guest check, and keeps or erases
-    /// what was held for a call that is settled. What fails is tried again
-    /// with the next [`Self::tick`].
+    /// The background text of a phrase, which stays talk either way.
+    pub fn may_answer(&self, phrase: &store::Phrase, text: &str) {
+        let (began, _) = span(phrase);
+        let ended = Time(phrase.ended_at.timestamp_micros());
+        let now = self.clock.now();
+        let mut questions = lock(&self.questions);
+        questions.still_there.heard(text, began, ended, now);
+    }
+
+    /// Writes down what was pressed in the guest check, keeps or erases what
+    /// was held for a call that is settled, and labels the time nobody
+    /// confirmed. What fails is tried again with the next [`Self::tick`].
     pub fn settle_questions(&mut self) -> store::Result<()> {
         loop {
             let next = lock(&self.questions).next_pressed();
@@ -442,16 +489,32 @@ impl Core {
             let Some((held, others)) = next else { break };
             if let (Fate::Erase, Some(until)) = (held.fate, held.until) {
                 self.erase_held(&held, until)?;
+                if let Some(end) = held.voice {
+                    self.add_over_talk(StretchKind::Playback, held.since, end)?;
+                }
             }
             memory::save_held(&mut self.store, &others)?;
             lock(&self.questions).is_settled(&held);
             self.sort_held()?;
         }
+        // The label first: a crash in between writes the same one again.
+        let label = lock(&self.questions).still_there.next_unconfirmed();
+        if let Some((from, to)) = label {
+            self.add_unconfirmed(from, to)?;
+            let mut questions = lock(&self.questions);
+            questions.still_there.unconfirmed_is_written(from);
+        }
+        let new = lock(&self.questions).still_there.next_to_remember();
+        if let Some(unanswered) = new {
+            memory::save_unanswered(&mut self.store, unanswered)?;
+            let mut questions = lock(&self.questions);
+            questions.still_there.is_remembered(unanswered);
+        }
         Ok(())
     }
 
-    /// Nobody agreed to it, so there is no undo. The time stays erased: what
-    /// still comes of it is not stored.
+    /// Nobody agreed to it, or it is Scribe's own voice, so there is no undo.
+    /// The time stays erased: what still comes of it is not stored.
     fn erase_held(&mut self, held: &Held, until: Time) -> store::Result<()> {
         let now = self.clock.now();
         // The database counts in milliseconds and takes no empty stretch. No

@@ -27,7 +27,7 @@ fn answer(world: &World, answer: Answer) {
 fn app(world: &World) -> Option<String> {
     match world.engine().question()?.about {
         About::Call { app } => Some(app),
-        About::Guest => panic!("it asks about a guest"),
+        other => panic!("it asks about {other:?}"),
     }
 }
 
