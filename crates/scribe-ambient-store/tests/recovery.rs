@@ -156,6 +156,24 @@ fn a_phrase_whose_sound_is_gone_does_not_wait_forever() {
 }
 
 #[test]
+fn sound_that_was_out_of_reach_is_kept_and_waits_again() {
+    let mut room = Room::new();
+    let phrase = room.hear("09:00", Arrival::Pending);
+    let path = room.get(phrase).audio.unwrap();
+    let elsewhere = room.path("elsewhere.opus");
+    std::fs::rename(room.path(&path), &elsewhere).unwrap();
+    assert_eq!(room.store.recover(None, ten_seconds).unwrap().lost, 1);
+
+    std::fs::rename(&elsewhere, room.path(&path)).unwrap();
+    let mut room = room.restart();
+    let recovered = room.store.recover(None, |_| panic!("it is known")).unwrap();
+    assert_eq!(recovered.lost, 0);
+    assert!(room.path(&path).exists());
+    let found = room.get(phrase);
+    assert_eq!((found.state, found.audio), (State::Pending, Some(path)));
+}
+
+#[test]
 fn a_renamed_file_is_found_and_a_second_one_is_removed() {
     let mut room = Room::new();
     let one = room.phrase(at("09:00"), 10, Arrival::Pending);

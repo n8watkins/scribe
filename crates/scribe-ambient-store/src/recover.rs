@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     erase, erase::Fate, ms, Added, AmbientStore, Arrival, Erased, Error, Moment, NewPhrase, Phrase,
-    PhraseId, Result, Source, AUDIO_FOLDER,
+    PhraseId, Result, Source, State, AUDIO_FOLDER,
 };
 
 /// `20261228T140210123-0800`: the wall clock's time where it was said, and
@@ -182,7 +182,9 @@ impl AmbientStore {
 
     /// Audio files without a phrase, oldest folder first. A second file of a
     /// phrase that has one is erased with the rest: nothing would ever
-    /// delete it.
+    /// delete it. But a phrase that failed for want of its audio
+    /// ([`Self::give_up_lost_audio`]) gets the file back and waits for its
+    /// text again: the folder may only have been out of reach.
     fn strays(&mut self, since: Option<NaiveDate>) -> Result<Vec<StrayAudio>> {
         let root = self.folder.join(AUDIO_FOLDER);
         let mut folders: Vec<String> = names(&root, true)?
@@ -201,10 +203,12 @@ impl AmbientStore {
                 let Some(stray) = parse(&folder, &file) else {
                     continue;
                 };
-                let known: Option<Option<String>> = self
+                let known: Option<(Option<String>, State)> = self
                     .conn
-                    .prepare_cached("SELECT audio_path FROM segments WHERE uuid = ?1")?
-                    .query_row([stray.uuid.to_string()], |row| row.get(0))
+                    .prepare_cached("SELECT audio_path, state FROM segments WHERE uuid = ?1")?
+                    .query_row([stray.uuid.to_string()], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
                     .optional()?;
                 let doomed = self
                     .conn
@@ -213,8 +217,11 @@ impl AmbientStore {
                 match known {
                     _ if doomed => {}
                     None => strays.push(stray),
-                    Some(Some(path)) if path == stray.path => {}
-                    Some(Some(path)) if !self.folder.join(&path).exists() => adopted.push(stray),
+                    Some((Some(path), _)) if path == stray.path => {}
+                    Some((Some(path), _)) if !self.folder.join(&path).exists() => {
+                        adopted.push(stray);
+                    }
+                    Some((None, State::Failed)) => adopted.push(stray),
                     Some(_) => seconds.push(stray),
                 }
             }
@@ -226,7 +233,9 @@ impl AmbientStore {
                 }
                 for stray in &adopted {
                     conn.execute(
-                        "UPDATE segments SET audio_path = ?2 WHERE uuid = ?1",
+                        "UPDATE segments SET audio_path = ?2,
+                           state = iif(state = 'failed' AND audio_path IS NULL, 'pending', state)
+                         WHERE uuid = ?1",
                         [&stray.uuid.to_string(), &stray.path],
                     )?;
                 }
