@@ -7,18 +7,20 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use scribe_core::error::CommandError;
 use scribe_core::settings::{AppSettings, OutputMode, PasteMethod, PillDisplayMode};
 use scribe_core::stats::BasicStats;
 use scribe_core::text_replace::TextReplacement;
 use scribe_core::transcript::{Transcript, TranscriptSearchResult};
+use scribe_core::usage_stats::{DayTotal, DictatedDays, Kind};
 
 use crate::pages::history::engine::{
     EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, WrittenBy,
 };
 use crate::pages::history::fixtures::{self as history, FixtureHistory};
 use crate::pages::home::fixtures as home;
+use crate::pages::stats::{fixtures as usage, model::Read};
 use crate::pages::words::fixtures as words;
 
 /// The custom words, as the Words page shows them and Home counts them.
@@ -82,6 +84,46 @@ pub fn stats(history: &[Transcript]) -> BasicStats {
         average_recording_duration_ms: Some(11800.0),
         most_used_model: Some(home::settings().selected_model_id.unwrap_or_default()),
         total_words_transcribed: 48_213,
+    }
+}
+
+/// The Stats page's invented year, moved so that it ends on the history's
+/// day, which has what Home counts today.
+pub fn usage(stats: &BasicStats) -> Read {
+    let mut read = usage::read(usage::Scene::Year);
+    let today = now().with_timezone(&Local).date_naive();
+    let later = today - read.today;
+    read.today = today;
+    read.since = read.since.map(|since| since + later);
+    for total in &mut read.stats.totals {
+        total.day += later;
+        if total.day == today {
+            match total.kind {
+                Kind::Words => total.amount = stats.words_today.into(),
+                Kind::Dictations => total.amount = stats.dictations_today.into(),
+                _ => {}
+            }
+        }
+    }
+    for uses in &mut read.stats.hotkeys.days {
+        uses.date += later;
+    }
+    read
+}
+
+/// The same days for Home's map.
+pub fn usage_days(read: &Read) -> DictatedDays {
+    let for_the_map =
+        |t: &&DayTotal| matches!(t.kind, Kind::Words | Kind::Dictations | Kind::SpokenMs);
+    DictatedDays {
+        on: true,
+        totals: read
+            .stats
+            .totals
+            .iter()
+            .filter(for_the_map)
+            .cloned()
+            .collect(),
     }
 }
 

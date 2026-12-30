@@ -436,7 +436,7 @@ fn turned_on_it_reads_again() {
     let model = page.model();
     assert!(!model.turning_on);
     assert!(model.error.unwrap().contains("locked"));
-    assert_eq!(model.read.unwrap().stats.on, false);
+    assert!(!model.read.unwrap().stats.on);
 
     page.turn_on();
     page.wait_idle();

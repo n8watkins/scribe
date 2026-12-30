@@ -629,8 +629,6 @@ component LiveCard inherits Rectangle {
     }
 }
 
-// The Hotkeys card: its rows spread over the card's height, closer together
-// where the window leaves it less than `natural`.
 // "Your last 6 months": a square a day under the last transcript, and the
 // way to the Stats page. One line when usage stats are off.
 component HeatCard inherits Rectangle {
@@ -702,6 +700,8 @@ component HeatCard inherits Rectangle {
     }
 }
 
+// The Hotkeys card: its rows spread over the card's height, closer together
+// where the window leaves it less than `natural`.
 component HotkeysCard inherits Rectangle {
     in property <bool> compact;
     // The line under a row is no row of its own: it has only the height it

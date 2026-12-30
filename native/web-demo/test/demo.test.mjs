@@ -300,10 +300,12 @@ describe("the demo in a browser", () => {
     // The sidebar's entries: 36 px apart under the search field.
     for (const [y, want] of [
       [138, "History"],
+      [174, "Stats"],
       [102, "Home"],
     ]) {
       await click(90, y);
       await until({ page: want }, `the sidebar entry at y ${y}`);
+      if (want === "Stats") await picture("stats");
     }
     await picture("click-sidebar");
     // While idle the title bar's right holds Start (1068 by 60 in the

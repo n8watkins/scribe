@@ -79,6 +79,8 @@ It also drew `Kbd`'s border, height, width and label offset as `Theme.hairline` 
 
 Assistants added the `plug` icon, its sidebar entry's; no golden picture changed.
 
+Stats added the `chart` icon (Lucide's `chart-no-axes-column`), its sidebar entry's; no golden picture of the kit changed.
+
 The red confirm button of a dialog is a `Button` of kind `stop` since 2026-12-28.
 It was a component of its own, with the square corners and thin text the Tauri app's window gives it.
 
