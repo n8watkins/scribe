@@ -4149,8 +4149,8 @@ mod tests {
     /// An entry deleted between the lookup and the copy leaves no voice file
     /// and is not handed out, even when its recording could not be deleted
     /// (something had it open), so that the copy still finds it. The Last
-    /// Transcript Buffer still has the dictation in the first round, and in
-    /// the second another one is in it.
+    /// Transcript Buffer has the dictation in the first round, and in the
+    /// second another one is in it.
     #[test]
     fn a_delete_during_a_copy_leaves_no_voice_file() {
         let test = TestCore::new();
