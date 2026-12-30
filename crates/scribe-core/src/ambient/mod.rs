@@ -45,7 +45,7 @@ use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
     on_a_thread, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running, Status,
-    Turned,
+    Stay, Turned,
 };
 
 pub(crate) use self::app::Devices;
@@ -107,6 +107,8 @@ struct Open {
     set_up: Arc<AtomicBool>,
     /// The microphone chosen in Settings, to notice another choice.
     microphone: Option<String>,
+    /// As the setting was last, for the same reason.
+    asks_when_away: bool,
     /// Closed when all of it has ended.
     ended: Receiver<()>,
 }
@@ -130,7 +132,7 @@ impl Listening {
     }
 
     /// The settings are these now. Opens the engine once setup is complete,
-    /// and takes another microphone.
+    /// and takes another microphone or away rule.
     pub(crate) fn follow(&self, core: &Core, settings: &AppSettings) {
         let set_up = is_set_up(settings);
         let mut state = lock(&self.0);
@@ -139,7 +141,7 @@ impl Listening {
         };
         match &mut state.open {
             None if set_up => {
-                state.open = open(core, devices, settings.selected_mic_id.clone());
+                state.open = open(core, devices, settings);
             }
             None => {}
             Some(open) => {
@@ -149,6 +151,15 @@ impl Listening {
                     let _ = open.orders.send(Box::new(|engine| {
                         if let Err(error) = engine.device_changed() {
                             log::error!("All-day listening can't change its microphone: {error}");
+                        }
+                    }));
+                }
+                let asks = settings.listening_asks_when_away;
+                if open.asks_when_away != asks {
+                    open.asks_when_away = asks;
+                    let _ = open.orders.send(Box::new(move |engine| {
+                        if let Err(error) = engine.set_asks_when_away(asks) {
+                            log::error!("All-day listening can't follow a setting: {error}");
                         }
                     }));
                 }
@@ -219,6 +230,16 @@ impl Listening {
         });
     }
 
+    /// "I'm staying", without having been asked: nobody is asked for so long
+    /// whether they are still there. `None` takes it back. Returns at once.
+    pub fn stay(&self, stay: Option<Stay>) {
+        self.order(move |engine| {
+            if let Err(error) = engine.stay(stay) {
+                log::error!("All-day listening can't be told who stays: {error}");
+            }
+        });
+    }
+
     /// Before the setup there is no engine that could say so.
     fn is_waiting_for_setup(&self) -> bool {
         let state = lock(&self.0);
@@ -274,7 +295,8 @@ fn the_key_did(turned: Turned) {
     log::info!("The key of all-day listening: {turned:?}");
 }
 
-fn open(core: &Core, devices: Devices, microphone: Option<String>) -> Option<Open> {
+fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
+    let asks_when_away = settings.listening_asks_when_away;
     let (orders, todo) = unbounded();
     let (end, ended) = unbounded::<()>();
     let place = Arc::new(Mutex::new(None));
@@ -285,6 +307,7 @@ fn open(core: &Core, devices: Devices, microphone: Option<String>) -> Option<Ope
         devices,
         folder: folder(core.paths()),
         set_up: Arc::clone(&set_up),
+        asks_when_away,
         // From here on every dictation is written down for it.
         reports: core.backend().reports().connect(),
         orders: todo,
@@ -305,7 +328,8 @@ fn open(core: &Core, devices: Devices, microphone: Option<String>) -> Option<Ope
         engine: place,
         orders,
         set_up,
-        microphone,
+        microphone: settings.selected_mic_id.clone(),
+        asks_when_away,
         ended,
     })
 }
@@ -322,6 +346,7 @@ struct Work {
     devices: Devices,
     folder: PathBuf,
     set_up: Arc<AtomicBool>,
+    asks_when_away: bool,
     reports: Receiver<Report>,
     orders: Receiver<Order>,
     engine: Arc<Mutex<Option<Arc<Running>>>>,
@@ -388,6 +413,7 @@ impl Work {
             set_up: Arc::clone(&self.set_up),
             microphone: Arc::clone(&self.devices.microphone),
             voice_detector,
+            pc: Arc::clone(&self.devices.pc),
         });
         let drive = self.folder.clone();
         let parts = Parts {
@@ -399,6 +425,7 @@ impl Work {
             rules: Rules::default(),
             away,
             microphone_users,
+            asks_when_away: self.asks_when_away,
         };
         let engine = Running::start(parts, on_a_thread()).map_err(|error| error.to_string())?;
         let engine = Arc::new(engine);

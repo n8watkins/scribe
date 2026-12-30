@@ -111,6 +111,7 @@ pub(super) struct Scribe {
     pub set_up: Arc<AtomicBool>,
     pub microphone: MakeMicrophone,
     pub voice_detector: MakeDetector,
+    pub pc: Arc<dyn Pc>,
 }
 
 impl App for Scribe {
@@ -174,7 +175,23 @@ impl App for Scribe {
         }
     }
 
+    fn last_input(&self) -> Option<Duration> {
+        self.pc.last_input()
+    }
+
+    /// **Here Scribe's voice comes in.** [`News::StillThere`] is told once
+    /// for every time it is asked whether anybody is there, when the question
+    /// is on the screen already. What asks out loud, on a thread of its own:
+    /// 1. calls `Engine::prompt_begins` with the question, and says nothing
+    ///    if that is `false`;
+    /// 2. speaks, and stops when `Engine::question` has that one no more;
+    /// 3. calls `Engine::prompt_ends` when the room is silent again.
+    ///
+    /// What is heard in between is erased, whoever says it.
     fn tell(&self, news: News) {
+        if let News::StillThere(_) = news {
+            log::info!("All-day listening asks whether anybody is still there");
+        }
         if let Some((title, body)) = words_for(&news) {
             log::warn!("All-day listening: {news:?}");
             notify(self.host.as_ref(), title, body);
@@ -240,7 +257,8 @@ fn words_for(news: &News) -> Option<(&'static str, &'static str)> {
             "All-day listening stopped",
             "Your drive is full. Free up some space to go on.",
         ),
-        News::Space(Space::Enough) => return None,
+        // It is asked, not notified.
+        News::Space(Space::Enough) | News::StillThere(_) => return None,
     })
 }
 

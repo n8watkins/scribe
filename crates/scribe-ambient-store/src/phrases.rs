@@ -106,13 +106,20 @@ impl AmbientStore {
     /// [`Self::finish_phrase`], so one that was interrupted, by a dictation
     /// or a crash, comes again.
     pub fn next_pending(&self) -> Result<Option<Phrase>> {
+        self.next_pending_since(DateTime::UNIX_EPOCH)
+    }
+
+    /// The oldest of those that began at `since` or later: an answer Scribe
+    /// waits for goes before older talk.
+    pub fn next_pending_since(&self, since: DateTime<Utc>) -> Result<Option<Phrase>> {
         self.snapshot(|conn| {
             let next: Option<i64> = conn
                 .prepare_cached(
-                    "SELECT id FROM segments WHERE state = 'pending' AND deletion_id IS NULL
+                    "SELECT id FROM segments
+                     WHERE state = 'pending' AND deletion_id IS NULL AND started_at >= ?1
                      ORDER BY started_at, id LIMIT 1",
                 )?
-                .query_row([], |row| row.get(0))
+                .query_row([ms(since)], |row| row.get(0))
                 .optional()?;
             next.map_or(Ok(None), |id| Phrase::load(conn, id))
         })

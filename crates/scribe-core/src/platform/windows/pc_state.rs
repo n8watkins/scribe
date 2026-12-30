@@ -13,6 +13,7 @@ use std::{
     mem::size_of,
     sync::{mpsc, Once},
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use windows::{
@@ -37,8 +38,10 @@ use windows::{
                 WTSINFOEXW, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
                 WTS_SESSIONSTATE_UNLOCK,
             },
+            SystemInformation::GetTickCount,
         },
         UI::{
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
             Shell::PropertiesSystem::PROPERTYKEY,
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
@@ -61,8 +64,9 @@ const WM_END: u32 = WM_APP + 1;
 /// Early after the start of Windows its session service may not answer yet.
 const ASK_AGAIN: usize = 1;
 const ASK_AGAIN_MS: u32 = 5_000;
-/// GUID_CONSOLE_DISPLAY_STATE of winnt.h: 0 off, 1 on, 2 dimmed.
-const SCREEN: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+/// GUID_SESSION_DISPLAY_STATUS of winnt.h: 0 off, 1 on, 2 dimmed. The screen
+/// this user looks at, which over a remote connection is not the PC's own.
+const SCREEN: GUID = GUID::from_u128(0x2b84c20e_ad23_4ddf_93db_05ffbd7efca5);
 
 thread_local! {
     /// Of the thread the window belongs to.
@@ -75,6 +79,10 @@ pub(crate) struct ThisPc;
 impl Pc for ThisPc {
     fn is_locked(&self) -> bool {
         is_locked() == Some(true)
+    }
+
+    fn last_input(&self) -> Option<Duration> {
+        last_input()
     }
 
     fn watch(&self, tell: Tell) -> Result<Box<dyn Send>, String> {
@@ -313,6 +321,36 @@ fn follow_session(window: HWND, first: bool) {
     }
 }
 
+/// How long ago this user last pressed a key or moved the mouse, a pen or a
+/// finger, also over a remote connection. Windows keeps that anyway: asking
+/// costs next to nothing and reads no key. What a program types or clicks
+/// counts too. A video that plays does not, and a game controller is not
+/// promised to.
+fn last_input() -> Option<Duration> {
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: Windows fills in the structure, which says how large it is.
+    let now = unsafe {
+        if !GetLastInputInfo(&mut last).as_bool() {
+            return None;
+        }
+        GetTickCount()
+    };
+    Some(ticks_between(last.dwTime, now))
+}
+
+/// Windows counts the milliseconds since it started in 32 bits, which begin
+/// again after 49.7 days. A program that sends input may date it a little
+/// ahead: that is now, and not 49.7 days ago.
+fn ticks_between(input: u32, now: u32) -> Duration {
+    const AHEAD: u32 = 60_000;
+    let ago = now.wrapping_sub(input);
+    let ago = if ago > u32::MAX - AHEAD { 0 } else { ago };
+    Duration::from_millis(ago.into())
+}
+
 /// `None` when Windows can't say.
 fn is_locked() -> Option<bool> {
     let mut answer = PWSTR::null();
@@ -422,10 +460,11 @@ mod tests {
     use super::*;
     use std::{
         sync::{Arc, Mutex},
-        time::{Duration, Instant},
+        time::Instant,
     };
     use windows::Win32::{
         Media::Audio::{eCommunications, eRender},
+        System::SystemInformation::GetTickCount64,
         UI::WindowsAndMessaging::{IsWindow, IsWindowVisible, SendMessageW},
     };
 
@@ -501,6 +540,36 @@ mod tests {
         // SAFETY: as above.
         assert!(!unsafe { IsWindow(window) }.as_bool());
         assert_eq!(Arc::strong_count(&tell), 1, "all of it let go");
+    }
+
+    /// Real Windows. Nothing is typed for it: somebody may be at this PC, so
+    /// a newer input is fine, and one older than Windows itself is not.
+    #[test]
+    fn windows_knows_when_the_pc_was_last_used() {
+        // SAFETY: a plain question.
+        let runs_for = || Duration::from_millis(unsafe { GetTickCount64() });
+        let first = last_input().expect("Windows can say");
+        assert!(first <= runs_for(), "{first:?}");
+        let from = Instant::now();
+        thread::sleep(Duration::from_millis(300));
+        let second = ThisPc.last_input().expect("Windows can say");
+        // Both of Windows' clocks tick every 16 ms at the slowest.
+        let most = first + from.elapsed() + Duration::from_millis(50);
+        assert!(second <= most, "{first:?}, then {second:?}");
+        let untouched = second + Duration::from_millis(50) >= first + Duration::from_millis(300);
+        assert!(untouched || second <= from.elapsed(), "{second:?}");
+    }
+
+    #[test]
+    fn the_time_since_the_last_input_goes_on_when_windows_counts_from_zero_again() {
+        assert_eq!(ticks_between(1_000, 3_500), Duration::from_millis(2_500));
+        assert_eq!(
+            ticks_between(u32::MAX - 999, 500),
+            Duration::from_millis(1_500)
+        );
+        assert_eq!(ticks_between(7, 7), Duration::ZERO);
+        assert_eq!(ticks_between(3_020, 3_000), Duration::ZERO);
+        assert_eq!(ticks_between(20, u32::MAX), Duration::ZERO);
     }
 
     #[test]

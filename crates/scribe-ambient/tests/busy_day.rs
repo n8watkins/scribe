@@ -1,14 +1,16 @@
 //! Busy days made up at random: talk, dictations one after another, cancels,
 //! deletes, pauses, a microphone that is unplugged, restarts, and crashes at
-//! any moment; and on some days guests and calls in between. Afterwards every
-//! word that was said is in exactly one place, and every moment was heard or
-//! has a reason. The seeds are fixed.
+//! any moment; and on some days guests, calls and an empty room in between.
+//! Afterwards every word that was said is in exactly one place, every moment
+//! was heard or has a reason, and what nobody confirmed is labeled. The seeds
+//! are fixed.
 
 mod common;
 
 use std::{
     collections::{HashMap, HashSet},
     ops::RangeInclusive,
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     sync::Mutex,
     thread,
     time::Duration,
@@ -17,7 +19,7 @@ use std::{
 use common::{moment, span, Dice, Word, World};
 use scribe_ambient::{
     audio::Time,
-    store::{DeletionId, Item, Timeline},
+    store::{DeletionId, Item, StretchKind, Timeline},
     Answer, Dictated, Turned,
 };
 
@@ -70,6 +72,12 @@ struct Day {
     /// as well.
     beside: HashSet<String>,
     calls: usize,
+    /// From the last touch to the microphone closing, with no answer.
+    unconfirmed: Vec<(Time, Time)>,
+    /// How often "keep listening" was an answer.
+    answered: usize,
+    /// When Scribe began to speak and nobody told that it is silent again.
+    never_ended: Vec<Time>,
 }
 
 impl Day {
@@ -90,13 +98,16 @@ impl Day {
             refused: HashSet::new(),
             beside: HashSet::new(),
             calls: 0,
+            unconfirmed: Vec::new(),
+            answered: 0,
+            never_ended: Vec::new(),
         }
     }
 
     // ---- Guests and calls ----
 
-    /// Now and then somebody comes, or an app opens the microphone. It is
-    /// over when this returns.
+    /// Now and then somebody comes, an app opens the microphone, or everybody
+    /// leaves. It is over when this returns.
     fn company(&mut self) {
         let Some(dice) = &mut self.company else {
             return;
@@ -104,6 +115,7 @@ impl Day {
         match dice.below(24) {
             0 => self.guest(),
             1 | 2 => self.call(),
+            3 | 4 => self.absence(),
             _ => {}
         }
     }
@@ -201,6 +213,95 @@ impl Day {
         self.world.app_closes("Talk");
         self.world.tell_users();
         self.world.quiet(4.0);
+    }
+
+    /// Everybody leaves the PC and the screen goes off. Somebody answers, or
+    /// nobody, or something else comes in between. Then the user is back.
+    fn absence(&mut self) {
+        let heard = self.world.is_listening();
+        // It was unplugged a moment ago, and nobody has tried it again yet.
+        let mut tries = 0;
+        while heard && !self.hears() {
+            self.world.quiet(1.0);
+            tries += 1;
+            assert!(tries < 90, "the microphone never came back");
+        }
+        self.world.touch();
+        let left = self.world.now();
+        self.world.quiet(1.0);
+        self.talk();
+        self.world.engine().screen(true);
+        self.world.quiet(1.0);
+        let asked = self.world.engine().question().map(|question| question.id);
+        assert_eq!(asked.is_some(), heard && self.recording().is_none());
+        if let Some(asked) = asked {
+            if self.roll(2) == 0 {
+                // One of a moment ago may never have ended.
+                self.world.engine().prompt_ends();
+                let begun = self.world.now();
+                assert!(self.world.engine().prompt_begins(asked));
+                let of_the_prompt = self.world.say(2.0);
+                self.refused.insert(of_the_prompt);
+                if self.roll(3) > 0 {
+                    self.world.quiet(0.2);
+                    self.world.engine().prompt_ends();
+                } else {
+                    self.never_ended.push(begun);
+                }
+            }
+            let what = match self.roll(8) {
+                // There is no text as long as a dictation is being saved.
+                3 if !self.dictations.is_empty() => 4,
+                what => what,
+            };
+            let mut until = self.world.now();
+            match what {
+                0 => self.restart(true),
+                1 => self.restart(false),
+                2 => self.start(),
+                3 => {
+                    self.world.engine().prompt_ends();
+                    // In one breath with other words it is no answer.
+                    self.world.quiet(2.5);
+                    self.world.speak("keep listening", 1.2);
+                    self.beside.insert("keep listening".into());
+                    self.world.quiet(4.0);
+                    self.world.catch_up();
+                    if self.world.engine().question().is_some() {
+                        // The engine does not know yet that the last one is.
+                        let waits = self.world.other_store().next_pending().unwrap();
+                        assert!(waits.is_some(), "the answer did not count");
+                        self.world.touch();
+                    } else {
+                        self.answered += 1;
+                    }
+                }
+                4 => self.world.touch(),
+                5 => self.world.sleep(Duration::from_secs(60)),
+                _ => {
+                    self.world.quiet(118.0);
+                    while self.hears() {
+                        self.world.quiet(0.1);
+                    }
+                    until = self.world.now();
+                }
+            }
+            if !matches!(what, 2..=4) {
+                self.unconfirmed.push((left, until));
+                self.talk();
+                assert!(!self.hears(), "nobody was there");
+            }
+        }
+        self.talk();
+        // The PC is in use again, all the time.
+        self.world.engine().screen(false);
+        *self.world.app.used.lock().unwrap() = None;
+        self.world.quiet(2.0);
+        assert_eq!(self.hears(), heard);
+    }
+
+    fn hears(&self) -> bool {
+        self.world.room().open.is_some()
     }
 
     fn seconds(&mut self, from: f64, to: f64) -> f64 {
@@ -494,6 +595,7 @@ impl Day {
         let gaps: Vec<(i64, i64)> = timeline
             .stretches
             .iter()
+            .filter(|one| one.kind != StretchKind::Unconfirmed)
             .map(|one| {
                 let end = one.ended_at.expect("a stretch that has not ended");
                 (one.started_at.timestamp_micros(), end.timestamp_micros())
@@ -526,7 +628,10 @@ impl Day {
                 tally.refused += 1;
                 continue;
             }
-            if self.beside.contains(&word.word) {
+            // It is over after 30 seconds, or a dictation ended it.
+            let spoken_over = |begun: &Time| (begun.0..begun.0 + 30_500_000).contains(&middle.0);
+            let spoken_over = self.never_ended.iter().any(spoken_over);
+            if self.beside.contains(&word.word) || spoken_over {
                 continue;
             }
             match self.fates.get(&word.word).copied().unwrap_or(Fate::Said) {
@@ -553,6 +658,25 @@ impl Day {
                 moment(middle)
             );
         }
+        // What nobody confirmed is labeled, and nothing else.
+        let labels = self.world.over_talk(StretchKind::Unconfirmed);
+        assert_eq!(
+            labels.len(),
+            self.unconfirmed.len(),
+            "seed {seed}: {labels:?} for {:?}",
+            self.unconfirmed
+        );
+        for ((from, to), (left, until)) in labels.iter().zip(&self.unconfirmed) {
+            let off = (from.0 - left.0, until.0 - to.0);
+            // After a crash it ends with the last thing known to be heard.
+            assert!(off.0.abs() < 400_000, "seed {seed}: {off:?}");
+            assert!(
+                (-400_000..6_000_000).contains(&off.1),
+                "seed {seed}: {off:?}"
+            );
+        }
+        tally.unconfirmed = labels.len();
+        tally.answered = self.answered;
         // No audio without a phrase that has it, and the other way round.
         let store = self.world.other_store();
         assert!(
@@ -590,6 +714,8 @@ struct Tally {
     dictations: usize,
     calls: usize,
     refused: usize,
+    unconfirmed: usize,
+    answered: usize,
 }
 
 fn a_day(seed: u64, company: bool) -> Tally {
@@ -620,7 +746,12 @@ fn days(seeds: RangeInclusive<u64>, company: bool) -> Tally {
                 let Some(seed) = next.lock().unwrap().next() else {
                     break;
                 };
-                let day = a_day(seed, company);
+                // Which one, when a check in the middle of it fails.
+                let whole = AssertUnwindSafe(|| a_day(seed, company));
+                let day = catch_unwind(whole).unwrap_or_else(|why| {
+                    println!("seed {seed} failed, with company: {company}");
+                    resume_unwind(why)
+                });
                 let mut all = all.lock().unwrap();
                 all.shown += day.shown;
                 all.unheard += day.unheard;
@@ -631,6 +762,8 @@ fn days(seeds: RangeInclusive<u64>, company: bool) -> Tally {
                 all.dictations += day.dictations;
                 all.calls += day.calls;
                 all.refused += day.refused;
+                all.unconfirmed += day.unconfirmed;
+                all.answered += day.answered;
             });
         }
     });
@@ -651,6 +784,7 @@ fn a_busy_day_with_guests_and_calls_keeps_what_was_agreed_to() {
     let all = days(1..=8, true);
     println!("{all:?}");
     assert!(all.shown > 400 && all.calls > 50 && all.refused > 15);
+    assert!(all.unconfirmed > 20 && all.answered > 5);
 }
 
 /// By hand, after a change to how phrases find their dictation.
@@ -658,5 +792,11 @@ fn a_busy_day_with_guests_and_calls_keeps_what_was_agreed_to() {
 #[ignore = "takes minutes"]
 fn every_word_of_many_busy_days_ends_up_once() {
     println!("{:?}", days(1_000..=1_299, false));
+}
+
+/// By hand, after a change to what is asked and what is erased.
+#[test]
+#[ignore = "takes minutes"]
+fn many_busy_days_with_guests_and_calls_keep_what_was_agreed_to() {
     println!("{:?}", days(1_000..=1_299, true));
 }

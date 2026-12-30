@@ -1,5 +1,7 @@
 //! Text for the phrases, in the background: the oldest waiting one, one at a
-//! time, and never while a dictation is under way or being saved.
+//! time, and never while a dictation is under way or being saved. While
+//! Scribe asks whether anybody is there, what was said since goes first: it
+//! may be the answer.
 //!
 //! A phrase waits until its text is stored. Whatever stops the work in
 //! between (a dictation, a crash, a missing model) leaves it waiting.
@@ -34,8 +36,8 @@ enum Done {
 }
 
 impl Engine {
-    /// Turns the oldest waiting phrase into text. Returns whether it dealt
-    /// with one: then there may be another. Only one thread may call this.
+    /// Turns the next waiting phrase into text. Returns whether it dealt with
+    /// one: then there may be another. Only one thread may call this.
     pub fn make_text(&self) -> bool {
         let clock = &self.parts.clock;
         if self.stop.asked() {
@@ -86,6 +88,9 @@ impl Engine {
             }
             core.text.failed = 0;
             if mine {
+                if let Outcome::Text(text) = &outcome {
+                    core.may_answer(&phrase, text);
+                }
                 core.audio_may_go(&[phrase.id])?;
             }
             let retried = core.text.retried;

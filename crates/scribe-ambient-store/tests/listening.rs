@@ -627,6 +627,51 @@ fn stretches_without_talk_have_a_reason() {
     assert!(after.stretches.is_empty());
 }
 
+/// It says something about the talk under it and changes nothing of it.
+#[test]
+fn a_stretch_nobody_confirmed_lies_over_the_talk() {
+    let mut room = Room::new();
+    for time in ["09:01", "09:03", "09:05"] {
+        room.say(time, time);
+    }
+    let (from, to) = (at("09:02"), utc("09:04"));
+    let add = |room: &mut Room| {
+        let added = room
+            .store
+            .add_stretch(StretchKind::Unconfirmed, None, from, to);
+        added.unwrap();
+    };
+    add(&mut room);
+    // Scribe crashed before it knew that it is written.
+    add(&mut room);
+    let day = room.day();
+    assert_eq!(day.stretches.len(), 1);
+    let stretch = &day.stretches[0];
+    assert_eq!(stretch.kind, StretchKind::Unconfirmed);
+    assert_eq!((stretch.started_at, stretch.reason), (from, None));
+    assert_eq!(stretch.ended_at, Some(at("09:04")));
+    assert_eq!(day.conversations.len(), 1);
+    assert_eq!(room.texts(), ["09:01", "09:03", "09:05"]);
+}
+
+#[test]
+fn what_was_said_since_can_go_first() {
+    let mut room = Room::new();
+    room.hear("09:01", Arrival::Pending);
+    let answer = room.hear("09:03", Arrival::Pending);
+    room.hear("09:05", Arrival::Pending);
+    let since = |room: &Room, time| {
+        let next = room.store.next_pending_since(utc(time)).unwrap();
+        next.map(|phrase| phrase.id)
+    };
+    assert_eq!(since(&room, "09:02"), Some(answer));
+    // To the moment it began.
+    assert_eq!(since(&room, "09:03"), Some(answer));
+    room.store.finish_phrase(answer, &Outcome::NoText).unwrap();
+    assert_ne!(since(&room, "09:02"), Some(answer));
+    assert_eq!(since(&room, "09:06"), None);
+}
+
 #[test]
 fn a_faint_phrase_said_during_a_dictation_is_a_faint_one_when_released() {
     let mut room = Room::new();
