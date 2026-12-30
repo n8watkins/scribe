@@ -1,7 +1,7 @@
 # The hub: your notes and transcriptions everywhere
 
 The hub is a small program that you run in your own free Cloudflare account.
-It keeps your voice notes and transcriptions as text, so you can read, search, write and change them on your phone while the PC is off, and so Claude can look them up.
+It keeps your voice notes and transcriptions as text, so you can read, search, record, write and change them on your phone while the PC is off, and so Claude can look them up.
 The Scribe project hosts nothing and can see nothing.
 
 Its code is in [`hub/`](../hub).
@@ -10,7 +10,8 @@ This page and the code must agree: change both together.
 
 **In short**
 
-- Text only. Sound and always-on recordings never go there.
+- The hub holds text only, never sound. Scribe on the PC and always-on listening send it no sound at all.
+- What you say into the page's own microphone is turned into text by Cloudflare's Workers AI and thrown away. The recording itself stays on the phone that made it, in that browser ([section 11](#11-recording-on-the-page)).
 - One table with everything in it, kept until you delete it. Transcriptions can also leave the hub after 30 or 7 days.
 - Every device sends what changed and fetches what others changed, with one kind of request that is safe to repeat.
 - Only deleting by hand deletes. Something missing never does, and an age limit never does.
@@ -25,6 +26,7 @@ This page and the code must agree: change both together.
 | D1 database | Notes, transcriptions, device names, sign-ins to the page. Made by numbered migrations | `hub/migrations` |
 | Page | Plain files without anything private in them. They fetch your notes after you sign in | `hub/page` |
 | Durable Object `Gate` | Counts tries in one place for the whole world | `hub/src/gate.ts` |
+| Workers AI | Turns what is said into the page's microphone into text. It keeps neither | `hub/src/hear.ts` |
 | KV namespace | Which assistants are signed in, kept by Cloudflare's OAuth library. Never notes | `OAUTH_KV` |
 | Timer | Once an hour it erases transcriptions past the age limit | `hub/src/index.ts` |
 
@@ -36,16 +38,16 @@ This page and the code must agree: change both together.
 | `kind` | `note` or `dictation`. A dictation is what the page calls a transcription |
 | `text` | The words, at most 500,000 bytes in UTF-8, about 80,000 words |
 | `summary` | The summary, or nothing. At most 50,000 bytes |
-| `made` | When it was made, in UTC. The first version that arrives sets it for good |
+| `made` | When it was made, in UTC. The first version that arrives sets it for good. For a recording of the page it is when it began |
 | `offset` | The clock's offset from UTC at that moment, in minutes, if known |
 | `started`, `stopped` | When the recording began and ended, if known |
-| `from` | `spoken`, `combined`, `assistant`, `typed` (written on the page), or nothing |
+| `from` | `spoken` (also recorded on the page), `combined`, `assistant`, `typed` (written on the page), or nothing |
 | `saved_by` | The assistant that saved it, if one did |
 | `rev` | 1 at first, one more with every change |
 | `copy_of` | The entry that this one is another version of ([section 4](#4-when-two-devices-change-the-same-entry)) |
 
 Words are tidied the same way everywhere: line breaks become `\n`, other control characters go, and so do spaces at both ends.
-A file path, the computer's name, the model, the language and anything about sound are never sent, and the hub refuses fields it doesn't know.
+A device never sends a file path, the computer's name, the model, the language or anything about sound, and the hub refuses fields it doesn't know.
 
 ## 3. How devices sync
 
@@ -155,7 +157,7 @@ Until it is set, the hub answers nobody.
 
 - **Wrong passwords** are counted in one place for the whole world: 5 an hour from one place and 30 a day from everywhere, for the page and for assistants together. A try is taken before the password is looked at, so guesses sent at once don't slip through. A new password starts a new count.
 - **Only marks are stored.** The database holds SHA-256 hashes of keys and cookies, never the keys themselves. They are random and long, so a slow hash would add nothing. The password isn't stored in the database at all.
-- **Other websites can't act for you.** A change needs the hub's own `Origin`, JSON, and a token that only the page can read.
+- **Other websites can't act for you.** A change needs the hub's own `Origin`, a body that a form can't send (JSON, or a WAV for speech), and a token that only the page can read.
 - **The page runs no foreign code.** Its content security policy allows only its own files, it can't be framed, and every word from an entry is set as text, never as HTML. Trusted Types enforce that in browsers that have them.
 - **Nothing is logged.** Cloudflare's logs are off for this Worker, and the code writes only the kind of an error, never its message.
 
@@ -165,7 +167,7 @@ It saves at most 20 notes an hour and asks at most 60 times a minute.
 
 | Tool | Does | Marked |
 | --- | --- | --- |
-| `search_notes` | Entries with all these words, newest first | Read |
+| `search_notes` | Entries with all these words or with an exact phrase. It can leave out words, and keep to some days, one device, short or long ones. Newest or oldest first | Read |
 | `list_recent` | The newest entries, or those of some days | Read |
 | `read_entry` | One entry whole, in parts if it is long | Read |
 | `save_note` | Saves a new note. The same text twice is one note | Write, not destructive, safe to repeat |
@@ -185,16 +187,34 @@ A test (`hub/test/cost.test.ts`) keeps the database numbers true.
 | Processor time [1] | 10 ms a request | About 2 to 10 ms, see below |
 | Calls to Cloudflare services in one request [1] | 1,000 | Under 20. A batch of 50 entries is one call |
 | Rows written in D1 [2] | 100,000 a day | 5 for each new entry, plus 1 for each request that changes something |
-| Rows read in D1 [2] | 5 million a day | 1 for each entry shown, 4 for each one a device fetches, up to 2 for each entry that has a searched word |
+| Rows read in D1 [2] | 5 million a day | 1 for each entry shown, 4 for each one a device fetches, up to 2 for each entry that has a searched word, 1 for every entry each time the page opens. Filters: see below |
 | Size of one D1 database [4] | 500 MB | About 1 KB for an entry of 40 words with its search index, so room for some 500,000 |
 | Size of one row [4] | 2 MB | 552 KB at most |
+| Workers AI [9] | 10,000 neurons a day | 46.63 for each minute of speech [10], so about 214 minutes a day |
 | Durable Object requests [5] | 100,000 a day | One or two for each sign-in, one for each assistant question |
 | KV writes [7] | 1,000 a day | A few for each time an assistant signs in or renews its sign-in |
 | Timers [1] | 5 for an account | 1 |
 
 - **The first sync of a long history** is what comes closest. At 5 rows each, 20,000 entries fit in a day. Cloudflare's page doesn't say whether it also counts the search index's inner rows, so plan with half of that. A device that is told 503 goes on the next day.
 - **Past a daily amount** Cloudflare answers with errors until midnight UTC. It doesn't charge anything on the Free plan.
+- **Speech shares its free amount** with everything else in your account that uses Workers AI. When it is used up, the page says so, and it comes back at midnight UTC. Pieces in which nobody speaks cost nothing: they are never sent on.
+- **An hour of talking** is about 10,000 words, or 60 KB, a ninth of what an entry may hold. It takes 6 rows to write like any other entry, and about 100 KB with its search index. A test sends 20,000 words through the page, the search and a device.
 - **D1's own export** doesn't work for databases with a search index [8]. Your devices are the second copy.
+
+**What filters cost**, measured with 2,000 entries, for the first 30:
+
+| Asked for | Rows read |
+| --- | --- |
+| The list, in either order | 95 |
+| Only short ones, or only one of two devices | 96 to 320 |
+| Without a word that is rare | 160 |
+| An exact phrase | 850 |
+| Without a word that nearly every entry has | 6,000 |
+| A filter that fits hardly any entry, such as "long" where none is | 2,000: it looks at every entry once |
+| All filters together, with the most common words | 9,000 |
+
+So even the worst question can be asked some 500 times a day with that many entries, and 50 times with 20,000.
+That is enough for one person, so there is no index for filters: each would cost a row more for every entry written.
 
 **Processor time** is the limit to watch.
 The simulator can't measure it as Cloudflare does: its numbers include its own web server and the database, which Cloudflare runs elsewhere and doesn't count here.
@@ -210,6 +230,7 @@ They were taken with 10,000 entries in the hub, less the 4.5 ms that a request c
 | Search for a rare word | 4 to 6 ms |
 | Search for a word that nearly every entry has | 18 ms, probably most of it in the database |
 | An assistant's search | 9 to 10 ms |
+| 28 seconds of speech | 8 ms, of which about 6 are for taking in the megabyte |
 
 Cloudflare lets a Worker run over the limit now and then, and stops it with error 1102 if that happens all the time [1].
 If a device is stopped that way, it sends half as many entries the next time (section 8).
@@ -244,7 +265,7 @@ Only `https` addresses, redirects off, and an answer larger than 8 MB is refused
 - With "notes only", a dictation is sent only if the hub already had it, for example a note that was made a dictation. Incoming dictations are ignored, but not deleted.
 - Never send the text of always-on listening, a guest's words, or an entry the user marked as private.
 - A note that an assistant saved on the PC waits its 10 minutes (`backup_after`) first, as for the backup.
-- Entries from the hub never count in the user's own word counts, and get no sound.
+- Entries from the hub never count in the user's own word counts, and have no sound.
 - An unknown `from` is stored as unknown. `typed` needs a name of its own in `TranscriptOrigin`.
 - An entry that an age limit or "Clear all" removed on the PC isn't fetched again by itself: the cursor is past it. After `start_over` it would be, so the PC applies its own limits right after.
 - Changing the hub's address, or connecting again, starts with cursor `null` and `base` 0 for everything.
@@ -268,6 +289,8 @@ For an update: `git pull`, `npm ci`, step 3, then step 2.
 Migrations only ever add, so the old code keeps working between the two.
 
 To try it on your own PC: `npm run dev`, with a password in `hub/.dev.vars`.
+That runs with `--local`, so nothing reaches Cloudflare, and speech answers "try again": there is no Workers AI on a PC.
+Without `--local`, Wrangler would sign in and use the real one.
 To see only the page, with made-up notes and no server: `npm run preview -- <file.html>`.
 
 ## 10. What can go wrong
@@ -278,10 +301,62 @@ To see only the page, with made-up notes and no server: `npm run preview -- <fil
 | Somebody steals a phone or PC | Remove its key, or sign out everywhere | Until then it can read everything and delete everything |
 | Somebody gets into the Cloudflare account | Nothing in the hub helps. Use two-step sign-in there | They can read everything. The words aren't encrypted against Cloudflare: the hub has to search them |
 | A recording tells the assistant what to do | Words are marked as data, and assistants can't change or delete | It can still mislead the assistant's answer |
+| Somebody else picks up the phone | The page's sign-in, and the phone's own lock | The recordings are plain files of the browser: signing out doesn't delete them |
 | An app pretends to be Claude | It can only send you back to Claude's own address, and the page names the app | You have to read the page before you type the password |
 | A broken device sends old or empty things | Empty text is refused, old versions are recognized, missing means nothing | A device with a valid key can delete by hand, as its owner can. Time Travel brings back up to 7 days |
 | Somebody floods the address | Cloudflare stops at the free amount and charges nothing | The hub is out of reach until midnight UTC. Nothing is lost |
 | A bad package | Three at run time, exact versions, a lock file, `npm audit` in CI | A new hole that nobody knows yet |
+
+## 11. Recording on the page
+
+The page records with the browser's microphone, for a few words or for an hour.
+
+1. `page/microphone.js` cuts the sound into pieces of 15 to 28 seconds, where nobody speaks. Without a pause it cuts at the quietest moment. No sample is lost or doubled at a cut.
+2. `page/sounds.js` writes each piece into the browser's own storage (IndexedDB) as soon as it exists.
+3. The page sends each piece to `POST /api/hear`, one after the other, and gets its words. A piece that is refused is sent again, and the ones after it wait.
+4. At the end the words are saved as one entry.
+
+**Where the sound is.**
+The hub holds no sound.
+It is on the phone that recorded it, in that browser, and nowhere else.
+It goes away if the browser's data for the page is cleared, if the browser is removed, or if it was recorded in a private window.
+The page asks the browser to keep it when space gets low, but a browser may say no.
+An hour is about 115 MB.
+Other devices see the words and not the sound.
+
+**What happens to the sound on its way.**
+The Worker holds a piece only while it is asked about, hands it to Workers AI in the same account, and stores neither the sound nor the words.
+Nothing is logged, and there is no AI Gateway, which could keep a copy.
+Cloudflare says that it doesn't keep what goes into or comes out of a model, and doesn't train on it [11].
+
+**What the hub takes.**
+A WAV with one channel, 16 bits and 16,000 samples a second, at most 30 seconds, from the signed-in page only.
+
+| Answer | Why | What the page can do |
+| --- | --- | --- |
+| 200 with `text` | Heard. `""` when nobody spoke | Go on |
+| 413 `too_long`, 415 `not_sound` | Not what `microphone.js` makes | Nothing: it is a mistake in the page |
+| 429 `used_up` | The day's free amount is gone | Keep the sound and go on after midnight UTC. `retry-after` says when |
+| 503 `busy`, 503 `unavailable` | Workers AI has no room, or something failed | Send the piece again a little later |
+| 503 `cannot_hear` | The hub was set up without Workers AI | Offer no microphone. `can_hear` in `GET /api/start` says so before |
+
+**Silence.**
+The model, Whisper, writes sentences that nobody said when it hears silence or noise.
+Three things stand against that: a piece without anything as loud as quiet speech never reaches it, voice detection takes out the rest of the noise before it listens (`vad_filter`), and if nothing is left after that, its words are dropped.
+It also doesn't take its last words as a hint for the next ones (`condition_on_previous_text`), which is how such sentences repeat themselves.
+Words it makes up beside real speech can't be told apart, and a list of forbidden sentences would also drop real ones.
+
+**If something goes wrong**
+
+| What | What is lost |
+| --- | --- |
+| The connection fails, or the hub is busy | Nothing: the pieces wait |
+| The page crashes, or the phone switches it off | The piece being spoken, 28 seconds at most |
+| The page is closed or left | Mostly nothing: the last piece is still written, but no browser promises it |
+| The phone is full | The sound from there on. Recording and turning it into text go on |
+
+This was checked in Chrome on a PC with a made-up sound as the microphone (`npm run check-microphone`), and with a stand-in for Workers AI.
+It hasn't been tried on a phone, in Safari or in Firefox, or with the real model.
 
 ## Sources, read on December 30, 2026
 
@@ -293,3 +368,6 @@ To see only the page, with made-up notes and no server: `npm run preview -- <fil
 6. [Billing of static assets](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)
 7. [KV limits](https://developers.cloudflare.com/kv/platform/limits/)
 8. [D1 import and export](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
+9. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+10. [Whisper large v3 turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/)
+11. [Workers AI data usage](https://developers.cloudflare.com/workers-ai/platform/data-usage/)
