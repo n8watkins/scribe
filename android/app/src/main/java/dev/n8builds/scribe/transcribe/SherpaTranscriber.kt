@@ -62,14 +62,14 @@ private fun smallMemorySettings(folder: File): File =
 private class OfflineTranscriber(config: OfflineModelConfig) : Transcriber {
     private val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig(modelConfig = config))
 
-    override fun transcribe(sound: Sound, onPart: (text: String, done: Float) -> Unit) {
+    override fun transcribe(sound: Sound, from: Int, onPart: (text: String?, to: Int) -> Unit) {
         val raised = raiseQuiet(sound)
-        for (piece in pieces(raised)) {
+        for (piece in pieces(raised, from)) {
             val stream = recognizer.createStream()
             try {
                 stream.acceptWaveform(raised.read(piece.first, piece.length), SAMPLE_RATE)
                 recognizer.decode(stream)
-                onPart(recognizer.getResult(stream).text, (piece.last + 1f) / raised.size)
+                onPart(recognizer.getResult(stream).text, piece.last + 1)
             } finally {
                 stream.release()
             }
@@ -83,20 +83,20 @@ private class OfflineTranscriber(config: OfflineModelConfig) : Transcriber {
 private class StreamingTranscriber(config: OnlineModelConfig) : Transcriber {
     private val recognizer = OnlineRecognizer(config = OnlineRecognizerConfig(modelConfig = config, enableEndpoint = false))
 
-    override fun transcribe(sound: Sound, onPart: (text: String, done: Float) -> Unit) {
+    override fun transcribe(sound: Sound, from: Int, onPart: (text: String?, to: Int) -> Unit) {
         val raised = raiseQuiet(sound)
         val stream = recognizer.createStream()
         try {
-            for (piece in pieces(raised)) {
+            for (piece in pieces(raised, from)) {
                 stream.acceptWaveform(raised.read(piece.first, piece.length), SAMPLE_RATE)
                 while (recognizer.isReady(stream)) recognizer.decode(stream)
-                onPart("", (piece.last + 1f) / raised.size)
+                onPart(null, piece.last + 1)
             }
             // The model looks ahead a little; without this silence it drops the last word.
             stream.acceptWaveform(FloatArray(SAMPLE_RATE * 2 / 3), SAMPLE_RATE)
             stream.inputFinished()
             while (recognizer.isReady(stream)) recognizer.decode(stream)
-            onPart(recognizer.getResult(stream).text, 1f)
+            onPart(recognizer.getResult(stream).text, raised.size)
         } finally {
             stream.release()
         }

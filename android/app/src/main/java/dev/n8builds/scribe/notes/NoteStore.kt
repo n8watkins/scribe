@@ -50,18 +50,19 @@ class NoteStore(
 
     // Reading
 
-    /** Newest first. With [query], those that have all its words. */
-    fun list(kind: Kind, query: String = ""): List<EntryLine> {
+    /** Newest first, of one [kind] or of both. With [query], those that have all its words. */
+    fun list(kind: Kind?, query: String = ""): List<EntryLine> {
         val words = searchWords(query)
         // A search shows the place it found, so it needs the whole text.
         val text = if (words.isEmpty()) "substr(text, 1, $PREVIEW_LENGTH)" else "text"
         val where = buildString {
-            append("kind = ? AND deleted IS NULL AND state <> 'recording'")
+            append("deleted IS NULL AND state <> 'recording'")
+            if (kind != null) append(" AND kind = ?")
             repeat(words.size) { append(" AND find LIKE ? ESCAPE '\\'") }
         }
-        val values = listOf(kind.key) + words.map { "%" + it.replace(Regex("[\\\\%_]")) { sign -> "\\" + sign.value } + "%" }
+        val values = listOfNotNull(kind?.key) + words.map { "%" + it.replace(Regex("[\\\\%_]")) { sign -> "\\" + sign.value } + "%" }
         return db.rawQuery(
-            "SELECT id, $text AS text, made, origin, saved_by, here, state, remark, failure, seconds " +
+            "SELECT id, kind, $text AS text, made, origin, saved_by, here, state, remark, failure, seconds " +
                 "FROM entries WHERE $where ORDER BY made DESC, id DESC",
             values.toTypedArray(),
         ).use { row ->
@@ -70,7 +71,7 @@ class NoteStore(
                     add(
                         EntryLine(
                             id = row.text("id"),
-                            kind = kind,
+                            kind = Kind.of(row.text("kind")),
                             preview = preview(row.text("text"), words),
                             made = row.long("made"),
                             origin = row.textOrNull("origin"),
@@ -124,7 +125,10 @@ class NoteStore(
 
     // Recording
 
-    /** The note is there before its sound is, so whatever happens next, the sound belongs to something. */
+    /**
+     * The entry is there before its sound is, so whatever happens next, the sound belongs to something. It is a
+     * transcription until the owner says that it is a note ([setKind]). How long it is never decides that.
+     */
     @Synchronized
     fun startRecording(id: String): File {
         live = id
@@ -134,7 +138,7 @@ class NoteStore(
         db.insertOrThrow(
             "entries", null,
             contentValuesOf(
-                "id" to id, "kind" to Kind.NOTE.key, "made" to made, "started" to made,
+                "id" to id, "kind" to Kind.DICTATION.key, "made" to made, "started" to made,
                 "offset_minutes" to TimeZone.getDefault().getOffset(made) / 60_000,
                 "origin" to "spoken", "here" to 1, "state" to NoteState.RECORDING.key, "sound" to file.name,
             ),
@@ -200,7 +204,7 @@ class NoteStore(
             db.insertOrThrow(
                 "entries", null,
                 contentValuesOf(
-                    "id" to id, "kind" to Kind.NOTE.key, "made" to made, "started" to made, "stopped" to stopped,
+                    "id" to id, "kind" to Kind.DICTATION.key, "made" to made, "started" to made, "stopped" to stopped,
                     "origin" to "spoken", "here" to 1, "state" to NoteState.WAITING.key, "sound" to file.name,
                     "seconds" to seconds,
                 ),
@@ -223,6 +227,23 @@ class NoteStore(
         return get(id)
     }
 
+    /** The text of the first [to] samples of a recording. */
+    class Written(val text: String, val to: Int)
+
+    /** What was written down before the phone or the engine stopped. Writing goes on from there. */
+    fun written(id: String): Written =
+        db.rawQuery("SELECT written, written_to FROM entries WHERE id = ?", arrayOf(id)).use {
+            if (it.moveToFirst()) Written(it.getString(0), it.getInt(1)) else Written("", 0)
+        }
+
+    /** Saves how far it got. Only starts in a row that get no further count, or a long recording might never be done. */
+    fun wrotePart(id: String, all: Written) {
+        db.update(
+            "entries", contentValuesOf("written" to all.text, "written_to" to all.to, "attempts" to 1),
+            "id = ? AND state = 'writing'", arrayOf(id),
+        )
+    }
+
     /** The text, unless the owner wrote one himself in the meantime. */
     fun wrote(id: String, text: String) {
         val words = tidy(text)
@@ -231,6 +252,7 @@ class NoteStore(
         } else {
             contentValuesOf("state" to NoteState.DONE.key, "failure" to null, "text" to words, "find" to fold(words))
         }
+        values.putAll(NOTHING_WRITTEN)
         db.transaction {
             if (update("entries", values, "id = ? AND state = 'writing'", arrayOf(id)) > 0 && words.isNotEmpty()) touch(id)
         }
@@ -261,6 +283,14 @@ class NoteStore(
 
     // The owner's own changes
 
+    /** Also while it is being recorded or written down. */
+    fun setKind(id: String, kind: Kind) {
+        db.transaction {
+            if (update("entries", contentValuesOf("kind" to kind.key), "id = ? AND kind <> ?", arrayOf(id, kind.key)) > 0) touch(id)
+        }
+        changed()
+    }
+
     /** Text that is only spaces is not saved: the hub would refuse it, and deleting is another button. */
     fun edit(id: String, text: String): Boolean {
         val words = tidy(text)
@@ -275,7 +305,7 @@ class NoteStore(
                 contentValuesOf(
                     "text" to words, "find" to fold(words + "\n" + before.second),
                     "state" to NoteState.DONE.key, "failure" to null,
-                ),
+                ).apply { putAll(NOTHING_WRITTEN) },
                 "id = ?", arrayOf(id),
             )
             touch(id)
@@ -478,6 +508,9 @@ class NoteStore(
                   here INTEGER NOT NULL DEFAULT 0,
                   state TEXT NOT NULL,
                   attempts INTEGER NOT NULL DEFAULT 0,
+                  -- While it is being written down: the text so far, and how many samples of the sound that covers.
+                  written TEXT NOT NULL DEFAULT '',
+                  written_to INTEGER NOT NULL DEFAULT 0,
                   remark TEXT,
                   failure TEXT,
                   sound TEXT,
@@ -493,7 +526,8 @@ class NoteStore(
                 )
                 """,
             )
-            db.execSQL("CREATE INDEX entries_newest ON entries (kind, made DESC, id DESC)")
+            db.execSQL("CREATE INDEX entries_newest ON entries (made DESC, id DESC)")
+            db.execSQL("CREATE INDEX entries_newest_of_kind ON entries (kind, made DESC, id DESC)")
             // Deleted by hand, and the hub does not know it yet.
             db.execSQL("CREATE TABLE removals (id TEXT PRIMARY KEY)")
             db.execSQL("CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -504,6 +538,7 @@ class NoteStore(
 
     private companion object {
         const val VERSION = 1
+        val NOTHING_WRITTEN = contentValuesOf("written" to "", "written_to" to 0)
         const val MOST_ATTEMPTS = 3
         const val MOST_BYTES = 1_000_000
         const val DAY_MILLIS = 86_400_000L

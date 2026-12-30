@@ -67,6 +67,16 @@ class PiecesTest {
     }
 
     @Test
+    fun `the rest of a sound is cut as it would have been`() {
+        val sound = toneWithPauses(65.0, 14.0, 29.0, 43.0)
+        val all = cut(sound)
+        for (done in 1..all.size) {
+            val from = all.getOrNull(done)?.first ?: sound.size
+            assertEquals(all.drop(done), pieces(Samples(sound), from).toList())
+        }
+    }
+
+    @Test
     fun `an hour of sound is never read at once`() {
         var most = 0
         val hour = object : Sound {

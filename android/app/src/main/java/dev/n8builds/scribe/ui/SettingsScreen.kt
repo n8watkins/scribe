@@ -101,9 +101,9 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions) {
             }
         }
 
-        Section("Keep the sound of notes for")
-        val taken = if (state.soundBytes < 1_000_000) "" else " Its sound now takes ${megabytes(state.soundBytes)}."
-        Explain("The text of a note is kept for good.$taken")
+        Section("Keep the sound for")
+        val taken = if (state.soundBytes < 1_000_000) "" else " The sound now takes ${megabytes(state.soundBytes)}."
+        Explain("The text is kept for good.$taken")
         Group(Modifier.selectableGroup()) {
             for (days in SOUND_AGES) Choice(age(days), days == state.soundDays) { actions.keepSound(days) }
         }
@@ -264,7 +264,7 @@ fun AboutScreen(version: String, onBack: () -> Unit) {
             "What you say is recorded, turned into text and kept on this phone. " +
                 "Scribe uses the internet for one thing: downloading a speech model when you ask for it.",
         )
-        Paragraph("There is no copy anywhere else yet. If you remove Scribe from this phone, your notes are gone.")
+        Paragraph("There is no copy anywhere else yet. If you remove Scribe from this phone, your recordings and their text are gone.")
         Section("Made with")
         for ((name, license) in MADE_WITH) {
             Paragraph("$name. $license")

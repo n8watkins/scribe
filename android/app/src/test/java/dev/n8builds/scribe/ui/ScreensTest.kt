@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -79,13 +80,13 @@ class ScreensTest {
 
     private fun line(
         id: String, made: Long, text: String, state: NoteState = NoteState.DONE, here: Boolean = true, savedBy: String? = null,
-        seconds: Double? = 42.0,
-    ) = EntryLine(id, Kind.NOTE, text, made, "spoken", savedBy, here, state, null, null, seconds)
+        seconds: Double? = 42.0, kind: Kind = Kind.DICTATION,
+    ) = EntryLine(id, kind, text, made, "spoken", savedBy, here, state, null, null, seconds)
 
     private val lines = listOf(
         line("tx_1", at(30, 9, 41), "Ask Sam about the roof before Friday, and send him the two photos from the ladder."),
         line("tx_2", at(30, 8, 15), "Idea for the site: one page that shows each project in ten seconds.", here = false),
-        line("tx_3", at(29, 18, 2), "Grocery list: rice, limes, cilantro, the good olive oil.", here = false, savedBy = "Claude"),
+        line("tx_3", at(29, 18, 2), "Grocery list: rice, limes, cilantro, the good olive oil.", here = false, savedBy = "Claude", kind = Kind.NOTE),
         line("tx_4", at(28, 12, 30), "Call the dentist and move the appointment to January."),
     )
 
@@ -99,6 +100,7 @@ class ScreensTest {
         override fun open(id: String) { pressed += "open $id" }
         override fun record() { pressed += "record" }
         override fun stopRecording() { pressed += "stop" }
+        override fun makeNote(yes: Boolean) { pressed += "note $yes" }
         override fun dismissProblem() { pressed += "ok" }
         override fun openPhoneSettings() { pressed += "phone settings" }
         override fun download(model: SpeechModel) { pressed += "download ${model.id}" }
@@ -112,9 +114,9 @@ class ScreensTest {
         showNotes(notes, "notes")
         for (day in listOf("Today", "Yesterday", "Monday, December 28")) compose.onNodeWithText(day).assertExists()
         compose.onNodeWithText("8:15 AM, another device").assertExists()
-        compose.onNodeWithText("6:02 PM, saved by Claude").assertExists()
+        compose.onNodeWithText("Note, 6:02 PM, saved by Claude").assertExists()
         compose.onNodeWithText(lines[0].preview).performClick()
-        compose.onNodeWithContentDescription("Record a note").performClick()
+        compose.onNodeWithContentDescription("Record").performClick()
         compose.onNodeWithContentDescription("Settings").performClick()
         assertEquals(listOf("open tx_1", "record", "settings"), pressed)
         // Not before there is something to put in it.
@@ -157,8 +159,18 @@ class ScreensTest {
         val levels = List(30) { listOf(0.02f, 0.2f, 0.5f, 0.3f, 0.08f)[it % 5] }
         showNotes(notes.copy(recording = Recording.Running(83, 0.3f), levels = levels), "recording")
         compose.onNodeWithContentDescription("1 minute 23 seconds").assertExists()
+        compose.onNodeWithText("Save as a note").assertIsNotSelected().performClick()
         compose.onNodeWithText("Stop and save").performClick()
-        assertEquals(listOf("stop"), pressed)
+        assertEquals(listOf("note true", "stop"), pressed)
+    }
+
+    @Test
+    fun `while it records a note and a call has the microphone`() {
+        val recording = Recording.Running(2483, 0f, isNote = true, silenced = true)
+        showNotes(notes.copy(recording = recording, levels = List(36) { if (it < 20) 0.2f else 0f }), "recording-note-silenced")
+        compose.onNodeWithText("A call or another app has the microphone", substring = true).assertExists()
+        compose.onNodeWithText("Save as a note").assertIsSelected().performClick()
+        assertEquals(listOf("note false"), pressed)
     }
 
     @Test
@@ -181,9 +193,9 @@ class ScreensTest {
 
     @Test
     fun `transcriptions have a tab once there is a hub`() {
-        showNotes(notes.copy(hasTranscriptions = true, tab = Kind.DICTATION, days = emptyList()), "transcriptions")
+        showNotes(notes.copy(hasTabs = true, tab = Kind.DICTATION, days = emptyList()), "transcriptions")
         compose.onNodeWithText("Transcriptions").assertIsSelected()
-        compose.onNodeWithText("What you dictate on your PC shows up here.").assertExists()
+        compose.onNodeWithText("Search transcriptions").assertExists()
     }
 
     private fun entry(text: String = "Ask Sam about the roof before Friday, and send him the two photos from the ladder.") = Entry(
@@ -200,6 +212,7 @@ class ScreensTest {
         override fun share() { pressed += "share" }
         override fun delete() { pressed += "delete" }
         override fun tryAgain() { pressed += "again" }
+        override fun makeNote(yes: Boolean) { pressed += "note $yes" }
         override fun edit() { pressed += "edit" }
         override fun type(text: String) { pressed += "type $text" }
         override fun save() { pressed += "save" }
@@ -215,6 +228,15 @@ class ScreensTest {
         compose.onNodeWithContentDescription("Pause").performClick()
         for (button in listOf("Copy", "Edit", "Share")) compose.onNodeWithText(button).performClick()
         assertEquals(listOf("play", "copy", "edit", "share"), pressed)
+    }
+
+    @Test
+    fun `a transcription can become a note`() {
+        val part = "About 3 minutes of this is silent, because a call or another app had the microphone."
+        showNote(OpenNote(entry().copy(kind = Kind.DICTATION, remark = part), today), "transcription")
+        compose.onNodeWithText("Transcription from this phone.").assertExists()
+        compose.onNodeWithText("Make it a note").performClick()
+        assertEquals(listOf("note true"), pressed)
     }
 
     @Test

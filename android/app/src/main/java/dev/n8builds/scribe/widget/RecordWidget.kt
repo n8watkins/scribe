@@ -35,7 +35,7 @@ class RecordWidget : AppWidgetProvider() {
      * The [hint] is above the button of the large one, where the bars are while it records.
      */
     enum class Look(val label: Int, val short: Int, val spoken: Int, val hint: Int) {
-        READY(R.string.widget_record, R.string.widget_record_short, R.string.widget_record, R.string.widget_hint),
+        READY(R.string.widget_record, R.string.widget_record, R.string.widget_record, R.string.widget_hint),
         RECORDING(R.string.widget_stop, R.string.widget_stop_short, R.string.widget_stop, R.string.widget_hint),
         NEEDS_PERMISSION(R.string.widget_set_up, R.string.widget_set_up, R.string.widget_allow, R.string.widget_allow_hint),
     }

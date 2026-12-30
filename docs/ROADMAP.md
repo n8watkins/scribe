@@ -484,13 +484,16 @@ The Android app does two jobs. Notes come first: you speak, the phone turns it i
 
 ### First version: a record widget
 
-The first Android version is a home screen widget you tap to record a note, plus a simple list of notes.
+The first Android version is a home screen widget you tap to record, plus a simple list of what you recorded.
 It is built, in [`android/`](../android/README.md), but has not been tried on a real phone yet.
-The syncing in step 3 is still missing: until then a note is only on the phone that made it.
+The syncing in step 3 is still missing: until then a recording is only on the phone that made it.
+
+A recording can be a few seconds or more than an hour long.
+It is a transcription until you say that it is a note, while you talk or later; its length never decides that.
 
 1. Tap the widget. Recording starts without opening the app, and the widget and a notification show the time.
 2. Tap again to stop. The sound is saved at once, so nothing is lost if the phone is slow or offline.
-3. The phone turns it into text in the background, and the note syncs to the PC.
+3. The phone turns it into text in the background, and the recording's text syncs to the PC.
 
 Tapping a widget is one of the cases where [Android lets an app start the microphone from the background](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start). Open the app once first to allow the microphone and notifications. Check on the real phone that recording carries on with the screen off.
 

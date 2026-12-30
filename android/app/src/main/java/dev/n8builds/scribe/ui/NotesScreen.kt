@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -78,8 +79,8 @@ data class NotesState(
     val days: List<Day>? = null,
     val query: String = "",
     val tab: Kind = Kind.NOTE,
-    /** Without a hub nothing comes from the PC, and there is no tab for it. */
-    val hasTranscriptions: Boolean = false,
+    /** A list for notes and one for transcriptions. Without them [tab] means nothing: one list has everything. */
+    val hasTabs: Boolean = false,
     val recording: Recording = Recording.Idle,
     /** How loud the last moments were, the newest last. */
     val levels: List<Float> = emptyList(),
@@ -88,7 +89,10 @@ data class NotesState(
     val missingModel: SpeechModel? = null,
     val download: Downloads.State = Downloads.State.Idle,
     val mayRecord: Boolean = true,
-)
+) {
+    /** The one kind that is shown, or null when both are. */
+    val kind: Kind? get() = tab.takeIf { hasTabs }
+}
 
 interface NotesActions {
     fun search(query: String)
@@ -96,6 +100,9 @@ interface NotesActions {
     fun open(id: String)
     fun record()
     fun stopRecording()
+
+    /** What is being recorded becomes a note, or a transcription after all. */
+    fun makeNote(yes: Boolean)
     fun dismissProblem()
     fun openPhoneSettings()
     fun download(model: SpeechModel)
@@ -108,12 +115,12 @@ interface NotesActions {
 fun NotesScreen(state: NotesState, actions: NotesActions, list: LazyListState = rememberLazyListState(), times: Times = Times.of(LocalContext.current)) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         TopLine(
-            "Notes",
+            "Scribe",
             start = { Image(painterResource(R.mipmap.ic_launcher_foreground), null, Modifier.padding(end = 10.dp).size(34.dp)) },
         ) {
             IconButton(actions::openSettings) { Glyph(R.drawable.ic_settings, "Settings", 22.dp) }
         }
-        if (state.hasTranscriptions) Tabs(state.tab, actions::show)
+        if (state.hasTabs) Tabs(state.tab, actions::show)
         Search(state, actions)
         Box(Modifier.fillMaxWidth().weight(1f)) {
             Lines(state, actions, list, times)
@@ -133,7 +140,11 @@ private fun Tabs(tab: Kind, onShow: (Kind) -> Unit) {
 @Composable
 private fun Search(state: NotesState, actions: NotesActions) {
     val focus = LocalFocusManager.current
-    val what = if (state.tab == Kind.NOTE) "Search notes" else "Search transcriptions"
+    val what = when (state.kind) {
+        null -> "Search"
+        Kind.NOTE -> "Search notes"
+        Kind.DICTATION -> "Search transcriptions"
+    }
     OutlinedTextField(
         state.query,
         actions::search,
@@ -171,7 +182,7 @@ private fun Lines(state: NotesState, actions: NotesActions, list: LazyListState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 160.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (state.tab == Kind.NOTE && state.missingModel != null && state.query.isEmpty()) {
+        if (state.missingModel != null && state.query.isEmpty()) {
             item("model") { ModelOffer(state.missingModel, state.download, actions) }
         }
         if (days.isEmpty()) item("empty") { Empty(state, actions) }
@@ -185,10 +196,10 @@ private fun Lines(state: NotesState, actions: NotesActions, list: LazyListState,
 @Composable
 private fun ModelOffer(model: SpeechModel, download: Downloads.State, actions: NotesActions) {
     Card {
-        Text("One download, then your notes become text", style = MaterialTheme.typography.titleMedium)
+        Text("One download, then your recordings become text", style = MaterialTheme.typography.titleMedium)
         Text(
             "${model.name} turns speech into text on this phone. It is ${megabytes(model.bytes)}, so Wi-Fi is best. " +
-                "You can already record: notes wait for it.",
+                "You can already record: the sound waits for it.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -217,9 +228,10 @@ private fun Empty(state: NotesState, actions: NotesActions) {
         Alignment.CenterHorizontally,
     ) {
         val (title, text) = when {
-            state.query.isNotEmpty() -> "Nothing found" to "No ${if (state.tab == Kind.NOTE) "note" else "transcription"} has all of these words."
-            state.tab == Kind.DICTATION -> "Nothing here yet" to "What you dictate on your PC shows up here."
-            else -> "No notes yet" to "Tap the button and speak. Or put the widget on your home screen: one tap there records without opening Scribe."
+            state.query.isNotEmpty() -> "Nothing found" to "Nothing here has all of these words."
+            state.kind == Kind.NOTE ->
+                "No notes yet" to "Press \"Save as a note\" while you record, or open a transcription and make it a note."
+            else -> "Nothing here yet" to "Tap the button and speak. Or put the widget on your home screen: one tap there records without opening Scribe."
         }
         Text(title, style = MaterialTheme.typography.titleMedium)
         Text(
@@ -229,7 +241,7 @@ private fun Empty(state: NotesState, actions: NotesActions) {
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyMedium,
         )
-        if (state.query.isEmpty() && state.tab == Kind.NOTE) TextButton(actions::addWidget) { Text("Add the widget") }
+        if (state.query.isEmpty() && state.kind != Kind.NOTE) TextButton(actions::addWidget) { Text("Add the widget") }
     }
 }
 
@@ -256,6 +268,7 @@ private fun Line(line: EntryLine, state: NotesState, times: Times, onOpen: () ->
             }
             Text(
                 listOfNotNull(
+                    "Note".takeIf { state.kind == null && line.kind == Kind.NOTE },
                     times.time(line.made),
                     whereFrom(line.here, line.savedBy),
                     line.seconds?.takeIf { line.preview.isEmpty() }?.let { clock(it.toInt()) },
@@ -296,12 +309,12 @@ private fun Bottom(state: NotesState, actions: NotesActions, modifier: Modifier)
     ) {
         val recording = state.recording
         if (recording is Recording.Running) {
-            RecordingPanel(recording, state.levels, actions::stopRecording)
+            RecordingPanel(recording, state.levels, actions)
             return@Column
         }
         (recording as? Recording.Stopped)?.problem?.let { Problem(it, state.mayRecord, actions) }
         FilledIconButton(actions::record, Modifier.size(66.dp), shape = CircleShape) {
-            Glyph(R.drawable.ic_mic, "Record a note", 28.dp)
+            Glyph(R.drawable.ic_mic, "Record", 28.dp)
         }
     }
 }
@@ -318,7 +331,7 @@ private fun Problem(text: String, mayRecord: Boolean, actions: NotesActions) {
 }
 
 @Composable
-private fun RecordingPanel(recording: Recording.Running, levels: List<Float>, onStop: () -> Unit) {
+private fun RecordingPanel(recording: Recording.Running, levels: List<Float>, actions: NotesActions) {
     Card {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -334,7 +347,24 @@ private fun RecordingPanel(recording: Recording.Running, levels: List<Float>, on
             )
         }
         Bars(levels, Modifier.padding(vertical = 8.dp))
-        Button(onStop, Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+        if (recording.silenced) {
+            Text(
+                "A call or another app has the microphone. Until it is free again, this records silence.",
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        FilterChip(
+            recording.isNote,
+            { actions.makeNote(!recording.isNote) },
+            { Text("Save as a note") },
+            leadingIcon = if (recording.isNote) {
+                { Glyph(R.drawable.ic_check, size = 18.dp) }
+            } else {
+                null
+            },
+        )
+        Button(actions::stopRecording,Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
             Glyph(R.drawable.ic_square, size = 14.dp)
             Spacer(Modifier.width(ButtonDefaults.IconSpacing))
             Text("Stop and save", style = MaterialTheme.typography.titleMedium)

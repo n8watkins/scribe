@@ -265,7 +265,7 @@ private fun Fact(name: String, value: String) {
 }
 
 private fun stageWords(stage: Stage) = when (stage) {
-    Stage.WAITING -> "Waits until your notes are written"
+    Stage.WAITING -> "Waits until your recordings are written down"
     Stage.STARTING -> "Starting"
     Stage.LOADING -> "Loading the model"
     Stage.FIRST -> "First time"

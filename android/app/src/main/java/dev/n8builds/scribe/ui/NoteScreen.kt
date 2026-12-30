@@ -81,6 +81,7 @@ interface NoteActions {
     fun share()
     fun delete()
     fun tryAgain()
+    fun makeNote(yes: Boolean)
     fun edit()
     fun type(text: String)
     fun save()
@@ -206,9 +207,11 @@ private fun Reader(state: OpenNote, actions: NoteActions, onDelete: () -> Unit) 
 }
 
 private fun about(entry: Entry): String = buildList {
-    add(whereFrom(entry.here, entry.savedBy).replaceFirstChar(Char::uppercase))
+    val what = if (entry.kind == Kind.NOTE) "Note" else "Transcription"
+    val from = whereFrom(entry.here, entry.savedBy)
+    add(if (!entry.here && entry.savedBy != null) "$what $from" else "$what from $from")
     if (entry.here && entry.sound == null && entry.state == NoteState.DONE) add("The sound was deleted because of its age")
-    if (entry.copyOf != null) add("Another version of a note that was changed on two devices")
+    if (entry.copyOf != null) add("Another version of one that was changed on two devices")
     when (entry.refused) {
         null -> Unit
         "too_long" -> add("Too long to be on your other devices")
@@ -239,7 +242,7 @@ private fun Status(state: OpenNote, actions: NoteActions) {
             NoteState.EMPTY -> "Scribe heard no words in this recording."
             NoteState.FAILED -> "It could not be written down. ${entry.failure.orEmpty()}"
             else -> if (state.missingModel != null) {
-                "It is written down as soon as ${state.missingModel.name} is on this phone. You can download it from your notes."
+                "It is written down as soon as ${state.missingModel.name} is on this phone. You can download it on Scribe's first page."
             } else {
                 "It is written down soon."
             }
@@ -297,6 +300,11 @@ private fun Buttons(entry: Entry, actions: NoteActions, onDelete: () -> Unit) {
             Action(R.drawable.ic_copy, "Copy", actions::copy)
             Action(R.drawable.ic_notebook_pen, "Edit", actions::edit)
             Action(R.drawable.ic_share_2, "Share", actions::share)
+        }
+        if (entry.kind == Kind.NOTE) {
+            Action(R.drawable.ic_mic, "Make it a transcription") { actions.makeNote(false) }
+        } else {
+            Action(R.drawable.ic_notebook, "Make it a note") { actions.makeNote(true) }
         }
         // Not while the engine reads its sound: it would write into nothing.
         if (entry.state != NoteState.WRITING) Action(R.drawable.ic_trash_2, "Delete", onDelete)

@@ -49,7 +49,24 @@ class SyncTest {
         return id
     }
 
-    private fun NoteStore.texts() = list(Kind.NOTE).map { it.preview }.toSet()
+    private fun NoteStore.texts() = list(null).map { it.preview }.toSet()
+
+    @Test
+    fun `a transcription that becomes a note is one everywhere, and can go back`() {
+        val id = one.note("Hello")
+        one.sync()
+        two.sync()
+        assertEquals(Kind.DICTATION, two.get(id)!!.kind)
+        one.setKind(id, Kind.NOTE)
+        one.sync()
+        two.sync()
+        assertEquals(Kind.NOTE, two.get(id)!!.kind)
+        two.setKind(id, Kind.DICTATION)
+        two.sync()
+        one.sync()
+        assertEquals(Kind.DICTATION, one.get(id)!!.kind)
+        assertEquals("Hello", one.get(id)!!.text)
+    }
 
     @Test
     fun `a note gets to the other device, without its sound`() {
@@ -194,7 +211,7 @@ class SyncTest {
     fun `a transcription from the PC is kept apart from the notes`() {
         hub.add("tx_pc", Kind.DICTATION, "Dictated at the desk")
         one.sync()
-        assertEquals(emptySet<String>(), one.texts())
+        assertEquals(0, one.list(Kind.NOTE).size)
         assertEquals("Dictated at the desk", one.list(Kind.DICTATION).single().preview)
     }
 
@@ -290,9 +307,11 @@ private class FakeHub : Hub {
         )
         return when {
             here == null -> SyncResult.Saved(id, store(sent).rev)
-            here.text == entry.text -> SyncResult.Saved(id, here.rev)
+            here.text == entry.text && here.kind == entry.kind -> SyncResult.Saved(id, here.rev)
             entry.again -> SyncResult.Settled(id, here, null)
             entry.base == here.rev -> SyncResult.Saved(id, store(sent).rev)
+            // One of the two says that it is a note, and that is what it stays.
+            here.text == entry.text -> SyncResult.Settled(id, if (here.kind == Kind.NOTE) here else store(sent), null)
             else -> {
                 val copyId = "tx_copy" + entry.text.hashCode().toUInt()
                 SyncResult.Settled(id, here, entries[copyId] ?: store(sent.copy(id = copyId, copyOf = id)))

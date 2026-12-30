@@ -117,15 +117,29 @@ class MainActivityTest {
         waitFor("Speed test")
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         waitFor("Buy rice and limes")
-        assertEquals(2, app.notes.list(Kind.NOTE).size)
+        assertEquals(2, app.notes.list(null).size)
+    }
+
+    @Test
+    fun `a transcription becomes a note, and one list shows both`() {
+        waitFor("Buy rice and limes")
+        compose.onNodeWithText("Buy rice and limes").performClick()
+        waitFor("Make it a note")
+        compose.onNodeWithText("Make it a note").performClick()
+        waitFor("Make it a transcription")
+        assertEquals(Kind.NOTE, app.notes.get(rice)!!.kind)
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        waitFor("Buy rice and limes")
+        waitFor("Ask Sam about the roof")
+        assertEquals(1, compose.onAllNodes(hasText("Note, ", substring = true)).fetchSemanticsNodes().size)
     }
 
     @Test
     fun `the record button starts the service`() {
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
         waitFor("Buy rice and limes")
-        compose.onNodeWithContentDescription("Record a note").performClick()
+        compose.onNodeWithContentDescription("Record").performClick()
         compose.waitForIdle()
-        assertEquals(ScribeService.RECORD_NOTE, shadowOf(app).nextStartedService?.action)
+        assertEquals(ScribeService.RECORD, shadowOf(app).nextStartedService?.action)
     }
 }

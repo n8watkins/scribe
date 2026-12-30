@@ -18,12 +18,12 @@ private const val MOST_GAIN = 20f
 /**
  * Cuts sound into pieces of at most [LONGEST_PIECE_SECONDS], each cut in the middle of the quietest 0.3 seconds
  * between 10 and 20 seconds into the piece, so that a cut falls in a pause and not in a word. The pieces
- * together are exactly the sound that came in.
+ * together are exactly the sound that came in, without its first [from] samples.
  */
-fun pieces(sound: Sound): Sequence<IntRange> = sequence {
+fun pieces(sound: Sound, from: Int = 0): Sequence<IntRange> = sequence {
     val longest = LONGEST_PIECE_SECONDS * SAMPLE_RATE
     val shortest = SHORTEST_PIECE_SECONDS * SAMPLE_RATE
-    var start = 0
+    var start = from
     while (sound.size - start > longest) {
         val cut = start + shortest + quietest(sound.read(start + shortest, longest - shortest))
         yield(start until cut)

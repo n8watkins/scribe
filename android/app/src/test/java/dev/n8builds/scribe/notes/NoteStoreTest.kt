@@ -68,7 +68,51 @@ class NoteStoreTest {
         return id
     }
 
-    private fun ids(query: String = "") = store.list(Kind.NOTE, query).map(EntryLine::id)
+    private fun ids(query: String = "") = store.list(null, query).map(EntryLine::id)
+
+    @Test
+    fun `a recording is a transcription until somebody says that it is a note, however long it is`() {
+        val short = record(seconds = 1)
+        val long = record(seconds = 60)
+        assertEquals(listOf(Kind.DICTATION, Kind.DICTATION), store.list(null).map(EntryLine::kind))
+        store.setKind(long, Kind.NOTE)
+        assertEquals(listOf(long), store.list(Kind.NOTE).map(EntryLine::id))
+        assertEquals(listOf(short), store.list(Kind.DICTATION).map(EntryLine::id))
+        store.setKind(long, Kind.DICTATION)
+        assertEquals(0, store.list(Kind.NOTE).size)
+    }
+
+    @Test
+    fun `a note stays one when the recording is cut off`() {
+        val id = newEntryId()
+        WavWriter(store.startRecording(id)).speak(2)
+        store.setKind(id, Kind.NOTE)
+        restart()
+        assertEquals(Kind.NOTE, store.get(id)!!.kind)
+        assertEquals(NoteState.WAITING, store.get(id)!!.state)
+    }
+
+    @Test
+    fun `text goes on where it stopped, and a long one that gets further each time is never given up`() {
+        val id = record()
+        repeat(10) { round ->
+            assertEquals(id, store.startWriting()?.id)
+            assertEquals(round * 1000, store.written(id).to)
+            store.wrotePart(id, NoteStore.Written("Part $round", (round + 1) * 1000))
+            restart()
+            assertEquals(NoteState.WAITING, store.get(id)!!.state)
+        }
+        assertEquals("Part 9", store.written(id).text)
+        assertEquals("Not shown before it is whole", "", store.get(id)!!.text)
+        store.startWriting()
+        store.notWritten(id, "The phone ran out of memory.")
+        store.tryAgain(id)
+        assertEquals(10_000, store.written(id).to)
+        store.startWriting()
+        store.wrote(id, "All of it")
+        assertEquals("All of it", store.get(id)!!.text)
+        assertEquals(0, store.written(id).to)
+    }
 
     @Test
     fun `a recording becomes a waiting note with its sound`() {
@@ -208,8 +252,8 @@ class NoteStoreTest {
     @Test
     fun `a search shows the place it found`() {
         written("word ".repeat(200) + "treasure is buried here " + "word ".repeat(200))
-        assertFalse("treasure" in store.list(Kind.NOTE).single().preview)
-        assertTrue("treasure is buried" in store.list(Kind.NOTE, "treasure").single().preview)
+        assertFalse("treasure" in store.list(null).single().preview)
+        assertTrue("treasure is buried" in store.list(null, "treasure").single().preview)
     }
 
     @Test

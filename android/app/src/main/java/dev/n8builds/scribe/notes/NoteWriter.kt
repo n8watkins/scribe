@@ -1,10 +1,12 @@
 package dev.n8builds.scribe.notes
 
 import dev.n8builds.scribe.models.SpeechModel
+import dev.n8builds.scribe.transcribe.joinParts
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,10 +14,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/**
+ * The next part of a text, and the sample of the sound it goes up to. [done] is how much of all the sound that is, from
+ * 0 to 1. [text] is null while the model keeps it to itself.
+ */
+data class Part(val text: String?, val to: Int, val done: Float)
+
 /** Something that turns sound into text with one model, away from the app's own process. */
 interface Engine {
-    /** [onProgress] gets how much is done, from 0 to 1. Throws [EngineFailure]. */
-    suspend fun write(sound: File, onProgress: (Float) -> Unit): String
+    /** Writes down [sound] without its first [from] samples, part by part. Fails with [EngineFailure]. */
+    fun write(sound: File, from: Int): Flow<Part>
 
     suspend fun close()
 }
@@ -74,8 +82,17 @@ class NoteWriter(
         val id = note.id
         mutableProgress.value = Progress(id, 0f)
         try {
-            val sound = note.sound ?: throw EngineFailure("The sound of this note is gone.", ended = false)
-            val text = engine.write(sound) { mutableProgress.value = Progress(id, it) }
+            val sound = note.sound ?: throw EngineFailure("The sound of this recording is gone.", ended = false)
+            // Saved part by part: an hour of speech takes long, and what stops it must not cost what is written.
+            val before = withContext(Dispatchers.IO) { store.written(id) }
+            var text = before.text
+            engine.write(sound, before.to).collect { part ->
+                if (part.text != null) {
+                    text = joinParts(listOf(text, part.text))
+                    withContext(NonCancellable + Dispatchers.IO) { store.wrotePart(id, NoteStore.Written(text, part.to)) }
+                }
+                mutableProgress.value = Progress(id, part.done)
+            }
             withContext(NonCancellable + Dispatchers.IO) { store.wrote(id, text) }
         } catch (e: EngineFailure) {
             withContext(NonCancellable + Dispatchers.IO) { store.notWritten(id, e.message) }

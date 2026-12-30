@@ -4,23 +4,25 @@
 
     <string name="recording_channel">Recording</string>
     <string name="recording_title">Scribe is recording</string>
+    <string name="recording_note_title">Scribe is recording a note</string>
     <string name="recording_text">The sound stays on this phone.</string>
     <string name="recording_stop">Stop and save</string>
+    <string name="recording_make_note">Make it a note</string>
+    <string name="recording_no_note">Not a note</string>
     <string name="recording_not_allowed">Android did not allow the recording. Open Scribe and try again.</string>
     <string name="recording_not_saved">The recording could not be saved. Is the phone full?</string>
     <string name="no_microphone_permission">Scribe needs the microphone permission to record.</string>
 
-    <string name="work_channel">Writing notes and downloads</string>
-    <string name="writing_title">Writing your note down</string>
+    <string name="work_channel">Writing text and downloads</string>
+    <string name="writing_title">Writing your recording down</string>
     <string name="downloading_title">Downloading %1$s</string>
     <string name="stop">Stop</string>
 
-    <string name="widget_name">Record a note</string>
+    <string name="widget_name">Record</string>
     <string name="widget_about">One tap records, the next one saves. Scribe stays closed.</string>
-    <string name="widget_record">Record a note</string>
+    <string name="widget_record">Record</string>
     <string name="widget_stop">Stop and save</string>
     <string name="widget_allow">Allow the microphone</string>
-    <string name="widget_record_short">Record</string>
     <string name="widget_stop_short">Stop</string>
     <string name="widget_set_up">Set up</string>
     <string name="widget_allow_hint">Needs the microphone.</string>

@@ -8,6 +8,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -33,6 +35,10 @@ class NoteWriterTest {
     private val log = mutableListOf<String>()
     private var answer: suspend (File) -> String = { "Text" }
 
+    /** What the engine says before its [answer], and from where it was asked to go on. */
+    private var before = listOf(Part(null, 800, 0.5f))
+    private val from = mutableListOf<Int>()
+
     private val writer = NoteWriter(store, turn, { model }, { it in installed }) { FakeEngine(it) }
 
     private inner class FakeEngine(private val model: SpeechModel) : Engine {
@@ -40,10 +46,11 @@ class NoteWriterTest {
             log += "open ${model.id}"
         }
 
-        override suspend fun write(sound: File, onProgress: (Float) -> Unit): String {
+        override fun write(sound: File, from: Int): Flow<Part> = flow {
             assertTrue(sound.exists())
-            onProgress(0.5f)
-            return answer(sound)
+            this@NoteWriterTest.from += from
+            before.forEach { emit(it) }
+            emit(Part(answer(sound), 1600, 1f))
         }
 
         override suspend fun close() {
@@ -62,6 +69,34 @@ class NoteWriterTest {
     }
 
     private fun state(id: String) = store.get(id)!!.state
+
+    @Test
+    fun `an engine that ends half way costs nothing that was written`() = runBlocking {
+        val id = record()
+        before = listOf(Part(" One.", 400, 0.25f), Part("", 800, 0.5f), Part("Two.", 1200, 0.75f))
+        answer = { throw EngineFailure("The phone ran out of memory.", ended = true) }
+        writer.writeAll()
+        assertEquals(NoteState.FAILED, state(id))
+
+        store.tryAgain(id)
+        before = emptyList()
+        answer = { "Three." }
+        writer.writeAll()
+        assertEquals(listOf(0, 1200), from)
+        assertEquals("One. Two. Three.", store.get(id)!!.text)
+    }
+
+    @Test
+    fun `a model that tells its text only at the end starts from the beginning again`() = runBlocking {
+        val id = record()
+        answer = { throw EngineFailure("Broken", ended = true) }
+        writer.writeAll()
+        store.tryAgain(id)
+        answer = { "All of it" }
+        writer.writeAll()
+        assertEquals(listOf(0, 0), from)
+        assertEquals("All of it", store.get(id)!!.text)
+    }
 
     @Test
     fun `one model is loaded once for all waiting notes`() = runBlocking {

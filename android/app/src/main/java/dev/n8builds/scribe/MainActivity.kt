@@ -193,8 +193,9 @@ class MainActivity : ComponentActivity() {
         override fun search(query: String) = main.search(query)
         override fun show(tab: Kind) = main.show(tab)
         override fun open(id: String) = main.go(Place.Note(id))
-        override fun record() = withMicrophone { ScribeService.recordNote(this@MainActivity) }
+        override fun record() = withMicrophone { ScribeService.startRecording(this@MainActivity) }
         override fun stopRecording() = ScribeService.stopRecording(this@MainActivity)
+        override fun makeNote(yes: Boolean) = ScribeService.makeNote(this@MainActivity, yes)
         override fun dismissProblem() = main.dismissProblem()
         override fun download(model: SpeechModel) = ScribeService.download(this@MainActivity, model)
         override fun stopDownload() = ScribeService.stopDownload(this@MainActivity)
@@ -211,6 +212,7 @@ class MainActivity : ComponentActivity() {
         override fun seek(seconds: Float) = main.seek(seconds)
         override fun delete() = main.deleteNote()
         override fun tryAgain() = main.tryAgain()
+        override fun makeNote(yes: Boolean) = main.makeNote(yes)
         override fun edit() = main.edit()
         override fun type(text: String) = main.type(text)
         override fun save() = main.saveEdit()

@@ -27,6 +27,7 @@ import dev.n8builds.scribe.audio.SAMPLE_RATE
 import dev.n8builds.scribe.models.Downloads
 import dev.n8builds.scribe.models.SPEECH_MODELS
 import dev.n8builds.scribe.models.SpeechModel
+import dev.n8builds.scribe.notes.Kind
 import dev.n8builds.scribe.notes.newEntryId
 import dev.n8builds.scribe.widget.RecordWidget
 import java.io.IOException
@@ -38,6 +39,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -64,6 +66,10 @@ class ScribeService : Service() {
 
     private var microphone: Microphone? = null
     private var recordingSince = 0L
+
+    /** What the recording becomes. The recorder's thread reads it too. */
+    @Volatile
+    private var kind = Kind.DICTATION
     private var downloading: Job? = null
     private var writing: Job? = null
 
@@ -91,13 +97,15 @@ class ScribeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStart = startId
         when (intent?.action) {
-            RECORD_NOTE -> record(noteId = newEntryId())
+            RECORD -> record(noteId = newEntryId())
             RECORD_CLIP -> record(noteId = null)
             STOP -> {
                 // A stop that finds nothing to stop comes from a widget that was not up to date: Android ended the app
                 // while it recorded. What was said until then is a note by now, and this tap allows writing it down.
                 microphone?.stop() ?: write()
             }
+            MAKE_NOTE -> become(Kind.NOTE)
+            MAKE_TRANSCRIPTION -> become(Kind.DICTATION)
             DOWNLOAD -> SPEECH_MODELS.firstOrNull { it.id == intent.getStringExtra(MODEL) }?.let(::download)
             STOP_DOWNLOAD -> downloading?.cancel()
             // Null: Android ended the app and started the service again. What it was doing is put right by then.
@@ -119,14 +127,16 @@ class ScribeService : Service() {
         if (!mayRecord(this)) return recordingFailed(getString(R.string.no_microphone_permission))
         val microphone = Microphone()
         this.microphone = microphone
+        kind = Kind.DICTATION
         recordingSince = SystemClock.elapsedRealtime()
+        // The notification reads it.
+        val running = Recording.Running(0, startedAt = recordingSince, noteId = noteId)
+        app.recording.value = running
         // Before the microphone is opened: until then Android 11 and later would give it silence.
         if (!goForeground()) {
             this.microphone = null
             return recordingFailed(getString(R.string.recording_not_allowed))
         }
-        val running = Recording.Running(0, startedAt = recordingSince, noteId = noteId)
-        app.recording.value = running
         RecordWidget.refresh(this)
         thread(name = "recorder", priority = Thread.MAX_PRIORITY) {
             val heard = record(microphone, running)
@@ -134,16 +144,31 @@ class ScribeService : Service() {
         }
     }
 
+    /** The owner said while talking what this is to be. Saved at once, in case the phone ends the app. */
+    private fun become(kind: Kind) {
+        val id = (app.recording.value as? Recording.Running)?.noteId
+        if (microphone == null || id == null) return
+        this.kind = kind
+        app.recording.update { if (it is Recording.Running) it.copy(isNote = kind == Kind.NOTE) else it }
+        app.scope.launch(Dispatchers.IO) { app.notes.setKind(id, kind) }
+    }
+
     /** On the recorder's thread, until somebody stops it. */
     private fun record(microphone: Microphone, running: Recording.Running): Heard {
         val id = running.noteId
         var heard = Heard(getString(R.string.recording_not_saved))
         try {
-            heard = microphone.record({ if (id != null) app.notes.startRecording(id) else app.clips.newRecording() }) { samples, level ->
-                app.recording.value = running.copy(seconds = (samples / SAMPLE_RATE).toInt(), level = level)
+            heard = microphone.record({ if (id != null) app.notes.startRecording(id) else app.clips.newRecording() }) { samples, level, silenced ->
+                app.recording.value = running.copy(
+                    seconds = (samples / SAMPLE_RATE).toInt(), level = level, isNote = kind == Kind.NOTE, silenced = silenced,
+                )
             }
-            // Also when something went wrong: what was recorded until then becomes the note.
-            if (id != null) app.notes.stopRecording(id, heard.problem, heard.silent)
+            // Also when something went wrong: what was recorded until then is kept.
+            if (id != null) {
+                // Once more, for a press in the moment before the entry was there.
+                app.notes.setKind(id, kind)
+                app.notes.stopRecording(id, heard.problem, heard.silent)
+            }
         } catch (e: SQLException) {
             Log.w(TAG, "The note could not be saved", e)
         } catch (e: IOException) {
@@ -282,6 +307,9 @@ class ScribeService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val download = app.downloads.state.value as? Downloads.State.Running
         val recording = microphone != null
+        val isNote = kind == Kind.NOTE
+        // A clip of the speed test is neither a note nor a transcription.
+        val isEntry = (app.recording.value as? Recording.Running)?.noteId != null
         val builder = NotificationCompat.Builder(this, if (recording) RECORDING_CHANNEL else WORK_CHANNEL)
             .setSmallIcon(R.drawable.ic_mic)
             .setContentIntent(open)
@@ -290,7 +318,7 @@ class ScribeService : Service() {
             .setSilent(true)
         when {
             recording -> builder
-                .setContentTitle(getString(R.string.recording_title))
+                .setContentTitle(getString(if (isNote) R.string.recording_note_title else R.string.recording_title))
                 .setContentText(getString(R.string.recording_text))
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setUsesChronometer(true)
@@ -303,6 +331,14 @@ class ScribeService : Service() {
                 .setProgress(100, download.percent(), false)
                 .addAction(0, getString(R.string.stop), pending(this, STOP_DOWNLOAD))
             else -> builder.setContentTitle(getString(R.string.writing_title))
+        }
+        // For when the phone is locked or another app is in front.
+        if (recording && isEntry) {
+            if (isNote) {
+                builder.addAction(0, getString(R.string.recording_no_note), pending(this, MAKE_TRANSCRIPTION))
+            } else {
+                builder.addAction(0, getString(R.string.recording_make_note), pending(this, MAKE_NOTE))
+            }
         }
         // At once while recording. Writing is most often done before Android would show anything.
         if (recording) builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
@@ -326,7 +362,9 @@ class ScribeService : Service() {
         private const val WORK_CHANNEL = "work"
         private const val LONGEST_WAKE_MILLIS = 12 * 3_600_000L
 
-        internal const val RECORD_NOTE = "dev.n8builds.scribe.RECORD_NOTE"
+        internal const val RECORD = "dev.n8builds.scribe.RECORD"
+        internal const val MAKE_NOTE = "dev.n8builds.scribe.MAKE_NOTE"
+        internal const val MAKE_TRANSCRIPTION = "dev.n8builds.scribe.MAKE_TRANSCRIPTION"
         internal const val RECORD_CLIP = "dev.n8builds.scribe.RECORD_CLIP"
         internal const val STOP = "dev.n8builds.scribe.STOP"
         internal const val DOWNLOAD = "dev.n8builds.scribe.DOWNLOAD"
@@ -340,7 +378,8 @@ class ScribeService : Service() {
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
         /** The rest is for while the app is on the screen: only then does Android allow these. */
-        fun recordNote(context: Context) = start(context, RECORD_NOTE)
+        fun startRecording(context: Context) = start(context, RECORD)
+        fun makeNote(context: Context, yes: Boolean) = start(context, if (yes) MAKE_NOTE else MAKE_TRANSCRIPTION)
         fun recordClip(context: Context) = start(context, RECORD_CLIP)
         fun stopRecording(context: Context) = start(context, STOP)
         fun download(context: Context, model: SpeechModel) = start(context, DOWNLOAD) { putExtra(MODEL, model.id) }
@@ -362,7 +401,7 @@ class ScribeService : Service() {
          * For the widget and the notification. Starting and stopping are two different ones: a widget that still
          * shows a recording after the app was ended must not start another when somebody taps "Stop".
          */
-        fun recordIntent(context: Context): PendingIntent = pending(context, RECORD_NOTE)
+        fun recordIntent(context: Context): PendingIntent = pending(context, RECORD)
         fun stopIntent(context: Context): PendingIntent = pending(context, STOP)
 
         private fun pending(context: Context, action: String): PendingIntent =

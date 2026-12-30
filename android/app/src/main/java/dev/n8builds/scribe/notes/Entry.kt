@@ -5,7 +5,10 @@ import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
 
-/** A dictation is what the app calls a transcription: something dictated on the PC. */
+/**
+ * A dictation is what the app calls a transcription. Everything recorded on the phone starts as one, and is a note when
+ * the owner says so. The names in the code say "note" for either.
+ */
 enum class Kind(val key: String) {
     NOTE("note"),
     DICTATION("dictation"),

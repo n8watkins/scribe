@@ -86,10 +86,13 @@ class MainViewModel(application: Application, private val saved: SavedStateHandl
     private val draft = MutableStateFlow<String?>(saved[DRAFT])
     private val soundQuestion = MutableStateFlow<SoundQuestion?>(null)
 
+    /** Until there is a hub, one list shows everything, so that no recording is ever out of sight. */
+    private val hasTabs = app.hub != null
+
     private val days: Flow<List<Day>> = combine(query, tab, today, app.notes.changes) { query, tab, today, _ -> Triple(query, tab, today) }
         .mapLatest { (query, tab, today) ->
             app.mended.join()
-            withContext(Dispatchers.IO) { byDay(app.notes.list(tab, query), today, Times.of(app)) }
+            withContext(Dispatchers.IO) { byDay(app.notes.list(tab.takeIf { hasTabs }, query), today, Times.of(app)) }
         }
 
     private val missingModel: Flow<SpeechModel?> = combine(app.settings.model, app.downloads.installed) { model, installed ->
@@ -107,7 +110,7 @@ class MainViewModel(application: Application, private val saved: SavedStateHandl
             days = days,
             query = query,
             tab = tab,
-            hasTranscriptions = app.hub != null,
+            hasTabs = hasTabs,
             recording = recording,
             levels = levels,
             writing = writing,
@@ -268,6 +271,11 @@ class MainViewModel(application: Application, private val saved: SavedStateHandl
             withContext(Dispatchers.IO) { app.notes.tryAgain(entry.id) }
             writeWaiting()
         }
+    }
+
+    fun makeNote(yes: Boolean) {
+        val entry = current() ?: return
+        app.scope.launch(Dispatchers.IO) { app.notes.setKind(entry.id, if (yes) Kind.NOTE else Kind.DICTATION) }
     }
 
     fun edit() {

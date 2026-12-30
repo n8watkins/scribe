@@ -39,7 +39,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="@string/widget_record_short"
+                android:text="@string/widget_record"
                 android:textColor="@color/widget_on_accent"
                 android:textSize="14sp"
                 android:textStyle="bold" />

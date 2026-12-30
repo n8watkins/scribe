@@ -20,9 +20,14 @@ import dev.n8builds.scribe.models.SPEECH_MODELS
 import dev.n8builds.scribe.models.SpeechModel
 import dev.n8builds.scribe.notes.Engine
 import dev.n8builds.scribe.notes.EngineFailure
+import dev.n8builds.scribe.notes.Part
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -52,10 +57,11 @@ class WriterService : Service() {
             val open = transcriber ?: open(request.getString(MODEL).orEmpty()).also { transcriber = it }
             WavSound(File(request.getString(SOUND).orEmpty())).use { sound ->
                 // Part by part: the text of a very long note does not fit in one message between processes.
-                open.transcribe(sound) { text, done ->
+                open.transcribe(sound, request.getInt(SAMPLES)) { text, to ->
                     reply.tell(PART, Bundle().apply {
                         putString(TEXT, text)
-                        putFloat(FRACTION, done)
+                        putInt(SAMPLES, to)
+                        putFloat(FRACTION, to.toFloat() / sound.size)
                     })
                 }
             }
@@ -99,20 +105,18 @@ class WriterService : Service() {
         const val SOUND = "sound"
         const val PID = "pid"
         const val TEXT = "text"
+        const val SAMPLES = "samples"
         const val FRACTION = "fraction"
     }
 }
 
 /** The app's side of [WriterService]: one process with one model, from the first note until [close]. */
 class WriterProcess(private val context: Context, private val model: SpeechModel) : Engine {
-    private class Work(val onProgress: (Float) -> Unit) {
-        val parts = mutableListOf<String>()
+    /** The process ended before its answer did. */
+    private class Ended : Exception()
 
-        /** False when the process ended first. */
-        val finished = CompletableDeferred<Boolean>()
-    }
-
-    private var work: Work? = null
+    /** What comes back for the note that is being written. */
+    private var parts: Channel<Part>? = null
     private var pid = 0
     private var bound = false
     private val binder = CompletableDeferred<IBinder?>()
@@ -122,12 +126,11 @@ class WriterProcess(private val context: Context, private val model: SpeechModel
         Handler(Looper.getMainLooper()) { message ->
             when (message.what) {
                 WriterService.STARTED -> pid = message.data.getInt(WriterService.PID)
-                WriterService.PART -> work?.let {
-                    it.parts += message.data.getString(WriterService.TEXT).orEmpty()
-                    it.onProgress(message.data.getFloat(WriterService.FRACTION))
+                WriterService.PART -> message.data.run {
+                    parts?.trySend(Part(getString(WriterService.TEXT), getInt(WriterService.SAMPLES), getFloat(WriterService.FRACTION)))
                 }
-                WriterService.DONE -> work?.finished?.complete(true)
-                WriterService.FAILED -> work?.finished?.completeExceptionally(
+                WriterService.DONE -> parts?.close()
+                WriterService.FAILED -> parts?.close(
                     EngineFailure(message.data.getString(WriterService.TEXT).orEmpty(), ended = false),
                 )
             }
@@ -146,7 +149,7 @@ class WriterProcess(private val context: Context, private val model: SpeechModel
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
-            work?.finished?.complete(false)
+            parts?.close(Ended())
         }
 
         override fun onNullBinding(name: ComponentName) {
@@ -154,7 +157,7 @@ class WriterProcess(private val context: Context, private val model: SpeechModel
         }
     }
 
-    override suspend fun write(sound: File, onProgress: (Float) -> Unit): String {
+    override fun write(sound: File, from: Int): Flow<Part> = flow {
         if (!bound) {
             bound = context.bindService(
                 Intent(context, WriterService::class.java),
@@ -166,26 +169,27 @@ class WriterProcess(private val context: Context, private val model: SpeechModel
         }
         val service = withTimeoutOrNull(STARTING_MILLIS) { binder.await() }
             ?: throw EngineFailure("The speech engine could not be started.", ended = true)
-        val mine = Work(onProgress)
-        work = mine
-        val answered = try {
+        val mine = Channel<Part>(Channel.UNLIMITED)
+        parts = mine
+        try {
             Messenger(service).send(
                 Message.obtain(null, WriterService.WRITE).apply {
                     replyTo = replies
                     data = Bundle().apply {
                         putString(WriterService.MODEL, model.id)
                         putString(WriterService.SOUND, sound.path)
+                        putInt(WriterService.SAMPLES, from)
                     }
                 },
             )
-            mine.finished.await()
+            emitAll(mine)
         } catch (_: RemoteException) {
-            false
+            throw EngineFailure(whyEnded(context, pid) + ".", ended = true)
+        } catch (_: Ended) {
+            throw EngineFailure(whyEnded(context, pid) + ".", ended = true)
         } finally {
-            work = null
+            parts = null
         }
-        if (!answered) throw EngineFailure(whyEnded(context, pid) + ".", ended = true)
-        return joinParts(mine.parts)
     }
 
     /** Ends the process, also in the middle of a note, and waits until its memory is free again. */
