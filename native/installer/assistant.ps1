@@ -67,10 +67,30 @@ function Close-Assistant($assistant) {
 # which Windows ignores. It runs as before and has its own hash. (scribe-mcp.exe
 # carries no version information to tell two builds apart by.)
 function Write-Marked([string] $from, [string] $to, [string] $mark) {
-  Copy-Item -LiteralPath $from $to -Force
   $bytes = [System.Text.Encoding]::ASCII.GetBytes("scribe check: $mark")
-  $end = [IO.File]::Open($to, "Append", "Write")
-  try { $end.Write($bytes, 0, $bytes.Length) } finally { $end.Dispose() }
+  # Something can hold a Scribe.exe for a moment right after a setup wrote it:
+  # runs 52669471413 and 52673014726 stopped here on "being used by another
+  # process". Try for 30 seconds, say what runs from that path and how long it
+  # took, then fail with that error.
+  $began = Get-Date
+  $held = $false
+  while ($true) {
+    try {
+      Copy-Item -LiteralPath $from $to -Force -ErrorAction Stop
+      $end = [IO.File]::Open($to, "Append", "Write")
+      try { $end.Write($bytes, 0, $bytes.Length) } finally { $end.Dispose() }
+      break
+    } catch [System.IO.IOException] {
+      if (-not $held) {
+        $held = $true
+        $running = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -ieq $to } | ForEach-Object { "$($_.Name) pid $($_.ProcessId)" })
+        Write-Host "  NOTE  $to is held by another process; running from it: $(if ($running) { $running -join ', ' } else { 'nothing' })"
+      }
+      if (((Get-Date) - $began).TotalSeconds -ge 30) { throw }
+      Start-Sleep -Milliseconds 250
+    }
+  }
+  if ($held) { Write-Host "  NOTE  $to was free after $([math]::Round(((Get-Date) - $began).TotalSeconds, 1)) s" }
 }
 
 function Hash-Of([string] $file) {

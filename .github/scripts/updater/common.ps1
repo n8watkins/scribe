@@ -2,6 +2,11 @@
 # (the native app) dot-source it after their parameters, which must include
 # $Work (the feed server's folder), $PubKey and $Port. CI only.
 
+. (Join-Path $PSScriptRoot "limits.ps1")
+
+# Longer than any one wait below or in a scenario (300 s at most).
+$watchdogSeconds = 420
+
 $failures = New-Object System.Collections.Generic.List[string]
 
 $summary = New-Object System.Collections.Generic.List[string]
@@ -34,6 +39,7 @@ $dev = @{
 function Check([string] $name, [bool] $ok, [string] $detail = "") {
   if ($ok) { Write-Host "  PASS  $name" }
   else { Write-Host "  FAIL  $name $detail"; $failures.Add($name) }
+  Set-Progress $name
 }
 
 function Write-Json([string] $path, $value) {
@@ -76,7 +82,7 @@ function Start-FeedServer([string] $path) {
 }
 
 function Scribe-Processes {
-  @(Get-CimInstance Win32_Process -Filter "Name = 'Scribe.exe' OR Name = 'Scribe Dev.exe'")
+  @(Get-CimInstance Win32_Process -Filter "Name = 'Scribe.exe' OR Name = 'Scribe Dev.exe'" -OperationTimeoutSec 60)
 }
 
 function Stop-Scribe {
@@ -93,8 +99,8 @@ function Version-Of([string] $exe) {
 
 function Install-Nsis([string] $setup, [string] $what) {
   Stop-Scribe
-  $process = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
-  Check "the $what setup exits with 0" ($process.ExitCode -eq 0) "(was $($process.ExitCode))"
+  $result = Invoke-Limited $setup "/S" -folders $stable.Folder, $dev.Folder
+  Check "the $what setup exits with 0 and leaves nothing running" $result.Ok $result.Detail
 }
 
 # `_?=` makes the NSIS uninstaller run in place and wait.
@@ -102,8 +108,8 @@ function Uninstall-Nsis([hashtable] $app) {
   Stop-Scribe
   $uninstaller = Join-Path $app.Folder "uninstall.exe"
   if (Test-Path $uninstaller) {
-    $process = Start-Process $uninstaller -ArgumentList "/S _?=$($app.Folder)" -Wait -PassThru
-    Check "$($app.Name) uninstalls" ($process.ExitCode -eq 0) "(was $($process.ExitCode))"
+    $result = Invoke-Limited $uninstaller "/S _?=$($app.Folder)" -folders $app.Folder
+    Check "$($app.Name) uninstalls and leaves nothing running" $result.Ok $result.Detail
   }
   Remove-Item $app.Folder -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -139,6 +145,7 @@ function Read-Log([string] $log, [long] $offset) {
 
 # The first log line from $offset on that matches $pattern, or $null.
 function Wait-Line([string] $log, [long] $offset, [string] $pattern, [int] $seconds = 180) {
+  Set-Progress "waiting for the log line $pattern"
   $deadline = (Get-Date).AddSeconds($seconds)
   while ((Get-Date) -lt $deadline) {
     foreach ($line in (Read-Log $log $offset) -split "`r?`n") {
@@ -185,6 +192,7 @@ function Installers { @(Get-Process | Where-Object { $_.Path -and ($_.Path -like
 # Waits until $exe is at $version and a copy of it runs again; returns that
 # process (with its command line), or $null.
 function Wait-Relaunched([string] $exe, [string] $version, [int] $seconds = 300) {
+  Set-Progress "waiting for $version to start again"
   $deadline = (Get-Date).AddSeconds($seconds)
   while ((Get-Date) -lt $deadline) {
     Start-Sleep -Seconds 2
@@ -202,10 +210,11 @@ function Wait-Relaunched([string] $exe, [string] $version, [int] $seconds = 300)
 # not enough. Returns the process (its path filled in), or the last one seen
 # with no path, or $null.
 function Wait-Engine([int] $parentId, [int] $seconds) {
+  Set-Progress "waiting for the speech engine of process $parentId"
   $deadline = (Get-Date).AddSeconds($seconds)
   $engine = $null
   while ((Get-Date) -lt $deadline) {
-    $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe' AND ParentProcessId = $parentId" | Select-Object -First 1
+    $engine = Get-CimInstance Win32_Process -Filter "Name = 'scribe-parakeet.exe' AND ParentProcessId = $parentId" -OperationTimeoutSec 60 | Select-Object -First 1
     if ($engine -and $engine.ExecutablePath) { return $engine }
     Start-Sleep -Milliseconds 500
   }
