@@ -1,0 +1,946 @@
+//! What the Timeline page shows and does, on the fixture engine.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chrono::{NaiveDate, TimeDelta};
+
+use super::engine::{Reason, SavedAs, Stay, Timeline};
+use super::fixtures::{
+    FixtureTimeline, Scene, at, conversation, dictation, gap, now_named, phrase,
+};
+use super::model::{
+    Choice, FOUND, Kind, Main, Mark, MenuOf, Row, SHOWN, Tag, TimelineModel, day_text, hours_west,
+    range, shorten,
+};
+use super::{ConversationId, Notices, PhraseId, TimelineController, export_text};
+use crate::pages::history::fixtures::FixturePlayer;
+use crate::pages::history::model::{Tab, Zone};
+use crate::pages::history::outstanding::Outstanding;
+use crate::toasts::model::Tone;
+
+type Undo = Box<dyn FnOnce() + Send>;
+
+/// The window's notices, written down.
+#[derive(Default)]
+struct Heard {
+    said: Mutex<Vec<(Tone, String)>>,
+    offers: Mutex<Vec<(String, Undo)>>,
+}
+
+impl Notices for Heard {
+    fn say(&self, tone: Tone, text: String) {
+        self.said.lock().unwrap().push((tone, text));
+    }
+
+    fn offer_undo(&self, text: String, undo: Undo) {
+        self.offers.lock().unwrap().push((text, undo));
+    }
+}
+
+impl Heard {
+    fn said(&self) -> Vec<String> {
+        let said = self.said.lock().unwrap();
+        said.iter().map(|(_, text)| text.clone()).collect()
+    }
+
+    /// The last delete's notice, off the screen.
+    fn offer(&self) -> (String, Undo) {
+        self.offers.lock().unwrap().pop().expect("an offer to undo")
+    }
+}
+
+struct Open {
+    engine: Arc<FixtureTimeline>,
+    player: Arc<FixturePlayer>,
+    notices: Arc<Heard>,
+    deletes: Outstanding,
+    page: TimelineController,
+}
+
+fn zone() -> Zone {
+    Zone::Fixed(hours_west(8))
+}
+
+/// The page on `scene`, with a player whose clips never end.
+fn open(scene: Scene) -> Open {
+    let engine = Arc::new(FixtureTimeline::showing(scene));
+    let player = Arc::new(FixturePlayer::new(None, true));
+    let notices = Arc::new(Heard::default());
+    let deletes = Outstanding::default();
+    let page = TimelineController::keeping(
+        engine.clone(),
+        player.clone(),
+        notices.clone(),
+        zone(),
+        deletes.clone(),
+    );
+    page.start();
+    page.wait_idle();
+    Open {
+        engine,
+        player,
+        notices,
+        deletes,
+        page,
+    }
+}
+
+impl Open {
+    fn rows(&self) -> Vec<Row> {
+        self.page.model().rows()
+    }
+
+    fn row(&self, id: &str) -> Row {
+        let row = self.rows().into_iter().find(|row| row.id == id);
+        row.unwrap_or_else(|| panic!("the row {id}"))
+    }
+
+    fn choose(&self, menu: MenuOf, choice: Choice) {
+        self.page.open_menu(menu);
+        let items = self.page.model().menu_items();
+        let at = items.iter().position(|item| item.choice == Some(choice));
+        self.page.choose(at.expect("the choice"));
+        self.page.wait_idle();
+    }
+
+    /// Waits for a call made on a thread of its own.
+    fn wait_for(&self, call: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.engine.calls().iter().any(|heard| heard == call) {
+            assert!(Instant::now() < deadline, "never heard {call}");
+            std::thread::yield_now();
+        }
+        self.page.wait_idle();
+    }
+}
+
+/// Each row as "time | text".
+fn lines(rows: &[Row]) -> Vec<String> {
+    let line = |row: &Row| format!("{} | {}", row.time, row.text);
+    rows.iter().map(line).collect()
+}
+
+fn choices(model: &TimelineModel) -> Vec<&'static str> {
+    model.menu_items().iter().map(|item| item.text).collect()
+}
+
+fn day(day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 12, day).unwrap()
+}
+
+// ---- words ------------------------------------------------------------------
+
+#[test]
+fn times_read_as_people_write_them() {
+    assert_eq!(range(at(28, 9, 14, 0), at(28, 9, 52, 0)), "9:14 - 9:52 AM");
+    assert_eq!(
+        range(at(28, 11, 50, 0), at(28, 12, 10, 0)),
+        "11:50 AM - 12:10 PM"
+    );
+    // The same half of another day is not the same half.
+    assert_eq!(
+        range(at(27, 11, 50, 0), at(28, 0, 10, 0)),
+        "11:50 AM - 12:10 AM"
+    );
+    assert_eq!(range(at(27, 1, 0, 0), at(28, 2, 0, 0)), "1:00 AM - 2:00 AM");
+    assert_eq!(day_text(day(28), day(28)), "Mon, Dec 28");
+    let next_year = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+    assert_eq!(day_text(day(28), next_year), "Mon, Dec 28, 2026");
+}
+
+#[test]
+fn long_text_is_cut_after_a_word() {
+    assert_eq!(shorten("one  two\nthree", 40), "one two three");
+    assert_eq!(shorten("one two, three", 10), "one two…");
+    assert_eq!(shorten("abcdefghij", 4), "abcd…");
+}
+
+// ---- the header --------------------------------------------------------------
+
+#[test]
+fn the_header_says_why_and_never_marks_two_things_alike() {
+    let mut open = open(Scene::Day);
+    let mut header = |name: &str| {
+        open.engine.set_now(now_named(name).unwrap());
+        open.page.refresh();
+        open.page.wait_idle();
+        let header = open.page.model().header();
+        (header.mark, header.text, header.main)
+    };
+    for (name, mark, text, main) in [
+        (
+            "listening",
+            Mark::Listening,
+            "Listening since 2:50 PM",
+            Main::Pause,
+        ),
+        (
+            "paused",
+            Mark::Paused,
+            "Paused: you paused it at 3:05 PM",
+            Main::Resume,
+        ),
+        (
+            "paused-until",
+            Mark::Paused,
+            "Paused: you paused it until 3:21 PM",
+            Main::Resume,
+        ),
+        (
+            "call-paused",
+            Mark::Paused,
+            "Paused: another app is using the microphone",
+            Main::Resume,
+        ),
+        (
+            "locked",
+            Mark::Away,
+            "Away: PC locked since 3:05 PM",
+            Main::Pause,
+        ),
+        (
+            "nobody",
+            Mark::Away,
+            "Away: nobody answered at 3:05 PM",
+            Main::Pause,
+        ),
+        (
+            "call",
+            Mark::Answer,
+            "Needs your answer: Discord is using the microphone",
+            Main::None,
+        ),
+        (
+            "guest",
+            Mark::Answer,
+            "Needs your answer: paused for a guest",
+            Main::None,
+        ),
+        (
+            "no-microphone",
+            Mark::Problem,
+            "Not listening: no microphone works",
+            Main::Pause,
+        ),
+        ("off", Mark::None, "Listening is off", Main::TurnOn),
+    ] {
+        assert_eq!(header(name), (mark, text.to_string(), main), "{name}");
+    }
+    open = self::open(Scene::Off);
+    let header = open.page.model().header();
+    assert_eq!(header.text, "Listening is off");
+    assert_eq!(header.main, Main::SetUp);
+}
+
+#[test]
+fn nothing_is_said_of_listening_before_it_was_read() {
+    let model = TimelineModel::new(zone(), super::fixtures::now());
+    assert_eq!(model.header().text, "");
+    assert_eq!(model.header().main, Main::None);
+    assert_eq!(model.empty_text(), None);
+}
+
+#[test]
+fn the_header_is_about_today_on_every_day() {
+    let open = open(Scene::Day);
+    open.page.earlier();
+    open.page.wait_idle();
+    let model = open.page.model();
+    assert_eq!(model.day, day(27));
+    assert_eq!(model.header().text, "Listening since 2:50 PM");
+}
+
+#[test]
+fn a_question_is_answered_with_its_own_answers() {
+    let open = open(Scene::Day);
+    for (name, title, yes, no) in [
+        (
+            "call",
+            "Call in Discord. Has everyone agreed to be recorded?",
+            "answer keep-listening",
+            "answer pause-for-this-call",
+        ),
+        (
+            "guest",
+            "Is everyone all right with recording?",
+            "answer everyone-said-yes",
+            "answer stay-paused",
+        ),
+    ] {
+        for (answer, call) in [(true, yes), (false, no)] {
+            open.engine.set_now(now_named(name).unwrap());
+            open.page.refresh();
+            open.page.wait_idle();
+            assert_eq!(open.page.model().question().unwrap().title, title);
+            open.page.answer(answer);
+            open.page.wait_idle();
+            assert_eq!(open.engine.calls().last().unwrap(), call);
+            assert_eq!(open.page.model().question(), None);
+        }
+    }
+}
+
+#[test]
+fn few_buttons_the_other_ways_to_pause_are_in_the_menu() {
+    let open = open(Scene::Day);
+    open.page.open_menu(MenuOf::Pause);
+    let plain = [
+        "Pause for 15 minutes",
+        "Pause for 1 hour",
+        "Pause for a guest",
+    ];
+    assert_eq!(choices(&open.page.model()), plain);
+    // Only while Scribe asks can it be told not to.
+    open.engine.set_asks_when_away(true);
+    open.page.refresh();
+    open.page.wait_idle();
+    let model = open.page.model();
+    assert_eq!(choices(&model)[..3], plain);
+    assert_eq!(
+        choices(&model)[3..],
+        [
+            "Don't ask if I'm still here",
+            "For 1 hour",
+            "For 2 hours",
+            "Until I lock the PC"
+        ]
+    );
+    open.choose(MenuOf::Pause, Choice::Stay(Stay::UntilLocked));
+    open.choose(MenuOf::Pause, Choice::PauseFor(15));
+    assert_eq!(open.engine.calls(), ["stay until-locked", "pause-for 15"]);
+    assert_eq!(open.page.model().header().main, Main::Resume);
+    open.page.resume();
+    open.page.wait_idle();
+    open.choose(MenuOf::Pause, Choice::Guest);
+    assert_eq!(open.engine.calls()[2..], ["resume", "guest"]);
+    assert_eq!(open.page.model().header().mark, Mark::Answer);
+}
+
+// ---- the list ----------------------------------------------------------------
+
+#[test]
+fn a_day_begins_with_the_morning() {
+    let open = open(Scene::Day);
+    let rows = open.rows();
+    assert_eq!(
+        lines(&rows),
+        [
+            "Midnight - 9:12 AM | Not listening: Scribe was closed",
+            "9:14 - 9:52 AM | Plans for the garage shelves",
+            "10:26 AM | Buy wood screws and a longer level before Saturday.",
+            "10:40 - 11:05 AM | \"The soup needs something sour\"",
+            "1:48 PM | This is how the tune goes, the second half is the good part.",
+            "2:02 - 2:31 PM | \"So if the beds go along the fence, they get sun until about four.\"",
+            "2:31 - 2:50 PM | Not listening: PC locked",
+            "2:54 PM - now | \"Is the kettle on already?\"",
+        ]
+    );
+    assert_eq!(rows[1].duration, "38 min");
+    assert_eq!(rows[0].mark, Mark::Away);
+    assert_eq!((rows[2].tag, rows[4].tag), (Tag::Note, Tag::Audio));
+}
+
+#[test]
+fn a_conversation_opens_to_its_phrases_and_shows_more_on_request() {
+    let open = open(Scene::Day);
+    let closed = open.rows().len();
+    open.page.toggle_open("c4");
+    let rows = open.rows();
+    assert_eq!(rows.len(), closed + SHOWN + 1);
+    let at = rows.iter().position(|row| row.id == "c4").unwrap();
+    assert!(rows[at].on && !rows[at].last);
+    assert_eq!(rows[at + 1].time, "2:02:10");
+    // The dictation of 2:11 PM is where it was said.
+    assert_eq!(rows[at + 4].kind, Kind::Dictation);
+    assert!(rows[at + 4].inside);
+    let more = &rows[at + SHOWN + 1];
+    assert_eq!(
+        (more.id.as_str(), more.text.as_str()),
+        ("m4", "15 more phrases")
+    );
+    assert!(more.last);
+    open.page.toggle_open("m4");
+    let rows = open.rows();
+    assert_eq!(rows.len(), closed + 65);
+    assert!(rows[at + 65].last && rows.iter().all(|row| row.kind != Kind::More));
+    open.page.toggle_open("c4");
+    assert_eq!(open.rows().len(), closed);
+}
+
+#[test]
+fn every_kind_of_phrase_says_what_it_is() {
+    let open = open(Scene::Long);
+    open.page.toggle_open("c2");
+    assert_eq!(open.row("p2002").badge, "Private");
+    assert_eq!(open.row("p2003").badge, "Edited");
+    let waiting = open.row("p2004");
+    assert_eq!(waiting.text, "Waiting for its text");
+    assert!(waiting.faint && !waiting.can_edit);
+    let failed = open.row("p2005");
+    assert_eq!(failed.text, "No text could be made of this");
+    assert!(failed.can_edit, "it can be written by hand");
+    // What the speech engine made up is no talk.
+    assert!(open.rows().iter().all(|row| row.id != "p2006"));
+    assert!(!open.row("p2007").has_sound);
+    assert_eq!(open.row("d5").text, "No text was saved");
+    let gaps: Vec<(Mark, String)> = open
+        .rows()
+        .into_iter()
+        .filter(|row| row.kind == Kind::Gap)
+        .map(|row| (row.mark, row.text))
+        .collect();
+    let expected = [
+        (Mark::Away, "Scribe was closed"),
+        (Mark::Paused, "you paused it"),
+        (Mark::Paused, "another app was using the microphone"),
+        (Mark::Answer, "waiting for everyone to say yes"),
+        (Mark::Problem, "no microphone"),
+        (Mark::Away, "PC asleep"),
+        (Mark::Away, "PC locked"),
+    ];
+    assert_eq!(
+        gaps,
+        expected.map(|(mark, why)| (mark, format!("Not listening: {why}")))
+    );
+}
+
+#[test]
+fn a_gap_that_goes_on_and_one_too_short_to_tell() {
+    let open = open(Scene::Quiet);
+    open.engine.set_timeline(Timeline {
+        stretches: vec![
+            gap(1, Reason::Paused, at(28, 10, 0, 0), Some(at(28, 10, 0, 29))),
+            gap(2, Reason::Paused, at(28, 11, 0, 0), Some(at(28, 11, 0, 30))),
+        ],
+        ..Timeline::default()
+    });
+    open.engine.set_now(now_named("paused").unwrap());
+    open.page.refresh();
+    open.page.wait_idle();
+    assert_eq!(
+        lines(&open.rows()),
+        [
+            "11:00 - 11:00 AM | Not listening: you paused it",
+            "3:05 PM - now | Not listening: you paused it",
+        ]
+    );
+}
+
+#[test]
+fn an_empty_day_says_why() {
+    let quiet = open(Scene::Quiet);
+    let empty = |open: &Open| open.page.model().empty_text().unwrap_or_default();
+    assert_eq!(empty(&quiet), "Nothing was heard yet today.");
+    quiet.page.earlier();
+    quiet.page.wait_idle();
+    assert_eq!(empty(&quiet), "Nothing was heard on this day.");
+    assert_eq!(
+        empty(&open(Scene::Off)),
+        "Nothing here yet. What is said in the room shows up here once you set up listening."
+    );
+}
+
+#[test]
+fn the_days_end_with_today() {
+    let open = open(Scene::Day);
+    assert!(open.page.model().is_today());
+    open.page.later();
+    assert_eq!(open.page.model().day, day(28));
+    open.page.tick("p4000");
+    open.page.earlier();
+    open.page.wait_idle();
+    let model = open.page.model();
+    assert_eq!((model.day, model.ticked_text().as_str()), (day(27), ""));
+    assert_eq!(
+        lines(&model.rows())[0],
+        "6:30 - 6:52 PM | What to cook on Friday"
+    );
+    // Its gap goes on after midnight.
+    assert_eq!(model.rows()[1].time, "11:10 PM - midnight");
+    open.page.go_to(day(31));
+    assert_eq!(open.page.model().day, day(28), "no day to come");
+    open.page.earlier();
+    open.page.go_to_today();
+    open.page.wait_idle();
+    assert_eq!(open.rows().len(), 8);
+}
+
+#[test]
+fn what_is_said_meanwhile_shows_up() {
+    let open = open(Scene::Day);
+    open.page.toggle_open("c5");
+    let before = open.rows().len();
+    open.engine.pass(20);
+    open.engine.say("One more thing.");
+    open.page.refresh();
+    open.page.wait_idle();
+    let rows = open.rows();
+    assert_eq!(rows.len(), before + 1);
+    assert_eq!(rows.last().unwrap().text, "One more thing.");
+}
+
+// ---- the search --------------------------------------------------------------
+
+#[test]
+fn a_search_goes_over_every_day_and_leads_to_the_line() {
+    let open = open(Scene::Day);
+    open.page.search(" garlic ");
+    open.page.wait_idle();
+    let model = open.page.model();
+    assert_eq!(model.list_label(), "Found for garlic");
+    assert_eq!(
+        lines(&model.rows()),
+        ["Dec 27, 6:30 PM | Only with more garlic."]
+    );
+    open.page.search("xylophone");
+    open.page.wait_idle();
+    assert_eq!(
+        open.page.model().empty_text().unwrap(),
+        "Nothing found for \"xylophone\"."
+    );
+    // To the last phrase of a long conversation, past those that show first.
+    open.page.search("screws");
+    open.page.wait_idle();
+    let first = open.rows()[0].id.clone();
+    assert_eq!(first, "p4063");
+    open.page.open_found(&first);
+    open.page.wait_idle();
+    assert_eq!(open.page.model().query, "");
+    assert_eq!(open.page.take_reveal(), Some(first.clone()));
+    assert_eq!(open.page.take_reveal(), None, "once");
+    assert!(open.row(&first).inside);
+    // And to another day.
+    open.page.search("garlic");
+    open.page.wait_idle();
+    let row = open.rows()[0].id.clone();
+    open.page.open_found(&row);
+    open.page.wait_idle();
+    assert_eq!(open.page.model().day, day(27));
+    assert!(open.row(&row).inside);
+}
+
+#[test]
+fn a_search_says_when_it_lists_only_some() {
+    let open = open(Scene::Long);
+    open.page.search("e");
+    open.page.wait_idle();
+    let model = open.page.model();
+    assert_eq!(model.rows().len(), FOUND);
+    assert_eq!(
+        model.cut_text(),
+        "These are the latest 100. Add a word to find fewer."
+    );
+    open.page.search("");
+    assert_eq!(open.page.model().cut_text(), "");
+    assert_eq!(open.page.model().found, None);
+}
+
+// ---- deleting and taking it back ----------------------------------------------
+
+#[test]
+fn a_delete_happens_at_once_and_can_be_undone() {
+    let open = open(Scene::Day);
+    open.page.toggle_open("c4");
+    open.page.tick("p4001");
+    open.page.tick("p4000");
+    assert_eq!(open.page.model().ticked_text(), "2 phrases");
+    open.page.delete_ticked();
+    open.page.wait_idle();
+    assert_eq!(open.engine.calls(), ["delete p4000,p4001"]);
+    assert_eq!(open.page.model().ticked_text(), "");
+    assert!(open.rows().iter().all(|row| row.id != "p4000"));
+    let (text, undo) = open.notices.offer();
+    assert_eq!(text, "2 phrases deleted.");
+    undo();
+    open.wait_for("undo 1");
+    assert_eq!(open.row("p4000").text.len(), 65);
+}
+
+#[test]
+fn a_notice_says_what_a_delete_does_not_reach() {
+    let open = open(Scene::Day);
+    open.engine.sent_to("Claude Code");
+    open.choose(
+        MenuOf::Conversation(ConversationId(4)),
+        Choice::Delete(ConversationId(4)),
+    );
+    let (text, undo) = open.notices.offer();
+    assert_eq!(
+        text,
+        "Conversation deleted. Part of this went to Claude Code at 2:02 PM."
+    );
+    open.engine.set_too_late(true);
+    undo();
+    open.wait_for("undo 1");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while open.notices.said().is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(open.notices.said(), ["It was too late to undo that."]);
+}
+
+#[test]
+fn a_delete_goes_on_when_the_page_closes() {
+    let open = open(Scene::Day);
+    open.page.tick("p4000");
+    open.engine.hold_calls(true);
+    open.page.delete_ticked();
+    let Open {
+        engine,
+        notices,
+        deletes,
+        page,
+        ..
+    } = open;
+    page.close();
+    drop(page);
+    let soon = Instant::now() + Duration::from_millis(20);
+    assert_eq!(deletes.wait_until(soon), ["a delete on the Timeline"]);
+    engine.hold_calls(false);
+    let running = deletes.wait_until(Instant::now() + Duration::from_secs(20));
+    assert!(running.is_empty(), "a quit waited for it");
+    assert_eq!(engine.calls(), ["delete p4000"]);
+    assert_eq!(notices.offer().0, "1 phrase deleted.");
+}
+
+#[test]
+fn a_refused_delete_says_so_and_keeps_the_phrases() {
+    let open = open(Scene::Day);
+    open.page.tick("p4000");
+    open.engine.fail_next("The database is locked.");
+    open.page.delete_ticked();
+    open.page.wait_idle();
+    let error = open.page.model().error.unwrap();
+    assert!(
+        error.starts_with("1 phrase could not be deleted."),
+        "{error}"
+    );
+    assert!(open.notices.offers.lock().unwrap().is_empty());
+    open.page.retry();
+    assert_eq!(open.page.model().error, None);
+}
+
+// ---- the last 10 minutes -------------------------------------------------------
+
+#[test]
+fn the_last_minutes_are_asked_about_first() {
+    let open = open(Scene::Day);
+    open.page.ask_last_minutes_now();
+    let last = open.page.model().last.unwrap();
+    assert!(!last.open && !last.in_history && !last.busy);
+    open.page.wait_idle();
+    let last = open.page.model().last.unwrap();
+    assert_eq!(
+        last.text(zone()),
+        "2:56 to 3:06 PM: 3 phrases and 1 dictation. Their text and audio go from the Timeline."
+    );
+    let said: Vec<_> = last.said.unwrap().into_iter().map(|s| s.text).collect();
+    assert_eq!(
+        said,
+        [
+            "I'll tell you the plan for the party.",
+            "The cake is hidden at the neighbor's.",
+            "Ask Sam to bring the candles.",
+            "And nobody says a word.",
+        ]
+    );
+    open.page.keep_last_minutes();
+    open.page.wait_idle();
+    assert_eq!(open.page.model().last, None);
+    assert!(open.engine.calls().is_empty(), "Cancel deletes nothing");
+}
+
+/// The range is the one that was asked about, however late Delete is
+/// pressed, and what was said since then stays.
+#[test]
+fn the_range_counts_back_from_the_question() {
+    let open = open(Scene::Day);
+    open.page.ask_last_minutes_now();
+    open.page.wait_idle();
+    // At once the engine cuts, so that a sentence being said goes too.
+    open.engine.pass(12);
+    open.page.delete_last_minutes();
+    open.page.wait_idle();
+    assert_eq!(open.engine.calls(), ["delete-last 612"]);
+    let (text, undo) = open.notices.offer();
+    assert_eq!(
+        text,
+        "Last 10 minutes deleted. History still has its copy of the dictation."
+    );
+    undo();
+    open.wait_for("undo 1");
+
+    open.page.ask_last_minutes_now();
+    open.page.wait_idle();
+    open.engine.pass(180);
+    open.engine.say("This came later.");
+    // A second press of the key doesn't move the question.
+    open.page.ask_last_minutes_now();
+    open.page.delete_last_minutes();
+    open.page.wait_idle();
+    assert_eq!(open.engine.calls()[2], "delete p5001,p5002,p5003,d4");
+    open.page.toggle_open("c5");
+    assert_eq!(open.rows().last().unwrap().text, "This came later.");
+}
+
+#[test]
+fn history_loses_its_copy_only_when_undo_is_over() {
+    let open = open(Scene::Day);
+    let delete = || {
+        open.page.ask_last_minutes_now();
+        open.page.wait_idle();
+        open.page.also_in_history(true);
+        open.page.delete_last_minutes();
+        open.page.wait_idle();
+        open.notices.offer()
+    };
+    let (text, undo) = delete();
+    assert_eq!(text, "Last 10 minutes deleted.");
+    undo();
+    open.wait_for("undo 1");
+    let (_, undo) = delete();
+    let soon = Instant::now() + Duration::from_millis(20);
+    assert_eq!(open.deletes.wait_until(soon).len(), 1, "a quit waits");
+    assert_eq!(open.engine.calls().len(), 3, "still kept");
+    drop(undo);
+    open.wait_for("delete-in-history entry-4");
+    let left = open
+        .deletes
+        .wait_until(Instant::now() + Duration::from_secs(20));
+    assert!(left.is_empty());
+    // The first, undone one never came for it.
+    let calls = open.engine.calls();
+    let gone = calls
+        .iter()
+        .filter(|call| call.starts_with("delete-in-history"));
+    assert_eq!(gone.count(), 1);
+}
+
+#[test]
+fn a_question_with_nothing_said_yet_and_one_that_is_refused() {
+    let open = open(Scene::Quiet);
+    open.page.ask_last_minutes_now();
+    open.page.wait_idle();
+    assert_eq!(
+        open.page.model().last.unwrap().text(zone()),
+        "2:56 to 3:06 PM: nothing is on the Timeline yet. What is being said right now goes too."
+    );
+    open.engine.fail_next("The database is locked.");
+    open.page.delete_last_minutes();
+    open.page.wait_idle();
+    let last = open.page.model().last.expect("the question stays");
+    assert!(!last.busy);
+    assert!(
+        last.error
+            .unwrap()
+            .starts_with("They could not be deleted.")
+    );
+}
+
+// ---- the other actions ----------------------------------------------------------
+
+#[test]
+fn private_phrases_stay_out_of_what_leaves_and_are_counted() {
+    let open = open(Scene::Long);
+    let tick = || {
+        for row in ["p2000", "p2002", "p2003", "p2004"] {
+            open.page.tick(row);
+        }
+    };
+    let left = "1 private phrase was left out. 1 phrase has no text yet.";
+    tick();
+    open.page.copy_ticked();
+    open.page.wait_idle();
+    assert_eq!(
+        open.engine.calls(),
+        ["copy I think two bags would do it. / We can go on Sunday then."]
+    );
+    open.page.note_ticked();
+    open.page.wait_idle();
+    assert_eq!(open.engine.calls()[1], "note p2000,p2003");
+    assert_eq!(
+        open.notices.said(),
+        [format!("Copied. {left}"), format!("Note saved. {left}")]
+    );
+    assert_eq!(open.page.model().ticked_text(), "", "the note is made");
+    // Nothing but a private one.
+    open.page.tick("p2002");
+    open.page.copy_ticked();
+    open.page.wait_idle();
+    assert_eq!(
+        open.notices.said()[2],
+        "Nothing to copy. 1 private phrase was left out."
+    );
+    assert_eq!(open.engine.calls().len(), 2);
+}
+
+#[test]
+fn new_words_and_back_to_what_was_heard() {
+    let open = open(Scene::Day);
+    open.page.toggle_open("c4");
+    open.page.edit("p4002");
+    let edit = open.page.model().edit.unwrap();
+    assert_eq!((edit.text.as_str(), edit.heard), (GARDEN_DOOR, None));
+    open.page.type_text("Hang on,\nsomeone is at the door. ");
+    open.engine.fail_next("The database is locked.");
+    open.page.save_edit();
+    open.page.wait_idle();
+    let edit = open.page.model().edit.expect("what was typed stays");
+    assert!(edit.error.is_some() && !edit.busy);
+    open.page.save_edit();
+    open.page.wait_idle();
+    assert_eq!(open.page.model().edit, None);
+    assert_eq!(open.row("p4002").text, "Hang on, someone is at the door.");
+    assert_eq!(open.row("p4002").badge, "Edited");
+    open.page.edit("p4002");
+    let edit = open.page.model().edit.unwrap();
+    assert_eq!(edit.heard.as_deref(), Some(GARDEN_DOOR));
+    open.page.restore();
+    open.page.wait_idle();
+    assert_eq!(open.row("p4002").text, GARDEN_DOOR);
+    assert_eq!(open.engine.calls().last().unwrap(), "restore p4002");
+}
+
+const GARDEN_DOOR: &str = "Hang on, the door.";
+
+#[test]
+fn a_conversation_s_menu() {
+    let open = open(Scene::Day);
+    let (soup, garden) = (ConversationId(3), ConversationId(4));
+    // The day's first has none above it.
+    open.page.open_menu(MenuOf::Conversation(ConversationId(2)));
+    assert_eq!(
+        choices(&open.page.model()),
+        [
+            "Make a note",
+            "Rename",
+            "Export",
+            "Mark as private",
+            "Delete"
+        ]
+    );
+    open.choose(MenuOf::Conversation(soup), Choice::Rename(soup));
+    open.page.type_text(" Soup ");
+    open.page.save_edit();
+    open.page.wait_idle();
+    assert_eq!(open.row("c3").text, "Soup");
+    open.choose(MenuOf::Conversation(soup), Choice::Export(soup));
+    assert_eq!(
+        open.engine.calls()[1],
+        "export timeline-2026-12-28.md # Soup /  / December 28, 2026, 10:40 AM /  / \
+         The soup needs something sour /  / Lemon, or a little vinegar. / "
+    );
+    assert_eq!(open.notices.said(), ["Exported."]);
+    open.choose(MenuOf::Conversation(soup), Choice::Private(soup, true));
+    assert_eq!(open.row("c3").badge, "Private");
+    open.choose(MenuOf::Conversation(garden), Choice::Join(soup, garden));
+    assert_eq!(open.engine.calls().last().unwrap(), "join c3 c4");
+    assert!(open.rows().iter().all(|row| row.id != "c4"));
+    // A menu of one that is gone doesn't open.
+    open.page.open_menu(MenuOf::Conversation(garden));
+    assert_eq!(open.page.model().menu, None);
+}
+
+#[test]
+fn a_conversation_splits_at_the_first_ticked_phrase() {
+    let open = open(Scene::Day);
+    open.page.tick("p4000");
+    open.page.open_menu(MenuOf::Ticked);
+    assert_eq!(choices(&open.page.model()), ["Export", "Mark as private"]);
+    open.page.tick("p4000");
+    open.page.tick("p4003");
+    let before = open.rows().len();
+    open.choose(MenuOf::Ticked, Choice::Split(PhraseId(4003)));
+    assert_eq!(open.engine.calls(), ["split p4003"]);
+    assert_eq!(open.rows().len(), before + 1);
+    assert_eq!(open.page.model().ticked_text(), "");
+}
+
+#[test]
+fn a_whole_conversation_plays_and_stops() {
+    let open = open(Scene::Day);
+    open.page.play("c3");
+    open.page.wait_idle();
+    assert!(open.row("c3").playing);
+    assert_eq!(open.engine.calls(), ["clip p3000"], "one after the other");
+    open.page.play("c3");
+    open.page.wait_idle();
+    assert!(!open.row("c3").playing);
+    open.page.play("d1");
+    open.page.wait_idle();
+    assert!(open.row("d1").playing);
+    // Another day has another sound.
+    open.page.earlier();
+    open.page.wait_idle();
+    assert_eq!(open.player.calls().last().unwrap(), "stop");
+    assert_eq!(open.page.model().playing, None);
+}
+
+#[test]
+fn a_dictation_leads_to_its_tab_in_history() {
+    let open = open(Scene::Day);
+    assert_eq!(open.page.history_tab("d1"), Some(Tab::Notes));
+    assert_eq!(open.page.history_tab("d2"), Some(Tab::Dictations));
+    assert_eq!(open.page.history_tab("d99"), None);
+}
+
+/// Talk across midnight is on both days, once on each.
+#[test]
+fn a_conversation_over_midnight_is_on_both_days() {
+    let open = open(Scene::Quiet);
+    let from = at(27, 23, 58, 0);
+    open.engine.set_timeline(Timeline {
+        conversations: vec![conversation(1, from, at(28, 0, 4, 0), Some("Late"))],
+        phrases: vec![
+            phrase(1, 1, from, 4, "It is late."),
+            phrase(2, 1, at(28, 0, 3, 0), 4, "Now it is early."),
+        ],
+        dictations: vec![dictation(1, SavedAs::Text, at(28, 0, 2, 0), "Good night.")],
+        ..Timeline::default()
+    });
+    open.page.refresh();
+    open.page.wait_idle();
+    let late = "11:58 PM - 12:04 AM | Late";
+    assert_eq!(lines(&open.rows()), [late]);
+    open.page.earlier();
+    open.page.wait_idle();
+    assert_eq!(lines(&open.rows()), [late]);
+}
+
+#[test]
+fn an_export_without_a_title_is_named_by_its_time() {
+    let note = super::NoteText {
+        text: "One.\nTwo.".into(),
+        started_at: Some(at(28, 14, 2, 0)),
+        items: Vec::new(),
+        private: 0,
+        missing: 0,
+    };
+    assert_eq!(
+        export_text(None, &note),
+        "# December 28, 2026, 2:02 PM\n\nOne.\n\nTwo.\n"
+    );
+}
+
+#[test]
+fn a_question_reaches_over_midnight() {
+    let open = open(Scene::Quiet);
+    open.engine.set_timeline(Timeline {
+        phrases: vec![
+            phrase(1, 0, at(27, 23, 40, 0), 4, "Too early."),
+            phrase(2, 0, at(27, 23, 55, 0), 4, "Before."),
+            phrase(3, 0, at(28, 0, 1, 0), 4, "After."),
+        ],
+        ..Timeline::default()
+    });
+    let asked = (at(28, 0, 1, 0) + TimeDelta::minutes(1)).to_utc();
+    open.page.ask_last_minutes(asked);
+    open.page.wait_idle();
+    let last = open.page.model().last.unwrap();
+    assert_eq!(
+        last.text(zone()),
+        "11:52 PM to 12:02 AM: 2 phrases. Their text and audio go from the Timeline."
+    );
+}

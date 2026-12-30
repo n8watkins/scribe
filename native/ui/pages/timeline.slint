@@ -1,0 +1,1886 @@
+// The Timeline page (docs/ROADMAP.md, "Always-on listening"): how listening
+// is doing over one day of what was said, the morning first. Hidden from
+// users until the other pages of all-day listening exist
+// (`nav::unfinished`).
+//
+// The page draws what `TimelineData` holds and says what the user did
+// through its callbacks; the shell's Rust code (`src/pages/timeline/show.rs`,
+// `window.rs`) fills it.
+//
+// The list is flat: a conversation's row, then what was said in it while it
+// is open, each row drawing its part of the conversation's box. The menus,
+// the dialog for new words and "Delete the last 10 minutes?" cover the whole
+// window, so the frame draws them (`PageOverlays` in `host.slint`).
+import {
+    Theme, Icon, IconName, Label, WrapLabel, FocusRing, Tip, Pressable, FocusReturn, Button, ButtonKind,
+    IconButton, TextButton, Checkbox, TextField, Editor, SearchField, DateFilter, Day, Badge, BadgeKind, Kbd,
+    InlineNotice, NoticeKind, CardFace, ScrollArea,
+} from "../kit/kit.slint";
+
+// What the mark before a status or a gap means: never one mark for two
+// reasons.
+export enum TimelineMark { none, listening, paused, away, answer, problem }
+
+export enum TimelineMain { none, pause, resume, turn-on, set-up }
+
+export enum TimelineKind { conversation, phrase, more, dictation, gap, found }
+
+export enum TimelineTag { dictation, note, audio }
+
+export struct TimelineRow {
+    id: string,
+    kind: TimelineKind,
+    // In a conversation's box, and the last row of its own.
+    inside: bool,
+    last: bool,
+    time: string,
+    text: string,
+    duration: string,
+    badge: string,
+    mark: TimelineMark,
+    tag: TimelineTag,
+    // Open (a conversation) or ticked (a phrase).
+    on: bool,
+    // The words are Scribe's own.
+    faint: bool,
+    has-sound: bool,
+    playing: bool,
+    can-edit: bool,
+}
+
+export struct TimelineMenuItem {
+    text: string,
+    note: string,
+    // Words over the items after it, which are set in under them.
+    heading: bool,
+    indent: bool,
+    rule: bool,
+    danger: bool,
+}
+
+export struct TimelineSaid {
+    time: string,
+    text: string,
+}
+
+export global TimelineData {
+    // The header.
+    in property <TimelineMark> mark;
+    in property <string> status;
+    in property <TimelineMain> main;
+    // The key that pauses, "" for none.
+    in property <string> key;
+    // There is a last 10 minutes to delete.
+    in property <bool> can-delete-last;
+    in property <string> question;
+    in property <string> question-words;
+    in property <string> question-no;
+    in property <string> question-yes;
+    in property <string> day-text;
+    in-out property <Day> day;
+    in property <Day> today;
+    in property <bool> is-today;
+    in-out property <string> query;
+    // The list.
+    in property <[TimelineRow]> rows;
+    in property <string> list-label;
+    in property <string> empty;
+    in property <string> error;
+    // Under a search that found more than it lists.
+    in property <string> cut;
+    // "2 phrases", "" with none ticked.
+    in property <string> ticked;
+    // The row to bring into view.
+    in property <string> reveal;
+    // The open menu, and the button it belongs to in the window.
+    in property <bool> menu-open;
+    in property <string> menu-label;
+    in property <[TimelineMenuItem]> menu;
+    in-out property <length> menu-right;
+    in-out property <length> menu-top;
+    in-out property <length> menu-bottom;
+    // The dialog for new words or a title.
+    in property <bool> edit-open;
+    in property <bool> edit-is-title;
+    in-out property <string> edit-text;
+    // What was heard, when it reads differently now.
+    in property <string> edit-heard;
+    in property <bool> edit-busy;
+    in property <string> edit-error;
+    // "Delete the last 10 minutes?"
+    in property <bool> last-open;
+    in property <string> last-text;
+    in property <bool> last-ready;
+    in property <[TimelineSaid]> last-said;
+    in property <bool> last-shown;
+    in property <int> last-dictations;
+    in property <bool> last-in-history;
+    in property <bool> last-busy;
+    in property <string> last-error;
+
+    callback pause();
+    callback resume();
+    // The place for the setup lane: opens the setup of all-day listening.
+    callback set-up();
+    callback answer(bool);
+    callback pause-menu();
+    callback earlier();
+    callback later();
+    callback go-to-today();
+    callback go-to(Day);
+    callback search(string);
+    callback retry();
+    callback toggle(string);
+    callback tick(string);
+    callback play(string);
+    callback edit(string);
+    callback row-menu(string);
+    callback open-found(string);
+    callback in-history(string);
+    callback note-ticked();
+    callback copy-ticked();
+    callback delete-ticked();
+    callback ticked-menu();
+    callback choose(int);
+    callback close-menu();
+    callback edit-typed(string);
+    callback save-edit();
+    callback restore-edit();
+    callback close-edit();
+    callback ask-delete-last();
+    callback show-said(bool);
+    callback also-in-history(bool);
+    callback delete-last();
+    callback keep-last();
+}
+
+// Words that wrap in the width they are given: a layout measures a text's
+// height at its preferred width, so they are placed by hand.
+component Words {
+    in property <string> text;
+    in property <length> font-size: Theme.text-body;
+    in property <int> font-weight: 400;
+    in property <brush> color: Theme.p.text;
+    min-height: label.height;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    horizontal-stretch: 1;
+    min-width: 40px;
+    accessible-role: text;
+    accessible-label: root.text;
+    label := WrapLabel {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: self.preferred-height;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.color;
+    }
+}
+
+// The mark's shape says what its color says: a full dot (blue, listening),
+// two bars (the user paused it), a ring (nobody is there), a question mark
+// and an exclamation mark.
+component Mark {
+    in property <TimelineMark> kind;
+    width: 12px;
+    height: 12px;
+    if root.kind == TimelineMark.listening: Rectangle {
+        // It breathes, 2.4 s a time.
+        property <float> pulse: (Math.cos(animation-tick() / 2.4s * 360deg) + 1) / 2;
+        x: 1px;
+        y: 1px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Theme.blue(1);
+        opacity: 0.6 + 0.4 * self.pulse;
+    }
+    if root.kind == TimelineMark.paused: Rectangle {
+        Rectangle {
+            x: 2px;
+            y: 1px;
+            width: 3px;
+            height: 10px;
+            background: Theme.p.text-secondary;
+        }
+        Rectangle {
+            x: 7px;
+            y: 1px;
+            width: 3px;
+            height: 10px;
+            background: Theme.p.text-secondary;
+        }
+    }
+    if root.kind == TimelineMark.away: Rectangle {
+        border-radius: 6px;
+        border-width: 2px;
+        border-color: Theme.p.text-muted;
+    }
+    if root.kind == TimelineMark.answer || root.kind == TimelineMark.problem: Label {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: self.preferred-width;
+        text: root.kind == TimelineMark.answer ? "?" : "!";
+        font-size: 14px;
+        font-weight: Theme.weight-heavy;
+        color: Theme.p.warning;
+    }
+}
+
+// A 26 px icon button without a border, for the rows.
+component BareButton {
+    in property <IconName> icon;
+    in property <string> label;
+    // What the tooltip says, when the name holds more than that.
+    in property <string> hint: root.label;
+    in property <bool> tip-leftward;
+    callback clicked <=> press.clicked;
+    callback reached();
+    property <bool> lifted: press.hovered || press.pressed;
+    property <bool> tip: press.hovered || press.focus-visible;
+    width: 26px;
+    height: 26px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { press.activate(true); }
+    forward-focus: press;
+    changed tip => {
+        if root.tip {
+            Tip.text = root.hint;
+            Tip.center-x = root.absolute-position.x + root.width / 2;
+            Tip.right = root.absolute-position.x + root.width;
+            Tip.top = root.absolute-position.y;
+            Tip.leftward = root.tip-leftward;
+            Tip.below = false;
+            Tip.bottom = root.absolute-position.y + root.height;
+            Tip.shown = true;
+        } else if Tip.text == root.hint {
+            Tip.shown = false;
+        }
+    }
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        changed has-focus => {
+            if self.has-focus {
+                root.reached();
+            }
+        }
+        Rectangle {
+            border-radius: Theme.radius-compact;
+            background: root.lifted ? Theme.line(0.12) : transparent;
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                name: root.icon;
+                size: 15px;
+                colorize: root.lifted ? Theme.p.text : Theme.p.text-muted;
+            }
+            FocusRing {
+                width: 100%;
+                height: 100%;
+                shown: press.focus-visible;
+                radius: Theme.radius-compact;
+            }
+        }
+    }
+}
+
+component PlayButton inherits BareButton {
+    in property <TimelineRow> row;
+    icon: root.row.playing ? IconName.square : IconName.play;
+    hint: root.row.playing ? "Stop" : "Play";
+    label: self.hint + ": " + root.row.time;
+    clicked => {
+        TimelineData.play(root.row.id);
+    }
+}
+
+// A line of 3 px dashes with 3 px gaps.
+component Dashes {
+    in property <bool> down;
+    Image {
+        width: 100%;
+        height: 100%;
+        accessible-role: none;
+        source: root.down ? @image-url("timeline/dash-down.svg") : @image-url("timeline/dash-across.svg");
+        horizontal-tiling: ImageTiling.repeat;
+        vertical-tiling: ImageTiling.repeat;
+        colorize: Theme.line(0.32);
+    }
+}
+
+// The part of a conversation's box behind one row: only its first row has
+// the box's top and only its last one its bottom.
+component BoxPart inherits Rectangle {
+    in property <bool> top: true;
+    in property <bool> bottom: true;
+    in property <bool> lit;
+    clip: true;
+    Rectangle {
+        y: root.top ? 0px : -10px;
+        height: root.height + (root.top ? 0px : 10px) + (root.bottom ? 0px : 10px);
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: root.lit ? Theme.p.accent-soft : Theme.line(0.13);
+        background: Theme.inset(0.32);
+    }
+}
+
+// Where the columns stand, from the row's left edge.
+global Columns {
+    out property <length> icon: 9px + Theme.hairline;
+    out property <length> time: self.icon + 24px;
+    // The text beside a time of day and beside a phrase's own.
+    out property <length> text: self.time + 143px;
+    out property <length> said: self.time + 67px;
+    // The two buttons at the end.
+    out property <length> last-button: 26px + 7px + Theme.hairline;
+    out property <length> play: self.last-button + 26px;
+}
+
+component ConversationRow {
+    in property <TimelineRow> row;
+    callback reached();
+    property <length> head: 36px;
+    min-height: root.head + (root.row.on ? 5px : 0px);
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    BoxPart {
+        width: 100%;
+        height: 100%;
+        bottom: !root.row.on;
+        lit: root.row.on || press.hovered;
+    }
+    if root.row.on: Rectangle {
+        x: Theme.hairline;
+        y: root.head;
+        width: root.width - 2 * Theme.hairline;
+        height: Theme.hairline;
+        background: Theme.line(0.12);
+    }
+    // The whole head opens it; the two buttons lie on top of it.
+    head := Rectangle {
+        y: 0px;
+        height: root.head;
+        accessible-role: button;
+        accessible-label: root.row.text + ", " + root.row.time + ", " + root.row.duration + (root.row.badge != "" ? ", " + root.row.badge : "");
+        accessible-expanded: root.row.on;
+        accessible-action-default => { press.activate(true); }
+        press := Pressable {
+            width: 100%;
+            height: 100%;
+            clicked => {
+                TimelineData.toggle(root.row.id);
+            }
+            changed has-focus => {
+                if self.has-focus {
+                    root.reached();
+                }
+            }
+            Icon {
+                x: Columns.icon;
+                y: (parent.height - self.height) / 2;
+                name: root.row.on ? IconName.chevron-down : IconName.chevron-right;
+                size: 15px;
+                colorize: root.row.on ? Theme.p.accent : Theme.p.text-muted;
+            }
+            Label {
+                x: Columns.time;
+                y: (parent.height - self.height) / 2;
+                width: 134px;
+                text: root.row.time;
+                font-size: Theme.text-small;
+                color: Theme.p.text-muted;
+            }
+            Label {
+                x: Columns.text;
+                y: (parent.height - self.height) / 2;
+                width: max(20px, (root.row.badge != "" ? mark.x : duration.x) - 9px - self.x);
+                text: root.row.text;
+                font-weight: Theme.weight-bold;
+            }
+            mark := Badge {
+                visible: root.row.badge != "";
+                x: duration.x - 9px - self.width;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                height: 18px;
+                text: root.row.badge;
+            }
+            duration := Label {
+                x: root.width - Columns.play - 13px - self.width;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                text: root.row.duration;
+                font-size: Theme.text-button;
+                color: Theme.p.text-muted;
+            }
+            FocusRing {
+                width: 100%;
+                height: 100%;
+                shown: press.focus-visible;
+            }
+        }
+    }
+    if root.row.has-sound: PlayButton {
+        x: root.width - Columns.play;
+        y: (root.head - self.height) / 2;
+        row: root.row;
+        reached => {
+            root.reached();
+        }
+    }
+    dots := BareButton {
+        x: root.width - Columns.last-button;
+        y: (root.head - self.height) / 2;
+        icon: IconName.ellipsis;
+        label: "More for " + root.row.text;
+        hint: "More";
+        tip-leftward: true;
+        clicked => {
+            TimelineData.menu-right = self.absolute-position.x + self.width;
+            TimelineData.menu-top = self.absolute-position.y;
+            TimelineData.menu-bottom = self.absolute-position.y + self.height;
+            TimelineData.row-menu(root.row.id);
+        }
+        reached => {
+            root.reached();
+        }
+    }
+}
+
+component PhraseRow {
+    in property <TimelineRow> row;
+    callback reached();
+    // The last one keeps the box's 7 px under it; one that stands alone has
+    // a box of its own.
+    property <length> above: root.row.inside ? 0px : 3px;
+    property <length> below: !root.row.inside ? 3px : root.row.last ? 7px : 0px;
+    property <length> line: max(30px, words.height + 12px);
+    // The first line's middle is the buttons' middle.
+    property <length> middle: root.above + 15px;
+    min-height: root.above + root.line + root.below;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    accessible-role: list-item;
+    accessible-label: root.row.time + ", " + root.row.text + (root.row.badge != "" ? ", " + root.row.badge : "");
+    BoxPart {
+        width: 100%;
+        height: 100%;
+        top: !root.row.inside;
+        bottom: root.row.last;
+        lit: root.row.inside;
+    }
+    Rectangle {
+        x: Columns.icon;
+        y: root.above;
+        width: root.width - self.x - 7px - Theme.hairline;
+        height: root.line;
+        border-radius: Theme.radius-compact;
+        background: root.row.on ? Theme.p.accent.with-alpha(0.08) : transparent;
+    }
+    Checkbox {
+        x: Columns.icon;
+        y: root.middle - self.height / 2;
+        label: "Select: " + root.row.text;
+        checked: root.row.on;
+        controlled: true;
+        toggled => {
+            TimelineData.tick(root.row.id);
+        }
+        changed has-focus => {
+            if self.has-focus {
+                root.reached();
+            }
+        }
+    }
+    Label {
+        x: Columns.time;
+        y: root.middle - self.height / 2;
+        width: 58px;
+        text: root.row.time;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+    words := WrapLabel {
+        x: Columns.said;
+        y: root.above + 6px;
+        width: max(40px, (root.row.badge != "" ? mark.x : root.width - Columns.play) - 9px - self.x);
+        height: self.preferred-height;
+        text: root.row.text;
+        color: root.row.faint ? Theme.p.text-muted : Theme.p.text;
+    }
+    mark := Badge {
+        visible: root.row.badge != "";
+        x: root.width - Columns.play - 7px - self.width;
+        y: root.middle - self.height / 2;
+        width: self.preferred-width;
+        height: 18px;
+        text: root.row.badge;
+    }
+    if root.row.has-sound: PlayButton {
+        x: root.width - Columns.play;
+        y: root.middle - self.height / 2;
+        row: root.row;
+        reached => {
+            root.reached();
+        }
+    }
+    if root.row.can-edit: BareButton {
+        x: root.width - Columns.last-button;
+        y: root.middle - self.height / 2;
+        icon: IconName.pencil;
+        label: "Edit: " + root.row.text;
+        hint: "Edit";
+        tip-leftward: true;
+        clicked => {
+            TimelineData.edit(root.row.id);
+        }
+        reached => {
+            root.reached();
+        }
+    }
+}
+
+// "44 more phrases".
+component MoreRow {
+    in property <TimelineRow> row;
+    callback reached();
+    min-height: 34px;
+    preferred-height: 34px;
+    max-height: 34px;
+    BoxPart {
+        width: 100%;
+        height: 100%;
+        top: false;
+        bottom: root.row.last;
+        lit: true;
+    }
+    Rectangle {
+        x: Columns.time - 5px;
+        y: 2px;
+        width: more.preferred-width + 10px;
+        height: 24px;
+        accessible-role: button;
+        accessible-label: "Show " + root.row.text;
+        accessible-action-default => { press.activate(true); }
+        press := Pressable {
+            width: 100%;
+            height: 100%;
+            clicked => {
+                TimelineData.toggle(root.row.id);
+            }
+            changed has-focus => {
+                if self.has-focus {
+                    root.reached();
+                }
+            }
+            more := Label {
+                x: 5px;
+                y: (parent.height - self.height) / 2;
+                text: root.row.text;
+                font-size: Theme.text-button;
+                color: press.hovered || press.focus-visible ? Theme.p.accent-bright : Theme.p.text-muted;
+            }
+            FocusRing {
+                width: 100%;
+                height: 100%;
+                shown: press.focus-visible;
+                radius: Theme.radius-compact;
+            }
+        }
+    }
+}
+
+// A dictation, a note or pasted audio, once, at the time it was made. Its
+// dashes set it apart from what was heard in the room.
+component DictationRow {
+    in property <TimelineRow> row;
+    callback reached();
+    property <length> above: root.row.inside ? 4px : 0px;
+    property <length> below: root.row.inside ? (root.row.last ? 7px : 4px) : 0px;
+    property <length> line: max(36px, words.height + 17px);
+    property <length> middle: root.above + 18px;
+    property <length> left: root.row.inside ? Columns.icon : 0px;
+    property <length> right: root.row.inside ? 7px + Theme.hairline : 0px;
+    min-height: root.above + root.line + root.below;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    accessible-role: list-item;
+    accessible-label: tag.text + ", " + root.row.time + ", " + root.row.text + (root.row.badge != "" ? ", " + root.row.badge : "");
+    if root.row.inside: BoxPart {
+        width: 100%;
+        height: 100%;
+        top: false;
+        bottom: root.row.last;
+        lit: true;
+    }
+    Dashes {
+        x: root.left + (root.row.inside ? 0px : 5px);
+        y: root.above;
+        width: root.width - root.left - root.right - (root.row.inside ? 0px : 10px);
+        height: Theme.hairline;
+    }
+    Dashes {
+        x: root.left + (root.row.inside ? 0px : 5px);
+        y: root.above + root.line - Theme.hairline;
+        width: root.width - root.left - root.right - (root.row.inside ? 0px : 10px);
+        height: Theme.hairline;
+    }
+    if !root.row.inside: Dashes {
+        down: true;
+        x: 0px;
+        y: 5px;
+        width: Theme.hairline;
+        height: root.line - 10px;
+    }
+    if !root.row.inside: Dashes {
+        down: true;
+        x: root.width - Theme.hairline;
+        y: 5px;
+        width: Theme.hairline;
+        height: root.line - 10px;
+    }
+    Icon {
+        x: Columns.icon;
+        y: root.middle - self.height / 2;
+        name: root.row.tag == TimelineTag.note ? IconName.notebook-pen : root.row.tag == TimelineTag.audio ? IconName.file-audio : IconName.repeat;
+        size: 15px;
+        colorize: root.row.tag == TimelineTag.note ? Theme.p.info : root.row.tag == TimelineTag.audio ? Theme.p.success : Theme.p.warning;
+    }
+    Label {
+        x: Columns.time;
+        y: root.middle - self.height / 2;
+        width: root.row.inside ? 58px : 134px;
+        text: root.row.time;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+    tag := Badge {
+        x: root.row.inside ? Columns.said : Columns.text;
+        y: root.middle - self.height / 2;
+        width: self.preferred-width;
+        height: 18px;
+        text: root.row.tag == TimelineTag.note ? "Note" : root.row.tag == TimelineTag.audio ? "Pasted audio" : "Dictation";
+        kind: root.row.tag == TimelineTag.note ? BadgeKind.selected : root.row.tag == TimelineTag.audio ? BadgeKind.ready : BadgeKind.pending;
+    }
+    words := WrapLabel {
+        x: tag.x + tag.width + 8px;
+        y: root.above + 8.5px;
+        width: max(40px, (root.row.badge != "" ? mark.x : history.x) - 9px - self.x);
+        height: self.preferred-height;
+        text: root.row.text;
+        color: root.row.faint ? Theme.p.text-muted : Theme.p.text;
+    }
+    mark := Badge {
+        visible: root.row.badge != "";
+        x: history.x - 9px - self.width;
+        y: root.middle - self.height / 2;
+        width: self.preferred-width;
+        height: 18px;
+        text: root.row.badge;
+    }
+    history := TextButton {
+        x: root.width - Columns.play - 8px - self.width;
+        y: root.middle - self.height / 2;
+        width: self.preferred-width;
+        text: "In History";
+        clicked => {
+            TimelineData.in-history(root.row.id);
+        }
+        changed has-focus => {
+            if self.has-focus {
+                root.reached();
+            }
+        }
+    }
+    if root.row.has-sound: PlayButton {
+        x: root.width - Columns.play;
+        y: root.middle - self.height / 2;
+        row: root.row;
+        reached => {
+            root.reached();
+        }
+    }
+}
+
+component GapRow {
+    in property <TimelineRow> row;
+    min-height: 28px;
+    preferred-height: 28px;
+    max-height: 28px;
+    accessible-role: list-item;
+    accessible-label: root.row.text + ", " + root.row.time;
+    Mark {
+        x: Columns.icon + 1.5px;
+        y: (parent.height - self.height) / 2;
+        kind: root.row.mark;
+    }
+    Label {
+        x: Columns.time;
+        y: (parent.height - self.height) / 2;
+        width: 134px;
+        text: root.row.time;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+    Label {
+        x: Columns.text;
+        y: (parent.height - self.height) / 2;
+        width: root.width - self.x - 9px;
+        text: root.row.text;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+}
+
+// A line the search found: a click goes to it.
+component FoundRow {
+    in property <TimelineRow> row;
+    callback reached();
+    min-height: max(36px, words.height + 17px);
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    accessible-role: button;
+    accessible-label: root.row.time + ", " + root.row.text;
+    accessible-action-default => { press.activate(true); }
+    BoxPart {
+        width: 100%;
+        height: 100%;
+        lit: press.hovered;
+    }
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            TimelineData.open-found(root.row.id);
+        }
+        changed has-focus => {
+            if self.has-focus {
+                root.reached();
+            }
+        }
+        Label {
+            x: Columns.icon;
+            y: 18px - self.height / 2;
+            width: 149px;
+            text: root.row.time;
+            font-size: Theme.text-small;
+            color: Theme.p.text-muted;
+        }
+        words := WrapLabel {
+            x: Columns.text;
+            y: 8.5px;
+            width: max(40px, (root.row.badge != "" ? mark.x : root.width) - 9px - self.x);
+            height: self.preferred-height;
+            text: root.row.text;
+        }
+        mark := Badge {
+            visible: root.row.badge != "";
+            x: root.width - 9px - self.width;
+            y: 18px - self.height / 2;
+            width: self.preferred-width;
+            height: 18px;
+            text: root.row.badge;
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+        }
+    }
+}
+
+component ListLine {
+    in property <TimelineRow> row;
+    // A control in it took the keyboard focus, or the search led here: the
+    // list shows it.
+    callback reached();
+    property <bool> wanted: TimelineData.reveal != "" && TimelineData.reveal == root.row.id;
+    changed wanted => {
+        if root.wanted {
+            root.reached();
+        }
+    }
+    min-height: layout.preferred-height;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    layout := VerticalLayout {
+        // 6 px between a box and the next.
+        padding-bottom: root.row.last ? 6px : 0px;
+        if root.row.kind == TimelineKind.conversation: ConversationRow {
+            row: root.row;
+            reached => { root.reached(); }
+        }
+        if root.row.kind == TimelineKind.phrase: PhraseRow {
+            row: root.row;
+            reached => { root.reached(); }
+        }
+        if root.row.kind == TimelineKind.more: MoreRow {
+            row: root.row;
+            reached => { root.reached(); }
+        }
+        if root.row.kind == TimelineKind.dictation: DictationRow {
+            row: root.row;
+            reached => { root.reached(); }
+        }
+        if root.row.kind == TimelineKind.gap: GapRow {
+            row: root.row;
+        }
+        if root.row.kind == TimelineKind.found: FoundRow {
+            row: root.row;
+            reached => { root.reached(); }
+        }
+    }
+}
+
+// One half of the Pause button.
+component HalfButton {
+    in property <bool> left;
+    in property <string> label;
+    in property <length> content;
+    callback clicked <=> press.clicked;
+    out property <bool> lifted: press.hovered || press.pressed;
+    width: root.content + 2 * Theme.hairline;
+    height: Theme.control-height;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { press.activate(true); }
+    forward-focus: press;
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        Rectangle {
+            border-width: Theme.hairline;
+            border-top-left-radius: root.left ? Theme.radius-control : 0px;
+            border-bottom-left-radius: root.left ? Theme.radius-control : 0px;
+            border-top-right-radius: root.left ? 0px : Theme.radius-control;
+            border-bottom-right-radius: root.left ? 0px : Theme.radius-control;
+            border-color: root.lifted ? Theme.p.accent-soft : Theme.line(0.2);
+            background: Theme.p.surface-solid;
+            animate border-color { duration: Theme.quick; easing: ease; }
+        }
+        @children
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+        }
+    }
+}
+
+// "Pause" with its key, and the arrow for the other ways to pause.
+component PauseButton {
+    property <length> key-room: TimelineData.key != "" ? key.preferred-width + 7px : 0px;
+    width: pause.width + more.width - Theme.hairline;
+    height: Theme.control-height;
+    pause := HalfButton {
+        x: 0px;
+        left: true;
+        label: "Pause";
+        content: 20px + words.preferred-width + root.key-room;
+        clicked => {
+            TimelineData.pause();
+        }
+        words := Label {
+            x: 10px + Theme.hairline;
+            y: (parent.height - self.height) / 2;
+            width: self.preferred-width;
+            text: "Pause";
+            font-size: Theme.text-button;
+            font-weight: Theme.weight-button;
+            color: Theme.p.text-secondary;
+        }
+        key := Kbd {
+            visible: TimelineData.key != "";
+            x: words.x + words.width + 7px;
+            y: (parent.height - self.height) / 2;
+            width: self.preferred-width;
+            text: TimelineData.key;
+        }
+    }
+    more := HalfButton {
+        x: pause.width - Theme.hairline;
+        label: "More ways to pause";
+        content: 26px;
+        clicked => {
+            TimelineData.menu-right = self.absolute-position.x + self.width;
+            TimelineData.menu-top = self.absolute-position.y;
+            TimelineData.menu-bottom = self.absolute-position.y + self.height;
+            TimelineData.pause-menu();
+        }
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            name: IconName.chevron-down;
+            size: 14px;
+            colorize: Theme.p.text-secondary;
+        }
+    }
+}
+
+component Panel {
+    in property <bool> compact;
+    CardFace {
+        width: 100%;
+        height: 100%;
+    }
+    VerticalLayout {
+        padding-left: 10px + Theme.hairline;
+        padding-right: 10px + Theme.hairline;
+        padding-top: (root.compact ? 8px : 10px) + Theme.hairline;
+        padding-bottom: (root.compact ? 8px : 10px) + Theme.hairline;
+        @children
+    }
+}
+
+// The question that waits (a guest, a call), over its two answers.
+component QuestionBox {
+    accessible-role: groupbox;
+    accessible-label: TimelineData.question;
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: Theme.amber(0.38);
+        background: Theme.amber(0.08);
+    }
+    HorizontalLayout {
+        padding: 9px + Theme.hairline;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Words {
+                text: TimelineData.question;
+                font-weight: Theme.weight-bold;
+            }
+            Words {
+                text: TimelineData.question-words;
+                font-size: Theme.text-small;
+                color: Theme.p.text-secondary;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: TimelineData.question-no;
+                    kind: ButtonKind.secondary;
+                    clicked => {
+                        TimelineData.answer(false);
+                    }
+                }
+                Button {
+                    text: TimelineData.question-yes;
+                    kind: ButtonKind.primary;
+                    clicked => {
+                        TimelineData.answer(true);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Header inherits Panel {
+    vertical-stretch: 0;
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Rectangle {
+                height: Theme.control-height;
+                min-width: 120px;
+                accessible-role: text;
+                accessible-label: TimelineData.status;
+                accessible-live-region: polite;
+                Mark {
+                    x: 1px;
+                    y: (parent.height - self.height) / 2;
+                    kind: TimelineData.mark;
+                }
+                Label {
+                    x: TimelineData.mark == TimelineMark.none ? 0px : 21px;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width - self.x;
+                    text: TimelineData.status;
+                    font-weight: Theme.weight-bold;
+                }
+            }
+        }
+        if TimelineData.main == TimelineMain.pause: PauseButton { }
+        if TimelineData.main == TimelineMain.resume || TimelineData.main == TimelineMain.turn-on: Button {
+            text: TimelineData.main == TimelineMain.resume ? "Resume" : "Turn on";
+            kind: ButtonKind.primary;
+            clicked => {
+                TimelineData.resume();
+            }
+        }
+        if TimelineData.main == TimelineMain.set-up: Button {
+            text: "Set up listening";
+            kind: ButtonKind.primary;
+            clicked => {
+                TimelineData.set-up();
+            }
+        }
+        if TimelineData.can-delete-last: Button {
+            text: "Delete last 10 minutes";
+            icon: IconName.trash;
+            kind: ButtonKind.secondary;
+            clicked => {
+                TimelineData.ask-delete-last();
+            }
+        }
+    }
+    if TimelineData.question != "": VerticalLayout {
+        padding-top: 9px;
+        QuestionBox { }
+    }
+    Rectangle {
+        height: root.compact ? 7px : 9px;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: IconName.chevron-left;
+                label: "Previous day";
+                tip-below: true;
+                clicked => {
+                    TimelineData.earlier();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: day-button.preferred-width;
+                height: Theme.control-height;
+                // Only its calendar is used: the arrows are the keyboard's
+                // way, and the button shows the day in words.
+                calendar := DateFilter {
+                    x: -6px;
+                    visible: false;
+                    enabled: false;
+                    width: self.preferred-width;
+                    label: "Day";
+                    caption: "";
+                    value <=> TimelineData.day;
+                    today: TimelineData.today;
+                    latest: TimelineData.today;
+                    changed(day) => {
+                        TimelineData.go-to(day);
+                    }
+                }
+                day-button := Button {
+                    width: 100%;
+                    height: 100%;
+                    text: TimelineData.day-text;
+                    icon: IconName.calendar;
+                    kind: ButtonKind.secondary;
+                    clicked => {
+                        calendar.show-calendar();
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: IconName.chevron-right;
+                label: "Next day";
+                tip-below: true;
+                enabled: !TimelineData.is-today;
+                clicked => {
+                    TimelineData.later();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Today";
+                kind: ButtonKind.secondary;
+                enabled: !TimelineData.is-today;
+                clicked => {
+                    TimelineData.go-to-today();
+                }
+            }
+        }
+        SearchField {
+            horizontal-stretch: 1;
+            placeholder: "Search all days";
+            label: "Search all days";
+            text <=> TimelineData.query;
+            edited(text) => {
+                TimelineData.search(text);
+            }
+        }
+    }
+}
+
+// What can be done with the ticked phrases.
+component TickedBar {
+    accessible-role: groupbox;
+    accessible-label: TimelineData.ticked + " selected";
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-control;
+        border-color: Theme.p.accent-soft;
+        background: Theme.p.accent-glow;
+    }
+    HorizontalLayout {
+        padding: 8px + Theme.hairline;
+        padding-left: 9px + Theme.hairline;
+        spacing: 8px;
+        alignment: start;
+        HorizontalLayout {
+            padding-right: 4px;
+            Label {
+                y: (parent.height - self.height) / 2;
+                min-width: self.preferred-width;
+                text: TimelineData.ticked;
+                font-weight: Theme.weight-bold;
+                accessible-role: text;
+                accessible-label: self.text + " selected";
+                accessible-live-region: polite;
+            }
+        }
+        Button {
+            text: "Make a note";
+            icon: IconName.notebook-pen;
+            kind: ButtonKind.primary;
+            clicked => {
+                TimelineData.note-ticked();
+            }
+        }
+        Button {
+            text: "Copy";
+            icon: IconName.copy;
+            kind: ButtonKind.secondary;
+            clicked => {
+                TimelineData.copy-ticked();
+            }
+        }
+        Button {
+            text: "Delete";
+            icon: IconName.trash;
+            kind: ButtonKind.danger;
+            clicked => {
+                TimelineData.delete-ticked();
+            }
+        }
+        IconButton {
+            icon: IconName.ellipsis;
+            label: "More for the selected phrases";
+            clicked => {
+                TimelineData.menu-right = self.absolute-position.x + self.width;
+                TimelineData.menu-top = self.absolute-position.y;
+                TimelineData.menu-bottom = self.absolute-position.y + self.height;
+                TimelineData.ticked-menu();
+            }
+        }
+    }
+}
+
+export component TimelinePage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    VerticalLayout {
+        spacing: root.compact ? 6px : 8px;
+        Header {
+            compact: root.compact;
+        }
+        Panel {
+            vertical-stretch: 1;
+            compact: root.compact;
+            if TimelineData.error != "": VerticalLayout {
+                padding-bottom: 8px;
+                InlineNotice {
+                    kind: NoticeKind.error;
+                    text: TimelineData.error;
+                    Button {
+                        text: "Refresh";
+                        kind: ButtonKind.compact;
+                        clicked => {
+                            TimelineData.retry();
+                        }
+                    }
+                }
+            }
+            if TimelineData.empty != "": InlineNotice {
+                kind: NoticeKind.empty;
+                text: TimelineData.empty;
+            }
+            list := ScrollArea {
+                vertical-stretch: 1;
+                min-height: 60px;
+                content-height: rows.preferred-height;
+                accessible-role: AccessibleRole.list;
+                accessible-label: TimelineData.list-label;
+                accessible-item-count: TimelineData.rows.length;
+                // Another day, or a search, begins at its top.
+                property <string> about: TimelineData.list-label;
+                changed about => {
+                    list.scroll-y = 0px;
+                }
+                // Puts a row inside the view.
+                function show-row(y: length, h: length) {
+                    if y < -list.scroll-y {
+                        list.scroll-y = -y;
+                    } else if y + h > -list.scroll-y + list.visible-height {
+                        list.scroll-y = -(y + h - list.visible-height);
+                    }
+                }
+                rows := VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: list.width - Theme.scrollbar - 2px;
+                    height: self.preferred-height;
+                    for row in TimelineData.rows: ListLine {
+                        row: row;
+                        reached => {
+                            list.show-row(self.y, self.height);
+                        }
+                    }
+                    if TimelineData.cut != "": Label {
+                        text: TimelineData.cut;
+                        font-size: Theme.text-button;
+                        color: Theme.p.text-muted;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                }
+            }
+            if TimelineData.ticked != "": VerticalLayout {
+                padding-top: 8px;
+                TickedBar { }
+            }
+        }
+    }
+}
+
+component MenuLine {
+    in property <TimelineMenuItem> item;
+    in property <bool> wanted;
+    callback chosen();
+    callback taken();
+    property <length> rule: root.item.rule ? 11px : 0px;
+    min-width: self.preferred-width;
+    preferred-width: 18px + max(words.preferred-width + (root.item.indent ? 9px : 0px), root.item.note != "" ? note.preferred-width : 0px);
+    min-height: root.rule + 10px + words.height + (root.item.note != "" ? note.height : 0px);
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    if root.item.heading: Rectangle {
+        accessible-role: text;
+        accessible-label: root.item.text;
+    }
+    if !root.item.heading: Rectangle {
+        accessible-role: button;
+        accessible-label: root.item.text;
+        accessible-description: root.item.note;
+        accessible-action-default => { press.activate(true); }
+    }
+    init => {
+        if root.wanted {
+            press.focus-now();
+        }
+    }
+    changed wanted => {
+        if root.wanted {
+            press.focus-now();
+        }
+    }
+    if root.item.rule: Rectangle {
+        x: 5px;
+        y: 5px;
+        width: root.width - 10px;
+        height: Theme.hairline;
+        background: Theme.line(0.16);
+    }
+    press := Pressable {
+        y: root.rule;
+        width: 100%;
+        height: root.height - root.rule;
+        enabled: !root.item.heading;
+        tab-stop: false;
+        clicked => {
+            root.chosen();
+        }
+        changed has-focus => {
+            if self.has-focus {
+                root.taken();
+            }
+        }
+        Rectangle {
+            border-radius: Theme.radius-compact;
+            background: root.item.heading || !(press.hovered || press.has-focus) ? transparent : root.item.danger ? Theme.red(0.12) : Theme.p.accent-ring;
+        }
+        words := Label {
+            x: 9px + (root.item.indent ? 9px : 0px);
+            y: 5px;
+            text: root.item.text;
+            font-size: root.item.heading ? Theme.text-button : Theme.text-small;
+            color: root.item.danger ? Theme.p.danger : root.item.heading ? Theme.p.text-muted : Theme.p.text;
+        }
+        note := Label {
+            visible: root.item.note != "";
+            x: 9px;
+            y: words.y + words.height;
+            text: root.item.note;
+            font-size: Theme.text-button;
+            color: Theme.p.text-muted;
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+            radius: Theme.radius-compact;
+        }
+    }
+}
+
+// The page's small menus, under the button that opened them, or over it
+// near the window's bottom.
+export component TimelineMenu {
+    property <length> edge: 12px;
+    property <int> at;
+    property <int> count: TimelineData.menu.length;
+    // Past the headings, which are no choices.
+    function go(to: int, step: int) {
+        let next = Math.mod(to + root.count, root.count);
+        root.at = TimelineData.menu[next].heading ? Math.mod(next + step + root.count, root.count) : next;
+    }
+    init => {
+        if FocusReturn.opener-overlay < 0 {
+            FocusReturn.remember(FocusReturn.overlay);
+        }
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            FocusReturn.by-key = false;
+            TimelineData.close-menu();
+        }
+        // The list stays where it is under the menu.
+        scroll-event(event) => {
+            return accept;
+        }
+    }
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                FocusReturn.by-key = true;
+                TimelineData.close-menu();
+                return accept;
+            }
+            if event.text == Key.DownArrow || (event.text == Key.Tab && !event.modifiers.shift) {
+                root.go(root.at + 1, 1);
+                return accept;
+            }
+            if event.text == Key.UpArrow || event.text == Key.Backtab || event.text == Key.Tab {
+                root.go(root.at - 1, -1);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.go(0, 1);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.go(root.count - 1, -1);
+                return accept;
+            }
+            return reject;
+        }
+        panel := Rectangle {
+            property <length> under: TimelineData.menu-bottom - root.absolute-position.y + 6px;
+            property <length> over: TimelineData.menu-top - root.absolute-position.y - 6px - self.height;
+            x: max(root.edge, min(TimelineData.menu-right - root.absolute-position.x, root.width - root.edge) - self.width);
+            y: self.under + self.height <= root.height - root.edge ? self.under : max(root.edge, self.over);
+            width: max(196px, items.preferred-width);
+            height: items.preferred-height;
+            border-radius: Theme.radius-card;
+            border-width: Theme.hairline;
+            border-color: Theme.line(0.26);
+            background: Theme.p.surface-sunken;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: rgba(2, 6, 14, 0.45);
+            accessible-role: groupbox;
+            accessible-label: TimelineData.menu-label;
+            // A click on the menu is the menu's.
+            TouchArea { }
+            items := VerticalLayout {
+                padding: 5px + Theme.hairline;
+                for item[i] in TimelineData.menu: MenuLine {
+                    item: item;
+                    wanted: root.at == i;
+                    chosen => {
+                        TimelineData.choose(i);
+                    }
+                    taken => {
+                        root.at = i;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The page's dialogs' frame, as the frame's own dialog draws it: Tab and
+// Shift+Tab stay inside, Escape and a click beside it close it.
+component TimelineDialog {
+    in property <string> title;
+    in property <IconName> icon;
+    in property <bool> danger;
+    in property <bool> busy;
+    callback tab(bool);
+    callback close();
+    // Before it takes the focus. One that opens from a menu goes back to
+    // the menu's button.
+    protected function remember() {
+        if FocusReturn.opener-overlay < 0 {
+            FocusReturn.remember(FocusReturn.overlay);
+        }
+    }
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim;
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            if !root.busy {
+                FocusReturn.by-key = false;
+                root.close();
+            }
+        }
+        scroll-event(event) => {
+            return accept;
+        }
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(420px, root.width - 48px);
+        height: layout.preferred-height;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        Rectangle {
+            border-radius: Theme.radius-dialog;
+            background: Theme.p.bg-elevated;
+            drop-shadow-offset-y: 24px;
+            drop-shadow-blur: 60px;
+            drop-shadow-color: rgba(0, 0, 0, 0.5);
+        }
+        Rectangle {
+            border-radius: Theme.radius-dialog;
+            border-width: Theme.hairline;
+            border-color: root.danger ? rgba(248, 113, 113, 0.38) : Theme.p.accent-soft;
+            background: Theme.card-gradient;
+        }
+        // A click on the panel is the panel's.
+        TouchArea { }
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    if !root.busy {
+                        FocusReturn.by-key = true;
+                        root.close();
+                    }
+                    return accept;
+                }
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    root.tab(event.text == Key.Backtab || event.modifiers.shift);
+                    return accept;
+                }
+                return reject;
+            }
+            layout := VerticalLayout {
+                padding: 16px + Theme.hairline;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 9px;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 7px;
+                        border-width: Theme.hairline;
+                        border-color: root.danger ? Theme.red(0.26) : Theme.p.accent-soft;
+                        background: root.danger ? Theme.red(0.12) : Theme.p.accent-ring;
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: root.icon;
+                            size: 16px;
+                            colorize: root.danger ? Theme.p.danger : Theme.p.accent-bright;
+                        }
+                    }
+                    Label {
+                        y: (parent.height - self.height) / 2;
+                        horizontal-stretch: 1;
+                        text: root.title;
+                        font-size: 14px;
+                        font-weight: Theme.weight-strong;
+                        line-height: 1.25;
+                    }
+                }
+                @children
+            }
+        }
+    }
+}
+
+// New words for a phrase, or a conversation's title.
+export component TimelineEdit inherits TimelineDialog {
+    property <bool> titled: TimelineData.edit-is-title;
+    property <bool> restores: TimelineData.edit-heard != "";
+    title: root.titled ? "Rename conversation" : "Edit phrase";
+    icon: IconName.pencil;
+    busy: TimelineData.edit-busy;
+    close => {
+        TimelineData.close-edit();
+    }
+    init => {
+        root.remember();
+        if root.titled {
+            name.focus();
+            name.select-all();
+        } else {
+            words.focus();
+        }
+    }
+    tab(back) => {
+        // The field, Restore while there is something to go back to,
+        // Cancel, Save.
+        let extra = root.restores ? 1 : 0;
+        let stops = 3 + extra;
+        let at = restore.has-focus ? 1 : cancel.has-focus ? 1 + extra : save.has-focus ? 2 + extra : 0;
+        let to = back ? Math.mod(at + stops - 1, stops) : Math.mod(at + 1, stops);
+        if to == 0 {
+            if root.titled {
+                name.focus();
+            } else {
+                words.focus();
+            }
+        } else if to == 1 && root.restores {
+            restore.focus();
+        } else if to == 1 + extra {
+            cancel.focus();
+        } else {
+            save.focus();
+        }
+    }
+    Rectangle {
+        height: root.titled ? name.preferred-height : 104px;
+        name := TextField {
+            visible: root.titled;
+            width: 100%;
+            height: self.preferred-height;
+            label: "Title";
+            placeholder: "Its first words are its title now";
+            text <=> TimelineData.edit-text;
+            enabled: root.titled && !root.busy;
+            edited(text) => {
+                TimelineData.edit-typed(text);
+            }
+            accepted => {
+                TimelineData.save-edit();
+            }
+        }
+        words := Editor {
+            visible: !root.titled;
+            width: 100%;
+            height: 100%;
+            label: "What was said";
+            text <=> TimelineData.edit-text;
+            enabled: !root.titled && !root.busy;
+            edited(text) => {
+                TimelineData.edit-typed(text);
+            }
+        }
+    }
+    if root.restores: Words {
+        text: "Heard: " + TimelineData.edit-heard;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+    if TimelineData.edit-error != "": Words {
+        text: TimelineData.edit-error;
+        font-size: Theme.text-small;
+        color: Theme.p.danger;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        restore := Button {
+            visible: root.restores;
+            text: "Restore what was heard";
+            icon: IconName.rotate-ccw;
+            kind: ButtonKind.ghost;
+            enabled: root.restores && !root.busy;
+            clicked => {
+                TimelineData.restore-edit();
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        cancel := Button {
+            text: "Cancel";
+            kind: ButtonKind.ghost;
+            enabled: !root.busy;
+            clicked => {
+                TimelineData.close-edit();
+            }
+        }
+        save := Button {
+            text: root.busy ? "Working…" : "Save";
+            kind: ButtonKind.primary;
+            enabled: !root.busy;
+            clicked => {
+                TimelineData.save-edit();
+            }
+        }
+    }
+}
+
+// "Delete the last 10 minutes?": Cancel has the focus, so Enter and Escape
+// both keep them.
+export component TimelineDeleteLast inherits TimelineDialog {
+    property <bool> lists: TimelineData.last-shown && TimelineData.last-said.length > 0;
+    property <bool> asks-history: TimelineData.last-dictations > 0;
+    property <string> also-text: "Also delete the " + (TimelineData.last-dictations == 1 ? "dictation" : "dictations") + " from History";
+    property <bool> heard-any: TimelineData.last-said.length > 0;
+    property <length> lines-height: min(150px, said.preferred-height);
+    title: "Delete the last 10 minutes?";
+    icon: IconName.alert;
+    danger: true;
+    busy: TimelineData.last-busy;
+    close => {
+        TimelineData.keep-last();
+    }
+    init => {
+        root.remember();
+        cancel.focus();
+    }
+    // The stops: the disclosure, its lines while they are shown, the check
+    // box while there is a dictation, Cancel, Delete.
+    pure function there(stop: int) -> bool {
+        return stop == 0 ? root.heard-any : stop == 1 ? root.lists : stop == 2 ? root.asks-history : stop == 3 ? true : confirm.enabled;
+    }
+    tab(back) => {
+        let step = back ? 4 : 1;
+        let at = show.has-focus ? 0 : lines.has-focus ? 1 : also.has-focus ? 2 : confirm.has-focus ? 4 : 3;
+        let one = Math.mod(at + step, 5);
+        let two = Math.mod(at + 2 * step, 5);
+        let three = Math.mod(at + 3 * step, 5);
+        let four = Math.mod(at + 4 * step, 5);
+        let to = root.there(one) ? one : root.there(two) ? two : root.there(three) ? three : root.there(four) ? four : 3;
+        if to == 0 {
+            show.focus();
+        } else if to == 1 {
+            lines.focus();
+        } else if to == 2 {
+            also.focus();
+        } else if to == 3 {
+            cancel.focus();
+        } else {
+            confirm.focus();
+        }
+    }
+    // What there is nothing of takes no room, and no space before it.
+    VerticalLayout {
+        Words {
+            text: TimelineData.last-text;
+            font-size: Theme.text-small;
+            color: Theme.p.text-secondary;
+        }
+        Rectangle {
+            height: root.heard-any ? 12px : 0px;
+        }
+        Rectangle {
+            visible: root.heard-any;
+            height: !root.heard-any ? 0px : 34px + (root.lists ? root.lines-height + 6px : 0px);
+            border-width: Theme.hairline;
+            border-radius: Theme.radius-control;
+            border-color: Theme.line(0.2);
+            background: Theme.inset(0.32);
+            show := Pressable {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 34px;
+                enabled: root.heard-any;
+                clicked => {
+                    TimelineData.show-said(!TimelineData.last-shown);
+                }
+                Rectangle {
+                    accessible-role: button;
+                    accessible-label: "Show what was heard";
+                    accessible-expanded: TimelineData.last-shown;
+                    accessible-action-default => { show.activate(true); }
+                    Icon {
+                        x: 9px + Theme.hairline;
+                        y: (parent.height - self.height) / 2;
+                        name: TimelineData.last-shown ? IconName.chevron-down : IconName.chevron-right;
+                        size: 14px;
+                        colorize: Theme.p.text-secondary;
+                    }
+                    Label {
+                        x: 30px + Theme.hairline;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width - self.x - 9px;
+                        text: "Show what was heard";
+                        font-size: Theme.text-small;
+                        font-weight: Theme.weight-bold;
+                        color: Theme.p.text-secondary;
+                    }
+                }
+                FocusRing {
+                    width: 100%;
+                    height: 100%;
+                    shown: show.focus-visible;
+                }
+            }
+            lines := FocusScope {
+                x: Theme.hairline;
+                y: 34px;
+                width: parent.width - 2 * Theme.hairline;
+                height: root.lists ? root.lines-height : 0px;
+                visible: root.lists;
+                enabled: root.lists;
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                key-pressed(event) => {
+                    if event.text == Key.DownArrow {
+                        heard.scroll-y = max(heard.scroll-y - 40px, min(0px, heard.visible-height - heard.content-height));
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow {
+                        heard.scroll-y = min(heard.scroll-y + 40px, 0px);
+                        return accept;
+                    }
+                    return reject;
+                }
+                heard := ScrollArea {
+                    width: 100%;
+                    height: 100%;
+                    content-height: said.preferred-height;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "What was heard";
+                    said := VerticalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: heard.width - Theme.scrollbar;
+                        height: self.preferred-height;
+                        padding-left: 9px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        if root.lists: VerticalLayout {
+                            spacing: 6px;
+                            for line in TimelineData.last-said: HorizontalLayout {
+                                spacing: 9px;
+                                Label {
+                                    width: 38px;
+                                    text: line.time;
+                                    font-size: Theme.text-small;
+                                    color: Theme.p.text-muted;
+                                }
+                                Words {
+                                    text: line.text;
+                                    font-size: Theme.text-small;
+                                    color: Theme.p.text-secondary;
+                                }
+                            }
+                        }
+                    }
+                }
+                FocusRing {
+                    width: 100%;
+                    height: 100%;
+                    shown: lines.has-focus;
+                }
+            }
+        }
+        Rectangle {
+            height: root.asks-history ? 12px : 0px;
+        }
+        Rectangle {
+            visible: root.asks-history;
+            height: root.asks-history ? 40px : 0px;
+            // A click on the words is a click on the box.
+            TouchArea {
+                enabled: root.asks-history && !root.busy;
+                clicked => {
+                    TimelineData.also-in-history(!TimelineData.last-in-history);
+                }
+            }
+            also := Checkbox {
+                x: 10px;
+                y: 2px;
+                label: root.also-text;
+                checked: TimelineData.last-in-history;
+                enabled: root.asks-history && !root.busy;
+                controlled: true;
+                toggled(on) => {
+                    TimelineData.also-in-history(on);
+                }
+            }
+            Label {
+                x: 35px;
+                y: 0px;
+                width: parent.width - self.x;
+                text: root.also-text;
+                font-weight: Theme.weight-bold;
+            }
+            Label {
+                x: 35px;
+                y: 20px;
+                width: parent.width - self.x;
+                text: "History keeps its own copy.";
+                font-size: Theme.text-small;
+                color: Theme.p.text-muted;
+            }
+        }
+    }
+    if TimelineData.last-error != "": Words {
+        text: TimelineData.last-error;
+        font-size: Theme.text-small;
+        color: Theme.p.danger;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        cancel := Button {
+            text: "Cancel";
+            kind: ButtonKind.ghost;
+            enabled: !root.busy;
+            clicked => {
+                TimelineData.keep-last();
+            }
+        }
+        confirm := Button {
+            text: root.busy ? "Working…" : "Delete";
+            kind: ButtonKind.stop;
+            enabled: !root.busy && TimelineData.last-ready;
+            clicked => {
+                TimelineData.delete-last();
+            }
+        }
+    }
+}

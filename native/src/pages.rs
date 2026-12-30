@@ -21,6 +21,7 @@ pub mod microphone;
 pub mod models;
 pub mod settings_sync;
 pub mod stats;
+pub mod timeline;
 pub mod transcribe;
 pub mod words;
 pub mod your_data;
@@ -28,8 +29,7 @@ pub mod your_data;
 use crate::nav::Page;
 use crate::ui::PageKind;
 
-/// What the frame draws for a page. Every page is built but the Timeline,
-/// whose place in `ui/pages/host.slint` is still empty (`nav::unfinished`).
+/// What the frame draws for a page.
 pub fn kind(page: Page) -> PageKind {
     match page {
         Page::Home => PageKind::Home,
