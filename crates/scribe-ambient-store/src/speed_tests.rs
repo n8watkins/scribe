@@ -125,6 +125,10 @@ fn a_big_store_is_quick() {
     let begin = Instant::now();
     assert!(store.keep(keep, now).unwrap().finished);
     report("keep 30 of 100 days", 60_000, begin.elapsed());
+    let begin = Instant::now();
+    let tomorrow = now + TimeDelta::days(1);
+    assert!(store.keep(keep, tomorrow).unwrap().finished);
+    report("keep 30 days, the day after", 10_000, begin.elapsed());
 }
 
 fn add(store: &mut AmbientStore, rng: &mut fastrand::Rng, words: &[String], at: Moment) {

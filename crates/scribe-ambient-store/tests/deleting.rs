@@ -495,6 +495,27 @@ fn old_text_goes_with_its_audio_and_old_audio_goes_alone() {
 }
 
 #[test]
+fn keeping_a_month_of_months_leaves_exactly_the_month() {
+    let mut room = Room::new();
+    for day in 0..100 {
+        let phrase = room.phrase(at("09:00") - TimeDelta::days(day), 10, Arrival::Pending);
+        let Added::Kept(id) = room.store.add_phrase(&phrase).unwrap() else {
+            panic!()
+        };
+        let text = if day <= 30 { "leeks" } else { "turnips" };
+        let text = Outcome::Text(text.into());
+        room.store.finish_phrase(id, &text).unwrap();
+    }
+    let keep = Keep {
+        text: KeepFor::Days(30),
+        audio: KeepFor::Forever,
+    };
+    assert!(room.store.keep(keep, utc("09:00")).unwrap().finished);
+    assert_eq!(room.find("leeks").len(), 31);
+    assert!(room.find("turnips").is_empty() && !room.on_disk("turnips"));
+}
+
+#[test]
 fn with_audio_off_each_file_goes_once_its_text_exists() {
     let mut room = Room::new();
     let done = room.say("09:00", "one");

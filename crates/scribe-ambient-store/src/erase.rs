@@ -217,6 +217,46 @@ fn refresh_all(conn: &Connection, conversations: &[i64]) -> Result<()> {
     Ok(())
 }
 
+/// Dooms what is left of the oldest week that has something from before
+/// `before`. `None` when nothing is that old.
+fn doom_oldest_week(conn: &Connection, before: i64) -> Result<Option<DeletionId>> {
+    conn.execute(
+        "DELETE FROM spans WHERE kind <> 'dictation' AND ended_at < ?1",
+        [before],
+    )?;
+    let mut oldest = None;
+    for (table, only) in [("segments", ""), ("spans", "AND kind = 'dictation'")] {
+        let first: Option<i64> = conn
+            .query_row(
+                &format!(
+                    "SELECT started_at FROM {table}
+                     WHERE started_at < ?1 AND deletion_id IS NULL {only}
+                     ORDER BY started_at LIMIT 1"
+                ),
+                [before],
+                |row| row.get(0),
+            )
+            .optional()?;
+        oldest = [oldest, first].into_iter().flatten().min();
+    }
+    let Some(oldest) = oldest else {
+        return Ok(None);
+    };
+    let until = before.min(words::week_end(oldest));
+    let deletion = begin(conn, "keep", None, "doomed")?;
+    for (table, only) in [("segments", ""), ("spans", "AND kind = 'dictation'")] {
+        conn.execute(
+            &format!(
+                "UPDATE {table} SET deletion_id = ?1
+                 WHERE started_at < ?2 AND deletion_id IS NULL {only}"
+            ),
+            [deletion.0, until],
+        )?;
+    }
+    hide_whole_dictations(conn, deletion)?;
+    Ok(Some(deletion))
+}
+
 /// Writes a small table with words in it again, so that no old copy of a row
 /// is left in its pages: emptying a table clears every page of it. The rows
 /// are in memory meanwhile (`temp_store`).
@@ -578,30 +618,9 @@ impl AmbientStore {
     pub fn keep(&mut self, keep: Keep, now: DateTime<Utc>) -> Result<Erased> {
         if let KeepFor::Days(days) = keep.text {
             let before = ms(now - TimeDelta::days(days.max(1).into()));
-            let deletion = self.write(|conn| {
-                conn.execute(
-                    "DELETE FROM spans WHERE kind <> 'dictation' AND ended_at < ?1",
-                    [before],
-                )?;
-                let id = begin(conn, "keep", None, "doomed")?;
-                let mut hidden = 0;
-                for (table, only) in [("segments", ""), ("spans", "AND kind = 'dictation'")] {
-                    hidden += conn.execute(
-                        &format!(
-                            "UPDATE {table} SET deletion_id = ?1
-                             WHERE started_at < ?2 AND deletion_id IS NULL {only}"
-                        ),
-                        [id.0, before],
-                    )?;
-                }
-                if hidden == 0 {
-                    conn.execute("DELETE FROM deletions WHERE id = ?1", [id.0])?;
-                    return Ok(None);
-                }
-                hide_whole_dictations(conn, id)?;
-                Ok(Some(id))
-            })?;
-            if let Some(deletion) = deletion {
+            // A week at a time: after months, one write for all of it would
+            // hold up listening for many seconds.
+            while let Some(deletion) = self.write(|conn| doom_oldest_week(conn, before))? {
                 let _ = self.erase(deletion)?;
             }
         }

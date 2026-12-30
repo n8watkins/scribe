@@ -29,6 +29,11 @@ pub(crate) fn week_of(started_at: i64) -> i64 {
     started_at.div_euclid(WEEK_MS)
 }
 
+/// The first instant after the week `at` is in.
+pub(crate) fn week_end(at: i64) -> i64 {
+    (week_of(at) + 1) * WEEK_MS
+}
+
 fn name(week: i64, copy: i64) -> String {
     format!("words_{week}_{copy}")
 }
