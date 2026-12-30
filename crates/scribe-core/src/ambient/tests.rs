@@ -14,11 +14,14 @@ use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, HotKeyState};
 use scribe_ambient::{
     audio::{Input, InputError, OpenInput, Scorer, Sink, Time, WINDOW},
     store::{AmbientStore, SavedAs, Timeline},
-    App, NoText, Phrase, Said, Speech, Stop, Turned,
+    App, MicrophoneUser, NoText, Phrase, Said, Speech, Stop, Turned,
 };
+
+mod questions;
 
 use super::{
     app::Scribe,
+    calls::{Microphones, TellUsers},
     pc::{PcEvent, Tell},
     *,
 };
@@ -46,6 +49,38 @@ struct Room {
     locked: AtomicBool,
     watched: AtomicUsize,
     watching: Mutex<Option<Tell>>,
+    /// Which other apps have a microphone open, how often anybody looked, and
+    /// who is told.
+    apps: Mutex<Vec<MicrophoneUser>>,
+    looked: AtomicUsize,
+    telling: Mutex<Option<TellUsers>>,
+}
+
+struct RoomMicrophones(Arc<Room>);
+
+struct StopTelling(Arc<Room>);
+
+impl Drop for StopTelling {
+    fn drop(&mut self) {
+        *lock(&self.0.telling) = None;
+    }
+}
+
+impl Microphones for RoomMicrophones {
+    fn users(&self) -> Result<Vec<MicrophoneUser>, String> {
+        self.0.looked.fetch_add(1, Ordering::SeqCst);
+        Ok(lock(&self.0.apps).clone())
+    }
+
+    fn watch(&self, tell: TellUsers) -> Result<Box<dyn Send>, String> {
+        tell(self.users()?);
+        *lock(&self.0.telling) = Some(tell);
+        Ok(Box::new(StopTelling(Arc::clone(&self.0))))
+    }
+
+    fn friendly_name(&self, app: &str) -> Option<String> {
+        (app != "nameless").then(|| format!("The {app} app"))
+    }
 }
 
 struct RoomPc(Arc<Room>);
@@ -111,6 +146,11 @@ impl Scorer for ByLoudness {
     fn reset(&mut self) {}
 }
 
+/// Every phrase has words of its own, to be found on the disk.
+fn words(before: usize) -> String {
+    format!("said in the room as number {before}.")
+}
+
 struct RoomSpeech(Arc<Room>);
 
 impl Speech for RoomSpeech {
@@ -118,8 +158,8 @@ impl Speech for RoomSpeech {
         if stop.asked() {
             return Err(NoText::NotNow);
         }
-        self.0.transcribed.fetch_add(1, Ordering::SeqCst);
-        Ok(Said::Text("said in the room".into()))
+        let before = self.0.transcribed.fetch_add(1, Ordering::SeqCst);
+        Ok(Said::Text(words(before)))
     }
 
     fn step_aside(&self) {}
@@ -136,6 +176,34 @@ impl Room {
             }),
             speech: Arc::new(RoomSpeech(Arc::clone(self))),
             pc: Arc::new(RoomPc(Arc::clone(self))),
+            microphones: Arc::new(RoomMicrophones(Arc::clone(self))),
+        }
+    }
+
+    /// Another app opens the microphone, and that is told.
+    fn app_opens(&self, app: &str) {
+        self.app_opened(app, Duration::ZERO);
+    }
+
+    /// It opened it that long ago.
+    fn app_opened(&self, app: &str, ago: Duration) {
+        lock(&self.apps).push(MicrophoneUser {
+            app: app.into(),
+            name: app.into(),
+            since: Time(Utc::now().timestamp_micros() - ago.as_micros() as i64),
+        });
+        self.tell_users();
+    }
+
+    fn app_closes(&self, app: &str) {
+        lock(&self.apps).retain(|user| user.app != app);
+        self.tell_users();
+    }
+
+    fn tell_users(&self) {
+        let (tell, users) = (lock(&self.telling).clone(), lock(&self.apps).clone());
+        if let Some(tell) = tell {
+            tell(users);
         }
     }
 
@@ -320,7 +388,7 @@ fn without_the_setup_nothing_of_it_exists() {
         assert!(core.listening().status().is_none(), "{when}: a status");
         assert!(!core.backend().reports().listened_to(), "{when}: reports");
         let room = &bench.room;
-        for count in [&room.opened, &room.loaded, &room.watched] {
+        for count in [&room.opened, &room.loaded, &room.watched, &room.looked] {
             assert_eq!(count.load(Ordering::SeqCst), 0, "{when}: devices");
         }
         #[cfg(target_os = "linux")]
