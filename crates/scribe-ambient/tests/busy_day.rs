@@ -76,6 +76,8 @@ struct Day {
     unconfirmed: Vec<(Time, Time)>,
     /// How often "keep listening" was an answer.
     answered: usize,
+    /// When Scribe began to speak and nobody told that it is silent again.
+    never_ended: Vec<Time>,
 }
 
 impl Day {
@@ -98,6 +100,7 @@ impl Day {
             calls: 0,
             unconfirmed: Vec::new(),
             answered: 0,
+            never_ended: Vec::new(),
         }
     }
 
@@ -233,12 +236,15 @@ impl Day {
         assert_eq!(asked.is_some(), heard && self.recording().is_none());
         if let Some(asked) = asked {
             if self.roll(2) == 0 {
+                let begun = self.world.now();
                 assert!(self.world.engine().prompt_begins(asked));
                 let of_the_prompt = self.world.say(2.0);
                 self.refused.insert(of_the_prompt);
                 if self.roll(3) > 0 {
                     self.world.quiet(0.2);
                     self.world.engine().prompt_ends();
+                } else {
+                    self.never_ended.push(begun);
                 }
             }
             let what = match self.roll(8) {
@@ -620,7 +626,10 @@ impl Day {
                 tally.refused += 1;
                 continue;
             }
-            if self.beside.contains(&word.word) {
+            // It is over after 30 seconds, or a dictation ended it.
+            let spoken_over = |begun: &Time| (begun.0..begun.0 + 30_500_000).contains(&middle.0);
+            let spoken_over = self.never_ended.iter().any(spoken_over);
+            if self.beside.contains(&word.word) || spoken_over {
                 continue;
             }
             match self.fates.get(&word.word).copied().unwrap_or(Fate::Said) {
@@ -781,5 +790,11 @@ fn a_busy_day_with_guests_and_calls_keeps_what_was_agreed_to() {
 #[ignore = "takes minutes"]
 fn every_word_of_many_busy_days_ends_up_once() {
     println!("{:?}", days(1_000..=1_299, false));
+}
+
+/// By hand, after a change to what is asked and what is erased.
+#[test]
+#[ignore = "takes minutes"]
+fn many_busy_days_with_guests_and_calls_keep_what_was_agreed_to() {
     println!("{:?}", days(1_000..=1_299, true));
 }

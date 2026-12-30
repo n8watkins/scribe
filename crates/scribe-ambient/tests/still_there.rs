@@ -777,6 +777,22 @@ fn a_dictation_counts_as_touching_the_pc() {
     }
 }
 
+/// Nobody told that Scribe is silent again. It is over after 30 seconds, also
+/// for somebody who talks at that moment.
+#[test]
+fn a_prompt_that_never_ends_costs_half_a_minute() {
+    let mut world = asking();
+    assert!(world.engine().prompt_begins(asked(&world).unwrap()));
+    world.speak(PROMPT, 3.0);
+    world.quiet(24.0);
+    let during = world.say(3.0);
+    let after = [world.say(3.0), world.say(2.0)];
+    world.quiet(5.0);
+    world.catch_up();
+    assert_eq!(world.talk(), [after.join(" ")]);
+    assert!(!on_disk(&world, &during));
+}
+
 /// A dictation begins while Scribe speaks: it is over with that, and the
 /// dictation has all its words.
 #[test]

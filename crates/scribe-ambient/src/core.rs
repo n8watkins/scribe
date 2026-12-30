@@ -516,6 +516,11 @@ impl Core {
     /// Nobody agreed to it, or it is Scribe's own voice, so there is no undo.
     /// The time stays erased: what still comes of it is not stored.
     fn erase_held(&mut self, held: &Held, until: Time) -> store::Result<()> {
+        // Closed in the moment it began: nothing was heard, and a dictation
+        // may have begun in it.
+        if held.voice.unwrap_or(until).millis() <= held.since.millis() {
+            return Ok(());
+        }
         let now = self.clock.now();
         // The database counts in milliseconds and takes no empty stretch. No
         // longer than it was: a dictation may have begun the moment it ended.

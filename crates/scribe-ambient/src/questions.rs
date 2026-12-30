@@ -453,10 +453,6 @@ impl Questions {
     /// Time went by. `looked` is what [`Self::wants_to_look`] asked for. When
     /// this is a question, it was asked just now.
     pub fn watch(&mut self, looked: Option<Option<Duration>>, now: Now) -> Option<QuestionId> {
-        let long = |since: &Duration| now.steady.saturating_sub(*since) >= LONGEST_PROMPT;
-        if self.prompt.as_ref().is_some_and(long) {
-            self.prompt_ends(now.time);
-        }
         if !self.still_there.go_on(looked, self.around(), now) {
             return None;
         }
@@ -492,6 +488,12 @@ impl Questions {
 
     pub fn is_speaking(&self) -> bool {
         self.prompt.is_some()
+    }
+
+    /// Nobody told that it ended, and it must have by now.
+    pub fn speaks_too_long(&self, now: Duration) -> bool {
+        self.prompt
+            .is_some_and(|since| now.saturating_sub(since) >= LONGEST_PROMPT)
     }
 
     fn hold_the_voice(&mut self, mut since: Time) {
@@ -906,9 +908,7 @@ mod tests {
         assert_eq!(ends, [Some(at(1202).time), Some(at(1206).time)]);
         // One that never ended.
         assert!(questions.prompt_begins(id, at(1210)));
-        questions.watch(None, at(1239));
-        assert!(questions.holds(ms(1239), ms(1240)));
-        questions.watch(None, at(1240));
-        assert!(!questions.holds(ms(1240), ms(1241)));
+        assert!(!questions.speaks_too_long(at(1239).steady));
+        assert!(questions.speaks_too_long(at(1240).steady));
     }
 }

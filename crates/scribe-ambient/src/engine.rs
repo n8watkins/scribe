@@ -565,6 +565,11 @@ impl Engine {
     /// Looks whether the PC was used, if that matters now, and asks if it
     /// has to be asked.
     fn watch(&self) {
+        let steady = self.parts.clock.now().steady;
+        let too_long = lock(&self.questions).speaks_too_long(steady);
+        if too_long {
+            self.prompt_ends();
+        }
         let wants = lock(&self.questions).wants_to_look(self.parts.clock.now());
         let looked = wants.then(|| self.parts.app.last_input());
         let now = self.parts.clock.now();
