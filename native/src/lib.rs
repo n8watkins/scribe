@@ -32,6 +32,7 @@ pub mod toasts;
 #[cfg(windows)]
 pub mod tray;
 pub mod tray_menu;
+pub mod tray_picture;
 pub mod wave;
 #[cfg(windows)]
 pub mod win;
