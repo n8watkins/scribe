@@ -290,12 +290,12 @@ component BareButton {
 }
 
 component PlayButton inherits BareButton {
-    in property <TimelineRow> row;
-    icon: root.row.playing ? IconName.square : IconName.play;
-    hint: root.row.playing ? "Stop" : "Play";
-    label: self.hint + ": " + root.row.time;
+    in property <TimelineRow> entry;
+    icon: root.entry.playing ? IconName.square : IconName.play;
+    hint: root.entry.playing ? "Stop" : "Play";
+    label: self.hint + ": " + root.entry.time;
     clicked => {
-        TimelineData.play(root.row.id);
+        TimelineData.play(root.entry.id);
     }
 }
 
@@ -343,19 +343,19 @@ global Columns {
 }
 
 component ConversationRow {
-    in property <TimelineRow> row;
+    in property <TimelineRow> entry;
     callback reached();
     property <length> head: 36px;
-    min-height: root.head + (root.row.on ? 5px : 0px);
+    min-height: root.head + (root.entry.on ? 5px : 0px);
     preferred-height: self.min-height;
     max-height: self.min-height;
     BoxPart {
         width: 100%;
         height: 100%;
-        bottom: !root.row.on;
-        lit: root.row.on || press.hovered;
+        bottom: !root.entry.on;
+        lit: root.entry.on || press.hovered;
     }
-    if root.row.on: Rectangle {
+    if root.entry.on: Rectangle {
         x: Theme.hairline;
         y: root.head;
         width: root.width - 2 * Theme.hairline;
@@ -367,14 +367,14 @@ component ConversationRow {
         y: 0px;
         height: root.head;
         accessible-role: button;
-        accessible-label: root.row.text + ", " + root.row.time + ", " + root.row.duration + (root.row.badge != "" ? ", " + root.row.badge : "");
-        accessible-expanded: root.row.on;
+        accessible-label: root.entry.text + ", " + root.entry.time + ", " + root.entry.duration + (root.entry.badge != "" ? ", " + root.entry.badge : "");
+        accessible-expanded: root.entry.on;
         accessible-action-default => { press.activate(true); }
         press := Pressable {
             width: 100%;
             height: 100%;
             clicked => {
-                TimelineData.toggle(root.row.id);
+                TimelineData.toggle(root.entry.id);
             }
             changed has-focus => {
                 if self.has-focus {
@@ -384,38 +384,38 @@ component ConversationRow {
             Icon {
                 x: Columns.icon;
                 y: (parent.height - self.height) / 2;
-                name: root.row.on ? IconName.chevron-down : IconName.chevron-right;
+                name: root.entry.on ? IconName.chevron-down : IconName.chevron-right;
                 size: 15px;
-                colorize: root.row.on ? Theme.p.accent : Theme.p.text-muted;
+                colorize: root.entry.on ? Theme.p.accent : Theme.p.text-muted;
             }
             Label {
                 x: Columns.time;
                 y: (parent.height - self.height) / 2;
                 width: 134px;
-                text: root.row.time;
+                text: root.entry.time;
                 font-size: Theme.text-small;
                 color: Theme.p.text-muted;
             }
             Label {
                 x: Columns.text;
                 y: (parent.height - self.height) / 2;
-                width: max(20px, (root.row.badge != "" ? mark.x : duration.x) - 9px - self.x);
-                text: root.row.text;
+                width: max(20px, (root.entry.badge != "" ? mark.x : duration.x) - 9px - self.x);
+                text: root.entry.text;
                 font-weight: Theme.weight-bold;
             }
             mark := Badge {
-                visible: root.row.badge != "";
+                visible: root.entry.badge != "";
                 x: duration.x - 9px - self.width;
                 y: (parent.height - self.height) / 2;
                 width: self.preferred-width;
                 height: 18px;
-                text: root.row.badge;
+                text: root.entry.badge;
             }
             duration := Label {
                 x: root.width - Columns.play - 13px - self.width;
                 y: (parent.height - self.height) / 2;
                 width: self.preferred-width;
-                text: root.row.duration;
+                text: root.entry.duration;
                 font-size: Theme.text-button;
                 color: Theme.p.text-muted;
             }
@@ -426,10 +426,10 @@ component ConversationRow {
             }
         }
     }
-    if root.row.has-sound: PlayButton {
+    if root.entry.has-sound: PlayButton {
         x: root.width - Columns.play;
         y: (root.head - self.height) / 2;
-        row: root.row;
+        entry: root.entry;
         reached => {
             root.reached();
         }
@@ -438,14 +438,14 @@ component ConversationRow {
         x: root.width - Columns.last-button;
         y: (root.head - self.height) / 2;
         icon: IconName.ellipsis;
-        label: "More for " + root.row.text;
+        label: "More for " + root.entry.text;
         hint: "More";
         tip-leftward: true;
         clicked => {
             TimelineData.menu-right = self.absolute-position.x + self.width;
             TimelineData.menu-top = self.absolute-position.y;
             TimelineData.menu-bottom = self.absolute-position.y + self.height;
-            TimelineData.row-menu(root.row.id);
+            TimelineData.row-menu(root.entry.id);
         }
         reached => {
             root.reached();
@@ -454,12 +454,12 @@ component ConversationRow {
 }
 
 component PhraseRow {
-    in property <TimelineRow> row;
+    in property <TimelineRow> entry;
     callback reached();
     // The last one keeps the box's 7 px under it; one that stands alone has
     // a box of its own.
-    property <length> above: root.row.inside ? 0px : 3px;
-    property <length> below: !root.row.inside ? 3px : root.row.last ? 7px : 0px;
+    property <length> above: root.entry.inside ? 0px : 3px;
+    property <length> below: !root.entry.inside ? 3px : root.entry.last ? 7px : 0px;
     property <length> line: max(30px, words.height + 12px);
     // The first line's middle is the buttons' middle.
     property <length> middle: root.above + 15px;
@@ -467,13 +467,13 @@ component PhraseRow {
     preferred-height: self.min-height;
     max-height: self.min-height;
     accessible-role: list-item;
-    accessible-label: root.row.time + ", " + root.row.text + (root.row.badge != "" ? ", " + root.row.badge : "");
+    accessible-label: root.entry.time + ", " + root.entry.text + (root.entry.badge != "" ? ", " + root.entry.badge : "");
     BoxPart {
         width: 100%;
         height: 100%;
-        top: !root.row.inside;
-        bottom: root.row.last;
-        lit: root.row.inside;
+        top: !root.entry.inside;
+        bottom: root.entry.last;
+        lit: root.entry.inside;
     }
     Rectangle {
         x: Columns.icon;
@@ -481,16 +481,16 @@ component PhraseRow {
         width: root.width - self.x - 7px - Theme.hairline;
         height: root.line;
         border-radius: Theme.radius-compact;
-        background: root.row.on ? Theme.p.accent.with-alpha(0.08) : transparent;
+        background: root.entry.on ? Theme.p.accent.with-alpha(0.08) : transparent;
     }
     Checkbox {
         x: Columns.icon;
         y: root.middle - self.height / 2;
-        label: "Select: " + root.row.text;
-        checked: root.row.on;
+        label: "Select: " + root.entry.text;
+        checked: root.entry.on;
         controlled: true;
         toggled => {
-            TimelineData.tick(root.row.id);
+            TimelineData.tick(root.entry.id);
         }
         changed has-focus => {
             if self.has-focus {
@@ -502,43 +502,43 @@ component PhraseRow {
         x: Columns.time;
         y: root.middle - self.height / 2;
         width: 58px;
-        text: root.row.time;
+        text: root.entry.time;
         font-size: Theme.text-small;
         color: Theme.p.text-muted;
     }
     words := WrapLabel {
         x: Columns.said;
         y: root.above + 6px;
-        width: max(40px, (root.row.badge != "" ? mark.x : root.width - Columns.play) - 9px - self.x);
+        width: max(40px, (root.entry.badge != "" ? mark.x : root.width - Columns.play) - 9px - self.x);
         height: self.preferred-height;
-        text: root.row.text;
-        color: root.row.faint ? Theme.p.text-muted : Theme.p.text;
+        text: root.entry.text;
+        color: root.entry.faint ? Theme.p.text-muted : Theme.p.text;
     }
     mark := Badge {
-        visible: root.row.badge != "";
+        visible: root.entry.badge != "";
         x: root.width - Columns.play - 7px - self.width;
         y: root.middle - self.height / 2;
         width: self.preferred-width;
         height: 18px;
-        text: root.row.badge;
+        text: root.entry.badge;
     }
-    if root.row.has-sound: PlayButton {
+    if root.entry.has-sound: PlayButton {
         x: root.width - Columns.play;
         y: root.middle - self.height / 2;
-        row: root.row;
+        entry: root.entry;
         reached => {
             root.reached();
         }
     }
-    if root.row.can-edit: BareButton {
+    if root.entry.can-edit: BareButton {
         x: root.width - Columns.last-button;
         y: root.middle - self.height / 2;
         icon: IconName.pencil;
-        label: "Edit: " + root.row.text;
+        label: "Edit: " + root.entry.text;
         hint: "Edit";
         tip-leftward: true;
         clicked => {
-            TimelineData.edit(root.row.id);
+            TimelineData.edit(root.entry.id);
         }
         reached => {
             root.reached();
@@ -548,7 +548,7 @@ component PhraseRow {
 
 // "44 more phrases".
 component MoreRow {
-    in property <TimelineRow> row;
+    in property <TimelineRow> entry;
     callback reached();
     min-height: 34px;
     preferred-height: 34px;
@@ -557,7 +557,7 @@ component MoreRow {
         width: 100%;
         height: 100%;
         top: false;
-        bottom: root.row.last;
+        bottom: root.entry.last;
         lit: true;
     }
     Rectangle {
@@ -566,13 +566,13 @@ component MoreRow {
         width: more.preferred-width + 10px;
         height: 24px;
         accessible-role: button;
-        accessible-label: "Show " + root.row.text;
+        accessible-label: "Show " + root.entry.text;
         accessible-action-default => { press.activate(true); }
         press := Pressable {
             width: 100%;
             height: 100%;
             clicked => {
-                TimelineData.toggle(root.row.id);
+                TimelineData.toggle(root.entry.id);
             }
             changed has-focus => {
                 if self.has-focus {
@@ -582,7 +582,7 @@ component MoreRow {
             more := Label {
                 x: 5px;
                 y: (parent.height - self.height) / 2;
-                text: root.row.text;
+                text: root.entry.text;
                 font-size: Theme.text-button;
                 color: press.hovered || press.focus-visible ? Theme.p.accent-bright : Theme.p.text-muted;
             }
@@ -599,46 +599,46 @@ component MoreRow {
 // A dictation, a note or pasted audio, once, at the time it was made. Its
 // dashes set it apart from what was heard in the room.
 component DictationRow {
-    in property <TimelineRow> row;
+    in property <TimelineRow> entry;
     callback reached();
-    property <length> above: root.row.inside ? 4px : 0px;
-    property <length> below: root.row.inside ? (root.row.last ? 7px : 4px) : 0px;
+    property <length> above: root.entry.inside ? 4px : 0px;
+    property <length> below: root.entry.inside ? (root.entry.last ? 7px : 4px) : 0px;
     property <length> line: max(36px, words.height + 17px);
     property <length> middle: root.above + 18px;
-    property <length> left: root.row.inside ? Columns.icon : 0px;
-    property <length> right: root.row.inside ? 7px + Theme.hairline : 0px;
+    property <length> left: root.entry.inside ? Columns.icon : 0px;
+    property <length> right: root.entry.inside ? 7px + Theme.hairline : 0px;
     min-height: root.above + root.line + root.below;
     preferred-height: self.min-height;
     max-height: self.min-height;
     accessible-role: list-item;
-    accessible-label: tag.text + ", " + root.row.time + ", " + root.row.text + (root.row.badge != "" ? ", " + root.row.badge : "");
-    if root.row.inside: BoxPart {
+    accessible-label: tag.text + ", " + root.entry.time + ", " + root.entry.text + (root.entry.badge != "" ? ", " + root.entry.badge : "");
+    if root.entry.inside: BoxPart {
         width: 100%;
         height: 100%;
         top: false;
-        bottom: root.row.last;
+        bottom: root.entry.last;
         lit: true;
     }
     Dashes {
-        x: root.left + (root.row.inside ? 0px : 5px);
+        x: root.left + (root.entry.inside ? 0px : 5px);
         y: root.above;
-        width: root.width - root.left - root.right - (root.row.inside ? 0px : 10px);
+        width: root.width - root.left - root.right - (root.entry.inside ? 0px : 10px);
         height: Theme.hairline;
     }
     Dashes {
-        x: root.left + (root.row.inside ? 0px : 5px);
+        x: root.left + (root.entry.inside ? 0px : 5px);
         y: root.above + root.line - Theme.hairline;
-        width: root.width - root.left - root.right - (root.row.inside ? 0px : 10px);
+        width: root.width - root.left - root.right - (root.entry.inside ? 0px : 10px);
         height: Theme.hairline;
     }
-    if !root.row.inside: Dashes {
+    if !root.entry.inside: Dashes {
         down: true;
         x: 0px;
         y: 5px;
         width: Theme.hairline;
         height: root.line - 10px;
     }
-    if !root.row.inside: Dashes {
+    if !root.entry.inside: Dashes {
         down: true;
         x: root.width - Theme.hairline;
         y: 5px;
@@ -648,41 +648,41 @@ component DictationRow {
     Icon {
         x: Columns.icon;
         y: root.middle - self.height / 2;
-        name: root.row.tag == TimelineTag.note ? IconName.notebook-pen : root.row.tag == TimelineTag.audio ? IconName.file-audio : IconName.repeat;
+        name: root.entry.tag == TimelineTag.note ? IconName.notebook-pen : root.entry.tag == TimelineTag.audio ? IconName.file-audio : IconName.repeat;
         size: 15px;
-        colorize: root.row.tag == TimelineTag.note ? Theme.p.info : root.row.tag == TimelineTag.audio ? Theme.p.success : Theme.p.warning;
+        colorize: root.entry.tag == TimelineTag.note ? Theme.p.info : root.entry.tag == TimelineTag.audio ? Theme.p.success : Theme.p.warning;
     }
     Label {
         x: Columns.time;
         y: root.middle - self.height / 2;
-        width: root.row.inside ? 58px : 134px;
-        text: root.row.time;
+        width: root.entry.inside ? 58px : 134px;
+        text: root.entry.time;
         font-size: Theme.text-small;
         color: Theme.p.text-muted;
     }
     tag := Badge {
-        x: root.row.inside ? Columns.said : Columns.text;
+        x: root.entry.inside ? Columns.said : Columns.text;
         y: root.middle - self.height / 2;
         width: self.preferred-width;
         height: 18px;
-        text: root.row.tag == TimelineTag.note ? "Note" : root.row.tag == TimelineTag.audio ? "Pasted audio" : "Dictation";
-        kind: root.row.tag == TimelineTag.note ? BadgeKind.selected : root.row.tag == TimelineTag.audio ? BadgeKind.ready : BadgeKind.pending;
+        text: root.entry.tag == TimelineTag.note ? "Note" : root.entry.tag == TimelineTag.audio ? "Pasted audio" : "Dictation";
+        kind: root.entry.tag == TimelineTag.note ? BadgeKind.selected : root.entry.tag == TimelineTag.audio ? BadgeKind.ready : BadgeKind.pending;
     }
     words := WrapLabel {
         x: tag.x + tag.width + 8px;
         y: root.above + 8.5px;
-        width: max(40px, (root.row.badge != "" ? mark.x : history.x) - 9px - self.x);
+        width: max(40px, (root.entry.badge != "" ? mark.x : history.x) - 9px - self.x);
         height: self.preferred-height;
-        text: root.row.text;
-        color: root.row.faint ? Theme.p.text-muted : Theme.p.text;
+        text: root.entry.text;
+        color: root.entry.faint ? Theme.p.text-muted : Theme.p.text;
     }
     mark := Badge {
-        visible: root.row.badge != "";
+        visible: root.entry.badge != "";
         x: history.x - 9px - self.width;
         y: root.middle - self.height / 2;
         width: self.preferred-width;
         height: 18px;
-        text: root.row.badge;
+        text: root.entry.badge;
     }
     history := TextButton {
         x: root.width - Columns.play - 8px - self.width;
@@ -690,7 +690,7 @@ component DictationRow {
         width: self.preferred-width;
         text: "In History";
         clicked => {
-            TimelineData.in-history(root.row.id);
+            TimelineData.in-history(root.entry.id);
         }
         changed has-focus => {
             if self.has-focus {
@@ -698,10 +698,10 @@ component DictationRow {
             }
         }
     }
-    if root.row.has-sound: PlayButton {
+    if root.entry.has-sound: PlayButton {
         x: root.width - Columns.play;
         y: root.middle - self.height / 2;
-        row: root.row;
+        entry: root.entry;
         reached => {
             root.reached();
         }
@@ -709,22 +709,22 @@ component DictationRow {
 }
 
 component GapRow {
-    in property <TimelineRow> row;
+    in property <TimelineRow> entry;
     min-height: 28px;
     preferred-height: 28px;
     max-height: 28px;
     accessible-role: list-item;
-    accessible-label: root.row.text + ", " + root.row.time;
+    accessible-label: root.entry.text + ", " + root.entry.time;
     Mark {
         x: Columns.icon + 1.5px;
         y: (parent.height - self.height) / 2;
-        kind: root.row.mark;
+        kind: root.entry.mark;
     }
     Label {
         x: Columns.time;
         y: (parent.height - self.height) / 2;
         width: 134px;
-        text: root.row.time;
+        text: root.entry.time;
         font-size: Theme.text-small;
         color: Theme.p.text-muted;
     }
@@ -732,7 +732,7 @@ component GapRow {
         x: Columns.text;
         y: (parent.height - self.height) / 2;
         width: root.width - self.x - 9px;
-        text: root.row.text;
+        text: root.entry.text;
         font-size: Theme.text-small;
         color: Theme.p.text-muted;
     }
@@ -740,13 +740,13 @@ component GapRow {
 
 // A line the search found: a click goes to it.
 component FoundRow {
-    in property <TimelineRow> row;
+    in property <TimelineRow> entry;
     callback reached();
     min-height: max(36px, words.height + 17px);
     preferred-height: self.min-height;
     max-height: self.min-height;
     accessible-role: button;
-    accessible-label: root.row.time + ", " + root.row.text;
+    accessible-label: root.entry.time + ", " + root.entry.text;
     accessible-action-default => { press.activate(true); }
     BoxPart {
         width: 100%;
@@ -757,7 +757,7 @@ component FoundRow {
         width: 100%;
         height: 100%;
         clicked => {
-            TimelineData.open-found(root.row.id);
+            TimelineData.open-found(root.entry.id);
         }
         changed has-focus => {
             if self.has-focus {
@@ -768,24 +768,24 @@ component FoundRow {
             x: Columns.icon;
             y: 18px - self.height / 2;
             width: 149px;
-            text: root.row.time;
+            text: root.entry.time;
             font-size: Theme.text-small;
             color: Theme.p.text-muted;
         }
         words := WrapLabel {
             x: Columns.text;
             y: 8.5px;
-            width: max(40px, (root.row.badge != "" ? mark.x : root.width) - 9px - self.x);
+            width: max(40px, (root.entry.badge != "" ? mark.x : root.width) - 9px - self.x);
             height: self.preferred-height;
-            text: root.row.text;
+            text: root.entry.text;
         }
         mark := Badge {
-            visible: root.row.badge != "";
+            visible: root.entry.badge != "";
             x: root.width - 9px - self.width;
             y: 18px - self.height / 2;
             width: self.preferred-width;
             height: 18px;
-            text: root.row.badge;
+            text: root.entry.badge;
         }
         FocusRing {
             width: 100%;
@@ -796,11 +796,11 @@ component FoundRow {
 }
 
 component ListLine {
-    in property <TimelineRow> row;
+    in property <TimelineRow> entry;
     // A control in it took the keyboard focus, or the search led here: the
     // list shows it.
     callback reached();
-    property <bool> wanted: TimelineData.reveal != "" && TimelineData.reveal == root.row.id;
+    property <bool> wanted: TimelineData.reveal != "" && TimelineData.reveal == root.entry.id;
     changed wanted => {
         if root.wanted {
             root.reached();
@@ -811,28 +811,28 @@ component ListLine {
     max-height: self.min-height;
     layout := VerticalLayout {
         // 6 px between a box and the next.
-        padding-bottom: root.row.last ? 6px : 0px;
-        if root.row.kind == TimelineKind.conversation: ConversationRow {
-            row: root.row;
+        padding-bottom: root.entry.last ? 6px : 0px;
+        if root.entry.kind == TimelineKind.conversation: ConversationRow {
+            entry: root.entry;
             reached => { root.reached(); }
         }
-        if root.row.kind == TimelineKind.phrase: PhraseRow {
-            row: root.row;
+        if root.entry.kind == TimelineKind.phrase: PhraseRow {
+            entry: root.entry;
             reached => { root.reached(); }
         }
-        if root.row.kind == TimelineKind.more: MoreRow {
-            row: root.row;
+        if root.entry.kind == TimelineKind.more: MoreRow {
+            entry: root.entry;
             reached => { root.reached(); }
         }
-        if root.row.kind == TimelineKind.dictation: DictationRow {
-            row: root.row;
+        if root.entry.kind == TimelineKind.dictation: DictationRow {
+            entry: root.entry;
             reached => { root.reached(); }
         }
-        if root.row.kind == TimelineKind.gap: GapRow {
-            row: root.row;
+        if root.entry.kind == TimelineKind.gap: GapRow {
+            entry: root.entry;
         }
-        if root.row.kind == TimelineKind.found: FoundRow {
-            row: root.row;
+        if root.entry.kind == TimelineKind.found: FoundRow {
+            entry: root.entry;
             reached => { root.reached(); }
         }
     }
@@ -1245,8 +1245,8 @@ export component TimelinePage {
                     y: 0px;
                     width: list.width - Theme.scrollbar - 2px;
                     height: self.preferred-height;
-                    for row in TimelineData.rows: ListLine {
-                        row: row;
+                    for entry in TimelineData.rows: ListLine {
+                        entry: entry;
                         reached => {
                             list.show-row(self.y, self.height);
                         }
