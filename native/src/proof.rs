@@ -63,7 +63,7 @@ pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient:
         text: text.into(),
         main,
         hears: mark == Mark::Listening,
-        asks_when_away: false,
+        asks_when_away: true,
     }))
 }
 

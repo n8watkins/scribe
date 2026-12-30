@@ -5,9 +5,10 @@
 //! What each event says, and when, is decided in [`model`] with no toolkit
 //! in it. This side lives on the interface thread: it takes the events in
 //! (an engine thread hands them over through the event loop), gives each
-//! notice its own timer (5 seconds, an error 9; one with a button stays),
-//! keeps the quiet spell after a lost microphone, and runs "Transcribe
-//! anyway" on a thread of its own.
+//! notice its own timer (5 seconds, an error 9, an "Undo" 10; "Transcribe
+//! anyway" stays), keeps the quiet spell after a lost microphone, and runs
+//! "Transcribe anyway" on a thread of its own. A page says what it did
+//! itself with [`Toasts::say`] and [`Toasts::offer_undo`].
 #![forbid(unsafe_code)]
 
 pub mod engine;
@@ -45,8 +46,13 @@ fn with_center(run: impl FnOnce(&Rc<Center>)) {
     }
 }
 
+/// What an "Undo" does.
+type Undo = Box<dyn FnOnce()>;
+
 struct Center {
     stack: RefCell<Stack>,
+    /// What each "Undo" on screen does, by its notice's number.
+    undos: RefCell<HashMap<u64, Undo>>,
     gates: RefCell<Gates>,
     /// What the window shows, changed in place: a notice that stays keeps
     /// its row (and a screen reader does not hear it again).
@@ -69,6 +75,7 @@ impl Toasts {
     pub fn new(state: &ShellState) -> Self {
         let center = Rc::new(Center {
             stack: RefCell::default(),
+            undos: RefCell::default(),
             gates: RefCell::new(Gates::new()),
             items: Rc::new(VecModel::default()),
             timers: RefCell::default(),
@@ -111,6 +118,22 @@ impl Toasts {
     /// Takes in what an engine event means to the notices.
     pub fn hear(&self, heard: Heard) {
         self.0.hear(heard);
+    }
+
+    /// Shows what a page has to say that no engine event does.
+    pub fn say(&self, tone: Tone, message: impl Into<String>) {
+        self.0.push(Notice::new(tone, message));
+    }
+
+    /// Says that something was deleted, with "Undo" for 10 seconds
+    /// ([`model::UNDO_DURATION`]). `undo` runs on the interface thread, once,
+    /// when the button is used, and is dropped with the notice.
+    pub fn offer_undo(&self, message: impl Into<String>, undo: impl FnOnce() + 'static) {
+        let id = self.0.push(Notice {
+            action: Some(Action::Undo),
+            ..Notice::new(Tone::Success, message)
+        });
+        self.0.undos.borrow_mut().insert(id, Box::new(undo));
     }
 
     /// Shows the notices in `ui` and sends its buttons here.
@@ -184,7 +207,7 @@ impl Center {
         }
     }
 
-    fn push(self: &Rc<Self>, notice: Notice) {
+    fn push(self: &Rc<Self>, notice: Notice) -> u64 {
         let lifetime = notice.lifetime();
         let id = self.stack.borrow_mut().push(notice);
         if let Some(lifetime) = lifetime {
@@ -198,6 +221,7 @@ impl Center {
             self.timers.borrow_mut().insert(id, timer);
         }
         self.sync();
+        id
     }
 
     fn dismiss(&self, id: u64) {
@@ -212,11 +236,18 @@ impl Center {
             .borrow()
             .get(id)
             .and_then(|toast| toast.notice.action);
-        let Some(Action::TranscribeAnyway) = action else {
+        let Some(action) = action else {
             return;
         };
+        let undo = self.undos.borrow_mut().remove(&id);
         // Using the button dismisses its notice, as today.
         self.dismiss(id);
+        if action == Action::Undo {
+            if let Some(undo) = undo {
+                undo();
+            }
+            return;
+        }
         let Some(engine) = self.engine.borrow().clone() else {
             self.finish(Err(engine::not_ready()));
             return;
@@ -251,6 +282,7 @@ impl Center {
         let stack = self.stack.borrow();
         let ids: Vec<u64> = stack.toasts().iter().map(|toast| toast.id).collect();
         self.timers.borrow_mut().retain(|id, _| ids.contains(id));
+        self.undos.borrow_mut().retain(|id, _| ids.contains(id));
         for row in (0..self.items.row_count()).rev() {
             let shown = self.items.row_data(row).map(|item| row_id(&item));
             if shown.is_none_or(|id| !ids.contains(&id)) {

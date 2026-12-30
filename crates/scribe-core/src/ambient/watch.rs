@@ -34,6 +34,7 @@ type Apps = Arc<Mutex<Vec<String>>>;
 pub(super) struct Look {
     again: Sender<()>,
     apps: Apps,
+    asks_when_away: Arc<AtomicBool>,
 }
 
 impl Look {
@@ -48,22 +49,36 @@ impl Look {
         *lock(&self.apps) = users.iter().map(|user| user.name.clone()).collect();
         self.again();
     }
+
+    /// The setting: whether it asks if anybody is still there.
+    pub fn asks_when_away(&self, asks: bool) {
+        self.asks_when_away.store(asks, Ordering::SeqCst);
+        self.again();
+    }
 }
 
 /// What will look, once there is an engine.
 pub(super) struct Eyes {
     todo: Receiver<()>,
     apps: Apps,
+    asks_when_away: Arc<AtomicBool>,
 }
 
-pub(super) fn look() -> (Look, Eyes) {
+pub(super) fn look(asks_when_away: bool) -> (Look, Eyes) {
     let (again, todo) = bounded(1);
     let apps = Apps::default();
+    let asks_when_away = Arc::new(AtomicBool::new(asks_when_away));
     let look = Look {
         again,
         apps: Arc::clone(&apps),
+        asks_when_away: Arc::clone(&asks_when_away),
     };
-    (look, Eyes { todo, apps })
+    let eyes = Eyes {
+        todo,
+        apps,
+        asks_when_away,
+    };
+    (look, eyes)
 }
 
 impl Eyes {
@@ -105,9 +120,7 @@ impl Eyes {
             status,
             asked: question.map(|question| question.about),
             apps: lock(&self.apps).clone(),
-            // **The place for the away setting**: whether Scribe asks "Are you
-            // still here?".
-            asks_when_away: false,
+            asks_when_away: self.asks_when_away.load(Ordering::SeqCst),
         })
     }
 }

@@ -93,26 +93,33 @@ pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
             format!("Needs your answer: {app} is using the microphone"),
             Main::Answer,
         ),
-        (None, Status::Off) => (Mark::None, "Listening is off".into(), Main::TurnOn),
-        (None, Status::Starting) => (Mark::None, "Starting to listen".into(), Main::Pause),
-        (None, Status::Listening) => (
+        // Asked with the microphone open, so the mark stays the dot. Every
+        // click and key answers it.
+        (Some(About::StillThere { .. }), Status::Listening) => (
+            Mark::Listening,
+            "Listening: are you still here?".into(),
+            Main::Pause,
+        ),
+        (_, Status::Off) => (Mark::None, "Listening is off".into(), Main::TurnOn),
+        (_, Status::Starting) => (Mark::None, "Starting to listen".into(), Main::Pause),
+        (_, Status::Listening) => (
             Mark::Listening,
             format!("Listening{}", at("since")),
             Main::Pause,
         ),
-        (None, Status::Paused { until: None }) => (
+        (_, Status::Paused { until: None }) => (
             Mark::Paused,
             format!("Paused: you paused it{}", at("at")),
             Main::Resume,
         ),
-        (None, Status::Paused { until: Some(until) }) => (
+        (_, Status::Paused { until: Some(until) }) => (
             Mark::Paused,
             format!("Paused: you paused it until {}", clock(until)),
             Main::Resume,
         ),
         // The user chose to pause for the call, or it began a moment ago and
         // Scribe is about to ask.
-        (None, Status::Away(Away::Call)) => (
+        (_, Status::Away(Away::Call)) => (
             Mark::Paused,
             match known.apps {
                 [app] => format!("Paused: {app} is using the microphone"),
@@ -122,27 +129,25 @@ pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
             Main::Resume,
         ),
         // Its question was put away: a guest check only ends with an answer.
-        (None, Status::Away(Away::Guest)) => (
+        (_, Status::Away(Away::Guest)) => (
             Mark::Answer,
             "Needs your answer: paused for a guest".into(),
             Main::Answer,
         ),
-        (None, Status::Away(Away::Locked)) => (
+        (_, Status::Away(Away::Locked)) => (
             Mark::Away,
             format!("Away: PC locked{}", at("since")),
             Main::Pause,
         ),
-        (None, Status::Away(Away::NobodyAnswered)) => (
+        (_, Status::Away(Away::NobodyAnswered)) => (
             Mark::Away,
             format!("Away: nobody answered{}", at("at")),
             Main::Pause,
         ),
-        (None, Status::Problem(Problem::NotHearing(Reason::Asleep))) => {
+        (_, Status::Problem(Problem::NotHearing(Reason::Asleep))) => {
             (Mark::Away, "Away: the PC was asleep".into(), Main::Pause)
         }
-        (None, Status::Problem(problem)) => {
-            (Mark::Problem, problem_text(problem).into(), Main::Pause)
-        }
+        (_, Status::Problem(problem)) => (Mark::Problem, problem_text(problem).into(), Main::Pause),
     };
     Shown {
         mark,
@@ -196,6 +201,7 @@ mod tests {
     #[test]
     fn every_state_has_its_mark_its_words_and_its_button() {
         let call = |app: &str| Some(About::Call { app: app.into() });
+        let still_there = || Some(About::StillThere { by_voice: true });
         let paused = |until| Status::Paused { until };
         let silent = |reason| Status::Problem(Problem::NotHearing(reason));
         let call_away = Status::Away(Away::Call);
@@ -205,6 +211,8 @@ mod tests {
             (look(Status::Off, None, &[]), Mark::None, "Listening is off", Main::TurnOn),
             (look(Status::Starting, None, &[]), Mark::None, "Starting to listen", Main::Pause),
             (look(Status::Listening, None, &[]), Mark::Listening, "Listening since 9:00 AM", Main::Pause),
+            (look(Status::Listening, still_there(), &[]), Mark::Listening, "Listening: are you still here?", Main::Pause),
+            (look(silent(Reason::Muted), still_there(), &[]), Mark::Problem, "Hearing nothing: your microphone is muted", Main::Pause),
             (look(paused(None), None, &[]), Mark::Paused, "Paused: you paused it at 9:00 AM", Main::Resume),
             (look(paused(Some(TEN)), None, &[]), Mark::Paused, "Paused: you paused it until 10:00 AM", Main::Resume),
             (look(call_away, None, &["Discord"]), Mark::Paused, "Paused: Discord is using the microphone", Main::Resume),

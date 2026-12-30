@@ -8,7 +8,10 @@
 use std::time::Duration;
 
 use scribe_core::{
-    ambient::shown::{Main, Shown},
+    ambient::{
+        Stay,
+        shown::{Main, Shown},
+    },
     core::Core,
     dictation_worker::{self, Intent},
     host::Host,
@@ -34,6 +37,8 @@ pub enum TrayAction {
     PauseFor15Minutes,
     PauseForAnHour,
     PauseForGuest,
+    /// "Don't ask if I'm still here", for so long.
+    DontAsk(Stay),
     /// Only opens the Timeline's question, never deletes by itself.
     DeleteLastMinutes,
     OpenTimeline,
@@ -82,14 +87,19 @@ pub fn listening_menu(shown: &Shown) -> Vec<Line> {
     let item = |action, enabled| Line::Item { action, enabled };
     // Off there is nothing to pause, and a question comes first.
     let may_pause = matches!(shown.main, Main::Pause | Main::Resume);
-    // **The place for "Don't ask if I'm still here"**: with
-    // `shown.asks_when_away`, a separator, those words, and "For 1 hour",
-    // "For 2 hours" and "Until I lock the PC" go below the pauses.
-    let more = vec![
+    let mut more = vec![
         item(TrayAction::PauseFor15Minutes, may_pause),
         item(TrayAction::PauseForAnHour, may_pause),
         item(TrayAction::PauseForGuest, may_pause),
     ];
+    if shown.asks_when_away {
+        // Turned off, nobody is asked anyway.
+        let is_on = shown.main != Main::TurnOn;
+        let stays = [Stay::OneHour, Stay::TwoHours, Stay::UntilLocked];
+        more.push(Line::Separator);
+        more.push(Line::Words(DONT_ASK.into()));
+        more.extend(stays.map(|stay| item(TrayAction::DontAsk(stay), is_on)));
+    }
     vec![
         Line::Words(shown.text.clone()),
         item(TrayAction::Listening(shown.main), true),
@@ -102,6 +112,9 @@ pub fn listening_menu(shown: &Shown) -> Vec<Line> {
         Line::Separator,
     ]
 }
+
+/// Above the three choices of how long.
+const DONT_ASK: &str = "Don't ask if I'm still here";
 
 /// The Timeline, and its question about the last 10 minutes.
 const TIMELINE: &str = "timeline";
@@ -129,6 +142,9 @@ impl TrayAction {
             TrayAction::PauseFor15Minutes => "Pause for 15 minutes",
             TrayAction::PauseForAnHour => "Pause for 1 hour",
             TrayAction::PauseForGuest => "Pause for a guest",
+            TrayAction::DontAsk(Stay::OneHour) => "For 1 hour",
+            TrayAction::DontAsk(Stay::TwoHours) => "For 2 hours",
+            TrayAction::DontAsk(Stay::UntilLocked) => "Until I lock the PC",
             TrayAction::DeleteLastMinutes => "Delete the last 10 minutes...",
             TrayAction::OpenTimeline => "Open Timeline",
         }
@@ -189,6 +205,11 @@ pub fn perform(
         TrayAction::PauseForGuest => {
             if let Some(core) = core {
                 core.listening().someone_is_here();
+            }
+        }
+        TrayAction::DontAsk(stay) => {
+            if let Some(core) = core {
+                core.listening().stay(Some(stay));
             }
         }
         TrayAction::DeleteLastMinutes => open(host, Some(DELETE_LAST_MINUTES)),
@@ -398,6 +419,29 @@ mod tests {
                 "-",
             ]
         );
+    }
+
+    /// Only for whom Scribe asks, and not while listening is off.
+    #[test]
+    fn who_is_asked_can_say_not_to() {
+        let asks = |main| Shown {
+            asks_when_away: true,
+            ..shown("", main)
+        };
+        let listening = words(&listening_menu(&asks(Main::Pause)));
+        assert_eq!(
+            listening[6..11],
+            [
+                "  -",
+                "  (Don't ask if I'm still here)",
+                "  For 1 hour",
+                "  For 2 hours",
+                "  Until I lock the PC",
+            ]
+        );
+        assert_eq!(listening.len(), 14);
+        let off = words(&listening_menu(&asks(Main::TurnOn)));
+        assert_eq!(off[8], "  (For 1 hour)");
     }
 
     #[test]

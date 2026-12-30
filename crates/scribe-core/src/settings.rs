@@ -294,6 +294,10 @@ pub struct AppSettings {
     pub listening_mark_x: Option<i32>,
     #[serde(default)]
     pub listening_mark_y: Option<i32>,
+    /// All-day listening asks whether anybody is still there when nobody uses
+    /// the PC. Off, it rests only while the PC is locked. No page has it yet.
+    #[serde(default = "default_listening_asks_when_away")]
+    pub listening_asks_when_away: bool,
     pub hotkeys: HotkeySettings,
 }
 
@@ -352,6 +356,11 @@ fn default_silence_auto_stop_enabled() -> bool {
 
 /// A microphone that is open all day is never open unseen by default.
 fn default_show_listening_mark() -> bool {
+    true
+}
+
+/// The one that records less, also in a file from before there was a choice.
+fn default_listening_asks_when_away() -> bool {
     true
 }
 
@@ -988,6 +997,7 @@ impl Default for AppSettings {
             show_listening_mark: default_show_listening_mark(),
             listening_mark_x: None,
             listening_mark_y: None,
+            listening_asks_when_away: default_listening_asks_when_away(),
             hotkeys: HotkeySettings::default(),
         }
     }

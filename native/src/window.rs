@@ -441,6 +441,7 @@ fn icon(name: &str) -> IconName {
         "cloud" => IconName::Cloud,
         "plug" => IconName::Plug,
         "chart" => IconName::Chart,
+        "timeline" => IconName::Timeline,
         "shield-check" => IconName::ShieldCheck,
         "palette" => IconName::Palette,
         "sliders" => IconName::Sliders,
@@ -539,6 +540,9 @@ pub struct MainWindow {
 struct Inner {
     window: RefCell<Option<ScribeWindow>>,
     dev: bool,
+    /// The sidebar also has the pages still being built
+    /// ([`MainWindow::show_unfinished_pages`]).
+    unfinished_pages: Cell<bool>,
     page: Cell<Page>,
     landed_on: RefCell<String>,
     hits: RefCell<Vec<&'static Entry>>,
@@ -736,6 +740,7 @@ impl MainWindow {
         let inner = Rc::new(Inner {
             window: RefCell::new(None),
             dev,
+            unfinished_pages: Cell::new(false),
             page: Cell::new(Page::Home),
             landed_on: RefCell::default(),
             hits: RefCell::default(),
@@ -1029,6 +1034,13 @@ impl MainWindow {
             );
         }
         Self { inner }
+    }
+
+    /// The sidebar also has the pages still being built, from the window's
+    /// next opening on: a test copy started with `--unfinished-pages`
+    /// (`ThisCopy::unfinished_pages`). Without this call nothing opens one.
+    pub fn show_unfinished_pages(&self) {
+        self.inner.unfinished_pages.set(true);
     }
 
     /// The window as the host reaches it from any thread.
@@ -1453,14 +1465,20 @@ impl Inner {
         }
     }
 
-    /// The sidebar's groups now.
+    /// The sidebar's groups in this copy.
     fn groups(&self) -> ModelRc<NavGroup> {
-        nav_model(nav::groups(self.look.borrow().developer))
+        let developer = self.look.borrow().developer;
+        nav_model(if self.unfinished_pages.get() {
+            nav::groups_with_unfinished(developer)
+        } else {
+            nav::groups(developer)
+        })
     }
 
-    /// Whether the sidebar has `page` now; no other page opens.
+    /// Whether this copy's sidebar has `page`; no other page opens.
     fn in_sidebar(&self, page: Page) -> bool {
         nav::shown(page, self.look.borrow().developer)
+            || (self.unfinished_pages.get() && nav::unfinished(page))
     }
 
     fn set_look(&self, look: Look) {

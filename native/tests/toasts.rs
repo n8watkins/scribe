@@ -3,12 +3,15 @@
 //! notice appears with today's words and is said as a live region, the
 //! "Notifications" setting turns off what it turns off today, at most two
 //! show, each goes after its time (the clock is driven, never slept on),
-//! "Transcribe anyway" works by keyboard, by mouse and by a screen reader,
+//! "Transcribe anyway" works by keyboard, by mouse and by a screen reader, a
+//! page's own notice can offer "Undo" for 10 seconds,
 //! Escape dismisses, Ctrl+K works from a notice's button, a notice never
 //! takes the focus from what the user is typing in and never leaves it on
 //! nothing, and a window opened again does not say its notices twice. One
 //! test, so the testing backend is set up once.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +25,7 @@ use scribe_native::{
     toasts::{
         Toasts,
         fixtures::{self as f, FixtureToasts},
-        model::Transcribed,
+        model::{Tone, Transcribed},
     },
     window::MainWindow,
 };
@@ -420,6 +423,52 @@ fn the_notices_follow_the_engine_and_never_take_the_focus() {
         clear(&toasts);
     }
     assert_eq!(engine.calls(), 3, "the replacement ran the button");
+
+    // ---- a page's own notices: words alone, and "Undo" for 10 seconds,
+    // which runs once ----
+    toasts.say(Tone::Error, "The note could not be saved.");
+    slint::platform::update_timers_and_animations();
+    assert!(shows(&ui, "The note could not be saved."));
+    assert!(button(&ui, "Undo").is_none());
+    clear(&toasts);
+    let undone = Rc::new(RefCell::new(Vec::new()));
+    let offer_undo = |name: &'static str| {
+        let undone = undone.clone();
+        toasts.offer_undo(format!("{name} deleted."), move || {
+            undone.borrow_mut().push(name);
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    offer_undo("One");
+    assert_eq!(
+        notice(&ui, "One deleted.")
+            .unwrap()
+            .accessible_live_region(),
+        Some(AccessibleLiveness::Polite)
+    );
+    advance(Duration::from_millis(9_500));
+    assert!(shows(&ui, "One deleted."), "Undo went before its time");
+    // By keyboard: past Dismiss to the button.
+    shift_tab(&ui);
+    shift_tab(&ui);
+    press(&ui, Key::Return);
+    assert_eq!(*undone.borrow(), ["One"]);
+    assert!(!shows(&ui, "One deleted."), "the used notice stayed");
+    // Not used: it goes, and nothing is undone.
+    offer_undo("Two");
+    advance(Duration::from_millis(10_100));
+    assert!(!shows(&ui, "Two deleted."), "Undo stayed past its time");
+    // Two deletes, each with its own Undo.
+    offer_undo("Three");
+    offer_undo("Four");
+    let first = toasts.toasts()[0].id;
+    toasts.act(first);
+    toasts.act(first);
+    assert_eq!(*undone.borrow(), ["One", "Three"]);
+    assert!(shows(&ui, "Four deleted."));
+    clear(&toasts);
+    assert_eq!(*undone.borrow(), ["One", "Three"], "a dismissed Undo ran");
+    assert_eq!(engine.calls(), 3, "Undo ran the other button");
 
     // ---- closed and opened again: the notices on screen are shown but not
     // said again; a new one is ----

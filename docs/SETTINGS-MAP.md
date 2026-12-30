@@ -184,7 +184,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
     When Windows chooses (`selectedMicId` is `null`), it takes a new default microphone at once.
   - While the engine is open, Windows tells it of the lock, other users, sleep, the screen and the default microphone (`ambient/pc.rs`, `platform/windows/pc_state.rs`).
     A locked PC, another user and sleep close the microphone; when that is over it opens again only if listening was on, so Paused stays paused.
-    The screen going off pauses nothing by itself.
+    The screen going off pauses nothing by itself, but Scribe asks whether anybody is still there (next section).
   - Another app that has the microphone closes it too, until everyone agreed or the app is done (`ambient/calls.rs`, `platform/windows/mic_users.rs`).
     What was heard since the app opened it is erased unless everyone agreed.
     Scribe's own dictation is never such an app.
@@ -200,6 +200,24 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Implications:
   - The place is where the user dragged the mark, in physical pixels; without one it is left of the pill's own first place.
   - A monitor that is gone loses nothing: the mark goes back to its saved place once the monitor is there again.
+
+### All-day listening asks when you're away (`listeningAsksWhenAway`)
+
+- Connects to: the away rule of the all-day listening engine (`crates/scribe-ambient/src/still_there.rs`).
+- On by default, and no page has it yet.
+  Like everything of all-day listening it does nothing until the pages exist.
+- On:
+  - After 20 minutes without keyboard or mouse, or when the screen goes off, Scribe asks whether anybody is still there.
+    Without an answer in 2 minutes the microphone closes, and the next key or mouse movement opens it again if listening was on.
+  - A key, the mouse, a dictation or a button in Scribe is an answer.
+    Saying exactly "keep listening" is one too, three times in a row at most; it needs the speech model that is loaded for dictation.
+  - A game controller and a video that plays are not counted as using the PC.
+  - "I'm staying" and a call everyone agreed to hold the question back.
+  - What nobody confirmed is labeled "Not at the PC" on the Timeline.
+  - Scribe asks Windows for the time of the last input, and only when somebody may have to be asked, while a question waits, or while the user is away.
+- Off: listening rests only while the PC is locked, another user is at it, or it sleeps.
+  Nothing is asked, and Windows is never asked for the last input.
+- A change works at once, also while a question waits.
 
 ### All-day listening and Delete the last 10 minutes (`hotkeys.toggleListening`, `hotkeys.deleteLastMinutes`)
 

@@ -157,6 +157,33 @@ fn a_guest_and_a_locked_pc_are_told_apart() {
     bench.core().shutdown();
 }
 
+/// The microphone is open while it asks, so the mark stays the blue dot.
+#[test]
+fn being_asked_whether_anybody_is_there_changes_only_the_words() {
+    let bench = Bench::new();
+    let _quiet = Quiet::in_the_room(&bench);
+    bench.listen();
+    let listening = bench.core().listening();
+    listening.click(Main::TurnOn);
+    let shown = bench.shows(Mark::Listening, "Listening since");
+    assert!(shown.asks_when_away);
+    // Later than the click, which was a sign of the user.
+    thread::sleep(Duration::from_millis(300));
+    *lock(&bench.room.left) = Some((Instant::now(), MINUTE));
+    bench.room.tell(PcEvent::ScreenOff);
+    let shown = bench.shows(Mark::Listening, "Listening: are you still here?");
+    assert!(shown.hears && shown.main == Main::Pause);
+    let patch = serde_json::json!({ "listeningAsksWhenAway": false });
+    crate::settings_store::patch_settings_now(bench.core(), patch.as_object().unwrap()).unwrap();
+    let shown = bench.shows(Mark::Listening, "Listening since");
+    until("the menu hears of the setting", || {
+        let last = bench.told().pop().flatten();
+        last.is_some_and(|shown| !shown.asks_when_away)
+    });
+    assert!(shown.hears);
+    bench.core().shutdown();
+}
+
 /// The setup taken back while it runs.
 #[test]
 fn nothing_is_shown_once_it_is_not_set_up() {

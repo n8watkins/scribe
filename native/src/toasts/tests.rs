@@ -327,6 +327,11 @@ fn notices_stay_five_seconds_errors_nine_and_a_button_until_used() {
         ..Notice::new(Tone::Info, "a")
     };
     assert_eq!(offer.lifetime(), None);
+    let undo = Notice {
+        action: Some(Action::Undo),
+        ..Notice::new(Tone::Success, "a")
+    };
+    assert_eq!(undo.lifetime(), Some(Duration::from_secs(10)));
 }
 
 fn messages(stack: &Stack) -> Vec<&str> {
@@ -359,8 +364,23 @@ fn the_stack_keeps_two_and_drops_the_oldest_plain_notice() {
     stack.push(offer("newer"));
     assert_eq!(messages(&stack), ["b", "newer"]);
 
+    // Two deletes can both be undone, and neither replaces the offer.
+    let undo = |message: &str| Notice {
+        action: Some(Action::Undo),
+        ..Notice::new(Tone::Success, message)
+    };
+    stack.push(undo("first"));
+    assert_eq!(messages(&stack), ["newer", "first"]);
+    let mut undos = Stack::default();
+    undos.push(undo("first"));
+    undos.push(Notice::new(Tone::Info, "plain"));
+    undos.push(undo("second"));
+    assert_eq!(messages(&undos), ["first", "second"]);
+
     // Dismissed by number, once.
-    let id = stack.toasts()[0].id;
+    stack.push(Notice::new(Tone::Info, "plain"));
+    assert_eq!(messages(&stack), ["newer", "first"]);
+    let id = stack.toasts()[1].id;
     assert!(stack.dismiss(id));
     assert!(!stack.dismiss(id));
     assert_eq!(messages(&stack), ["newer"]);
