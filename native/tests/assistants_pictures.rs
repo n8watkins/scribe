@@ -1,8 +1,8 @@
 //! The golden pictures of the Assistants page: the whole main window on
 //! Assistants, in Midnight and Pewter, drawn headless by Slint's software
 //! renderer in the bundled Inter, on the fixture engine (invented names and
-//! notes, nothing real is read), in a copy that shows unfinished pages,
-//! against `native/tests/assistants-goldens/<scene>-<theme>.png`. The same
+//! notes, nothing real is read), against
+//! `native/tests/assistants-goldens/<scene>-<theme>.png`. The same
 //! pattern and tolerance as General's (`tests/general_pictures.rs`): a pixel
 //! differs when a channel moves by more than 8 of 255, and a picture fails
 //! when more than 0.1% of its pixels do.
@@ -361,7 +361,6 @@ fn open_scene(
     size: (u32, u32),
 ) -> (MainWindow, Rc<MinimalSoftwareWindow>) {
     let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-    main.show_unfinished_pages();
     // The fixture's 10:21 PM is 2:21 PM on the page.
     main.set_assistants_zone(Zone::Fixed(
         chrono::FixedOffset::west_opt(8 * 3600).expect("a zone"),

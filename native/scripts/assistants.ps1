@@ -2,8 +2,7 @@
 # 7), on a hosted Windows runner: the release exe's real window on the
 # fixture engine (`--frame-proof`: invented assistants and notes, nothing
 # added, copied, opened or deleted for real, every command it hears written
-# to assistants-calls.txt, a key never), started with `--unfinished-pages` as
-# no user's copy shows the page yet. Driven with real keys and mouse
+# to assistants-calls.txt, a key never). Driven with real keys and mouse
 # (SendInput) and read back through UI Automation and the screen.
 #
 #   H  the page empty and with four assistants; adding one by keyboard, the
@@ -11,7 +10,7 @@
 #      again with a new key; Everything asked first, and the level put back
 #      on cancel; Disconnect asked first; Open and Undo with its answers;
 #      Review opening Words at its Suggestions card;
-#      the taken connection; and a copy without the flag has no such page;
+#      the taken connection; and the settings search opening the page;
 #   K  every control named, and the Tab order there and back;
 #   P  no key in any evidence, tree, journal or log of the run;
 #   M  memory: the page open, reopened five times, left, and the window
@@ -55,7 +54,6 @@ $report = [ordered]@{
 
 # ---- the page ------------------------------------------------------------------
 # Named as a screen reader names them (tests/assistants.rs checks the same).
-$AS_FLAG = @("--unfinished-pages")
 $AS_ADD = "Add assistant"
 $AS_KIND = "Which assistant?"
 $AS_WAITING = "Waiting for its first start"
@@ -106,7 +104,7 @@ function Picture($h, [string]$name) { Shot-Client $h $name | ForEach-Object { $_
 
 # ---- the proofs ------------------------------------------------------------------
 function Run-Proofs {
-  Start-Shell "assistants" "" $AS_FLAG
+  Start-Shell "assistants"
   $h = Wait-Window; Start-Sleep -Seconds 3
   Request "size 1120 760"
   [void](Bring-Front $h)
@@ -342,10 +340,23 @@ function Run-Proofs {
       "said once it is so" = $said
     })
   }
+
+  Try-Check "H" "search" "The settings search finds the page by what connects there" {
+    $ways = [ordered]@{}
+    foreach ($word in @("assistants", "claude", "codex", "mcp")) {
+      Open-Page $h "Home"
+      Press K @("Ctrl"); Type-Keys $word; Start-Sleep -Milliseconds 800
+      $first = "$(Find-All $h "ListItem" | Select-Object -First 1 | ForEach-Object { $_.Current.Name })"
+      Press Enter; Start-Sleep -Milliseconds 500
+      $title = Page-Title $h
+      $ways["'$word' and Enter open it"] = @(($title -eq "Assistants"), "the first result: '$first'; the page: '$title'")
+    }
+    Check-All "search" "The settings search finds the page by what connects there" $ways
+  }
   Stop-Shell
 
   Try-Check "M" "memory" "Memory: Assistants open, after reopening it five times, on another page, the window closed" {
-    Start-Shell "memory" "" $AS_FLAG
+    Start-Shell "memory"
     $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
     Request "assistants scene many"
     Open-Page $hm "Assistants"
@@ -369,23 +380,6 @@ function Run-Proofs {
       "at most $AS_MEMORY_CLOSED_MB MB with the window closed" = @(($null -ne $m4.privateWorkingSetMb -and $m4.privateWorkingSetMb -le $AS_MEMORY_CLOSED_MB), "$($m4.privateWorkingSetMb) MB")
       "the window was gone after Close" = (-not $m4.windowExists)
     }) (($report.memory | ForEach-Object { "$($_.point): commit $($_.privateBytesMb) MB" }) -join "; ") "M"
-  }
-  Stop-Shell
-
-  Try-Check "H" "hidden" "A copy started without --unfinished-pages has no Assistants page" {
-    Start-Shell "hidden"
-    $hh = Wait-Window; Start-Sleep -Seconds 3
-    [void](Bring-Front $hh)
-    $backup = [bool](Entry $hh "GitHub backup")
-    $entry = [bool](Entry $hh "Assistants")
-    Press K @("Ctrl"); Type-Keys "assistants"; Start-Sleep -Milliseconds 800
-    $found = @(foreach ($e in (All-Els $hh)) { try { $n = $e.Current.Name; if ($n -like "*Assistants*" -and (Type-Name $e) -ne "Edit") { $n } } catch {} })
-    Picture $hh "hidden"
-    Check-All "hidden" "A copy started without --unfinished-pages has no Assistants page" ([ordered]@{
-      "the sidebar was read (GitHub backup is in it)" = $backup
-      "it has no Assistants entry" = (-not $entry)
-      "the search finds none" = @(($found.Count -eq 0), $(if ($found.Count) { $found -join "; " } else { "nothing so named" }))
-    })
   }
   Stop-Shell
 }
