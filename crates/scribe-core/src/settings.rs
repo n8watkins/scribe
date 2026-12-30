@@ -183,6 +183,12 @@ pub struct AppSettings {
     /// The same for the audio of notes, whose text usually stays.
     #[serde(default)]
     pub notes_audio_retention_days: AudioRetention,
+    /// "Keep usage stats": daily totals of what was dictated and the apps it
+    /// was pasted into (`usage_stats`), and how often each hotkey is used
+    /// (`hotkey_uses`). They never leave this computer. Off, nothing more is
+    /// recorded; what there is stays until the user deletes it.
+    #[serde(default = "default_keep_usage_stats")]
+    pub keep_usage_stats: bool,
     /// Auto-prune saved notes (`is_note = 1`) older than N days. Unlike
     /// dictation transcripts, notes are deliberate saves, so this defaults to
     /// `None` (keep forever) and the user opts in. Same allowed values as
@@ -335,6 +341,10 @@ fn default_silence_auto_stop_ms() -> u32 {
 }
 
 fn default_keep_model_loaded() -> bool {
+    true
+}
+
+fn default_keep_usage_stats() -> bool {
     true
 }
 
@@ -902,6 +912,7 @@ impl Default for AppSettings {
             history_retention_days: None,
             history_audio_retention_days: AudioRetention::Days(30),
             notes_audio_retention_days: AudioRetention::Days(30),
+            keep_usage_stats: default_keep_usage_stats(),
             notes_retention_days: None,
             notes_analysis_enabled: false,
             notes_analysis_prompt: default_notes_analysis_prompt(),

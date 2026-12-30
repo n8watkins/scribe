@@ -449,6 +449,7 @@ impl Shell {
             danger,
             start_on_cancel,
             busy: false,
+            option: Default::default(),
         };
         with_frame(|frame| {
             frame.ask(

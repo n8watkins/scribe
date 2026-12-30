@@ -186,6 +186,12 @@ impl Backend {
         }
     }
 
+    /// The paste target recorded at the dictation's stop, which stays for
+    /// [`Self::take_paste_target`].
+    pub(crate) fn paste_target(&self) -> Option<output::StopTarget> {
+        self.paste_target.lock().ok().and_then(|slot| *slot)
+    }
+
     /// Takes the paste target recorded at the dictation's stop (consumed once).
     pub fn take_paste_target(&self) -> Option<output::StopTarget> {
         self.paste_target

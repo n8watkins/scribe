@@ -207,6 +207,12 @@ pub fn capture_endpoint_muted(
     Ok(None)
 }
 
+/// The name a program gives itself in its file: `None` outside Windows.
+#[cfg(not(windows))]
+pub fn file_description(_program: &std::path::Path) -> Option<String> {
+    None
+}
+
 /// The paste shortcut, as the user presses it here, for messages that ask
 /// the user to paste themselves.
 pub const PASTE_SHORTCUT: &str = if cfg!(target_os = "macos") {

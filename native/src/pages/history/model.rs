@@ -420,7 +420,7 @@ impl HistoryModel {
         } else {
             Confirm {
                 title: "Clear transcript history?".into(),
-                message: "This permanently deletes every saved dictation on this device, with its audio, plus the Last Transcript Buffer, failed recordings and copies opened in an editor. Your notes are kept. This can't be undone.".into(),
+                message: "This permanently deletes every saved dictation on this device, with its audio, plus the Last Transcript Buffer, failed recordings and copies opened in an editor. Your notes are kept, and so are the usage stats, which Your data can delete. This can't be undone.".into(),
                 confirm: "Clear history".into(),
             }
         }

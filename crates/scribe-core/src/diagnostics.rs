@@ -76,6 +76,8 @@ const SETTINGS_ALLOW_LIST: &[&str] = &[
     "notesRetentionDays",
     "historyAudioRetentionDays",
     "notesAudioRetentionDays",
+    // Whether they are kept; what they hold is never in a report.
+    "keepUsageStats",
     "notesAnalysisEnabled",
     "fillerSuppressionEnabled",
     "fillerPauseThresholdMs",

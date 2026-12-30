@@ -3683,6 +3683,12 @@ mod tests {
             let db = test.core.backend().db().unwrap();
             db.save_last_transcript(&hello()).unwrap();
         }
+        let usage = || {
+            let stats = crate::usage_stats::read(&test.core).unwrap();
+            (stats.totals, stats.app_names)
+        };
+        let counted = usage();
+        assert!(!counted.0.is_empty());
         // The buffer's `hello` has no recording of its own and is newer.
         let system = FakeSystem::new(&test.host);
         let result = paste_last_audio_in(&test.core, &system).unwrap();
@@ -3721,6 +3727,8 @@ mod tests {
         assert!(system
             .calls()
             .contains(&Sys::LendClipboardText("hello".into())));
+        // It is no new dictation, nor another use of an app.
+        assert_eq!(usage(), counted);
         test.core.shutdown();
     }
 

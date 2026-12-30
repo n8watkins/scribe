@@ -126,6 +126,14 @@ impl Task {
         self.change(|m| m.switch_backup = backup);
     }
 
+    /// Deletes the usage stats: what to say when that failed.
+    fn delete_usage_stats(&self) -> Option<String> {
+        let error = self.engine.delete_usage_stats().err()?;
+        log::warn!("Could not delete the usage stats. {}", error.message);
+        let why = error_text(&error);
+        Some(format!("The usage stats could not be deleted. {why}"))
+    }
+
     /// Stores the change and shows the answer.
     fn save(&self, save: Save) {
         self.saved(save, self.engine.set(save.change));
@@ -574,11 +582,32 @@ impl YourDataController {
         });
     }
 
-    /// "Clear history" in the dialog: `done` runs on the job thread with
-    /// whether it worked, also when the page closed meanwhile; a failure
-    /// stays on the card's error line. It can wait behind the page's other
-    /// work; what is dictated meanwhile stays.
-    pub fn clear_history(&self, done: impl FnOnce(bool) + Send + 'static) {
+    /// "Delete usage stats" in the dialog: as [`Self::clear_history`].
+    pub fn delete_usage_stats(&self, done: impl FnOnce(bool) + Send + 'static) {
+        self.change(|m| {
+            m.deleting_stats = true;
+            m.data_error = None;
+        });
+        self.run_delete(move |task| {
+            let error = task.delete_usage_stats();
+            task.change(|m| {
+                m.deleting_stats = false;
+                if error.is_some() {
+                    m.data_error = error.clone();
+                }
+            });
+            task.measure();
+            done(error.is_none());
+            error
+        });
+    }
+
+    /// "Clear history" in the dialog, and the usage stats once that worked
+    /// when they were chosen too (`stats_too`): `done` runs on the job
+    /// thread with whether it worked, also when the page closed meanwhile; a
+    /// failure stays on the card's error line. It can wait behind the page's
+    /// other work; what is dictated meanwhile stays.
+    pub fn clear_history(&self, stats_too: bool, done: impl FnOnce(bool) + Send + 'static) {
         let confirmed = Utc::now();
         self.change(|m| {
             m.clearing_history = true;
@@ -589,18 +618,25 @@ impl YourDataController {
             if let Err(error) = &result {
                 log::warn!("Could not clear the history. {}", error.message);
             }
-            let ok = result.is_ok();
-            let error = result.err().map(|error| {
-                let why = error_text(&error);
-                format!("The transcript history could not be cleared. {why}")
-            });
+            let cleared = result.is_ok();
+            let error = match result {
+                Ok(()) if stats_too => task.delete_usage_stats(),
+                Ok(()) => None,
+                Err(error) => {
+                    let why = error_text(&error);
+                    Some(format!(
+                        "The transcript history could not be cleared. {why}"
+                    ))
+                }
+            };
+            let ok = error.is_none();
             task.change(|m| {
                 m.clearing_history = false;
                 if error.is_some() {
                     m.data_error = error.clone();
                 }
             });
-            if ok {
+            if cleared {
                 // Today's `actions.refresh()` after the clear, for what this
                 // page shows of it: the settings.
                 let _ = task.reload();

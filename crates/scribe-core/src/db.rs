@@ -25,6 +25,7 @@ const NOTES_MIGRATION: &str = include_str!("../migrations/003_notes.sql");
 const NOTE_ANALYSIS_MIGRATION: &str = include_str!("../migrations/004_note_analysis.sql");
 const RECORDING_TIMES_MIGRATION: &str = include_str!("../migrations/005_recording_times.sql");
 const ASSISTANTS_MIGRATION: &str = include_str!("../migrations/006_assistants.sql");
+const USAGE_STATS_MIGRATION: &str = include_str!("../migrations/007_usage_stats.sql");
 const SETTINGS_KEY: &str = "app_settings";
 /// Where a corrupt `app_settings` value is preserved before self-healing to
 /// defaults. Fixed (not timestamped) so it can never accumulate without bound.
@@ -35,7 +36,7 @@ const GITHUB_SYNC_ACTIVITY_KEY: &str = "github_sync_activity";
 /// The last backup that worked, in the same form.
 const GITHUB_LAST_SUCCESS_KEY: &str = "github_last_successful_sync";
 /// When hotkey uses began to be counted (RFC 3339), written by migration 5.
-const HOTKEY_USES_SINCE_KEY: &str = "hotkey_uses_since";
+pub(crate) const HOTKEY_USES_SINCE_KEY: &str = "hotkey_uses_since";
 /// How long a read or a write waits for another program that holds the
 /// database.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -378,21 +379,33 @@ impl Database {
     /// when another program holds the database: whoever needs it next here
     /// waits for this too, and a count is not worth that.
     pub fn count_hotkey_use(&self, day: NaiveDate, action: HotkeyUse) -> Result<(), CommandError> {
+        self.without_long_wait(|conn| {
+            conn.execute(
+                "INSERT INTO hotkey_uses (date, action, uses) VALUES (?1, ?2, 1)
+                 ON CONFLICT(date, action) DO UPDATE SET uses = uses + 1",
+                params![day.to_string(), enum_to_json_string(&action)],
+            )
+            .map_err(CommandError::database)
+        })?;
+        Ok(())
+    }
+
+    /// Runs `count`, which gives up soon when another program holds the
+    /// database.
+    pub(crate) fn without_long_wait<T>(
+        &self,
+        count: impl FnOnce(&Connection) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         // The caller has the database to itself, so no one else runs with
         // the short limit.
         self.conn
             .busy_timeout(COUNT_BUSY_TIMEOUT)
             .map_err(CommandError::database)?;
-        let counted = self.conn.execute(
-            "INSERT INTO hotkey_uses (date, action, uses) VALUES (?1, ?2, 1)
-             ON CONFLICT(date, action) DO UPDATE SET uses = uses + 1",
-            params![day.to_string(), enum_to_json_string(&action)],
-        );
+        let counted = count(&self.conn);
         self.conn
             .busy_timeout(BUSY_TIMEOUT)
             .map_err(CommandError::database)?;
-        counted.map_err(CommandError::database)?;
-        Ok(())
+        counted
     }
 
     /// How often each hotkey was used per day, from `from` on, oldest first.
@@ -2062,7 +2075,7 @@ impl Database {
         Ok(self.get_setting_value(SETTINGS_KEY)?.is_some())
     }
 
-    fn get_setting_value(&self, key: &str) -> Result<Option<String>, CommandError> {
+    pub(crate) fn get_setting_value(&self, key: &str) -> Result<Option<String>, CommandError> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
                 row.get(0)
@@ -2090,13 +2103,16 @@ impl Database {
 /// The schema version this build writes, stored in `PRAGMA user_version`.
 /// Versions 1 to 4 are the four files in `migrations/`; a later migration gets
 /// the next number and an entry in [`LATER_MIGRATIONS`].
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 
 /// Migrations after the version-4 baseline, as `(version, sql)`. Each runs in
 /// its own transaction together with the `user_version` bump, so an
 /// interrupted migration rolls back and runs again on the next launch.
-const LATER_MIGRATIONS: &[(i32, &str)] =
-    &[(5, RECORDING_TIMES_MIGRATION), (6, ASSISTANTS_MIGRATION)];
+const LATER_MIGRATIONS: &[(i32, &str)] = &[
+    (5, RECORDING_TIMES_MIGRATION),
+    (6, ASSISTANTS_MIGRATION),
+    (7, USAGE_STATS_MIGRATION),
+];
 
 /// Brings the database up to [`SCHEMA_VERSION`].
 ///
@@ -2185,7 +2201,7 @@ fn upgrade_to(
     Ok(())
 }
 
-fn run_in_transaction(
+pub(crate) fn run_in_transaction(
     conn: &Connection,
     work: impl FnOnce(&Connection) -> rusqlite::Result<()>,
 ) -> Result<(), CommandError> {
@@ -2566,6 +2582,7 @@ mod tests {
     use crate::sync_history::SyncSource;
     use crate::transcript::Transcript;
     use crate::transcript::TranscriptOrigin;
+    use crate::usage_stats::tests::have_secrets;
     use chrono::Duration;
 
     fn transcript_with_text(text: &str) -> Transcript {
@@ -3464,6 +3481,111 @@ mod tests {
         assert_eq!(db.assistant_by_key(&key).unwrap(), Some(assistant));
     }
 
+    /// The history a version 6 Scribe leaves at `path`, with an entry and an
+    /// assistant.
+    fn version_6_history(path: &Path) -> Transcript {
+        let entry = version_5_history(path);
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(ASSISTANTS_MIGRATION).unwrap();
+        conn.pragma_update(None, "user_version", 6).unwrap();
+        conn.execute(
+            "INSERT INTO assistants (id, name, dictations, notes, created_at)
+             VALUES ('a', 'Claude', 'today', 'today', '2026-12-01T00:00:00+00:00')",
+            [],
+        )
+        .unwrap();
+        entry
+    }
+
+    fn stored_totals(conn: &Connection) -> Vec<(String, String, String, i64)> {
+        conn.prepare("SELECT day, kind, name, amount FROM daily_totals ORDER BY day, kind, name")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_version_6_history_opens_with_every_entry_and_its_days_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        let entry = version_6_history(&path);
+
+        let db = Database::open(&path).unwrap();
+
+        assert_eq!(user_version(&db.conn), SCHEMA_VERSION);
+        let words = entry.word_count;
+        assert_eq!(db.get_transcript_by_id(&entry.id).unwrap(), Some(entry));
+        assert!(db.get_transcript_by_id("old").unwrap().is_some());
+        assert_eq!(db.assistants().unwrap().len(), 1);
+        assert!(stored_totals(&db.conn).is_empty());
+        db.fill_usage_from_history(&Utc).unwrap();
+        let counted: i64 = stored_totals(&db.conn)
+            .into_iter()
+            .filter(|(_, kind, ..)| kind == "words")
+            .map(|(.., amount)| amount)
+            .sum();
+        // Not "old": it has no recording, so nothing says that it was spoken.
+        assert_eq!(counted, i64::from(words));
+    }
+
+    /// Going back from version 7 to 6: its statements work, it neither counts
+    /// nor loses a daily total, and the next update doesn't count the days
+    /// before a second time.
+    #[test]
+    fn a_version_6_scribe_works_on_this_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scribe.sqlite3");
+        let entry = version_6_history(&path);
+        let db = Database::open(&path).unwrap();
+        db.fill_usage_from_history(&Utc).unwrap();
+        have_secrets(&db, NaiveDate::from_ymd_opt(2026, 12, 28).unwrap());
+        let totals = stored_totals(&db.conn);
+        let since = db.get_setting_value("usage_stats_since").unwrap();
+        assert!(since.is_some());
+        drop(db);
+
+        // The statements of version 6.
+        let conn = Connection::open(&path).unwrap();
+        let during = with_times("said after going back");
+        version_5_insert(&conn, &during);
+        conn.execute(
+            "UPDATE transcripts SET saved_by = 'Claude', backup_after = NULL WHERE id = ?1",
+            [&during.id],
+        )
+        .unwrap();
+        let listed: Vec<String> = conn
+            .prepare(
+                "SELECT id, text, created_at, duration_ms, word_count, character_count,
+                        model_id, language, output_mode, paste_method, transcription_latency_ms,
+                        audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                        started_at, stopped_at, utc_offset_minutes, origin, saved_by
+                 FROM transcripts ORDER BY created_at DESC",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(listed.len(), 3);
+        conn.execute("DELETE FROM transcripts WHERE id = 'old'", [])
+            .unwrap();
+        conn.execute_batch("VACUUM").unwrap();
+        drop(conn);
+
+        let db = Database::open(&path).unwrap();
+        assert_eq!(user_version(&db.conn), SCHEMA_VERSION);
+        assert_eq!(db.get_transcript_by_id(&entry.id).unwrap(), Some(entry));
+        assert!(db.get_transcript_by_id(&during.id).unwrap().is_some());
+        assert_eq!(db.get_transcript_by_id("old").unwrap(), None);
+        db.fill_usage_from_history(&Utc).unwrap();
+        assert_eq!(stored_totals(&db.conn), totals);
+        assert_eq!(db.get_setting_value("usage_stats_since").unwrap(), since);
+    }
+
     #[test]
     fn who_saved_a_note_survives_an_export_and_a_restore() {
         let mut db = Database::in_memory().unwrap();
@@ -3601,14 +3723,17 @@ mod tests {
     /// Two Scribes can start on the same history right after an update.
     #[test]
     fn a_history_opened_several_times_at_once_is_upgraded_once() {
-        for from in [0, 4, 5].repeat(3) {
+        for from in [0, 4, 5, 6].repeat(3) {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("scribe.sqlite3");
             historic_db(&path, 4, false);
             let conn = Connection::open(&path).unwrap();
             conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-            if from == 5 {
+            if from >= 5 {
                 conn.execute_batch(RECORDING_TIMES_MIGRATION).unwrap();
+            }
+            if from == 6 {
+                conn.execute_batch(ASSISTANTS_MIGRATION).unwrap();
             }
             conn.pragma_update(None, "user_version", from).unwrap();
 

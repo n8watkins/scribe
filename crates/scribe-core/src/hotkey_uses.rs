@@ -1,6 +1,7 @@
 //! How often each hotkey is used, per local day, kept on this PC only. It
 //! holds an action, a date and a number: never what was said, nor where it
-//! was pasted.
+//! was pasted. "Keep usage stats" turns it off, and its delete takes these
+//! too ([`crate::usage_stats`]).
 //!
 //! A dictation counts once, under the hotkey that started it: the press or
 //! release that ends it does not, nor does a press that did nothing (no
@@ -84,13 +85,21 @@ pub(crate) fn count(core: &Core, action: HotkeyUse) {
 }
 
 fn save(core: &Core, day: NaiveDate, action: HotkeyUse) {
-    let saved = core
-        .backend()
-        .db()
-        .and_then(|db| db.count_hotkey_use(day, action));
+    let saved = core.backend().db().and_then(|db| {
+        if db.get_settings()?.keep_usage_stats {
+            db.count_hotkey_use(day, action)?;
+        }
+        Ok(())
+    });
     if let Err(error) = saved {
         log::warn!("Could not count a hotkey use: {}", error.message);
     }
+}
+
+/// [`count`], done when it returns.
+#[cfg(test)]
+pub(crate) fn count_now(core: &Core, action: HotkeyUse) {
+    save(core, Local::now().date_naive(), action);
 }
 
 #[cfg(test)]

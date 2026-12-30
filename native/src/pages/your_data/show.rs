@@ -12,10 +12,10 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use super::engine::{Change, ExportFormat, ExportScope, Folder, RETENTIONS, Retention};
 use super::fixtures::{Dialogs, FixtureYourData};
 use super::model::{
-    CLEAR_CONFIRM, CLEAR_MESSAGE, CLEAR_TITLE, REMOVE_BACKUP_CONFIRM, REMOVE_BACKUP_MESSAGE,
-    REMOVE_BACKUP_TITLE, YourDataModel, audio_choices, audio_confirm, free_text, import_message,
-    keep_older_label, older_message, retention_index, shorter_confirm, size_texts,
-    switch_backup_note,
+    CLEAR_CONFIRM, CLEAR_MESSAGE, CLEAR_STATS_TOO, CLEAR_TITLE, REMOVE_BACKUP_CONFIRM,
+    REMOVE_BACKUP_MESSAGE, REMOVE_BACKUP_TITLE, YourDataModel, audio_choices, audio_confirm,
+    free_text, import_message, keep_older_label, older_message, retention_index, shorter_confirm,
+    size_texts, stats_confirm, switch_backup_note,
 };
 use super::{WeakYourData, YourDataController};
 use crate::pages::history::model::Confirm;
@@ -64,6 +64,7 @@ pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
     data.set_note_audio_choices(audio_choices(kept.notes) as i32);
     data.set_keep_note_audio(retention_index(kept.note_audio) as i32);
     data.set_save_clips(s.save_clips);
+    data.set_keep_usage_stats(s.keep_usage_stats);
     data.set_saving(model.saving);
     data.set_error(model.error.as_deref().unwrap_or_default().into());
     data.set_data_error(model.data_error.as_deref().unwrap_or_default().into());
@@ -84,6 +85,7 @@ pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
     data.set_clearing_last(model.clearing_last);
     data.set_deleting_audio(model.deleting_audio);
     data.set_clearing_history(model.clearing_history);
+    data.set_deleting_stats(model.deleting_stats);
     data.set_export_format(index_of(&ExportFormat::ALL, &model.export_format));
     data.set_export_scope(index_of(&ExportScope::ALL, &model.export_scope));
     data.set_exporting(model.exporting);
@@ -122,9 +124,9 @@ pub fn show(ui: &ScribeWindow, model: &YourDataModel) {
 /// - `reset`: the defaults stored again (the next opening shows them);
 /// - `old-install`: the settings of one from before audio had its own time;
 /// - `keep-history on|off`, `open <row>`, `export`, `choose`, `clear`,
-///   `delete-audio`: the History card's first switch, a folder's open
-///   button, Export…, Choose backup…, All history and All audio, as a click
-///   does.
+///   `delete-audio`, `delete-stats`: the History card's first switch, a
+///   folder's open button, Export…, Choose backup…, All history, All audio
+///   and the usage stats' Delete, as a click does.
 pub fn proof_request(ui: Option<&ScribeWindow>, fixture: &FixtureYourData, words: &[&str]) {
     let data = ui.map(|ui| ui.global::<YourDataData>());
     match (words, data) {
@@ -155,6 +157,7 @@ pub fn proof_request(ui: Option<&ScribeWindow>, fixture: &FixtureYourData, words
         (["choose"], Some(data)) => data.invoke_choose_backup(),
         (["clear"], Some(data)) => data.invoke_clear_history(),
         (["delete-audio"], Some(data)) => data.invoke_delete_audio(),
+        (["delete-stats"], Some(data)) => data.invoke_delete_usage_stats(),
         _ => log::warn!("Proof run: no such Your data request: {}", words.join(" ")),
     }
 }
@@ -216,6 +219,12 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
     data.on_save_clips_changed(move |on| {
         if let Some(c) = with(&w) {
             c.set(Change::SaveClips(on));
+        }
+    });
+    let w = controller.downgrade();
+    data.on_keep_usage_stats_changed(move |on| {
+        if let Some(c) = with(&w) {
+            c.set(Change::KeepUsageStats(on));
         }
     });
     // The four times: a drop-down's row is the choice's place in `RETENTIONS`.
@@ -287,20 +296,38 @@ pub fn bind(ui: &ScribeWindow, controller: &YourDataController, shell: Rc<dyn Pa
             }),
         );
     });
-    // "All history": the danger dialog, "Working…" while it clears, closed
-    // when done. A failure is said on the card's error line; today's dialog
-    // stays open over it instead (recorded in docs/PARITY.md).
+    // The usage stats' "Delete": the same dialog.
+    let w = controller.downgrade();
+    let stats_shell = shell.clone();
+    data.on_delete_usage_stats(move || {
+        let Some(page) = with(&w) else {
+            return;
+        };
+        let w = w.clone();
+        stats_shell.confirm(
+            stats_confirm(page.model().settings.keep_usage_stats),
+            true,
+            Box::new(move |done| match w.upgrade() {
+                Some(c) => c.delete_usage_stats(move |_| done()),
+                None => done(),
+            }),
+        );
+    });
+    // "All history": the danger dialog, with the usage stats as a choice in
+    // it, "Working…" while it clears, closed when done. A failure is said on
+    // the card's error line; today's dialog stays open over it instead
+    // (recorded in docs/PARITY.md).
     let w = controller.downgrade();
     data.on_clear_history(move || {
         if with(&w).is_none() {
             return;
         }
         let w = w.clone();
-        shell.confirm(
+        shell.confirm_with(
             clear_confirm(),
-            true,
-            Box::new(move |done| match w.upgrade() {
-                Some(c) => c.clear_history(move |_| done()),
+            CLEAR_STATS_TOO,
+            Box::new(move |stats_too, done| match w.upgrade() {
+                Some(c) => c.clear_history(stats_too, move |_| done()),
                 None => done(),
             }),
         );

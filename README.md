@@ -160,6 +160,12 @@ The **Your data** page sets how long text and audio are kept, for dictations and
 Transcripts live in a local SQLite database under `%APPDATA%\com.natkins.scribe\`.
 **Your data** can also open the folder, turn history off, or clear history, which deletes every dictation with its audio and the copies **Copy audio** made of it, failed recordings and copies opened in an editor, and keeps your notes.
 
+Scribe also counts how you use it, so that you can see it yourself: for each day the words, dictations and time, the hours you dictate in, what was sent, the model, the names of the apps you paste into, how often each replacement was used and how often you press each hotkey.
+It never counts what you said, a window title, a file or a web address.
+These usage stats stay on this PC: they are not in the GitHub backup or the diagnostics, and all a connected assistant sees of them is how often each hotkey was used.
+They stay when history is cleared or expires, and **Your data** deletes them at any time.
+Turn off **Keep usage stats** there and nothing more is counted.
+
 Dictated text reaches the app you're typing in through the clipboard.
 Scribe restores what you had copied afterwards, and marks the text it borrows the clipboard for so Windows clipboard history and cloud clipboard sync skip it.
 The same goes for text it leaves on the clipboard because a paste didn't happen.
