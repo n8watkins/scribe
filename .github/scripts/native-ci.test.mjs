@@ -57,9 +57,18 @@ test("the native end-to-end run's default hotkeys are still the ones scribe-core
     assert.ok(m, `${name} for Windows is in settings.rs`);
     return { holdToTalk: m[1], toggleDictation: m[2], toggleDictationTrigger: m[3].toLowerCase() };
   };
+  // Paste last audio and Paste last note get theirs at the first start
+  // (give_new_keys in hotkeys.rs).
+  const hotkeys = readFileSync(new URL("../../crates/scribe-core/src/hotkeys.rs", import.meta.url), "utf8");
+  const given = (letter, dev) => {
+    const keys = dev ? "Ctrl+Alt+Shift+" : "Ctrl+Alt+";
+    assert.ok(hotkeys.includes(`format!("${keys}{letter}")`) && hotkeys.includes(`, '${letter}'),`), `${keys}${letter} is in hotkeys.rs`);
+    return `${keys}${letter}`;
+  };
   for (const [name, dictation] of [["SHIPPED_HOTKEYS", "DEFAULT_DICTATION_BINDS"], ["DEV_HOTKEYS", "DEV_DICTATION_BINDS"]]) {
     const t = table(name);
-    const own = binds(dictation);
+    const dev = name === "DEV_HOTKEYS";
+    const own = { ...binds(dictation), pasteLastAudio: given("A", dev), pasteLastNote: given("Q", dev) };
     for (const [key, value] of Object.entries(own)) assert.equal(t[key], value, `${name}.${key}`);
     assert.ok(Object.keys(t).length >= 11, `${name} lists every binding and trigger`);
     for (const [key, value] of Object.entries(t)) {
