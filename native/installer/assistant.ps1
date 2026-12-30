@@ -69,7 +69,18 @@ function Close-Assistant($assistant) {
 function Write-Marked([string] $from, [string] $to, [string] $mark) {
   Copy-Item -LiteralPath $from $to -Force
   $bytes = [System.Text.Encoding]::ASCII.GetBytes("scribe check: $mark")
-  $end = [IO.File]::Open($to, "Append", "Write")
+  # The copy is a new program, and something else on the runner (likely its virus
+  # scanner) can hold one for a moment: run 52669471413 stopped here on "being
+  # used by another process". Try for 15 seconds, then fail with that error.
+  $deadline = (Get-Date).AddSeconds(15)
+  $end = $null
+  while (-not $end) {
+    try { $end = [IO.File]::Open($to, "Append", "Write") }
+    catch [System.IO.IOException] {
+      if ((Get-Date) -ge $deadline) { throw }
+      Start-Sleep -Milliseconds 250
+    }
+  }
   try { $end.Write($bytes, 0, $bytes.Length) } finally { $end.Dispose() }
 }
 
