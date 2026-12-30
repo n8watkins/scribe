@@ -272,33 +272,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Signing $version failed" }
           }
 
-      # TEMPORARY, removed before review: 0.99.0 packaged once more with main's
-      # hooks, and an ordinary update timed with each.
-      - name: "Probe: how long an ordinary update takes, before and after"
-        continue-on-error: true
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          $main = "$env:RUNNER_TEMP\main"
-          New-Item -ItemType Directory -Force "$main\native\installer", "$main\app\src-tauri" | Out-Null
-          git fetch --no-tags --depth 1 origin main
-          foreach ($file in "native/installer/hooks.nsh", "app/src-tauri/installer-hooks.nsh") {
-            git show "FETCH_HEAD:$file" | Set-Content "$main\$file" -Encoding ascii
-            if ($LASTEXITCODE -ne 0) { throw "Could not read main's $file" }
-          }
-          $bundle = "$env:RUNNER_TEMP\native-bundle"
-          $config = Get-Content "$bundle\tauri.conf.json" -Raw | ConvertFrom-Json
-          $config.bundle.windows.nsis.installerHooks = "$main\native\installer\hooks.nsh"
-          $config | ConvertTo-Json -Depth 20 | Set-Content "$bundle\tauri.conf.json" -Encoding utf8
-          Push-Location $bundle
-          try {
-            node "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles nsis --no-sign
-            if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
-          } finally { Pop-Location }
-          $setups = "$env:RUNNER_TEMP\updater-setups"
-          Copy-Item "$bundle\target\release\bundle\nsis\Scribe_0.99.0_x64-setup.exe" "$main\before-setup.exe"
-          ./.github/scripts/updater/setup-times.ps1 -From "$setups\Scribe_0.99.0-rc.1_x64-setup.exe" -Before "$main\before-setup.exe" -After "$setups\Scribe_0.99.0_x64-setup.exe"
-
       # A step for each scenario. GitHub has lost its connection to the machine
       # in the middle of them (at least three times in December 2026), and then
       # the log is gone and only the state of the steps is left, which names
@@ -345,6 +318,34 @@ jobs:
         timeout-minutes: 20
         shell: pwsh
         run: ./.github/scripts/updater/native.ps1 -Scenario "going back" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
+
+      # TEMPORARY, removed before review: 0.99.0 packaged once more with main's
+      # hooks, and an ordinary update timed with each.
+      - name: "Probe: how long an ordinary update takes, before and after"
+        if: ${{ !cancelled() && steps.setups.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $main = "$env:RUNNER_TEMP\main"
+          New-Item -ItemType Directory -Force "$main\native\installer", "$main\app\src-tauri" | Out-Null
+          git fetch --no-tags --depth 1 origin main
+          foreach ($file in "native/installer/hooks.nsh", "app/src-tauri/installer-hooks.nsh") {
+            git show "FETCH_HEAD:$file" | Set-Content "$main\$file" -Encoding ascii
+            if ($LASTEXITCODE -ne 0) { throw "Could not read main's $file" }
+          }
+          $bundle = "$env:RUNNER_TEMP\native-bundle"
+          $config = Get-Content "$bundle\tauri.conf.json" -Raw | ConvertFrom-Json
+          $config.bundle.windows.nsis.installerHooks = "$main\native\installer\hooks.nsh"
+          $config | ConvertTo-Json -Depth 20 | Set-Content "$bundle\tauri.conf.json" -Encoding utf8
+          Push-Location $bundle
+          try {
+            node "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles nsis --no-sign
+            if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
+          } finally { Pop-Location }
+          $setups = "$env:RUNNER_TEMP\updater-setups"
+          Copy-Item "$bundle\target\release\bundle\nsis\Scribe_0.99.0_x64-setup.exe" "$main\before-setup.exe"
+          ./.github/scripts/updater/setup-times.ps1 -From "$setups\Scribe_0.99.0-rc.1_x64-setup.exe" -Before "$main\before-setup.exe" -After "$setups\Scribe_0.99.0_x64-setup.exe"
 
       - name: Collect logs
         if: always()
