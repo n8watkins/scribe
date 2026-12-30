@@ -10,9 +10,11 @@
 //
 // Every control is a Tab stop in today's order: the tabs (one stop, the
 // arrow keys inside), the search, Clear all, Settings, From, To, Sort,
-// Combine, Select all, then each row's check box, text (one stop, the arrow
-// keys choose a word in it), See more and buttons, then Previous and Next. A
-// control the keyboard reaches in the list is scrolled into view.
+// Delete, Combine, Select all, the space button, then each row's check box,
+// text (one stop, the arrow keys choose a word in it), Show file, See more
+// and buttons, then Previous and Next. Delete, the space button and Show file
+// are not in today's app. A control the keyboard reaches in the list is
+// scrolled into view.
 import {
     Theme, Label, WrapLabel, Icon, IconName, Button, ButtonKind, IconButton, TextButton,
     Checkbox, SearchField, DateFilter, Day, DropDown, Tabs, TabItem, InlineNotice, NoticeKind,
@@ -111,6 +113,33 @@ export global HistoryData {
     in property <bool> clear-enabled;
     in property <string> clear-text: "Clear all";
     in property <[HistoryRow]> rows;
+    in property <bool> delete-enabled;
+    in property <string> delete-text: "Delete (0)";
+
+    // The space History takes (`src/pages/history/space.rs`): what the
+    // header's button says ("1.8 GB", empty until it is read, and "audio,
+    // kept 30 days"), and its menu.
+    in property <string> space-size;
+    in property <string> space-about;
+    in property <string> audio-size;
+    in property <string> audio-rule;
+    in property <string> text-size;
+    in property <string> text-rule;
+    in-out property <bool> space-open;
+    // The button's left edge and bottom, in the window.
+    in-out property <length> space-x;
+    in-out property <length> space-bottom;
+
+    // The question before a delete that has audio: "Audio only" or "Text
+    // and audio".
+    in property <bool> removal-open;
+    in property <string> removal-title;
+    in property <string> removal-audio-note;
+    in property <string> removal-text-note;
+    in property <string> removal-foot;
+    in property <string> removal-confirm;
+    in property <bool> removal-with-text;
+    in property <bool> removal-busy;
 
     // The combine preview.
     in property <bool> combine-open;
@@ -170,6 +199,13 @@ export global HistoryData {
     callback open-externally(string);
     callback insert(string);
     callback delete(string);
+    callback delete-selected();
+    callback choose-removal(bool);
+    callback cancel-removal();
+    callback confirm-removal();
+    callback show-file(string);
+    callback open-audio-folder();
+    callback change-times();
     callback analyze(string);
     callback save-combined();
     callback copy-combined();
@@ -213,6 +249,7 @@ component SelectAll {
     property <float> keep: root.enabled ? 1 : 0.45;
     height: Theme.text-compact * Theme.line-height + 6px + 2 * Theme.hairline;
     preferred-width: 2 * Theme.hairline + 8px + 14px + 5px + label.preferred-width + 8px;
+    min-width: self.preferred-width;
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
@@ -251,6 +288,129 @@ component SelectAll {
             width: 100%;
             height: 100%;
             shown: press.focus-visible;
+        }
+    }
+}
+
+// The space the tab's recordings take, and how long they are kept: a small
+// button that opens the menu with the details (`SpaceMenu`). As tall as
+// Select all beside it. `short`, for a small window, leaves its icon out,
+// and how long to the menu and to a screen reader. Not in today's app.
+component SpaceButton {
+    in property <bool> short;
+    property <string> words: (HistoryData.space-size != "" ? HistoryData.space-size + " " : "") + HistoryData.space-about;
+    property <bool> lit: press.hovered || press.pressed;
+    property <length> icon-room: root.short ? 0px : 14px + 5px;
+    property <length> around: 2 * (8px + Theme.hairline) + root.icon-room + 5px + 12px;
+    property <length> gap: HistoryData.space-size != "" ? 3px : 0px;
+    height: Theme.text-compact * Theme.line-height + 6px + 2 * Theme.hairline;
+    min-width: self.preferred-width;
+    preferred-width: root.around + size.preferred-width + root.gap + about.preferred-width;
+    max-width: self.preferred-width;
+    accessible-role: button;
+    accessible-label: root.words;
+    accessible-description: "The space your history takes";
+    accessible-expanded: HistoryData.space-open;
+    accessible-action-default => { press.activate(true); }
+    forward-focus: press;
+
+    // The menu opens under the button, wherever the window has it.
+    property <length> at-x: root.absolute-position.x;
+    property <length> at-bottom: root.absolute-position.y + root.height;
+    function tell() {
+        HistoryData.space-x = root.at-x;
+        HistoryData.space-bottom = root.at-bottom;
+    }
+    changed at-x => {
+        root.tell();
+    }
+    changed at-bottom => {
+        root.tell();
+    }
+    property <bool> open: HistoryData.space-open;
+    changed open => {
+        root.tell();
+    }
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.tell();
+            HistoryData.space-open = true;
+        }
+        Rectangle {
+            border-width: Theme.hairline;
+            border-radius: Theme.radius-control;
+            border-color: HistoryData.space-open ? Theme.p.accent : root.lit ? Theme.p.accent-soft : Theme.line(0.2);
+            background: Theme.p.surface-solid;
+            animate border-color { duration: Theme.quick; easing: ease; }
+            if !root.short: Icon {
+                x: 8px + Theme.hairline;
+                y: (parent.height - self.height) / 2;
+                name: IconName.hard-drive;
+                size: 14px;
+                colorize: Theme.p.text-secondary;
+            }
+            size := Label {
+                x: 8px + Theme.hairline + root.icon-room;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                text: HistoryData.space-size;
+                font-size: Theme.text-compact;
+                font-weight: Theme.weight-bold;
+                color: Theme.p.text;
+            }
+            about := Label {
+                x: size.x + size.width + root.gap;
+                y: (parent.height - self.height) / 2;
+                width: max(0px, root.width - self.x - 5px - 12px - 8px - Theme.hairline);
+                text: !root.short ? HistoryData.space-about : HistoryData.space-size != "" ? "audio" : "Audio";
+                font-size: Theme.text-compact;
+                color: Theme.p.text-secondary;
+            }
+            Icon {
+                x: parent.width - 8px - Theme.hairline - self.width;
+                y: (parent.height - self.height) / 2;
+                name: IconName.chevron-down;
+                size: 12px;
+                colorize: Theme.p.text-muted;
+            }
+        }
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: press.focus-visible;
+        }
+    }
+}
+
+// Delete and Combine, for the entries that are ticked. `slim` leaves their
+// icons out.
+component TickedActions {
+    in property <bool> slim;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Button {
+            text: HistoryData.delete-text;
+            icon: root.slim ? IconName.none : IconName.trash;
+            icon-size: 15px;
+            kind: ButtonKind.secondary;
+            enabled: HistoryData.delete-enabled;
+            clicked => {
+                HistoryData.delete-selected();
+            }
+        }
+        Button {
+            text: HistoryData.combine-text;
+            icon: root.slim ? IconName.none : IconName.layers;
+            icon-size: 15px;
+            kind: ButtonKind.secondary;
+            enabled: HistoryData.combine-enabled;
+            clicked => {
+                HistoryData.combine();
+            }
         }
     }
 }
@@ -1016,6 +1176,7 @@ component HistoryItem {
     property <length> open-max: 6 * root.line;
     accessible-role: list-item;
     accessible-label: root.entry.date + ". " + root.entry.clamp-text;
+    accessible-description: root.entry.meta;
     accessible-item-selectable: true;
     accessible-item-selected: root.entry.selected;
 
@@ -1083,15 +1244,32 @@ component HistoryItem {
             Rectangle {
                 height: root.entry.analysis != "" ? 6px : 4px;
             }
-            // The details, with See more pinned to the right.
+            // The details, with Show file after them and See more pinned to
+            // the right.
             HorizontalLayout {
                 spacing: 8px;
                 Label {
-                    horizontal-stretch: 1;
+                    horizontal-stretch: 0;
                     text: root.entry.meta;
                     font-size: 11.5px;
                     color: Theme.p.text-muted;
                     accessible-role: none;
+                }
+                if root.entry.has-audio: TextButton {
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 0;
+                    text: "Show file";
+                    clicked => {
+                        HistoryData.show-file(root.entry.id);
+                    }
+                    changed has-focus => {
+                        if self.has-focus {
+                            root.reveal();
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
                 }
                 if root.entry.can-expand: TextButton {
                     y: (parent.height - self.height) / 2;
@@ -1694,13 +1872,402 @@ export component FixWord {
     }
 }
 
-// The page. Its combine preview and the fix box cover the whole window, so
-// the frame draws them (`PageOverlays` in `host.slint`): Slint draws nothing
-// of an element outside its parent's box.
+// A line of the space menu: what, how much, and how long it is kept.
+component SpaceLine {
+    in property <string> name;
+    in property <string> size;
+    in property <string> rule;
+    in property <brush> size-color: Theme.p.text;
+    accessible-role: text;
+    accessible-label: root.name + ": " + root.size + ". " + root.rule;
+    HorizontalLayout {
+        Label {
+            width: 60px;
+            text: root.name;
+            font-size: Theme.text-button;
+            font-weight: Theme.weight-bold;
+        }
+        Label {
+            width: 70px;
+            text: root.size;
+            font-size: Theme.text-button;
+            font-weight: Theme.weight-bold;
+            color: root.size-color;
+        }
+        Label {
+            horizontal-stretch: 1;
+            text: root.rule;
+            font-size: Theme.text-button;
+            color: Theme.p.text-muted;
+        }
+    }
+}
+
+// The space button's menu: audio and text, how much and how long, the
+// recordings' folder, and Your data to change the times. Escape or a click
+// beside it closes it. The keyboard starts on Open folder.
+export component SpaceMenu {
+    property <length> edge: 12px;
+    function close(by-key: bool) {
+        FocusReturn.by-key = by-key;
+        HistoryData.space-open = false;
+    }
+    init => {
+        FocusReturn.remember(FocusReturn.overlay);
+        folder.focus();
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.close(false);
+        }
+        // The list stays where it is under the menu.
+        scroll-event(event) => {
+            return accept;
+        }
+    }
+    trap := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close(true);
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                if folder.has-focus {
+                    change.focus();
+                } else {
+                    folder.focus();
+                }
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            x: max(root.edge, min(HistoryData.space-x - root.absolute-position.x, root.width - root.edge - self.width));
+            y: HistoryData.space-bottom - root.absolute-position.y + 6px;
+            width: min(330px, root.width - 2 * root.edge);
+            height: layout.preferred-height;
+            border-radius: 10px;
+            border-width: Theme.hairline;
+            border-color: Theme.line(0.2);
+            background: Theme.p.surface-sunken;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: rgba(2, 6, 14, 0.45);
+            accessible-role: groupbox;
+            accessible-label: "The space your history takes";
+            // A click on the menu is the menu's.
+            TouchArea { }
+            layout := VerticalLayout {
+                padding: 14px + Theme.hairline;
+                SpaceLine {
+                    name: "Audio";
+                    size: HistoryData.audio-size;
+                    rule: HistoryData.audio-rule;
+                    size-color: Theme.p.accent-bright;
+                }
+                Rectangle {
+                    height: 8px;
+                }
+                SpaceLine {
+                    name: "Text";
+                    size: HistoryData.text-size;
+                    rule: HistoryData.text-rule;
+                }
+                Rectangle {
+                    height: 14px;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    folder := Button {
+                        text: "Open folder";
+                        icon: IconName.folder-open;
+                        kind: ButtonKind.secondary;
+                        clicked => {
+                            HistoryData.space-open = false;
+                            HistoryData.open-audio-folder();
+                        }
+                    }
+                    change := Button {
+                        text: "Change";
+                        kind: ButtonKind.secondary;
+                        clicked => {
+                            HistoryData.space-open = false;
+                            HistoryData.change-times();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One of the two choices of the question before a delete: a card with a
+// radio button. Tab comes to the chosen one, the arrow keys go to the other.
+component RemovalChoice {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> chosen;
+    in property <bool> enabled <=> press.enabled;
+    out property <bool> has-focus: press.has-focus;
+    callback pick <=> press.clicked;
+    callback other();
+    accessible-role: radio-button;
+    accessible-label: root.title;
+    accessible-description: root.note;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { press.activate(true); }
+    forward-focus: press;
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        tab-stop: root.chosen;
+        key(event) => {
+            if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                root.other();
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            border-width: Theme.hairline;
+            border-radius: 7px;
+            border-color: root.chosen ? Theme.p.accent : press.hovered ? Theme.p.accent-soft : Theme.line(0.16);
+            background: root.chosen ? Theme.p.accent-glow : Theme.inset(0.32);
+        }
+    }
+    // Placed by hand: a layout beside the radio button measures the note's
+    // height at its preferred width, so its words would not wrap.
+    property <length> pad: 11px + Theme.hairline;
+    property <length> text-x: root.pad + 15px + 11px;
+    min-height: 2 * root.pad + name.height + 2px + words.height;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    Rectangle {
+        x: root.pad;
+        y: root.pad + 2px;
+        width: 15px;
+        height: 15px;
+        border-radius: self.width / 2;
+        border-width: root.chosen ? 5px : 1px;
+        border-color: root.chosen ? Theme.p.accent : Theme.native-border;
+        background: root.chosen ? Theme.native-check : Theme.native-fill;
+    }
+    name := Label {
+        x: root.text-x;
+        y: root.pad;
+        width: root.width - root.text-x - root.pad;
+        text: root.title;
+        font-size: Theme.text-small;
+        font-weight: Theme.weight-strong;
+    }
+    words := WrapLabel {
+        x: root.text-x;
+        y: root.pad + name.height + 2px;
+        width: root.width - root.text-x - root.pad;
+        height: self.preferred-height;
+        text: root.note;
+        font-size: Theme.text-button;
+        color: Theme.p.text-secondary;
+    }
+    FocusRing {
+        width: 100%;
+        height: 100%;
+        shown: press.focus-visible;
+        radius: 7px;
+    }
+}
+
+// The question before a delete that has audio (`src/pages/history/space.rs`
+// says when): the audio only, chosen first, or the text with it. As the
+// frame's dialogs for what cannot be undone: red, Cancel takes the focus as
+// it opens, Tab and Shift+Tab stay inside, Escape and a click beside it
+// cancel, and it shows "Working…" while the delete runs.
+export component RemovalDialog {
+    property <bool> busy: HistoryData.removal-busy;
+    property <bool> with-text: HistoryData.removal-with-text;
+    init => {
+        FocusReturn.remember(FocusReturn.overlay);
+        cancel.focus();
+    }
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim;
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            if !root.busy {
+                FocusReturn.by-key = false;
+                HistoryData.cancel-removal();
+            }
+        }
+        scroll-event(event) => {
+            return accept;
+        }
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(420px, root.width - 48px);
+        height: layout.preferred-height;
+        accessible-role: groupbox;
+        accessible-label: HistoryData.removal-title;
+        accessible-description: HistoryData.removal-foot;
+        Rectangle {
+            border-radius: Theme.radius-dialog;
+            background: Theme.p.bg-elevated;
+            drop-shadow-offset-y: 24px;
+            drop-shadow-blur: 60px;
+            drop-shadow-color: rgba(0, 0, 0, 0.5);
+        }
+        Rectangle {
+            border-radius: Theme.radius-dialog;
+            border-width: Theme.hairline;
+            border-color: rgba(248, 113, 113, 0.38);
+            background: Theme.card-gradient;
+        }
+        // A click on the panel is the panel's.
+        TouchArea { }
+        trap := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    if !root.busy {
+                        FocusReturn.by-key = true;
+                        HistoryData.cancel-removal();
+                    }
+                    return accept;
+                }
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    let back = event.text == Key.Backtab || event.modifiers.shift;
+                    // The choice, Cancel, the red button.
+                    let at = cancel.has-focus ? 1 : confirm.has-focus ? 2 : 0;
+                    let to = back ? Math.mod(at + 2, 3) : Math.mod(at + 1, 3);
+                    if to == 1 {
+                        cancel.focus();
+                    } else if to == 2 {
+                        confirm.focus();
+                    } else if root.with-text {
+                        both.focus();
+                    } else {
+                        audio.focus();
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+            layout := VerticalLayout {
+                padding: 16px + Theme.hairline;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 9px;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 7px;
+                        border-width: Theme.hairline;
+                        border-color: Theme.red(0.26);
+                        background: Theme.red(0.12);
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: IconName.alert;
+                            size: 16px;
+                            colorize: Theme.p.danger;
+                        }
+                    }
+                    Label {
+                        y: (parent.height - self.height) / 2;
+                        horizontal-stretch: 1;
+                        text: HistoryData.removal-title;
+                        font-size: 14px;
+                        font-weight: Theme.weight-strong;
+                        line-height: 1.25;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 8px;
+                    audio := RemovalChoice {
+                        title: "Audio only";
+                        note: HistoryData.removal-audio-note;
+                        chosen: !root.with-text;
+                        enabled: !root.busy;
+                        pick => {
+                            HistoryData.choose-removal(false);
+                        }
+                        other => {
+                            HistoryData.choose-removal(true);
+                            both.focus();
+                        }
+                    }
+                    both := RemovalChoice {
+                        title: "Text and audio";
+                        note: HistoryData.removal-text-note;
+                        chosen: root.with-text;
+                        enabled: !root.busy;
+                        pick => {
+                            HistoryData.choose-removal(true);
+                        }
+                        other => {
+                            HistoryData.choose-removal(false);
+                            audio.focus();
+                        }
+                    }
+                }
+                if HistoryData.removal-foot != "": SpokenLabel {
+                    text: HistoryData.removal-foot;
+                    font-size: Theme.text-button;
+                    color: Theme.p.text-muted;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    cancel := Button {
+                        text: "Cancel";
+                        kind: ButtonKind.ghost;
+                        enabled: !root.busy;
+                        clicked => {
+                            HistoryData.cancel-removal();
+                        }
+                    }
+                    confirm := Button {
+                        text: root.busy ? "Working…" : HistoryData.removal-confirm;
+                        kind: ButtonKind.stop;
+                        enabled: !root.busy;
+                        clicked => {
+                            HistoryData.confirm-removal();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The page. Its combine preview, the fix box, the space menu and the
+// question before a delete cover the whole window, so the frame draws them
+// (`PageOverlays` in `host.slint`): Slint draws nothing of an element outside
+// its parent's box.
 export component HistoryPage {
     // The Compact window's tighter cards (`@media (max-height: 660px)`).
     in property <bool> compact;
     property <length> row-gap: 6px;
+    // Beside the filters Delete and Combine need 770 px of page with their
+    // icons and 730 px without (the Compact window has 738 px); under that
+    // they go on a line of their own.
+    property <bool> slim: root.width < 770px;
+    property <bool> stacked: root.width < 730px;
 
     // The two cards are 8 px apart, 6 px in Compact (`.view-grid { gap: 6px }`
     // there); the tabs keep their 8 px above the first card in both
@@ -1807,16 +2374,14 @@ export component HistoryPage {
                 Rectangle {
                     horizontal-stretch: 1;
                 }
-                Button {
-                    text: HistoryData.combine-text;
-                    icon: IconName.layers;
-                    icon-size: 15px;
-                    kind: ButtonKind.secondary;
-                    enabled: HistoryData.combine-enabled;
-                    clicked => {
-                        HistoryData.combine();
-                    }
+                if !root.stacked: TickedActions {
+                    horizontal-stretch: 0;
+                    slim: root.slim;
                 }
+            }
+            if root.stacked: VerticalLayout {
+                padding-top: 8px;
+                TickedActions { }
             }
         }
         // The archive: its heading, the notices, the list and the pages.
@@ -1839,15 +2404,24 @@ export component HistoryPage {
                 }
                 SectionHeading {
                     y: (parent.height - self.height) / 2;
+                    min-width: self.preferred-width;
                     title: HistoryData.heading;
                     icon: HistoryData.tab == 1 ? IconName.notebook-pen : IconName.archive;
                     accessible-role: text;
                     accessible-label: HistoryData.heading;
                 }
+                SpaceButton {
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 0;
+                    // The longest numbers need 673 px of page.
+                    short: root.width < 680px;
+                }
                 Rectangle {
                     horizontal-stretch: 1;
                 }
-                if HistoryData.notes-hint: HorizontalLayout {
+                // Beside the space button there is no room for it in a small
+                // window.
+                if HistoryData.notes-hint && root.width >= 860px: HorizontalLayout {
                     spacing: 4px;
                     Icon {
                         y: (parent.height - self.height) / 2;
@@ -1857,7 +2431,7 @@ export component HistoryPage {
                     }
                     Label {
                         y: (parent.height - self.height) / 2;
-                        text: "Dictate notes: hold ~ and tap Q";
+                        text: "Dictate notes: tap ~, then Q";
                         font-size: Theme.text-compact;
                         color: Theme.p.accent-bright;
                         accessible-role: text;
@@ -1866,6 +2440,7 @@ export component HistoryPage {
                 }
                 Label {
                     y: (parent.height - self.height) / 2;
+                    min-width: self.preferred-width;
                     text: HistoryData.records;
                     color: Theme.p.text-muted;
                     accessible-role: text;

@@ -52,7 +52,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
 $PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
-  "Local AI", "GitHub backup", "Your data", "Appearance", "General", "About")
+  "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 $LOG_NAME = "home.log"
 $report = [ordered]@{
   machine = [ordered]@{}
@@ -69,7 +69,7 @@ $HM_CARDS = @("Status: Ready for dictation", "Microphone: Realtek(R) Audio", "Mo
 $HM_CELLS = @("GPU: On", "Custom words: 56 / 450", "Replacements: 0", "Model kept loaded: Off", "Live transcription: On")
 $HM_BUTTONS = @("Insert into focused app", "Copy to clipboard", "Clear")
 $HM_STATS = @("Words today: 412", "Dictations today: 9", "Speaking speed: 148 wpm", "Transcribe time: 412 ms", "Recording time: 11.8 s", "Total words: 48,213")
-$HM_HOTKEYS = @("Hold to talk: Ctrl + Win", "Toggle dictation: ~ (tilde)", "Paste your voice: Shift as you talk", "Take a note: Alt + ~ (tilde)",
+$HM_HOTKEYS = @("Hold to talk: Ctrl + Win", "Toggle dictation: ~ (tilde)", "In Toggle dictation, while you talk: Q saves a note, A pastes the audio. Press again for text.",
   "Paste last transcript: Ctrl + Alt + V", "Open Scribe: Ctrl + Alt + F", "Discard recording: Ctrl + Alt + X", "Transform selection: Ctrl + Alt + R")
 # Today's Tab order through the page: the cards, the cells (a cell's fix
 # after it, when it has one), the transcript's buttons, All hotkeys.

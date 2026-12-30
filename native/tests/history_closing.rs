@@ -22,7 +22,7 @@ use scribe_core::{
 use scribe_native::{
     nav::Page,
     pages::history::{
-        engine::{EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, WrittenBy},
+        engine::{EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, WrittenBy},
         fixtures::{FixtureHistory, FixturePlayer},
     },
     shutdown::{EngineShutdown, Outcome, QUIT_WAIT, quit_wait},
@@ -103,9 +103,33 @@ impl HistoryEngine for Slow {
     fn open_externally(&self, id: &str) -> Result<(), CommandError> {
         self.fixture.open_externally(id)
     }
-    fn delete(&self, id: &str) -> Result<(), CommandError> {
+    fn delete(&self, ids: &[String]) -> Result<(), CommandError> {
         self.deletes.pass();
-        self.fixture.delete(id)
+        self.fixture.delete(ids)
+    }
+    fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.deletes.pass();
+        self.fixture.delete_audio(ids)
+    }
+    fn clear_history_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        self.deletes.pass();
+        self.fixture.clear_history_audio(confirmed)
+    }
+    fn clear_notes_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
+        self.deletes.pass();
+        self.fixture.clear_notes_audio(confirmed)
+    }
+    fn space(&self) -> Result<Space, CommandError> {
+        self.fixture.space()
+    }
+    fn recording_sizes(&self, ids: &[String]) -> Result<Vec<Option<u64>>, CommandError> {
+        self.fixture.recording_sizes(ids)
+    }
+    fn show_file(&self, id: &str) -> Result<(), CommandError> {
+        self.fixture.show_file(id)
+    }
+    fn open_audio_folder(&self) -> Result<(), CommandError> {
+        self.fixture.open_audio_folder()
     }
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.deletes.pass();
@@ -230,6 +254,23 @@ fn start_analysis(slow: &Slow, ui: &ScribeWindow) -> String {
 fn confirm(ui: &ScribeWindow, title: &str) {
     assert!(soon(|| ui.get_dialog_open()), "the dialog for {title}");
     assert_eq!(ui.get_dialog().title, title);
+    confirm_with_keys(ui);
+}
+
+/// The page's own question, where there is audio: "Text and audio", then its
+/// red button the same way.
+fn confirm_all_of_it(ui: &ScribeWindow, title: &str) {
+    let data = ui.global::<HistoryData>();
+    assert!(soon(|| data.get_removal_open()), "the question {title}");
+    assert_eq!(data.get_removal_title(), title);
+    assert!(!data.get_removal_with_text(), "audio only is chosen first");
+    data.invoke_choose_removal(true);
+    assert!(soon(|| data.get_removal_with_text()));
+    confirm_with_keys(ui);
+}
+
+fn confirm_with_keys(ui: &ScribeWindow) {
+    assert!(button(ui, "Cancel").is_some());
     for key in [Key::Tab, Key::Return] {
         let key: slint::SharedString = key.into();
         ui.window()
@@ -245,7 +286,7 @@ fn confirm(ui: &ScribeWindow, title: &str) {
 fn reopen_during_a_delete(main: &MainWindow, slow: &Slow, ui: &ScribeWindow) -> ScribeWindow {
     slow.deletes.shut(true);
     ui.global::<HistoryData>().invoke_delete("fx00001".into());
-    confirm(ui, "Delete this transcript?");
+    confirm_all_of_it(ui, "Delete this dictation?");
     close(main, ui);
     main.open(Some(Page::History)).unwrap();
     assert!(soon(|| main
@@ -310,17 +351,36 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         let (slow, ui) = open(&main, false);
         let note = start_analysis(&slow, &ui);
         press_clear_all(&ui);
-        confirm(&ui, "Clear transcript history?");
+        confirm_all_of_it(&ui, "Clear all dictations?");
         close(&main, &ui);
         settles(name, &slow, &note, |s| s.dictations() == 0);
         assert!(slow.has(&note), "notes are kept");
+    });
+
+    // The first choice, "Audio only".
+    case("Clear the audio", &|name| {
+        let (slow, ui) = open(&main, false);
+        let note = start_analysis(&slow, &ui);
+        let dictations = slow.dictations();
+        press_clear_all(&ui);
+        let data = ui.global::<HistoryData>();
+        assert!(soon(|| data.get_removal_open()));
+        confirm_with_keys(&ui);
+        close(&main, &ui);
+        settles(name, &slow, &note, |s| {
+            let all = s.fixture.transcripts();
+            all.iter().all(|t| t.is_note || t.audio_path.is_none())
+        });
+        assert_eq!(slow.dictations(), dictations + 1, "every text is kept");
+        let all = slow.fixture.transcripts();
+        assert!(all.iter().any(|t| t.audio_path.is_some()), "the notes' too");
     });
 
     case("Clear notes", &|name| {
         let (slow, ui) = open(&main, true);
         let note = start_analysis(&slow, &ui);
         ui.global::<HistoryData>().invoke_clear_all();
-        confirm(&ui, "Clear all notes?");
+        confirm_all_of_it(&ui, "Clear all notes?");
         close(&main, &ui);
         settles(name, &slow, &note, |s| s.notes() == 0);
         assert!(slow.dictations() > 1, "dictations are kept");
@@ -361,7 +421,7 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         start_analysis(&slow, &ui);
         slow.deletes.shut(true);
         press_clear_all(&ui);
-        confirm(&ui, "Clear transcript history?");
+        confirm_all_of_it(&ui, "Clear all dictations?");
         let releaser = {
             let slow = slow.clone();
             std::thread::spawn(move || {
@@ -392,7 +452,7 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         let (slow, ui) = open(&main, false);
         slow.deletes.shut(true);
         ui.global::<HistoryData>().invoke_delete("fx00001".into());
-        confirm(&ui, "Delete this transcript?");
+        confirm_all_of_it(&ui, "Delete this dictation?");
         close(&main, &ui);
         slow.fixture.fail_next("The database is busy.");
         slow.deletes.shut(false);
@@ -486,8 +546,8 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         data.invoke_analyze(note.as_str().into());
         assert!(soon(|| !slow.analyzing.lock().unwrap().is_empty()));
         data.invoke_clear_all();
-        confirm(&ui, "Clear all notes?");
-        assert!(soon(|| !ui.get_dialog_open()));
+        confirm_all_of_it(&ui, "Clear all notes?");
+        assert!(soon(|| !data.get_removal_open()));
         assert_eq!(slow.notes(), 0);
         slow.analysis.shut(false);
         page.wait_idle();

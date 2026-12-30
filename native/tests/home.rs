@@ -191,8 +191,7 @@ fn the_home_page_works_on_the_fixture_engine() {
     for row in [
         "Hold to talk: Ctrl + Win",
         "Toggle dictation: ~ (tilde)",
-        "Paste your voice: Shift as you talk",
-        "Take a note: Alt + ~ (tilde)",
+        "In Toggle dictation, while you talk: Q saves a note, A pastes the audio. Press again for text.",
         "Paste last transcript: Ctrl + Alt + V",
         "Open Scribe: Ctrl + Alt + F",
         "Discard recording: Ctrl + Alt + X",

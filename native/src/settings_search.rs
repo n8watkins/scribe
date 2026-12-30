@@ -202,12 +202,7 @@ pub const INDEX: &[Entry] = &[
     e(
         "Toggle dictation",
         Hotkeys,
-        "start stop hands-free hotkey shortcut backquote tilde",
-    ),
-    e(
-        "Take a note",
-        Hotkeys,
-        "notes note alt backquote tilde hotkey shortcut save dictation",
+        "start stop hands-free hotkey shortcut backquote tilde take a note paste audio voice wav",
     ),
     e(
         "Paste last transcript",
@@ -265,30 +260,55 @@ pub const INDEX: &[Entry] = &[
         "sync history github backup",
     ),
     e(
+        "Connected assistants",
+        Assistants,
+        "claude codex mcp ai assistant add setup key access disconnect dictations notes",
+    ),
+    t(
+        "Assistant activity",
+        Assistants,
+        "Activity",
+        "claude codex mcp ai log read saved notes undo suggestions review",
+    ),
+    e(
         "Keep history",
         YourData,
         "save history privacy transcripts off",
     ),
-    e(
+    t(
         "Keep dictations for",
         YourData,
-        "transcript retention delete days auto-delete cleanup privacy",
+        "Keep for",
+        "transcript text retention delete days auto-delete cleanup privacy",
     ),
-    e(
+    t(
         "Keep notes for",
         YourData,
-        "notes retention delete days auto-delete cleanup",
+        "Keep for",
+        "notes text retention delete days auto-delete cleanup",
+    ),
+    t(
+        "Keep audio for",
+        YourData,
+        "Keep for",
+        "recordings wav retention delete days auto-delete cleanup privacy space",
     ),
     e(
-        "Save audio clips",
+        "Save audio",
         YourData,
-        "raw audio recordings privacy keep playback wav",
+        "raw audio clips recordings privacy keep playback wav",
     ),
     t(
         "Folders on this device",
         YourData,
         "On this device",
-        "folder location path logs models data directory local failed recordings",
+        "folder location path logs models data directory local failed recordings audio text",
+    ),
+    t(
+        "Space used",
+        YourData,
+        "On this device",
+        "storage size disk drive free gigabytes megabytes gb mb",
     ),
     e(
         "Export to a file",
@@ -540,12 +560,12 @@ mod tests {
         names
     }
 
-    /// Rows that show something and set nothing.
-    const NOT_SETTINGS: [&str; 1] = ["Connected account"];
+    /// Rows that show something and set nothing, and what the Assistants
+    /// page's dialog asks.
+    const NOT_SETTINGS: [&str; 2] = ["Connected account", "Which assistant?"];
 
     /// Every setting is found by typing its name, on the page that has it.
     /// The Developer page's rows are left out: it is for working on Scribe.
-    /// So are an unfinished page's, until users see the page.
     #[test]
     fn every_setting_is_found_by_its_name() {
         let mut count = 0;
@@ -573,19 +593,25 @@ mod tests {
         assert!(count >= 40, "only {count} settings were read");
     }
 
-    /// No search leads to a page still being built, whatever is typed.
+    /// The Assistants page is found by its name and by the names of what
+    /// connects there, first among the results.
     #[test]
-    fn an_unfinished_page_is_never_found() {
-        let queries = INDEX.iter().map(|entry| entry.label);
-        for query in queries.chain(["assistants", "assistant", "claude", "codex", "mcp"]) {
-            for developer in [false, true] {
-                assert!(
-                    !search(query, developer)
-                        .iter()
-                        .any(|entry| crate::nav::unfinished(entry.page)),
-                    "{query:?}"
-                );
-            }
+    fn assistants_are_found_by_their_names() {
+        for query in [
+            "assistants",
+            "assistant",
+            "Claude",
+            "Codex",
+            "MCP",
+            "connect claude",
+            "disconnect claude",
+        ] {
+            let hits = search(query, false);
+            assert_eq!(
+                hits.first().map(|entry| entry.page),
+                Some(Assistants),
+                "{query:?}"
+            );
         }
     }
 
@@ -610,8 +636,10 @@ mod tests {
         }
         assert_eq!(
             labels("retention"),
-            ["Keep dictations for", "Keep notes for"]
+            ["Keep dictations for", "Keep notes for", "Keep audio for"]
         );
+        assert_eq!(labels("audio retention"), ["Keep audio for"]);
+        assert_eq!(labels("disk space")[0], "Space used");
         for wanted in ["Delete data", "Keep dictations for", "Keep notes for"] {
             assert!(labels("delete").contains(&wanted));
         }
@@ -649,8 +677,8 @@ mod tests {
             ("how do I change my microphone?", "Microphone"),
             ("change hotkey", "Hotkeys"),
             ("change the hotkeys", "Hotkeys"),
-            ("take a note", "Take a note"),
-            ("note hotkey", "Take a note"),
+            ("take a note", "Toggle dictation"),
+            ("paste audio", "Toggle dictation"),
             ("mute", "Sounds"),
             ("turn off sounds", "Sounds"),
             ("turn off notifications", "Notifications"),

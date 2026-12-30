@@ -52,7 +52,7 @@ $started = Get-Date
 # A Dev build's window title (ui/frame/frame.slint).
 $WINDOW_TITLE = "Scribe Dev"
 $PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
-  "Local AI", "GitHub backup", "Your data", "Appearance", "General", "About")
+  "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 
 # The helpers every proof of the main window shares: the Windows calls,
 # the report, keys and mouse, the shell, UI Automation and memory.
@@ -436,7 +436,7 @@ function Run-Proofs {
     Press K @("Ctrl"); Type-Keys "retention"; Press Down; $sel = @(Find-All $h "ListItem" | Where-Object { (Describe $_).selected } | ForEach-Object { $_.Current.Name })
     Press Enter
     $title = Page-Title $h; $help = Page-Help $h
-    Check "Q" "arrows" "The arrow keys pick another result" (Verdict ($title -eq "Your data" -and $help -eq "Search went to: Keep notes for")) "'retention', Down (selected: $($sel -join ', ')), Enter went to '$title' ('$help')"
+    Check "Q" "arrows" "The arrow keys pick another result" (Verdict ($title -eq "Your data" -and $help -eq "Search went to: Keep for")) "'retention', Down (selected: $($sel -join ', ')), Enter went to '$title' ('$help')"
   }
   Try-Check "Q" "mouse" "A click on a result goes to it" {
     Press K @("Ctrl"); Type-Keys "theme"

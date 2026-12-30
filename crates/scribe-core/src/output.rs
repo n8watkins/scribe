@@ -647,9 +647,9 @@ fn paste_voice<S: OutputPlatform>(
     });
     result.action = OutputAction::PasteAudio;
     result.message = if result.status == OutputStatus::Completed {
-        "Sent your voice and restored your clipboard."
+        "Sent your audio and restored your clipboard."
     } else {
-        "Sent your voice, but couldn't restore your previous clipboard."
+        "Sent your audio, but couldn't restore your previous clipboard."
     }
     .to_string();
     host.emit(CoreEvent::VoiceSend(VoiceSendEvent::Sent {
@@ -679,7 +679,7 @@ fn tell_text_instead(
         why,
     }));
     if !settings.show_floating_pill {
-        notify(host, "Scribe couldn't send your voice", why.message());
+        notify(host, "Scribe couldn't send your audio", why.message());
     }
 }
 
@@ -831,6 +831,22 @@ pub fn transcript_audio(core: &Core, id: &str) -> Result<Vec<u8>, CommandError> 
     let path = with_recording(core.backend(), id)?.and_then(|(entry, _)| entry.audio_path);
     path.and_then(|path| std::fs::read(path).ok())
         .ok_or_else(transcript_audio_missing)
+}
+
+/// Shows the entry's recording in the system's file browser, selected. Says
+/// so when there is none, or its file is gone.
+pub fn show_transcript_audio(core: &Core, id: &str) -> Result<(), CommandError> {
+    let path = with_recording(core.backend(), id)?
+        .and_then(|(entry, _)| entry.audio_path)
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .ok_or_else(transcript_audio_missing)?;
+    core.host().show_file(&path).map_err(|error| {
+        CommandError::new(
+            "show_file_failed",
+            format!("Could not show the file {}. {}", path.display(), error),
+        )
+    })
 }
 
 /// Copies the entry's recording to the clipboard as a file, for other apps to
@@ -3856,6 +3872,38 @@ mod tests {
         }
         assert!(trace(host, &system).is_empty());
         assert_eq!(voice_files(&test), 0);
+        test.core.shutdown();
+    }
+
+    /// "Show file" hands the recording itself to the system, also that of a
+    /// dictation that is not in History, and never a file that is gone.
+    #[test]
+    fn a_recording_is_shown_in_its_folder_unless_it_is_gone() {
+        use crate::host::{Failing, HostCall};
+        let test = TestCore::new();
+        for history in [true, false] {
+            let entry = recorded(&test, "words", history);
+            let clip = PathBuf::from(entry.audio_path.unwrap());
+            show_transcript_audio(&test.core, &entry.id).unwrap();
+            assert_eq!(
+                test.host.calls().last(),
+                Some(&HostCall::ShowFile(clip.clone()))
+            );
+
+            let asked = test.host.calls().len();
+            std::fs::remove_file(clip).unwrap();
+            for id in [entry.id.as_str(), "nobody"] {
+                let error = show_transcript_audio(&test.core, id).unwrap_err();
+                assert_eq!(error.code, "transcript_audio_missing");
+            }
+            assert_eq!(test.host.calls().len(), asked);
+        }
+
+        let entry = recorded(&test, "words", true);
+        test.host.fail(Failing::ShowFile);
+        let error = show_transcript_audio(&test.core, &entry.id).unwrap_err();
+        assert_eq!(error.code, "show_file_failed");
+        assert!(error.message.ends_with(&Failing::ShowFile.message()));
         test.core.shutdown();
     }
 

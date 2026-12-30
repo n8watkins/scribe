@@ -18,7 +18,7 @@ use scribe_core::{
 /// them on a thread of its own (`HotkeysController`).
 pub trait HotkeysEngine: Send + Sync + 'static {
     /// The stored settings: the hotkeys (the rows shown when the status
-    /// cannot be read), and what "Paste your voice" depends on.
+    /// cannot be read), and whether A pastes the audio.
     fn stored(&self) -> Result<AppSettings, CommandError>;
     /// `get_hotkey_status`.
     fn status(&self) -> Result<HotkeyStatus, CommandError>;

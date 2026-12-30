@@ -214,16 +214,19 @@ pub fn show(ui: &ScribeWindow, model: &HomeModel) {
         Some(Busy::Clear) => HomeBusy::Clear,
     });
     data.set_saving(model.saving);
+    let hotkeys = model.hotkey_rows();
+    let under_at = hotkeys.iter().position(|h| h.under);
+    data.set_hotkey_under_at(under_at.map_or(-1, |at| at as i32));
     sync(
         data.get_hotkeys(),
-        model
-            .hotkey_rows()
+        hotkeys
             .into_iter()
             .map(|h| HomeHotkey {
                 label: h.label.into(),
                 keys: h.keys.into(),
                 failed: h.failed,
                 tip: h.tip.into(),
+                under: h.under,
             })
             .collect(),
         |h| h.label.clone(),

@@ -16,9 +16,10 @@ Scribe is free and open source under the MIT license.
 - **Live transcription:** phrases are transcribed in the background while you're still talking, so text is ready the moment you stop.
   You can watch it build up on the pill.
 - **Floating pill:** a small always-on-top status pill shows recording/transcribing state even while the app is hidden in the tray, with a live waveform. Drag it anywhere; it remembers its spot. Click it to stop recording. Colors and background are configurable.
-- **Paste your voice (new Windows app):** tap `Shift` while you talk, or hold it as you finish, and the pill turns green: Scribe pastes the recording as a `.wav` file, for AI chats that can listen, instead of the text.
+- **Paste the audio (new Windows app):** start with the `` ` `` key and tap `A` while you talk. The pill turns green, and when you stop Scribe pastes the recording as a `.wav` file, for AI chats that can listen, instead of the text.
+  Tap `A` again for text.
   The transcript is in History as always.
-  When the app takes no files, when it is a terminal, or when **Save audio clips** is off, Scribe types the text and says why.
+  When the app takes no files, when it is a terminal, or when **Save audio** is off on **Your data**, Scribe types the text and says why.
 - **Paste last transcript:** a hotkey re-inserts your most recent dictation anywhere, instantly.
 - **Instant clipboard paste with restore:** insertion borrows the clipboard for a single paste and then puts back what you had copied (text, images, and files).
   When Scribe can't put it back, such as files copied from inside a zip folder, it leaves the clipboard alone and types the text instead.
@@ -35,13 +36,14 @@ Scribe is free and open source under the MIT license.
 
 **Quick notes**
 
-- **Notes:** hold the toggle key and tap `Q` to dictate a **note** (blue pill) that's saved to your Notes list instead of pasted, so you can capture a thought without disturbing the focused app.
+- **Notes (Windows):** start with the `` ` `` key and tap `Q` while you talk to make it a **note** (blue pill) that's saved to your Notes list instead of pasted, so you can capture a thought without disturbing the focused app.
+  Tap `Q` again for text.
 - **On-demand analysis:** with the AI tools turned on, run your local AI server over a note (summarize, extract action items, or your own prompt).
 
 **Keep and find your words**
 
 - **History & stats:** searchable transcript history in a local SQLite database: search by text and **date range**, sort newest / oldest / longest, expand entries inline, open in an external editor, and **multi-select → combine** into one merged entry.
-- **Separate retention for transcripts and notes:** transcripts auto-prune on a window you choose; notes default to **keep forever** (they're deliberate saves) and are never auto-deleted.
+- **Separate retention for transcripts and notes:** both are kept **forever** unless you choose a window, and their recordings go sooner than their text.
 
 **Sync, back up, export**
 
@@ -109,8 +111,8 @@ These are the Windows defaults; macOS uses `Control+Option` and Linux `Ctrl+Alt`
 | --- | --- |
 | Hold to talk | `Ctrl+Win` (hold) |
 | Toggle dictation | `` ` `` (left of `1`) |
-| Dictate a note | hold the toggle key + tap `Q` |
-| Paste your voice (new Windows app) | tap `Shift` while you talk; this key can't be changed |
+| Save it as a note | tap `Q` while you talk in toggle mode |
+| Paste the audio (new Windows app) | tap `A` while you talk in toggle mode |
 | Paste last transcript | `Ctrl+Alt+V` |
 | Transform selection | `Ctrl+Alt+R` |
 | Discard / cancel recording | `Ctrl+Alt+X` |
@@ -118,19 +120,38 @@ These are the Windows defaults; macOS uses `Control+Option` and Linux `Ctrl+Alt`
 
 If a hotkey conflicts with another app, rebind it on the **Hotkeys** page, where conflicts are reported inline. Each non-hold bind can fire on key **press** or **release**.
 
+### Connect an AI assistant (new Windows app)
+
+Claude, Codex and other assistants on your PC can use Scribe while it runs, if you connect them.
+Then you can ask things like "what did I dictate this morning?" or "save my last three dictations as a note".
+
+- **An assistant can** search your dictations and notes, save a note, look up your word lists, your numbers and whether Scribe is working, and suggest replacements for words Scribe gets wrong.
+- **It cannot** delete or edit anything, record, or paste.
+  A replacement it suggests changes nothing until you approve it on the **Words** page, and a note it saves can be undone.
+- **You choose what it reads.** Dictations and notes each have **Off**, **Today only** or **Everything**, and a new assistant starts with today only.
+  The **Assistants** page lists what each one read and saved.
+
+To connect one, open **Assistants**, click **Add assistant**, choose which one it is and click **Copy setup**.
+For Claude Code and Codex, paste the text into a terminal; for Claude Desktop, into its settings file.
+Start a new chat, and the page says **Connected**.
+If you use Claude Code inside WSL, choose **Claude Code in WSL**.
+The text holds a private key, so don't share it.
+**Disconnect** stops an assistant at once.
+
 ### Privacy
 
 Your audio is recorded and transcribed on your PC, and Scribe never uploads it.
-A recording leaves your PC only when you paste it somewhere yourself, such as an AI chat: with **Paste your voice**, or with **Copy audio** in History.
-By default Scribe keeps each recording with its transcript so you can play it back, and deletes both automatically after 30 days.
-Notes keep their text until you delete them, but their recordings are deleted after the same 30 days.
+A recording leaves your PC only when you paste it somewhere yourself, such as an AI chat: by tapping `A` while you talk, or with **Copy audio** in History.
+By default Scribe keeps the text of dictations and notes until you delete it, and each recording for 30 days so you can play it back.
+A Scribe installed before audio had its own time keeps what you had, until you change it: recordings are deleted together with old dictations, and a note's text stays.
+**History** shows the space your recordings take, and a delete there can take the audio only and keep the text.
 Recordings that no transcript points at any more move to the `clips-set-aside` folder in the data folder, and are deleted after 30 days or with **Clear history**.
 **Copy audio** in History makes a copy of the recording for other apps to paste: it is deleted at once when you delete the entry, and when the recording is deleted automatically it goes with the next dictation or start of Scribe, though never within an hour of being copied.
-The sound file of a dictation you paste as your voice is such a copy too, and is deleted by the same rules.
+The sound file of a dictation you paste as audio is such a copy too, and is deleted by the same rules.
 A copy that another program holds open is deleted at the next of those clean-ups after the program lets go of it.
 A copy you renamed, or a file you saved beside it, is yours and stays.
 Recordings that fail to transcribe are kept (up to 20) so you can retry them, and are deleted on the same schedule.
-The **Your data** page sets how long history is kept, and turning off **Save audio clips** stops Scribe keeping new recordings once they are transcribed.
+The **Your data** page sets how long text and audio are kept, for dictations and for notes, shows the space each takes, and turning off **Save audio** there stops Scribe keeping new recordings once they are transcribed.
 Transcripts live in a local SQLite database under `%APPDATA%\com.natkins.scribe\`.
 **Your data** can also open the folder, turn history off, or clear history, which deletes every dictation with its audio and the copies **Copy audio** made of it, failed recordings and copies opened in an editor, and keeps your notes.
 
@@ -143,6 +164,10 @@ Copy buttons and the **Copy only** setting still make a normal copy.
 The AI tools (selected-text transform and note analysis) are off by default.
 When you turn them on, the selected text or note is sent to the server address you set, which defaults to a local LM Studio server on this PC.
 While they are off, Scribe sends nothing to an AI server and the transform hotkey does nothing.
+
+No assistant can read anything until you connect it on the **Assistants** page.
+What a connected assistant reads goes to the company behind it, such as Anthropic or OpenAI, like everything else in that chat.
+Disconnecting it stops new reading, but does not take back what it already read.
 
 Scribe goes online only to download the models you choose, to check GitHub for updates, and, if you turn them on, for GitHub backup and an AI server that isn't on this PC.
 There is no telemetry and no account.

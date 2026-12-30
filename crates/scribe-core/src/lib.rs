@@ -40,6 +40,7 @@ pub mod import;
 pub mod incremental;
 #[cfg(any(windows, test))]
 mod key_watch;
+pub mod letter_keys;
 pub mod local_day;
 pub mod mic_check;
 pub mod model_manager;
@@ -48,7 +49,6 @@ mod next_dictation;
 pub mod note_analysis;
 pub mod note_file;
 pub mod note_sync;
-mod note_tap;
 pub mod nothing_heard;
 pub mod output;
 pub mod parakeet;
@@ -72,6 +72,7 @@ pub mod speech_engine;
 pub mod state_server;
 pub mod stats;
 pub mod status_file;
+pub mod storage;
 pub mod sync_history;
 #[cfg(any(test, feature = "e2e-audio"))]
 pub mod test_audio;

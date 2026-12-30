@@ -1,7 +1,6 @@
 //! The Assistants page in the main window on Slint's headless platform, on
-//! the fixture engine (nothing is added, copied or deleted for real), in a
-//! copy that shows unfinished pages: the empty page, adding one by keyboard
-//! and by mouse, the dialog's own Tab order and Escape, the row turning to
+//! the fixture engine (nothing is added, copied or deleted for real): the
+//! empty page, adding one by keyboard and by mouse, the dialog's own Tab order and Escape, the row turning to
 //! Connected when it says hello, the levels with Everything asked first and
 //! put back on cancel, Disconnect asked first, a new key for one that
 //! waits, Open and Undo with both answers and where the focus goes, Review
@@ -124,7 +123,6 @@ fn the_assistants_page_works_on_the_fixture_engine() {
     i_slint_backend_testing::init_integration_test_with_mock_time();
 
     let main = MainWindow::new(true, Arc::new(ShellState::new()), None);
-    main.show_unfinished_pages();
     let engine = Arc::new(FixtureAssistants::new(None));
     main.use_assistants(engine.clone());
     let words = Arc::new(FixtureWords::new(None));

@@ -716,8 +716,10 @@ fn stop_audio(
         return Ok(None);
     };
     let mut result = finish_session(session, reason, state.next_dictation())?;
-    // A dictation made a note while it recorded.
-    result.is_note |= state.send_voice().is_note(&result.session_id);
+    // Q and A may have made it something else while it recorded.
+    if let Some(is_note) = state.send_voice().is_note(&result.session_id) {
+        result.is_note = is_note;
+    }
     Ok(Some(result))
 }
 
@@ -5208,6 +5210,128 @@ mod live_check_end_to_end {
             assert_eq!(bench.cue_names(), [Cue::Start, Cue::Stop]);
             bench.test.core.shutdown();
         }
+    }
+
+    /// Q and A choose for the dictation that records, not for the one before
+    /// it that is still being transcribed, and start the next one as what they
+    /// say. A stop as audio is seen by what the pill shows and by the choice
+    /// that waits for the output.
+    #[test]
+    fn q_and_a_choose_for_the_second_dictation_and_leave_the_first() {
+        use crate::{events::CoreEvent::RecordingStopped, send_voice};
+        for (first_as_voice, starts_with_a, ends_with_q) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, true),
+            (false, true, false),
+            (false, true, true),
+        ] {
+            let case = format!("{first_as_voice}, {starts_with_a}, {ends_with_q}");
+            let mut bench = Bench::new();
+            bench.test.host.turn_voice(true);
+            bench.test.host.turn_letters_on();
+            let core = bench.test.core.clone();
+            let choices = core.backend().send_voice();
+            *choices.test_keys.lock().unwrap() = Some(send_voice::Keys::default());
+            let release = hold_the_first(&bench);
+            bench.microphone(&room_noise(600), None);
+            bench.press(Intent::Toggle);
+            bench.wait_recording();
+            std::thread::sleep(Duration::from_millis(500));
+            bench.press(if first_as_voice {
+                Intent::ToggleVoice
+            } else {
+                Intent::Toggle
+            });
+            wait_status(&bench, AppStatus::Transcribing);
+
+            bench.mark();
+            bench.press(if starts_with_a {
+                Intent::ToggleVoice
+            } else {
+                Intent::Toggle
+            });
+            bench.wait_until("the start cue", 2_000, || bench.cue_names() == [Cue::Start]);
+            std::thread::sleep(Duration::from_millis(600));
+            // Its own state, while the pill still shows the first one.
+            send_voice::choose(&core, crate::letter_keys::Letter::Note);
+            bench.press(if ends_with_q {
+                Intent::Toggle
+            } else {
+                Intent::ToggleVoice
+            });
+            release.send(()).unwrap();
+            wait_ended(&bench, 2);
+            let stopped: Vec<_> = bench
+                .test
+                .host
+                .events()
+                .iter()
+                .filter_map(|event| match event {
+                    RecordingStopped(result) => Some((result.session_id.clone(), result.is_note)),
+                    _ => None,
+                })
+                .collect();
+            bench.wait_settled(5_000);
+            let [(first, first_note), (second, second_note)] = stopped.as_slice() else {
+                panic!("{case}: {stopped:?}");
+            };
+            assert_eq!((*first_note, *second_note), (false, ends_with_q), "{case}");
+            // Nothing was heard, so no output took either choice.
+            assert_eq!(send_voice::take(&core, first), first_as_voice, "{case}");
+            assert_eq!(send_voice::take(&core, second), !ends_with_q, "{case}");
+            core.shutdown();
+        }
+    }
+
+    /// Q with no dictation recording, only one being transcribed, starts a
+    /// note: the dictation before stays what it was. A turns that note into
+    /// audio, which the pill hears only once it shows it.
+    #[test]
+    fn q_while_the_last_dictation_is_transcribed_starts_a_note() {
+        let bench = Bench::new();
+        bench.test.host.turn_voice(true);
+        bench.test.host.turn_letters_on();
+        let core = &bench.test.core;
+        let choices = core.backend().send_voice();
+        *choices.test_keys.lock().unwrap() = Some(Default::default());
+        let release = hold_the_first(&bench);
+        bench.microphone(&room_noise(600), None);
+        bench.press(Intent::Toggle);
+        bench.wait_recording();
+        let first = core
+            .backend()
+            .audio()
+            .unwrap()
+            .active_session_id()
+            .unwrap()
+            .to_string();
+        std::thread::sleep(Duration::from_millis(500));
+        bench.press(Intent::Toggle);
+        wait_status(&bench, AppStatus::Transcribing);
+
+        bench.press(Intent::ToggleNote);
+        assert_eq!(choices.is_note(&first), Some(false));
+        std::thread::sleep(Duration::from_millis(600));
+        release.send(()).unwrap();
+        bench.wait_recording();
+        let second = core.backend().audio().unwrap();
+        assert!(second.active.as_ref().unwrap().info.is_note);
+        drop(second);
+        let voice = |event: &CoreEvent| matches!(event, CoreEvent::VoiceSend(_));
+        assert!(!bench.test.host.events().iter().any(voice));
+        // A stops it, as audio.
+        bench.press(Intent::ToggleVoice);
+        wait_ended(&bench, 2);
+        bench.wait_settled(5_000);
+        let events = bench.test.host.events();
+        assert!(events.iter().any(voice));
+        let notes = events.iter().filter_map(|event| match event {
+            CoreEvent::RecordingStopped(result) => Some(result.is_note),
+            _ => None,
+        });
+        assert_eq!(notes.collect::<Vec<_>>(), [false, false]);
+        core.shutdown();
     }
 
     /// Both presses of the second dictation come before the first is done:

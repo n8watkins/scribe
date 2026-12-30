@@ -170,7 +170,7 @@ fn the_page_runs_on_the_real_engine() {
 
     // Delete one; clear the notes; clear the history (notes are kept).
     // Each takes the copies of its recordings that were made for pasting.
-    page.delete(&ids[2]).unwrap();
+    page.delete(&ids[2..]).unwrap();
     assert_eq!([0, 1, 2].map(|n| copies[n].exists()), [true, true, false]);
     assert_eq!(page.search(&query(None, false)).unwrap().total, 3);
     page.clear_notes(Utc::now()).unwrap();
@@ -216,7 +216,9 @@ fn the_page_runs_on_the_real_engine() {
     heard.recv_timeout(wait).expect("the LLM is asked");
     let shown = HistoryController::new(page.clone(), Arc::new(FixturePlayer::new(None, true)));
     let (done, gone) = mpsc::channel();
-    shown.delete(&thought_of, move || done.send(()).unwrap());
+    shown.delete(std::slice::from_ref(&thought_of), move || {
+        done.send(()).unwrap();
+    });
     drop(shown);
     gone.recv_timeout(wait).expect("the delete did not wait");
     assert_eq!(page.search(&query(None, true)).unwrap().total, 1);
@@ -272,6 +274,57 @@ fn the_page_runs_on_the_real_engine() {
             assert!(page.preview("fern wick", "Fernwick").unwrap().is_rule);
         }
     }
+
+    // The audio only, of some entries and of a whole tab: every text stays,
+    // and so does each recording that was not asked for.
+    let clips = core.backend().dirs().clips();
+    std::fs::create_dir_all(&clips).unwrap();
+    let record = |text: &str, is_note: bool| {
+        let mut t = Transcript::new_last_buffer(text, Some(900), None, None).unwrap();
+        t.is_note = is_note;
+        let clip = clips.join(format!("{}.wav", t.id));
+        std::fs::write(&clip, tone_wav(0.25)).unwrap();
+        t.audio_path = Some(clip.to_string_lossy().to_string());
+        let db = core.backend().db().unwrap();
+        db.save_last_transcript_with_history(&t, true).unwrap();
+        (t.id, clip)
+    };
+    let (first, first_clip) = record("Wax the skis.", false);
+    let (second, second_clip) = record("Fold the paper boats.", false);
+    let (_, third_clip) = record("Wind the old clock.", false);
+    let (note, note_clip) = record("Note: post the seed list.", true);
+    let bytes = std::fs::metadata(&first_clip).unwrap().len();
+    let audio = || {
+        let space = page.space().unwrap();
+        assert!(space.text > 0);
+        (space.dictation_audio, space.note_audio)
+    };
+    let total = || page.search(&query(None, false)).unwrap().total;
+    let entries = total();
+    assert_eq!(audio(), (3 * bytes, bytes));
+    assert_eq!(
+        page.recording_sizes(&[note.clone(), "nobody".into(), first.clone()])
+            .unwrap(),
+        [Some(bytes), None, Some(bytes)]
+    );
+    page.delete_audio(std::slice::from_ref(&first)).unwrap();
+    assert!(!first_clip.exists() && second_clip.exists() && note_clip.exists());
+    assert_eq!((total(), audio()), (entries, (2 * bytes, bytes)));
+    for gone in [
+        page.show_file(&first).unwrap_err(),
+        page.clip(&first).unwrap_err(),
+    ] {
+        assert_eq!(gone.code, "transcript_audio_missing");
+    }
+    page.delete(&[first, second]).unwrap();
+    assert!(!second_clip.exists() && third_clip.exists());
+    assert_eq!((total(), audio()), (entries - 2, (bytes, bytes)));
+    page.clear_history_audio(Utc::now()).unwrap();
+    assert!(!third_clip.exists() && note_clip.exists());
+    assert_eq!((total(), audio()), (entries - 2, (0, bytes)));
+    page.clear_notes_audio(Utc::now()).unwrap();
+    assert!(!note_clip.exists());
+    assert_eq!((total(), audio()), (entries - 2, (0, 0)));
 
     let shutdown = EngineShutdown::new(move || core.shutdown());
     let _ = shutdown.run("test");

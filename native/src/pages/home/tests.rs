@@ -722,10 +722,9 @@ fn a_changed_binding_reads_the_hotkeys_again() {
 fn failed_hotkeys_are_listed_and_counted() {
     let mut model = HomeModel::new(utc());
     model.settings = super::fixtures::settings();
-    model.hotkeys.note_key = true;
     model.hotkeys.failed = vec![HotkeyAction::ToggleDictation];
     let rows = model.hotkey_rows();
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 7);
     let toggle = rows.iter().find(|r| r.label == "Toggle dictation").unwrap();
     assert!(toggle.failed);
     assert_eq!(toggle.keys, "~ (tilde)");
@@ -735,91 +734,17 @@ fn failed_hotkeys_are_listed_and_counted() {
     );
     // Transform selection goes when Local AI is off.
     model.settings.notes_analysis_enabled = false;
-    assert_eq!(model.hotkey_rows().len(), 7);
+    assert_eq!(model.hotkey_rows().len(), 6);
 }
 
-/// "Take a note" says when another program has its keys, and goes when they
-/// are the person's own hotkey or the app has no note key.
+/// What Q and A do stands under Toggle dictation, and A is named only while
+/// it pastes the recording.
 #[test]
-fn take_a_note_is_listed_while_its_keys_are_scribes() {
-    let mut model = HomeModel::new(utc());
-    model.settings = super::fixtures::settings();
-    let note = |m: &HomeModel| {
-        let rows = m.hotkey_rows();
-        rows.into_iter().find(|r| r.label == "Take a note")
-    };
-    assert!(note(&model).is_none(), "not before the status is read");
-    model.hotkeys.note_key = true;
-    let row = note(&model).unwrap();
-    assert_eq!(row.keys, "Alt + ~ (tilde)");
-    assert!(!row.failed && row.tip.is_empty());
-
-    model.hotkeys.failed = vec![HotkeyAction::NoteDictation];
-    let row = note(&model).unwrap();
-    assert!(row.failed);
-    assert_eq!(
-        row.tip,
-        "Not registered. Another app may already use this shortcut."
-    );
-    assert_eq!(
-        model.hotkey_note(),
-        "One hotkey isn't working. Another app may use it."
-    );
-    // Where Shift pastes nothing it follows the toggle key itself.
-    model.settings.save_audio_clips = false;
-    assert_eq!(model.hotkey_rows()[2].label, "Take a note");
-}
-
-/// What Home takes from the engine's status of the note key.
-#[test]
-fn the_note_keys_status_becomes_a_row_and_a_failure() {
-    use super::engine::health_of;
-    use scribe_core::hotkeys::{HotkeyStatus, NOTE_KEY, NoteKeyStatus};
-    let health = |note_key| {
-        health_of(&HotkeyStatus {
-            bindings: Vec::new(),
-            note_chord_active: true,
-            note_chord_supported: true,
-            hold_release_verification_required: true,
-            backend: "native",
-            portal_state: None,
-            portal_configurable: false,
-            control_command: None,
-            note_key,
-        })
-    };
-    let key = |registered, used_by| {
-        Some(NoteKeyStatus {
-            shortcut: NOTE_KEY.into(),
-            registered,
-            used_by,
-            error: None,
-        })
-    };
-    let works = health(key(true, None));
-    assert!(works.note_key && works.failed.is_empty());
-    let taken = health(key(false, None));
-    assert!(taken.note_key);
-    assert_eq!(taken.failed, [HotkeyAction::NoteDictation]);
-    let own = health(key(false, Some(HotkeyAction::OpenDashboard)));
-    assert!(!own.note_key && own.failed.is_empty());
-    let none = health(None);
-    assert!(!none.note_key && none.failed.is_empty());
-}
-
-/// "Paste your voice" follows the key that starts the dictation, and is
-/// listed only while Shift pastes the recording.
-#[test]
-fn paste_your_voice_is_listed_while_it_works() {
+fn the_letters_stand_under_toggle_dictation() {
+    use super::model::{LETTER_Q, LETTERS};
     use scribe_core::settings::OutputMode;
     let mut model = HomeModel::new(utc());
     model.settings = super::fixtures::settings();
-    model.hotkeys.note_key = true;
-    let listed = |m: &HomeModel| {
-        m.hotkey_rows()
-            .iter()
-            .any(|r| r.label == "Paste your voice")
-    };
     let rows = model.hotkey_rows();
     let labels: Vec<_> = rows.iter().map(|r| r.label).collect();
     assert_eq!(
@@ -827,28 +752,33 @@ fn paste_your_voice_is_listed_while_it_works() {
         [
             "Hold to talk",
             "Toggle dictation",
-            "Paste your voice",
-            "Take a note",
+            "While you talk: Q note, A audio",
             "Paste last transcript",
             "Open Scribe",
             "Discard recording",
             "Transform selection"
         ]
     );
-    assert_eq!(rows[2].keys, "Shift as you talk");
-    assert!(!rows[2].failed && rows[2].tip.is_empty());
+    let under: Vec<_> = rows.iter().map(|r| r.under).collect();
+    assert_eq!(under, [false, false, true, false, false, false, false]);
+    assert!(!rows[2].failed && rows[2].keys.is_empty());
+    assert_eq!(rows[2].tip, LETTERS[1]);
 
+    let line = |m: &HomeModel| {
+        let row = m.hotkey_rows().into_iter().find(|r| r.under).unwrap();
+        [row.label, row.tip]
+    };
     model.settings.save_audio_clips = false;
-    assert!(!listed(&model), "no recording is kept");
+    assert_eq!(line(&model), LETTER_Q, "no recording is kept");
     model.settings.save_audio_clips = true;
-    for (mode, works) in [
-        (OutputMode::CopyClipboard, false),
-        (OutputMode::SaveOnly, false),
-        (OutputMode::CopyAndPaste, true),
-        (OutputMode::AutoPaste, true),
+    for (mode, expected) in [
+        (OutputMode::CopyClipboard, LETTER_Q),
+        (OutputMode::SaveOnly, LETTER_Q),
+        (OutputMode::CopyAndPaste, LETTERS),
+        (OutputMode::AutoPaste, LETTERS),
     ] {
         model.settings.output_mode = mode.clone();
-        assert_eq!(listed(&model), works, "{mode:?}");
+        assert_eq!(line(&model), expected, "{mode:?}");
     }
 }
 
@@ -858,11 +788,9 @@ fn a_copy_without_global_hotkeys_says_so_and_blames_no_other_app() {
     model.settings = super::fixtures::settings();
     // What the engine reads in such a copy: every binding unregistered.
     model.hotkeys.failed = super::model::HOTKEY_ORDER.to_vec();
-    model.hotkeys.failed.push(HotkeyAction::NoteDictation);
-    model.hotkeys.note_key = true;
     model.hotkeys.off = true;
     let rows = model.hotkey_rows();
-    assert_eq!(rows.len(), 8, "{rows:?}");
+    assert_eq!(rows.len(), 6, "no letters either: {rows:?}");
     assert!(
         rows.iter().all(|r| !r.failed && r.tip.is_empty()),
         "{rows:?}"

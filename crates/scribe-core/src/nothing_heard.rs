@@ -14,8 +14,8 @@
 //! - **Saved** (`<data>/nothing-heard/`), when History and "Save audio
 //!   clips" are both on: it stays until the next "Nothing heard" recording
 //!   replaces it, "Transcribe anyway" uses it, "Clear history" clears it, or
-//!   it is older than the History retention window (checked at startup,
-//!   after each saved dictation and when the window is shortened).
+//!   it is older than the audio of dictations is kept (checked at startup,
+//!   after each saved dictation and when that window is shortened).
 //! - **For this run only** (`<cache>/nothing-heard/`, the app's temp area),
 //!   when either is off: it is removed when the next dictation ends, when
 //!   Scribe exits, and by the startup sweep at once, so it never survives a
@@ -97,6 +97,11 @@ impl Keeping {
             Keeping::ThisRunOnly => dirs.cache_dir.join(FOLDER),
         }
     }
+}
+
+/// The folders a kept recording can be in.
+pub(crate) fn folders(dirs: &DataDirs) -> [PathBuf; 2] {
+    [Keeping::Saved, Keeping::ThisRunOnly].map(|keeping| keeping.folder(dirs))
 }
 
 /// Keeps `wav` where the settings `read_settings` answers allow (None, when
@@ -255,10 +260,21 @@ pub fn forget_this_run(dirs: &DataDirs) {
     forget_in(&Keeping::ThisRunOnly.folder(dirs));
 }
 
+/// Whose recording a clear takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleared {
+    /// "Clear history": whichever it is.
+    Any,
+    /// "Clear notes".
+    Note,
+    /// The audio of all dictations: a note's stays.
+    Dictation,
+}
+
 /// Forgets the kept recording on a clear the user agreed to at `confirmed`,
-/// unless it was kept since then: on "Clear history", and on "Clear notes"
-/// (`notes_only`) when it is a note. Half-kept leftovers go either way.
-pub fn forget_confirmed(dirs: &DataDirs, notes_only: bool, confirmed: DateTime<Utc>) {
+/// unless it was kept since then or is not one the clear takes. Half-kept
+/// leftovers go either way.
+pub fn forget_confirmed(dirs: &DataDirs, cleared: Cleared, confirmed: DateTime<Utc>) {
     let _lock = lock();
     tidy(dirs);
     let Some((audio, about, _)) = last_unlocked(dirs) else {
@@ -269,14 +285,19 @@ pub fn forget_confirmed(dirs: &DataDirs, notes_only: bool, confirmed: DateTime<U
     let kept_since = fs::metadata(audio.with_file_name(ABOUT))
         .and_then(|file| file.modified())
         .is_ok_and(|at| crate::db::made_since(at.into(), confirmed));
-    if !kept_since && (about.is_note || !notes_only) {
+    let taken = match cleared {
+        Cleared::Any => true,
+        Cleared::Note => about.is_note,
+        Cleared::Dictation => !about.is_note,
+    };
+    if taken && !kept_since {
         forget_unlocked(dirs);
     }
 }
 
 /// The startup sweep: a recording kept for the last run only goes at once,
 /// a saved one goes when the settings no longer allow saving it or when it
-/// is past the History retention window, and half-kept leftovers go.
+/// is past the window of the dictations' audio, and half-kept leftovers go.
 pub fn sweep(dirs: &DataDirs, settings: &AppSettings) {
     let _lock = lock();
     forget_in(&Keeping::ThisRunOnly.folder(dirs));
@@ -284,11 +305,12 @@ pub fn sweep(dirs: &DataDirs, settings: &AppSettings) {
     if Keeping::for_settings(settings) != Keeping::Saved {
         forget_in(&Keeping::Saved.folder(dirs));
     }
-    expire_unlocked(dirs, settings.history_retention_days);
+    expire_unlocked(dirs, settings.retention_windows().dictation_audio);
 }
 
-/// A saved recording past the History retention window (`days`; none keeps
-/// it) goes, as History rows do.
+/// A saved recording past the window of the dictations' audio (`days`; none
+/// keeps it) goes, as their recordings do. A note's follows it too: nothing
+/// here became a note.
 pub fn expire(dirs: &DataDirs, days: Option<u16>) {
     let _lock = lock();
     tidy(dirs);
@@ -864,7 +886,7 @@ mod tests {
         ));
         forget_this_run(&dirs);
         assert!(last(&dirs).is_some(), "a saved recording outlives the run");
-        forget_confirmed(&dirs, true, Utc::now());
+        forget_confirmed(&dirs, Cleared::Note, Utc::now());
         assert!(last(&dirs).is_some(), "not a note");
 
         let note = KeptRecording {
@@ -877,7 +899,9 @@ mod tests {
             &wav(dir.path(), "n.wav", b"RIFF"),
             &note
         ));
-        forget_confirmed(&dirs, true, Utc::now());
+        forget_confirmed(&dirs, Cleared::Dictation, Utc::now());
+        assert!(last(&dirs).is_some(), "a note");
+        forget_confirmed(&dirs, Cleared::Note, Utc::now());
         assert!(last(&dirs).is_none());
     }
 }

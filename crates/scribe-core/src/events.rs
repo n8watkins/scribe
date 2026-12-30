@@ -18,6 +18,7 @@ use crate::{
     dictation::{DictationEmptyPayload, DictationResult, DictationSaveFailedPayload},
     hotkeys::HotkeyRegistrationFailure,
     incremental::PartialTranscriptEvent,
+    letter_keys::Works,
     mic_check::MicrophoneOffPayload,
     model_manager::ModelDownloadProgress,
     output::{OutputFailedPayload, OutputResult, OutputStartedPayload},
@@ -114,9 +115,12 @@ pub enum CoreEvent {
     /// `scribe:update-state`: the updater's state changed (a check answered,
     /// an install moved on).
     UpdateState(UpdateSnapshot),
-    /// `scribe:recording-note`: the dictation that records is saved as a note
-    /// now, or is a dictation again (`send_voice`).
+    /// `scribe:recording-note`: what records is saved as a note now, or is a
+    /// dictation again (`send_voice`).
     RecordingNote(RecordingNotePayload),
+    /// `scribe:letter-keys`: which of Q and A switch the recording that runs
+    /// (`letter_keys`). Until it comes, and without it, neither does.
+    LetterKeys(Works),
     /// `scribe:assistants-changed`: an assistant was added, changed or
     /// disconnected, or connected for the first time.
     AssistantsChanged,
@@ -158,6 +162,7 @@ impl CoreEvent {
             Self::VoiceSend(_) => "scribe:voice-send",
             Self::UpdateState(_) => UPDATE_STATE_EVENT,
             Self::RecordingNote(_) => "scribe:recording-note",
+            Self::LetterKeys(_) => "scribe:letter-keys",
             Self::AssistantsChanged => "scribe:assistants-changed",
             Self::AssistantActivity(_) => "scribe:assistant-activity",
             Self::SuggestionsChanged { .. } => "scribe:suggestions-changed",
@@ -275,6 +280,7 @@ mod tests {
             CoreEvent::AssistantsChanged => 26,
             CoreEvent::AssistantActivity(_) => 27,
             CoreEvent::SuggestionsChanged { .. } => 28,
+            CoreEvent::LetterKeys(_) => 29,
         }
     }
 
@@ -686,13 +692,21 @@ mod tests {
                 "scribe:suggestions-changed",
                 json!({"waiting": 3}),
             ),
+            (
+                CoreEvent::LetterKeys(Works {
+                    note: false,
+                    voice: true,
+                }),
+                "scribe:letter-keys",
+                json!({"note": false, "voice": true}),
+            ),
         ]
     }
 
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 29);
+        assert_eq!(samples.len(), 30);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -707,7 +721,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 29);
+        assert_eq!(names.len(), 30);
     }
 
     /// The settings event carries the settings the windows read, key for key.

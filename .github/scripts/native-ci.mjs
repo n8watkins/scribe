@@ -124,7 +124,8 @@ const NATIVE_ONLY_EXTRA = [/^\.github\/workflows\/native-proofs\.yml$/, /^docs\/
 // adding one, search for its name in include_str!, build scripts, `?raw`
 // imports and scripts. CHANGELOG.md is not here: the app and the native
 // About and update pages compile it in.
-const DOCUMENTS = [/^(README|FAQ|AGENTS|RELEASING|SECURITY)\.md$/, /^native\/README\.md$/, /^docs\/(.+\/)?[^/]+\.md$/];
+// The Android app counts as one: it shares no code with the PC app, and has a workflow of its own.
+const DOCUMENTS = [/^(README|FAQ|AGENTS|RELEASING|SECURITY)\.md$/, /^native\/README\.md$/, /^docs\/(.+\/)?[^/]+\.md$/, /^android\//, /^\.github\/workflows\/android\.yml$/];
 // The one under docs/ that is read: a scribe-core test compiles it in
 // (crates/scribe-core/src/mic_check.rs).
 const READ_DOCUMENTS = ["docs/MICROPHONE-OFF.md"];

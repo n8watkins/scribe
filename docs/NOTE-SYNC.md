@@ -152,6 +152,8 @@ An idle hour here is 24 requests that normally all answer 304.
 A round with news costs one listing and one request for each changed file.
 Writing is limited to 80 requests a minute and 500 an hour [4], and GitHub asks for a second between writes [3].
 So the first upload sends one day's file a second: someone with more than 500 days of notes needs more than an hour, and today's waits (`refusal`, `Retry`) carry it on by themselves.
+After a refusal nothing at all is asked, not even whether something is new, until GitHub's own wait is over, or for a minute when it names none [3].
+A round that lasts longer than 5 minutes asks again whether the repository is private, and whether it is still the same one, before its next request.
 
 **What can go wrong**
 
@@ -160,9 +162,9 @@ So the first upload sends one day's file a second: someone with more than 500 da
 | Offline | The note is safe in the database. Rounds fail quietly and wait longer each time, up to 30 minutes, as today |
 | A crash while bringing in | Finished files are kept, the commit is not marked as seen, and the next round does the rest. Doing a file twice changes nothing |
 | A crash while sending | One transaction saves each note's new `rev` and forgets the file's `sha`, **before** it is sent. So the next round looks at that file again, and finds it right or sends it |
-| Two devices write at once | They write different files, but GitHub can still refuse one with 409. It is read and sent again up to three times with a short random wait, then in the next round |
-| The listing is cut off (over 100,000 files or 7 MB [5]) | Each device's folder is listed on its own. If that is cut off too, the round says so and marks nothing as seen |
-| An empty repository | GitHub answers 409 [6]. That counts as "no files", and the first note creates them |
+| Two devices write at once | They write different files, but GitHub can still refuse one with 409. After a short random wait the file's `sha` is read. If it is still the one this device knew, the file is sent again, up to three times, then in the next round. If the file itself changed, it is not written over: the next round reads it first, as it may hold words nobody has read here. If it is already what was sent, only GitHub's answer got lost |
+| The listing is cut off (over 100,000 files or 7 MB [5]) | Each device's folder is listed on its own, by the `sha`s on the way to it, for up to 50 devices (section 6). If one is cut off too, or there are more, the round says so and marks nothing as seen |
+| An empty repository | GitHub answers 409 [6]. That counts as "no files", and the first note creates them. A repository that isn't ready yet gives the same answer; taking it for empty loses nothing, because a missing file deletes no note and a file that is there is not written over |
 | The same repository after a disconnect | The device keeps its folder, and imported notes stayed in History. The first round catches up, deletions too |
 | Another repository, or a new one with the old name | Its `id` differs, so all the kept `sha`s are dropped, and everything of this device is written there. The old repository is not touched |
 | The switch is turned off | Both directions stop. Imported notes stay. "Back up notes" goes back to today's files. A note deleted meanwhile is still marked, and leaves this PC's folder and the other devices once the switch is on again; until then its words stay there |
@@ -472,6 +474,8 @@ The build goes ahead with these defaults.
 
 - Whether a token narrowed with `repository_id` stays narrow after a refresh. GitHub's pages don't say. Pull request 10 must test it; the installation's own choice of repositories limits the token either way.
 - Whether GitHub's limit of ten tokens for each user, app and scope [12] counts for GitHub Apps. It would matter only with many devices.
+- That `commits/HEAD` stays: GitHub's page [2] names a commit's `sha`, a branch and a tag, not `HEAD`. It worked when it was tried.
+- What GitHub answers to a write with the `sha` of a file that was deleted meanwhile. The page [15] doesn't say; a 409 is expected.
 - Whether two devices writing different files at the same moment get a 409. GitHub's page warns about parallel requests [15] without naming this case, so the design expects it.
 - The permissions and the kind of Scribe's own GitHub App. The code's comments say Contents without administration; its settings on GitHub were not looked at.
 - Android's storage for the tokens and how often a phone may run a round in the background. That belongs to the Android design.

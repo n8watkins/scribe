@@ -108,13 +108,6 @@ pub fn keys_down() -> Option<crate::send_voice::Keys> {
     None
 }
 
-/// Keeps the Alt that is held from opening a menu once it is let go. Only
-/// Windows needs it, and false elsewhere.
-#[cfg(not(windows))]
-pub fn keep_menu_shut() -> bool {
-    false
-}
-
 /// Waits, not for long, until no modifier key is held. Only Windows can tell.
 #[cfg(not(windows))]
 pub fn wait_for_modifier_release() {}

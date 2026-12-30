@@ -5,13 +5,13 @@ use scribe_core::{
 };
 
 use super::engine::{
-    Change, DataSettings, ExportFormat, ExportScope, Folder, RETENTIONS, YourDataEngine,
-    default_export_name,
+    AudioRetention, Change, DataSettings, ExportFormat, ExportScope, Folder, PastWindow,
+    RETENTIONS, Sizes, YourDataEngine, default_export_name, drive_letter,
 };
-use super::fixtures::{self, Dialogs, FixtureYourData};
+use super::fixtures::{self, Dialogs, FixtureYourData, old_install};
 use super::model::{
-    YourDataModel, count, import_message, keep_older_label, older_message, report_text,
-    retention_index, shorter_confirm,
+    Shorter, YourDataModel, audio_choices, audio_confirm, count, free_text, import_message,
+    keep_older_label, older_message, report_text, retention_index, shorter_confirm, size_texts,
 };
 use super::{WeakYourData, YourDataController};
 use crate::pages::history::model::Confirm;
@@ -26,19 +26,293 @@ fn every_change_names_a_stored_setting() {
         Change::KeepHistory(false),
         Change::KeepDictations(Some(7)),
         Change::KeepDictations(None),
+        Change::KeepDictationAudio(Some(7)),
+        Change::KeepDictationAudio(None),
         Change::KeepNotes(Some(365)),
         Change::KeepNotes(None),
+        Change::KeepNoteAudio(Some(90)),
+        Change::KeepNoteAudio(None),
         Change::SaveClips(false),
     ] {
-        let (key, value) = change.patch();
-        let mut patch = serde_json::Map::new();
-        patch.insert(key.into(), value);
-        let merged = scribe_core::settings_store::merge_patch(&AppSettings::default(), &patch)
-            .unwrap_or_else(|e| panic!("{key}: {}", e.message));
-        let mut expected = DataSettings::default();
-        expected.apply(change);
-        assert_eq!(DataSettings::from_settings(&merged), expected, "{change:?}");
+        for before in [DataSettings::default(), old_install()] {
+            let stored = before.to_settings();
+            let patch = change.patch(&stored);
+            assert_eq!(patch.get(change.key()), Some(&change.value()));
+            let merged = scribe_core::settings_store::merge_patch(&stored, &patch)
+                .unwrap_or_else(|e| panic!("{change:?}: {}", e.message));
+            let mut expected = before;
+            expected.apply(change);
+            assert_eq!(DataSettings::from_settings(&merged), expected, "{change:?}");
+        }
     }
+}
+
+/// An install from before audio had its own time shows the time in force.
+/// The first time a text timer changes, both audio times shown are stored
+/// with it, so the audio column stays as it was.
+#[test]
+fn a_text_time_never_moves_the_audio_times() {
+    let old = old_install();
+    let shown = old.windows();
+    assert_eq!(shown.dictations, Some(30));
+    assert_eq!(shown.notes, None);
+    assert_eq!(shown.dictation_audio, Some(30));
+    assert_eq!(shown.note_audio, Some(30));
+
+    // The brief's own case: text from 30 days to Forever, audio stays.
+    let mut after = old;
+    after.apply(Change::KeepDictations(None));
+    assert_eq!(after.keep_dictation_audio, AudioRetention::Days(30));
+    assert_eq!(after.keep_note_audio, AudioRetention::Days(30));
+    let patch = Change::KeepDictations(None).patch(&old.to_settings());
+    assert_eq!(
+        serde_json::Value::Object(patch),
+        serde_json::json!({
+            "historyRetentionDays": null,
+            "historyAudioRetentionDays": 30,
+            "notesAudioRetentionDays": 30
+        })
+    );
+
+    // Every start and every text choice: audio is what it was, or as short
+    // as its own text when that is shorter; the other text never moves.
+    let mut starts = vec![old, DataSettings::default()];
+    for days in RETENTIONS {
+        starts.push(DataSettings {
+            keep_dictations: days,
+            ..old
+        });
+    }
+    let shorter = |a: Option<u16>, b: Option<u16>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    for start in starts {
+        let was = start.windows();
+        for text in RETENTIONS {
+            let mut s = start;
+            s.apply(Change::KeepDictations(text));
+            let now = s.windows();
+            assert_eq!(now.dictations, text);
+            assert_eq!(now.dictation_audio, shorter(was.dictation_audio, text));
+            assert_eq!((now.notes, now.note_audio), (was.notes, was.note_audio));
+            let mut s = start;
+            s.apply(Change::KeepNotes(text));
+            let now = s.windows();
+            assert_eq!(now.notes, text);
+            assert_eq!(now.note_audio, shorter(was.note_audio, text));
+            assert_eq!(
+                (now.dictations, now.dictation_audio),
+                (was.dictations, was.dictation_audio)
+            );
+        }
+    }
+}
+
+/// An audio time changed changes that one alone.
+#[test]
+fn an_audio_time_moves_nothing_else() {
+    for start in [old_install(), DataSettings::default()] {
+        let was = start.windows();
+        for audio in [Some(7), Some(30)] {
+            let mut s = start;
+            s.apply(Change::KeepDictationAudio(audio));
+            let now = s.windows();
+            assert_eq!(now.dictation_audio, audio);
+            assert_eq!(
+                (now.dictations, now.notes, now.note_audio),
+                (was.dictations, was.notes, was.note_audio)
+            );
+            let patch = Change::KeepDictationAudio(audio).patch(&start.to_settings());
+            assert!(!patch.contains_key("notesAudioRetentionDays"));
+            let mut s = start;
+            s.apply(Change::KeepNoteAudio(audio));
+            let now = s.windows();
+            assert_eq!(now.note_audio, audio);
+            assert_eq!(
+                (now.dictations, now.notes, now.dictation_audio),
+                (was.dictations, was.notes, was.dictation_audio)
+            );
+        }
+    }
+}
+
+/// The audio drop-down lists the times up to its text's, so the time in
+/// force is always one of them.
+#[test]
+fn audio_offers_no_time_longer_than_its_text() {
+    let choices = RETENTIONS.map(audio_choices);
+    assert_eq!(choices, [1, 2, 3, 4, 5]);
+    for text in RETENTIONS {
+        for audio in RETENTIONS {
+            let shown = DataSettings {
+                keep_dictations: text,
+                keep_dictation_audio: audio.into(),
+                ..DataSettings::default()
+            }
+            .windows();
+            assert!(retention_index(shown.dictation_audio) < audio_choices(text));
+        }
+    }
+}
+
+/// Which of the changes shorten a window, on an install whose audio
+/// follows its dictations: a text timer that takes audio along does.
+#[test]
+fn shorter_is_told_for_all_four_times() {
+    let mut model = YourDataModel::default();
+    for (change, shortens) in [
+        (Change::KeepDictations(Some(365)), true),
+        (Change::KeepDictations(None), false),
+        (Change::KeepDictationAudio(Some(7)), true),
+        (Change::KeepDictationAudio(Some(90)), false),
+        (Change::KeepNotes(Some(7)), true),
+        (Change::KeepNoteAudio(Some(7)), true),
+        (Change::KeepNoteAudio(None), false),
+        (Change::KeepHistory(false), false),
+        (Change::SaveClips(false), false),
+    ] {
+        assert_eq!(model.shortens(change), shortens, "{change:?}");
+    }
+    model.settings = old_install();
+    assert!(!model.shortens(Change::KeepDictations(None)));
+    assert!(!model.shortens(Change::KeepDictations(Some(90))));
+    assert!(model.shortens(Change::KeepDictations(Some(7))));
+    assert!(model.shortens(Change::KeepNotes(Some(90))));
+}
+
+/// The question about audio alone says that the text stays.
+#[test]
+fn a_shorter_audio_time_says_what_goes_and_what_stays() {
+    let ask = |change, recordings| {
+        shorter_confirm(&Shorter {
+            change,
+            past: PastWindow {
+                entries: 0,
+                recordings,
+            },
+        })
+        .expect("a question")
+    };
+    let confirm = ask(Change::KeepDictationAudio(Some(7)), 8);
+    assert_eq!(
+        confirm.title,
+        "Delete the audio of dictations older than 7 days?"
+    );
+    assert_eq!(
+        confirm.message,
+        "This permanently deletes 8 recordings older than 7 days now, failed ones included. The text of every dictation stays. Choosing a longer time later doesn't bring them back."
+    );
+    assert_eq!(confirm.confirm, "Delete older audio");
+    let confirm = ask(Change::KeepNoteAudio(Some(90)), 1);
+    assert_eq!(
+        confirm.title,
+        "Delete the audio of notes older than 90 days?"
+    );
+    assert_eq!(
+        confirm.message,
+        "This permanently deletes 1 recording older than 90 days now. The text of every note stays. Choosing a longer time later doesn't bring them back."
+    );
+    // A text timer nothing written is past, but audio is.
+    assert_eq!(
+        ask(Change::KeepDictations(Some(30)), 2).confirm,
+        "Delete older audio"
+    );
+}
+
+/// The sizes: a quiet mark until they are read, then every row's own; the
+/// free space with its drive.
+#[test]
+fn the_sizes_are_said_once_read() {
+    assert_eq!(size_texts(None), ["\u{2026}"; 5]);
+    assert_eq!(free_text(None), "");
+    let sizes = fixtures::sizes();
+    assert_eq!(
+        size_texts(Some(&sizes)),
+        ["1.8 GB", "3 MB", "607 MB", "12 MB", "0.3 MB"]
+    );
+    assert_eq!(free_text(Some(&sizes)), "118 GB free on C:");
+    let mut elsewhere = sizes;
+    elsewhere.drive = None;
+    assert_eq!(free_text(Some(&elsewhere)), "118 GB free");
+    elsewhere.storage.free_bytes = None;
+    assert_eq!(free_text(Some(&elsewhere)), "", "not known: not said");
+    assert_eq!(size_texts(Some(&Sizes::default())), ["0 MB"; 5]);
+
+    // "All audio" says what it takes besides, what stays, and what it frees.
+    let confirm = audio_confirm(Some(&sizes));
+    assert_eq!(confirm.title, "Delete all dictation audio?");
+    assert_eq!(
+        confirm.message,
+        "This permanently deletes the recording of every dictation on this computer, all failed recordings, and audio files that belong to no entry any more. It frees about 1.8 GB. Every text stays, and notes keep their audio. This can't be undone."
+    );
+    assert_eq!(confirm.confirm, "Delete all audio");
+    for nothing in [None, Some(&Sizes::default())] {
+        assert!(!audio_confirm(nothing).message.contains("frees"));
+    }
+}
+
+#[test]
+fn a_drive_is_named_only_when_the_data_is_on_one() {
+    use std::path::Path;
+    assert_eq!(drive_letter(Path::new("relative/folder")), None);
+    assert_eq!(drive_letter(Path::new("/home/you")), None);
+    #[cfg(windows)]
+    {
+        assert_eq!(drive_letter(Path::new(r"c:\Users\you")), Some('C'));
+        assert_eq!(drive_letter(Path::new(r"\\?\D:\data")), Some('D'));
+        assert_eq!(drive_letter(Path::new(r"\\server\share\data")), None);
+    }
+}
+
+/// The sizes hold up nothing: the page's other work runs while they are
+/// read. What was deleted meanwhile makes that read old, so it is made
+/// again, and the ones shown stay until then.
+#[test]
+fn the_sizes_block_nothing_and_are_read_again_after_a_delete() {
+    let engine = Arc::new(FixtureYourData::new(None));
+    engine.hold_sizes(true);
+    let page = YourDataController::new(engine.clone());
+    page.start();
+    page.wait_jobs();
+    assert_eq!(page.model().sizes, None);
+    page.set(Change::SaveClips(false));
+    page.wait_jobs();
+    assert!(!engine.stored().save_clips, "saved while they are read");
+    let (tx, rx) = std::sync::mpsc::channel();
+    page.delete_audio(move |ok| tx.send(ok).unwrap());
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
+    page.wait_jobs();
+    engine.hold_sizes(false);
+    page.wait_idle();
+    assert_eq!(engine.sizes_read(), 2, "once more, for the delete");
+    assert_eq!(page.model().sizes, Some(fixtures::sizes()));
+
+    // Read again after each delete; the old ones stay meanwhile.
+    let mut less = fixtures::sizes();
+    less.storage.dictation_audio = Default::default();
+    engine.set_sizes(Ok(less));
+    engine.hold_sizes(true);
+    page.clear_last();
+    page.wait_jobs();
+    assert_eq!(page.model().sizes, Some(fixtures::sizes()));
+    engine.hold_sizes(false);
+    page.wait_idle();
+    assert_eq!(page.model().sizes, Some(less));
+    let reads = engine.sizes_read();
+    page.clear_history(|_| ());
+    page.wait_idle();
+    assert!(engine.sizes_read() > reads);
+
+    // They cannot be read: the last ones stay, and the card says so.
+    engine.set_sizes(Err("The database is locked."));
+    page.refresh();
+    page.wait_idle();
+    assert_eq!(page.model().sizes, Some(less));
+    assert_eq!(
+        page.model().data_error.as_deref(),
+        Some("The space Scribe takes could not be measured. The database is locked.")
+    );
 }
 
 /// What the drop-downs show is checked on the page (`tests/your_data.rs`);
@@ -50,23 +324,6 @@ fn retention_rows_are_todays() {
     assert_eq!(retention_index(None), 4);
     // A value the drop-down does not list shows as 30 days, as today's.
     assert_eq!(retention_index(Some(14)), 1);
-}
-
-#[test]
-fn the_models_folder_is_the_data_folders_with_its_separator() {
-    let mut model = YourDataModel::default();
-    model.data_dir = Some("C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\".into());
-    assert_eq!(
-        model.models_dir().as_deref(),
-        Some("C:\\Users\\you\\AppData\\Roaming\\com.natkins.scribe\\models")
-    );
-    model.data_dir = Some("/home/you/.local/share/scribe".into());
-    assert_eq!(
-        model.path(Folder::Models).as_deref(),
-        Some("/home/you/.local/share/scribe/models")
-    );
-    model.data_dir = None;
-    assert_eq!(model.path(Folder::Models), None);
 }
 
 #[test]
@@ -124,10 +381,10 @@ fn a_change_shows_at_once_waits_while_it_saves_and_goes_back_when_refused() {
         save,
         Err(CommandError::new("bad", "Could not save the settings.")),
     );
-    assert_eq!(model.settings.keep_dictations, Some(30));
+    assert_eq!(model.settings, DataSettings::default());
     assert_eq!(model.error.as_deref(), Some("Could not save the settings."));
     // The same value again asks nothing; the next save clears the line.
-    assert!(model.change(Change::KeepDictations(Some(30))).is_none());
+    assert!(model.change(Change::KeepDictations(None)).is_none());
     model.change(Change::KeepHistory(false)).unwrap();
     assert!(model.error.is_none());
 }
@@ -138,6 +395,7 @@ fn a_change_shows_at_once_waits_while_it_saves_and_goes_back_when_refused() {
 #[test]
 fn a_shorter_window_asks_before_it_deletes() {
     let engine = Arc::new(FixtureYourData::new(None));
+    engine.set_settings(old_install());
     let page = YourDataController::new(engine.clone());
     page.start();
     page.wait_idle();
@@ -154,6 +412,17 @@ fn a_shorter_window_asks_before_it_deletes() {
     page.set(Change::KeepDictations(Some(90)));
     page.wait_idle();
     assert_eq!(engine.stored().keep_dictations, Some(90));
+    // The first text time an older install changes keeps its audio's.
+    assert_eq!(engine.stored().windows().dictation_audio, Some(30));
+    assert_eq!(engine.stored().windows().note_audio, Some(30));
+    assert!(
+        engine.calls().contains(
+            &"set historyRetentionDays=90 historyAudioRetentionDays=30 notesAudioRetentionDays=30"
+                .to_string()
+        ),
+        "{:?}",
+        engine.calls()
+    );
     assert!(page.take_shorter().is_none());
     let before = stores();
 
@@ -203,6 +472,44 @@ fn a_shorter_window_asks_before_it_deletes() {
     );
     assert_eq!(engine.stored().keep_notes, None);
     assert_eq!(page.model().settings.keep_notes, None);
+
+    // The audio times ask too, about recordings alone.
+    engine.set_past(0, 3);
+    page.set(Change::KeepNoteAudio(Some(7)));
+    page.wait_idle();
+    assert!(
+        engine
+            .calls()
+            .contains(&"past notesAudioRetentionDays=7".to_string())
+    );
+    let shorter = page.take_shorter().expect("asked");
+    assert_eq!(
+        shorter_confirm(&shorter).unwrap().title,
+        "Delete the audio of notes older than 7 days?"
+    );
+    assert_eq!(engine.stored().windows().note_audio, Some(30));
+    page.set_confirmed(shorter.change, || ());
+    page.wait_idle();
+    assert_eq!(engine.stored().windows().note_audio, Some(7));
+    // Nothing that old: stored without a question.
+    engine.set_past(0, 0);
+    page.set(Change::KeepNotes(Some(90)));
+    page.wait_idle();
+    assert!(page.take_shorter().is_none());
+    assert_eq!(engine.stored().keep_notes, Some(90));
+    // The confirmed one refused: said, and shown as stored.
+    engine.set_past(0, 3);
+    page.set(Change::KeepNotes(Some(30)));
+    page.wait_idle();
+    let shorter = page.take_shorter().expect("asked");
+    engine.fail_next("The database is locked.");
+    page.set_confirmed(shorter.change, || ());
+    page.wait_idle();
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("The shorter time could not be saved. The database is locked.")
+    );
+    assert_eq!(page.model().settings.keep_notes, Some(90));
 }
 
 /// A backup with entries older than their window: said with the number, and
@@ -256,9 +563,7 @@ fn the_controller_reaches_the_engine_for_every_control() {
     page.wait_idle();
     let m = page.model();
     assert_eq!(m.settings, engine.stored());
-    assert_eq!(m.data_dir.as_deref(), Some(fixtures::DATA_DIR));
-    assert_eq!(m.logs_dir.as_deref(), Some(fixtures::LOGS_DIR));
-    assert_eq!(m.failed_dir.as_deref(), Some(fixtures::FAILED_DIR));
+    assert_eq!(m.sizes, Some(fixtures::sizes()));
 
     // Settings.
     page.set(Change::KeepNotes(Some(7)));
@@ -269,20 +574,31 @@ fn the_controller_reaches_the_engine_for_every_control() {
             .calls()
             .contains(&"set notesRetentionDays=7".to_string())
     );
-    page.set(Change::KeepDictations(None));
+    page.set(Change::KeepNotes(None));
     page.wait_idle();
     assert!(
         engine
             .calls()
-            .contains(&"set historyRetentionDays=null".to_string())
+            .contains(&"set notesRetentionDays=null notesAudioRetentionDays=7".to_string()),
+        "the audio stays at the 7 days it was shown with: {:?}",
+        engine.calls()
+    );
+    page.set(Change::KeepDictationAudio(None));
+    page.wait_idle();
+    assert!(
+        engine
+            .calls()
+            .contains(&"set historyAudioRetentionDays=null".to_string())
     );
 
     // Folders: open, and a refused open on the card's line.
-    page.open(Folder::Logs);
-    page.wait_idle();
-    assert!(engine.calls().contains(&"open logs".to_string()));
+    for folder in Folder::ALL {
+        page.open(folder);
+        page.wait_idle();
+        assert!(engine.calls().contains(&format!("open {}", folder.key())));
+    }
     engine.fail_next("Could not open folder.");
-    page.open(Folder::Data);
+    page.open(Folder::Text);
     page.wait_idle();
     assert_eq!(
         page.model().data_error.as_deref(),
@@ -292,22 +608,8 @@ fn the_controller_reaches_the_engine_for_every_control() {
     page.open(Folder::Models);
     page.wait_idle();
     assert!(page.model().data_error.is_none());
-    page.copy(Folder::Failed);
-    page.wait_idle();
-    assert!(
-        engine
-            .calls()
-            .contains(&format!("copy {}", fixtures::FAILED_DIR))
-    );
-    assert_eq!(page.model().copies, [0, 0, 0, 1], "the check shows");
-    // A copy that fails is quiet: no check, no error line.
-    engine.fail_next("The clipboard is busy.");
-    page.copy(Folder::Failed);
-    page.wait_idle();
-    assert_eq!(page.model().copies, [0, 0, 0, 1]);
-    assert!(page.model().error.is_none() && page.model().data_error.is_none());
 
-    // The two deletes.
+    // The three deletes.
     page.clear_last();
     page.wait_idle();
     assert!(engine.calls().contains(&"clear-last".to_string()));
@@ -319,6 +621,24 @@ fn the_controller_reaches_the_engine_for_every_control() {
         Some("The last transcript could not be cleared. The database is locked.")
     );
     assert!(!page.model().clearing_last);
+    for (fails, error) in [
+        (false, None),
+        (
+            true,
+            Some("The audio could not be deleted. The database is locked."),
+        ),
+    ] {
+        if fails {
+            engine.fail_next("The database is locked.");
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        page.delete_audio(move |ok| tx.send(ok).unwrap());
+        assert_eq!(rx.recv().unwrap(), !fails);
+        assert_eq!(page.model().data_error.as_deref(), error);
+        assert!(!page.model().deleting_audio);
+        assert!(engine.calls().contains(&"delete-audio".to_string()));
+        assert!(!engine.calls().contains(&"clear-history".to_string()));
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     page.clear_history(move |ok| tx.send(ok).unwrap());
     assert!(rx.recv().unwrap());
@@ -624,9 +944,7 @@ impl Announcing {
     /// A save, this page's or another window's: stored and announced.
     fn save(&self, change: Change) -> DataSettings {
         let mut settings = self.settings.lock().unwrap();
-        let (key, value) = change.patch();
-        let mut patch = serde_json::Map::new();
-        patch.insert(key.into(), value);
+        let patch = change.patch(&settings);
         *settings = scribe_core::settings_store::merge_patch(&settings, &patch).unwrap();
         let open = self.page.lock().unwrap().as_ref().and_then(|p| p.upgrade());
         if let Some(page) = open {
@@ -654,23 +972,14 @@ impl YourDataEngine for Announcing {
         self.after_set.here();
         Ok(answer)
     }
-    fn data_dir(&self) -> Result<String, CommandError> {
-        self.inner.data_dir()
-    }
-    fn logs_dir(&self) -> Result<String, CommandError> {
-        self.inner.logs_dir()
-    }
-    fn failed_dir(&self) -> Result<String, CommandError> {
-        self.inner.failed_dir()
-    }
     fn open(&self, folder: Folder) -> Result<(), CommandError> {
         self.inner.open(folder)
     }
-    fn copy_text(&self, text: &str) -> Result<(), CommandError> {
-        self.inner.copy_text(text)
-    }
     fn clear_last_transcript(&self) -> Result<(), CommandError> {
         self.inner.clear_last_transcript()
+    }
+    fn delete_audio(&self, at: chrono::DateTime<chrono::Utc>) -> Result<(), CommandError> {
+        self.inner.delete_audio(at)
     }
     fn clear_history(&self, at: chrono::DateTime<chrono::Utc>) -> Result<(), CommandError> {
         self.inner.clear_history(at)

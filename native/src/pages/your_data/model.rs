@@ -1,18 +1,18 @@
-//! What the Your data page shows, decided as today's window decides it, with
-//! no toolkit in it: the History card's four settings and how a change is
-//! saved (`updateSettings` in `app/src/App.tsx`, as General's), the folders
-//! of "On this device" (`DataPrivacyView` in `app/src/views/DataPrivacy.tsx`),
-//! the two deletes, and the export and restore cards
-//! (`SyncView part="files"` in `app/src/views/Sync.tsx`), in today's words.
+//! What the Your data page shows, with no toolkit in it: the History card's
+//! settings and how a change is saved (`updateSettings` in `app/src/App.tsx`,
+//! as General's), with the four times text and audio are kept, which today's
+//! app does not have; the space everything takes ("On this device"); the
+//! deletes; and the export and restore cards (`SyncView part="files"` in
+//! `app/src/views/Sync.tsx`), in today's words.
 
 use scribe_core::error::CommandError;
 use scribe_core::import::{ImportReport, TranscriptImportPreview};
 
 use super::engine::{
     BackupInfo, Change, ChosenBackup, DataSettings, ExportFormat, ExportScope, Folder, Older,
-    PastWindow, RETENTIONS, Retention,
+    PastWindow, RETENTIONS, Retention, Sizes, StorageSizes,
 };
-use crate::pages::history::model::Confirm;
+use crate::pages::history::model::{Confirm, size_text};
 use crate::pages::settings_sync::SettingsSync;
 
 /// Today's `commandErrorMessage` for these commands.
@@ -26,6 +26,22 @@ pub fn error_text(error: &CommandError) -> String {
 /// `retentionFromValue` falls back.
 pub fn retention_index(retention: Retention) -> usize {
     RETENTIONS.iter().position(|r| *r == retention).unwrap_or(1)
+}
+
+/// How many of [`RETENTIONS`] the audio's drop-down lists, for text kept for
+/// `text`: those up to the text's own time. Audio never outlives its text,
+/// so a longer one could be picked and would do nothing.
+pub fn audio_choices(text: Retention) -> usize {
+    retention_index(text) + 1
+}
+
+/// Whether `to` is a shorter time than `from`.
+fn shorter(to: Retention, from: Retention) -> bool {
+    match (to, from) {
+        (Some(to), Some(from)) => to < from,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 /// Today's `formatCount`: "1 transcript", "2 transcripts".
@@ -82,21 +98,38 @@ pub fn keep_older_label(older: &Older) -> String {
     format!("Keep {what} forever")
 }
 
-/// What the dialog says before a shorter window deletes anything.
+/// What the dialog says before a shorter window deletes anything. When it
+/// deletes only audio (its own time, or a text's that nothing written is
+/// past), it says that the text stays.
 pub fn shorter_confirm(shorter: &Shorter) -> Option<Confirm> {
     let (what, days, kept) = match shorter.change {
-        Change::KeepDictations(Some(days)) => ("dictation", days, " Saved notes are kept."),
-        Change::KeepNotes(Some(days)) => ("note", days, ""),
+        Change::KeepDictations(Some(days)) | Change::KeepDictationAudio(Some(days)) => {
+            ("dictation", days, " Saved notes are kept.")
+        }
+        Change::KeepNotes(Some(days)) | Change::KeepNoteAudio(Some(days)) => ("note", days, ""),
         _ => return None,
     };
     let PastWindow {
         entries,
         recordings,
     } = shorter.past;
-    let mut gone = Vec::new();
-    if entries > 0 {
-        gone.push(count(entries, what));
+    if entries == 0 {
+        // Failed recordings go by the time dictations' audio is kept.
+        let failed = if what == "dictation" {
+            ", failed ones included"
+        } else {
+            ""
+        };
+        return Some(Confirm {
+            title: format!("Delete the audio of {what}s older than {days} days?"),
+            message: format!(
+                "This permanently deletes {} older than {days} days now{failed}. The text of every {what} stays. Choosing a longer time later doesn't bring them back.",
+                count(recordings, "recording")
+            ),
+            confirm: "Delete older audio".into(),
+        });
     }
+    let mut gone = vec![count(entries, what)];
     if recordings > 0 {
         gone.push(count(recordings, "recording"));
     }
@@ -131,18 +164,44 @@ pub fn report_text(report: &ImportReport) -> String {
     parts.join(" ")
 }
 
-/// A size as people read it: "820 bytes", "14 KB", "2.4 MB", "1.1 GB".
-pub fn size_text(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    let b = bytes as f64;
-    if b < KB {
-        format!("{bytes} bytes")
-    } else if b < KB * KB {
-        format!("{:.0} KB", b / KB)
-    } else if b < KB * KB * KB {
-        format!("{:.1} MB", b / (KB * KB))
-    } else {
-        format!("{:.1} GB", b / (KB * KB * KB))
+/// What a folder's row says of its size while it is not known.
+pub const NO_SIZE: &str = "\u{2026}";
+
+/// Every row's size, in [`Folder::ALL`]'s order: [`NO_SIZE`] until they are
+/// read.
+pub fn size_texts(sizes: Option<&Sizes>) -> [String; 5] {
+    Folder::ALL.map(|folder| match sizes {
+        Some(sizes) => size_text(folder_bytes(&sizes.storage, folder)),
+        None => NO_SIZE.into(),
+    })
+}
+
+/// What `folder`'s row counts. "Audio" is every saved recording: of
+/// dictations, of notes, and those no entry has any more.
+fn folder_bytes(sizes: &StorageSizes, folder: Folder) -> u64 {
+    match folder {
+        Folder::Audio => {
+            sizes.dictation_audio.bytes + sizes.note_audio.bytes + sizes.other_audio.bytes
+        }
+        Folder::Text => sizes.text.bytes,
+        Folder::Models => sizes.models.bytes,
+        Folder::Logs => sizes.logs.bytes,
+        Folder::Failed => sizes.failed_recordings.bytes,
+    }
+}
+
+/// "118 GB free on C:"; "" until it is known, and when the system does not
+/// say.
+pub fn free_text(sizes: Option<&Sizes>) -> String {
+    let Some(sizes) = sizes else {
+        return String::new();
+    };
+    let Some(free) = sizes.storage.free_bytes.map(size_text) else {
+        return String::new();
+    };
+    match sizes.drive {
+        Some(letter) => format!("{free} free on {letter}:"),
+        None => format!("{free} free"),
     }
 }
 
@@ -175,6 +234,27 @@ pub const CLEAR_TITLE: &str = "Clear transcript history?";
 pub const CLEAR_MESSAGE: &str = "This permanently deletes every saved dictation on this computer, with its audio, plus the last transcript, failed recordings and copies opened in an editor. Saved notes are kept. This can't be undone.";
 pub const CLEAR_CONFIRM: &str = "Clear history";
 
+/// What the "All audio" dialog says: the recordings no entry has go too, and
+/// the audio of notes stays, as "All history" keeps notes. With how much it
+/// frees, once the sizes are read.
+pub fn audio_confirm(sizes: Option<&Sizes>) -> Confirm {
+    let frees = sizes
+        .map(|sizes| {
+            let of = &sizes.storage;
+            of.dictation_audio.bytes + of.other_audio.bytes + of.failed_recordings.bytes
+        })
+        .filter(|bytes| *bytes > 0)
+        .map(|bytes| format!(" It frees about {}.", size_text(bytes)))
+        .unwrap_or_default();
+    Confirm {
+        title: "Delete all dictation audio?".into(),
+        message: format!(
+            "This permanently deletes the recording of every dictation on this computer, all failed recordings, and audio files that belong to no entry any more.{frees} Every text stays, and notes keep their audio. This can't be undone."
+        ),
+        confirm: "Delete all audio".into(),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct YourDataModel {
     pub settings: DataSettings,
@@ -183,16 +263,16 @@ pub struct YourDataModel {
     /// The window's `saveError`: a refused setting or "Last transcript"; it
     /// stays until the next save or clear starts.
     pub error: Option<String>,
-    /// "On this device"'s own error line (`dataError`): the data folder
-    /// could not be read, a folder could not be opened, or clearing the
-    /// history failed.
+    /// "On this device"'s own error line (`dataError`): the sizes could not
+    /// be read, a folder could not be opened, or a delete failed.
     pub data_error: Option<String>,
-    /// The folders; `None` until read, or when reading failed.
-    pub data_dir: Option<String>,
-    pub logs_dir: Option<String>,
-    pub failed_dir: Option<String>,
+    /// How much space everything takes; `None` until it is read. While it is
+    /// read again (after a delete) the last ones stay.
+    pub sizes: Option<Sizes>,
     /// "Last transcript" is clearing ("Clearing...").
     pub clearing_last: bool,
+    /// "All audio" is being deleted.
+    pub deleting_audio: bool,
     /// "All history" is clearing.
     pub clearing_history: bool,
     pub export_format: ExportFormat,
@@ -213,9 +293,6 @@ pub struct YourDataModel {
     /// The export and restore cards' last result line, and their error.
     pub notice: Option<String>,
     pub sync_error: Option<String>,
-    /// How many times each folder's path went to the clipboard, in
-    /// [`Folder::ALL`]'s order: each new one shows the copy button's check.
-    pub copies: [u32; 4],
     /// The backup from before the native switch, while one is kept: "On
     /// this device" names it with "Remove now" (`scribe_core::before_native`).
     pub switch_backup: Option<BackupInfo>,
@@ -242,21 +319,17 @@ pub struct Save {
 }
 
 impl YourDataModel {
-    /// The models folder: the data folder's `models` (today's page derives
-    /// it the same way, with the separator the data folder's path uses).
-    pub fn models_dir(&self) -> Option<String> {
-        let dir = self.data_dir.as_deref()?;
-        let trimmed = dir.trim_end_matches(['\\', '/']);
-        let separator = if dir.contains('\\') { '\\' } else { '/' };
-        Some(format!("{trimmed}{separator}models"))
-    }
-
-    pub fn path(&self, folder: Folder) -> Option<String> {
-        match folder {
-            Folder::Data => self.data_dir.clone(),
-            Folder::Models => self.models_dir(),
-            Folder::Logs => self.logs_dir.clone(),
-            Folder::Failed => self.failed_dir.clone(),
+    /// The sizes were read, or could not be: then the last ones stay, and
+    /// the card says why unless it already says something else.
+    pub fn sized(&mut self, sizes: Result<Sizes, CommandError>) {
+        match sizes {
+            Ok(sizes) => self.sizes = Some(sizes),
+            Err(error) => {
+                self.data_error.get_or_insert_with(|| {
+                    let why = error_text(&error);
+                    format!("The space Scribe takes could not be measured. {why}")
+                });
+            }
         }
     }
 
@@ -276,19 +349,20 @@ impl YourDataModel {
         Some(Save { change, before })
     }
 
-    /// Whether `change` shortens one of the windows, so that storing it
+    /// Whether `change` shortens one of the four windows, so that storing it
     /// deletes what is older.
     pub fn shortens(&self, change: Change) -> bool {
-        let shorter = |to: Retention, from: Retention| match (to, from) {
-            (Some(to), Some(from)) => to < from,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        match change {
-            Change::KeepDictations(to) => shorter(to, self.settings.keep_dictations),
-            Change::KeepNotes(to) => shorter(to, self.settings.keep_notes),
-            _ => false,
-        }
+        let mut after = self.settings;
+        after.apply(change);
+        let (from, to) = (self.settings.windows(), after.windows());
+        [
+            (to.dictations, from.dictations),
+            (to.dictation_audio, from.dictation_audio),
+            (to.notes, from.notes),
+            (to.note_audio, from.note_audio),
+        ]
+        .into_iter()
+        .any(|(to, from)| shorter(to, from))
     }
 
     /// The save waits for an answer about what it deletes: the setting shows
@@ -355,12 +429,5 @@ impl YourDataModel {
     pub fn sync_started(&mut self) {
         self.notice = None;
         self.sync_error = None;
-    }
-
-    /// `folder`'s path went to the clipboard.
-    pub fn copied(&mut self, folder: Folder) {
-        if let Some(i) = Folder::ALL.iter().position(|f| *f == folder) {
-            self.copies[i] = self.copies[i].wrapping_add(1);
-        }
     }
 }

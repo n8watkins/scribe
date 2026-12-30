@@ -15,6 +15,7 @@ use scribe_core::{
 
 use super::engine::{HistorySettings, SearchQuery};
 use super::fix::{FixBox, FixView};
+use super::space::{Removal, RemovalView, SeenEntries, SpaceRead, SpaceView};
 use super::words;
 
 /// Rows per page (`pageSize`).
@@ -110,6 +111,36 @@ pub fn format_count(count: u64, unit: &str) -> String {
     )
 }
 
+/// A size as people read it: "820 bytes", "14 KB", "0.2 MB", "607 MB",
+/// "1.8 GB". Kilobytes only below a tenth of a megabyte, so the recordings
+/// of a list read in one unit; a tenth only below ten; "0 MB" for nothing.
+pub fn size_text(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * KB;
+    let b = bytes as f64;
+    if bytes == 0 {
+        return "0 MB".into();
+    }
+    if b < KB {
+        return format!("{bytes} byte{}", if bytes == 1 { "" } else { "s" });
+    }
+    if b < 0.1 * MB {
+        return format!("{:.0} KB", b / KB);
+    }
+    // 1,000 MB is written as the gigabyte it nearly is.
+    let (value, unit) = if b < 999.5 * MB {
+        (b / MB, "MB")
+    } else {
+        (b / (MB * KB), "GB")
+    };
+    let number = if value < 9.95 {
+        format!("{value:.1}")
+    } else {
+        format_number(value.round() as u64)
+    };
+    format!("{} {unit}", number.strip_suffix(".0").unwrap_or(&number))
+}
+
 /// `formatDuration`. JavaScript's `toFixed(1)` rounds half away from zero
 /// on the decimal it prints, as `{:.1}` does on these values.
 pub fn format_duration(milliseconds: Option<u32>) -> String {
@@ -158,19 +189,15 @@ pub fn lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// `deleteTranscriptMessage`.
+/// `deleteTranscriptMessage`, for an entry with no recording (one with a
+/// recording is asked about otherwise, `space`).
 pub fn delete_message(transcript: &Transcript) -> String {
     let what = if transcript.is_note {
         "note"
     } else {
         "transcript"
     };
-    let removed = if transcript.audio_path.is_some() {
-        "Its text and audio clip are removed"
-    } else {
-        "Its text is removed"
-    };
-    format!("{removed} from this device. This {what} can't be recovered.")
+    format!("Its text is removed from this device. This {what} can't be recovered.")
 }
 
 /// `localDayBound`: the UTC instant the local day `day_offset` days after
@@ -228,6 +255,12 @@ pub struct HistoryModel {
     /// The page to read again once that is over: the list does not change
     /// under the open box.
     pub stale: Option<u32>,
+    /// The space History takes (`space`).
+    pub space: SpaceRead,
+    /// The entries of the tab's pages seen so far.
+    pub seen: SeenEntries,
+    /// The open question before a delete.
+    pub removal: Option<Removal>,
     pub settings: HistorySettings,
     pub zone: Zone,
 }
@@ -254,6 +287,9 @@ impl Default for HistoryModel {
             combine_copied: false,
             fix: None,
             stale: None,
+            space: SpaceRead::default(),
+            seen: SeenEntries::new(),
+            removal: None,
             settings: HistorySettings::default(),
             zone: Zone::Local,
         }
@@ -292,6 +328,7 @@ impl HistoryModel {
 
     /// A page arrived.
     pub fn loaded(&mut self, result: TranscriptSearchResult) {
+        self.see(&result.transcripts);
         self.transcripts = result.transcripts;
         self.total = result.total;
         self.offset = result.offset;
@@ -301,11 +338,13 @@ impl HistoryModel {
     pub fn reset_for(&mut self, tab: Tab) {
         let settings = self.settings;
         let zone = self.zone;
+        let space = self.space;
         let analyzing = std::mem::take(&mut self.analyzing);
         *self = Self {
             tab,
             settings,
             zone,
+            space,
             analyzing,
             ..Self::default()
         };
@@ -362,27 +401,7 @@ impl HistoryModel {
         }
     }
 
-    /// The delete dialog for a row (`pendingDelete`).
-    pub fn delete_confirm(&self, id: &str) -> Option<Confirm> {
-        let t = self.transcript(id)?;
-        Some(Confirm {
-            title: if t.is_note {
-                "Delete this note?"
-            } else {
-                "Delete this transcript?"
-            }
-            .into(),
-            message: delete_message(t),
-            confirm: if t.is_note {
-                "Delete note"
-            } else {
-                "Delete transcript"
-            }
-            .into(),
-        })
-    }
-
-    /// The "Clear all" dialog.
+    /// The "Clear all" dialog of a tab with no audio.
     pub fn clear_confirm(&self) -> Confirm {
         if self.notes_only() {
             Confirm {
@@ -424,7 +443,7 @@ impl HistoryModel {
             loading_panel: self.loading && self.transcripts.is_empty(),
             empty_message: empty.then(|| {
                 if self.notes_only() {
-                    "No notes yet. Hold ~ and tap Q to dictate one.".into()
+                    "No notes yet. Tap ~, then Q, to dictate one.".into()
                 } else {
                     "No local transcript records match this view yet.".into()
                 }
@@ -435,6 +454,10 @@ impl HistoryModel {
             selected_count: selected,
             all_selected: self.all_visible_selected(),
             select_all_enabled: !self.transcripts.is_empty(),
+            space: self.space_view(),
+            removal: self.removal_view(),
+            delete_enabled: selected >= 1,
+            delete_text: format!("Delete ({selected})"),
             combine_enabled: selected >= 2 && !self.combining,
             combine_text: if self.combining {
                 "Combining\u{2026}".into()
@@ -484,7 +507,10 @@ impl HistoryModel {
             clamp_text: clamp_text(&t.text),
             paragraphs,
             text: t.text.clone(),
-            meta: transcript_meta(t),
+            meta: match self.recording_size(&t.id) {
+                Some(size) => format!("{} | {size}", transcript_meta(t)),
+                None => transcript_meta(t),
+            },
             can_expand: expandable,
             expanded,
             selected: self.selected.contains(&t.id),
@@ -581,6 +607,10 @@ pub struct HistoryView {
     pub selected_count: usize,
     pub all_selected: bool,
     pub select_all_enabled: bool,
+    pub space: SpaceView,
+    pub removal: Option<RemovalView>,
+    pub delete_enabled: bool,
+    pub delete_text: String,
     pub combine_enabled: bool,
     pub combine_text: String,
     pub clear_shown: bool,

@@ -190,10 +190,7 @@ impl State {
             microphones: microphones(),
             models: models(true),
             engine: None,
-            hotkeys: HotkeyHealth {
-                note_key: true,
-                ..HotkeyHealth::default()
-            },
+            hotkeys: HotkeyHealth::default(),
             replacements: Replacements::default(),
             gpu: Gpu {
                 available: true,

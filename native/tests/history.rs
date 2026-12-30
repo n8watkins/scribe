@@ -174,6 +174,7 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(said.contains(", 2026, "), "{said}");
     assert!(said.contains("tomato seedlings"), "{said}");
     for control in [
+        "Show file",
         "Play recording",
         "Copy audio",
         "Copy to clipboard",
@@ -245,6 +246,128 @@ fn the_history_page_works_on_the_fixture_engine() {
         .invoke_accessible_default_action();
     pump(&main);
 
+    // ---- the space button and its menu ----
+    let data = ui.global::<scribe_native::ui::HistoryData>();
+    let left = slint::platform::PointerEventButton::Left;
+    let space = || with_role(&ui, "1.8 GB audio, kept 30 days", AccessibleRole::Button);
+    let menu = || {
+        let menu = with_role(
+            &ui,
+            "The space your history takes",
+            AccessibleRole::Groupbox,
+        );
+        menu.is_some()
+    };
+    assert_eq!(space().unwrap().accessible_expanded(), Some(false));
+    space().unwrap().mock_single_click(left);
+    pump(&main);
+    assert!(menu(), "a click opens the menu");
+    assert_eq!(space().unwrap().accessible_expanded(), Some(true));
+    for line in [
+        "Audio: 1.8 GB. Deleted after 30 days",
+        "Text: 3 MB. Kept forever",
+    ] {
+        assert!(find(&ui, line).is_some(), "{line}");
+    }
+    let opener = back.get_opener_overlay();
+    assert!(opener >= 0, "the menu kept its opener");
+    press(&ui, Key::Escape);
+    pump(&main);
+    assert!(!menu(), "Escape closes it");
+    assert_eq!(back.get_given(), opener, "back on the button");
+    assert!(back.get_returned_ring(), "closed with a key: the ring");
+    // The button has the focus: Enter opens the menu on Open folder, and Tab
+    // goes round its two buttons.
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(menu(), "Enter opens it");
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!menu());
+    assert!(engine.calls().contains(&"open-audio-folder".to_string()));
+    // A click beside it.
+    space().unwrap().mock_single_click(left);
+    pump(&main);
+    assert!(menu());
+    let beside = slint::LogicalPosition::new(600.0, 700.0);
+    drag(&ui, beside, beside);
+    pump(&main);
+    assert!(!menu(), "a click beside it closes it");
+    assert_eq!(back.get_given(), opener);
+    assert!(!back.get_returned_ring(), "closed with a click: no ring");
+    // After the button come the first row's check box, its text and Show
+    // file.
+    press(&ui, Key::Tab);
+    press(&ui, " ");
+    let page = main.history().unwrap();
+    assert_eq!(page.model().selected, ["fx00001"]);
+    press(&ui, " ");
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(engine.calls().contains(&"show-file fx00001".to_string()));
+    let first = ElementHandle::find_by_element_type_name(&ui, "HistoryItem").next();
+    assert_eq!(
+        first.unwrap().accessible_description().unwrap(),
+        "19 words | small.en-q5_1 | 7.2s audio | 0.2 MB"
+    );
+    // Another tab has its own numbers, and closes the menu.
+    space().unwrap().invoke_accessible_default_action();
+    pump(&main);
+    assert!(menu());
+    for (tab, says) in [
+        ("Notes", "42 MB audio, kept 30 days"),
+        ("Dictations", "1.8 GB audio, kept 30 days"),
+    ] {
+        with_role(&ui, tab, AccessibleRole::Tab)
+            .unwrap()
+            .invoke_accessible_default_action();
+        pump(&main);
+        assert!(!menu(), "a tab change closes it");
+        assert!(with_role(&ui, says, AccessibleRole::Button).is_some());
+    }
+
+    // ---- Delete (n), the audio only ----
+    let question = |title: &str| with_role(&ui, title, AccessibleRole::Groupbox).is_some();
+    let choice = |label: &str| {
+        let choice = with_role(&ui, label, AccessibleRole::RadioButton).expect("the choice");
+        let about = choice.accessible_description().unwrap().to_string();
+        (choice.accessible_checked().unwrap(), about)
+    };
+    let ticked = |label: &str| {
+        let button = with_role(&ui, label, AccessibleRole::Button).expect("Delete (n)");
+        button.accessible_enabled().unwrap()
+    };
+    assert!(!ticked("Delete (0)"));
+    page.toggle_select("fx00004");
+    drop(page);
+    pump(&main);
+    assert!(ticked("Delete (1)"));
+    with_role(&ui, "Delete (1)", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert!(question("Delete this dictation?"));
+    assert_eq!(
+        choice("Audio only"),
+        (true, "Frees 0.5 MB. The text stays in History.".into())
+    );
+    assert_eq!(
+        choice("Text and audio"),
+        (false, "The whole entry goes and can't be recovered.".into())
+    );
+    // Cancel has the focus: Tab, then Enter, deletes the audio.
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!question("Delete this dictation?"));
+    assert!(engine.calls().contains(&"delete-audio fx00004".to_string()));
+    assert_eq!(records(&ui), "1-12 of 12 local records");
+    assert!(!ticked("Delete (0)"));
+
     // ---- See more ----
     let more =
         with_role(&ui, "See more", AccessibleRole::Button).expect("a long entry offers See more");
@@ -297,32 +420,53 @@ fn the_history_page_works_on_the_fixture_engine() {
         assert!(engine.calls().contains(&call.to_string()), "{call}");
     }
 
-    // ---- delete, with its dialog ----
-    with_role(&ui, "Delete transcript", AccessibleRole::Button)
-        .unwrap()
-        .invoke_accessible_default_action();
+    // ---- delete an entry without a recording: the window's dialog ----
+    let deleted = || engine.calls().iter().any(|c| c.starts_with("delete fx"));
+    data.invoke_delete("fx00002".into());
     pump(&main);
     assert!(ui.get_dialog_open());
-    assert_eq!(ui.get_dialog().title, "Delete this transcript?");
+    assert_eq!(ui.get_dialog().title, "Delete this note?");
     assert_eq!(
         ui.get_dialog().message,
-        "Its text and audio clip are removed from this device. This transcript can't be recovered."
+        "Its text is removed from this device. This note can't be recovered."
     );
     // Escape cancels and nothing is deleted.
     press(&ui, Key::Escape);
     assert!(!ui.get_dialog_open());
-    assert!(!engine.calls().iter().any(|c| c.starts_with("delete")));
+    assert!(!deleted());
+
+    // ---- delete one with a recording: the two choices ----
     with_role(&ui, "Delete transcript", AccessibleRole::Button)
         .unwrap()
         .invoke_accessible_default_action();
     pump(&main);
-    // Cancel has the focus: Tab, then Enter, deletes.
+    assert!(!ui.get_dialog_open() && question("Delete this dictation?"));
+    press(&ui, Key::Escape);
+    pump(&main);
+    assert!(!question("Delete this dictation?") && !deleted());
+    with_role(&ui, "Delete transcript", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    // From Cancel, Shift+Tab goes to the chosen one and an arrow key to the
+    // other; then Tab goes over Cancel to the red button.
+    press(&ui, Key::Backtab);
+    press(&ui, Key::DownArrow);
+    pump(&main);
+    assert!(!choice("Audio only").0 && choice("Text and audio").0);
+    press(&ui, Key::UpArrow);
+    pump(&main);
+    assert!(choice("Audio only").0);
+    press(&ui, Key::DownArrow);
+    pump(&main);
+    assert!(with_role(&ui, "Delete dictation", AccessibleRole::Button).is_some());
+    press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     pump(&main);
     assert!(
-        !ui.get_dialog_open(),
-        "the dialog closes once the row is gone"
+        !question("Delete this dictation?"),
+        "the question closes once the row is gone"
     );
     assert!(engine.calls().contains(&"delete fx00001".to_string()));
     assert_eq!(records(&ui), "1-11 of 11 local records");
@@ -350,7 +494,12 @@ fn the_history_page_works_on_the_fixture_engine() {
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: " ".into() });
     pump(&main);
-    assert!(ui.get_dialog_open(), "Space on Clear all opens its dialog");
+    let clearing = || question("Clear all dictations?");
+    let cleared = || {
+        let clear = |c: &String| c.starts_with("clear-history");
+        engine.calls().iter().any(clear)
+    };
+    assert!(clearing(), "Space on Clear all opens its question");
     for _ in 0..5 {
         ui.window()
             .dispatch_event(WindowEvent::KeyPressRepeated { text: " ".into() });
@@ -358,8 +507,8 @@ fn the_history_page_works_on_the_fixture_engine() {
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: " ".into() });
     pump(&main);
-    assert!(ui.get_dialog_open(), "the held key confirmed nothing");
-    assert!(!engine.calls().contains(&"clear-history".to_string()));
+    assert!(clearing(), "the held key confirmed nothing");
+    assert!(!cleared());
     press(&ui, Key::Escape);
     pump(&main);
     // The same with a held Enter.
@@ -372,7 +521,7 @@ fn the_history_page_works_on_the_fixture_engine() {
         text: enter.clone(),
     });
     pump(&main);
-    assert!(ui.get_dialog_open(), "Enter on Clear all opens its dialog");
+    assert!(clearing(), "Enter on Clear all opens its question");
     for _ in 0..5 {
         ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
             text: enter.clone(),
@@ -381,8 +530,8 @@ fn the_history_page_works_on_the_fixture_engine() {
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: enter });
     pump(&main);
-    assert!(ui.get_dialog_open(), "the held Enter confirmed nothing");
-    assert!(!engine.calls().contains(&"clear-history".to_string()));
+    assert!(clearing(), "the held Enter confirmed nothing");
+    assert!(!cleared());
     press(&ui, Key::Escape);
     pump(&main);
 
@@ -391,11 +540,19 @@ fn the_history_page_works_on_the_fixture_engine() {
         .unwrap()
         .invoke_accessible_default_action();
     pump(&main);
-    assert_eq!(ui.get_dialog().title, "Clear transcript history?");
-    press(&ui, Key::Tab);
-    press(&ui, Key::Return);
+    assert!(clearing() && choice("Audio only").0);
+    // A screen reader hears what goes besides.
+    let foot = "Recordings without a dictation, such as failed ones, go too. Your notes and their audio are kept either way.";
+    assert!(find(&ui, foot).is_some());
+    with_role(&ui, "Text and audio", AccessibleRole::RadioButton)
+        .unwrap()
+        .mock_single_click(left);
     pump(&main);
-    assert!(!ui.get_dialog_open());
+    with_role(&ui, "Delete all dictations", AccessibleRole::Button)
+        .expect("the red button says what goes")
+        .mock_single_click(left);
+    pump(&main);
+    assert!(!clearing());
     assert!(engine.calls().contains(&"clear-history".to_string()));
     // Notes are kept, and Dictations lists every entry (the engine's
     // search filters nothing out unless the Notes tab asks for notes).
@@ -481,7 +638,7 @@ fn the_history_page_works_on_the_fixture_engine() {
         .unwrap()
         .invoke_accessible_default_action();
     pump(&main);
-    assert!(find(&ui, "Dictate notes: hold ~ and tap Q").is_some());
+    assert!(find(&ui, "Dictate notes: tap ~, then Q").is_some());
     assert_eq!(records(&ui), "1-3 of 3 local records");
     assert!(with_role(&ui, "Clear all", AccessibleRole::Button).is_none());
     assert!(with_role(&ui, "Analyze with local LLM", AccessibleRole::Button).is_some());
@@ -642,8 +799,11 @@ fn the_history_page_works_on_the_fixture_engine() {
     settle(&main, &ui);
     assert!(find(&ui, "lan turn is now written as lantern.").is_some());
     // The entry goes while the box is open; closing it reads the list again.
-    scribe_native::pages::history::engine::HistoryEngine::delete(words.as_ref(), "fx00002")
-        .unwrap();
+    scribe_native::pages::history::engine::HistoryEngine::delete(
+        words.as_ref(),
+        &["fx00002".to_string()],
+    )
+    .unwrap();
     page.on_event(&scribe_native::pages::history::fixtures::dictated());
     press(&ui, Key::Escape);
     settle(&main, &ui);
@@ -670,6 +830,15 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(found.starts_with("1-25 of "), "{found}");
     // The page opened fresh: Dictations, no search left over.
     assert!(engine.calls().len() > 1);
+    // The space menu's Change opens Your data, where the times are.
+    space().unwrap().invoke_accessible_default_action();
+    pump(&main);
+    with_role(&ui, "Change", AccessibleRole::Button)
+        .unwrap()
+        .invoke_accessible_default_action();
+    pump(&main);
+    assert_eq!(main.page(), Page::YourData);
+    assert!(!menu());
 
     // ---- closing the window drops the page ----
     main.close();

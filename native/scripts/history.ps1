@@ -46,7 +46,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
 $PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
-  "Local AI", "GitHub backup", "Your data", "Appearance", "General", "About")
+  "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 $LOG_NAME = "history.log"
 $report = [ordered]@{
   machine = [ordered]@{}
@@ -139,20 +139,21 @@ function Run-Proofs {
       if ($f.name -eq "Minimize" -or $f.type -eq "(none)") { [void]$stops.Add((Short $f)); break }
       [void]$stops.Add((Short $f))
       $r = [ordered]@{ x = $f.rect[0]; y = $f.rect[1]; w = $f.rect[2]; h = $f.rect[3] }
-      $inRow = $f.name -like "Fix a word: *" -or $f.name -in @("Select transcript for combine", "See more", "Play recording", "Copy audio", "Copy to clipboard", "Open in external editor", "Insert into focused app", "Delete transcript")
+      $inRow = $f.name -like "Fix a word: *" -or $f.name -in @("Select transcript for combine", "Show file", "See more", "Play recording", "Copy audio", "Copy to clipboard", "Open in external editor", "Insert into focused app", "Delete transcript")
       if ($inRow -and -not (Inside $r $listBox)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
     }
-    $want = @("Edit 'Search transcripts'", "Button 'Clear all'", "Button 'Settings'", "Edit 'Filter from date'", "Edit 'Filter to date'", "ComboBox 'Sort transcripts'", "Button 'Select all'")
+    $want = @("Edit 'Search transcripts'", "Button 'Clear all'", "Button 'Settings'", "Edit 'Filter from date'", "Edit 'Filter to date'", "ComboBox 'Sort transcripts'", "Button 'Select all'", "Button '1.8 GB audio, kept 30 days'")
     $head = @($stops | Select-Object -First $want.Count)
     $boxes = @($stops | Where-Object { $_ -eq "CheckBox 'Select transcript for combine'" }).Count
     $deletes = @($stops | Where-Object { $_ -eq "Button 'Delete transcript'" }).Count
     $plays = @($stops | Where-Object { $_ -eq "Button 'Play recording'" }).Count
     $audios = @($stops | Where-Object { $_ -eq "Button 'Copy audio'" }).Count
+    $files = @($stops | Where-Object { $_ -eq "Button 'Show file'" }).Count
     $mores = @($stops | Where-Object { $_ -eq "Button 'See more'" }).Count
     $texts = @($stops | Where-Object { $_ -like "Button 'Fix a word: *" }).Count
-    $ok = ($first.type -eq "TabItem" -and $first.name -eq "Dictations") -and (($head -join "|") -eq ($want -join "|")) -and $boxes -eq 12 -and $texts -eq 12 -and $deletes -eq 12 -and $plays -eq 4 -and $audios -eq 4 -and $mores -eq 2 -and $outOfView.Count -eq 0 -and $stops[-1] -eq "Button 'Minimize'"
+    $ok = ($first.type -eq "TabItem" -and $first.name -eq "Dictations") -and (($head -join "|") -eq ($want -join "|")) -and $boxes -eq 12 -and $texts -eq 12 -and $deletes -eq 12 -and $plays -eq 4 -and $audios -eq 4 -and $files -eq 4 -and $mores -eq 2 -and $outOfView.Count -eq 0 -and $stops[-1] -eq "Button 'Minimize'"
     $report.timings.tabStops = $stops.Count
-    Check "K" "tab-order" "Tab reaches every control in today's order, and each one is in view" (Verdict $ok) "Shift+Tab from the search reached $(Short $first); then $($stops.Count) Tabs: $($head -join ', '), ...; 12 rows gave $boxes check boxes, $texts texts, $plays Play, $audios Copy audio, $mores See more and $deletes Delete buttons; the last Tab left the page for $($stops[-1]); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' })"
+    Check "K" "tab-order" "Tab reaches every control in today's order, and each one is in view" (Verdict $ok) "Shift+Tab from the search reached $(Short $first); then $($stops.Count) Tabs: $($head -join ', '), ...; 12 rows gave $boxes check boxes, $texts texts, $plays Play, $audios Copy audio, $files Show file, $mores See more and $deletes Delete buttons; the last Tab left the page for $($stops[-1]); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' })"
     Set-Content (Join-Path $out "tab-stops.txt") $stops -Encoding utf8
   }
 
@@ -293,17 +294,18 @@ function Run-Proofs {
     Check "H" "save-combined" "Save as new entry saves the combined text and lists it first" (Verdict ($saved -and $listed -and $gone)) "saved: $saved; 13 entries now: $listed; the preview closed: $gone"
   }
 
-  Try-Check "H" "row-buttons" "Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" {
+  Try-Check "H" "row-buttons" "Show file, Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" {
     Fresh-History $h
+    Click-El (Btns $h "Show file")[0]; $file = Heard "show-file fx00001"
     Click-El (Btns $h "Copy audio")[0]; $audio = Heard "copy-audio fx00001"
     Click-El (Btns $h "Copy to clipboard")[0]; $copy = Heard "copy fx00001"
     Click-El (Btns $h "Open in external editor")[0]; $open = Heard "open fx00001"
-    # From the first row's check box: its text, Play, Copy audio, Copy, Open,
-    # Insert.
+    # From the first row's check box: its text, Show file, Play, Copy audio,
+    # Copy, Open, Insert.
     $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[0]
-    Click-El $box; Press "Tab" @() 6; $f = Focused; Press "Enter"; $paste = Heard "paste fx00001"
+    Click-El $box; Press "Tab" @() 7; $f = Focused; Press "Enter"; $paste = Heard "paste fx00001"
     Click-El $box
-    Check "H" "row-buttons" "Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($audio -and $copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Copy audio: $audio; Copy to clipboard: $copy; Open in external editor: $open; six Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
+    Check "H" "row-buttons" "Show file, Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($file -and $audio -and $copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Show file: $file; Copy audio: $audio; Copy to clipboard: $copy; Open in external editor: $open; seven Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
   }
 
   Try-Check "H" "playback" "Play plays the clip and goes back when it ends; Space plays and stops" {
@@ -319,27 +321,92 @@ function Run-Proofs {
     Check "H" "playback" "Play plays the clip and goes back when it ends; Space plays and stops" (Verdict ($stopShown -and $heard -and $ended -and $again -and $stopped -and $stopHeard)) "a click showed Stop playback: $stopShown (engine and player heard the clip: $heard); back to Play when the 1.5 s clip ended: $ended; Space played again: $again and stopped it: $stopped ($stopHeard)"
   }
 
-  Try-Check "H" "delete" "Delete asks first: Escape keeps the entry, Enter deletes it" {
+  Try-Check "H" "delete" "Delete asks what goes: Escape keeps the entry, the keyboard deletes text and audio" {
     Fresh-History $h
     Click-El (Btns $h "Delete transcript")[0]; Start-Sleep -Milliseconds 500
-    $dialog = Find-El $h "Delete this transcript?" "Group"; $f = Focused
+    $dialog = Find-El $h "Delete this dictation?" "Group"; $f = Focused
     Shot-Client $h "history-delete" | ForEach-Object { $_.Dispose() }
     Press "Escape"; Start-Sleep -Milliseconds 400
-    $kept = -not (Find-El $h "Delete this transcript?" "Group") -and -not (@(Calls | Where-Object { $_ -like "delete *" }).Count)
+    $kept = -not (Find-El $h "Delete this dictation?" "Group") -and -not (@(Calls | Where-Object { $_ -like "delete*" }).Count)
     Click-El (Btns $h "Delete transcript")[0]; Start-Sleep -Milliseconds 500
-    Press "Tab"; Press "Enter"
+    Press "Tab" @("Shift"); $first = Focused; Press "Down"; Start-Sleep -Milliseconds 300; $second = Focused
+    Press "Tab" @() 2; $red = Focused; Press "Enter"
     $deleted = Heard "delete fx00001"; $fewer = Wait-Records $h "1-11 of 11 local records"
-    $closed = -not (Find-El $h "Delete this transcript?" "Group")
-    Check "H" "delete" "Delete asks first: Escape keeps the entry, Enter deletes it" (Verdict ([bool]$dialog -and $f.name -eq "Cancel" -and $kept -and $deleted -and $fewer -and $closed)) "the dialog opened with the focus on $(Short $f); Escape closed it and deleted nothing: $kept; Tab and Enter deleted fx00001: $deleted, 11 left: $fewer, and the dialog closed: $closed"
+    $closed = -not (Find-El $h "Delete this dictation?" "Group")
+    $keys = $f.name -eq "Cancel" -and $first.name -eq "Audio only" -and $second.name -eq "Text and audio" -and $red.name -eq "Delete dictation"
+    Check "H" "delete" "Delete asks what goes: Escape keeps the entry, the keyboard deletes text and audio" (Verdict ([bool]$dialog -and $keys -and $kept -and $deleted -and $fewer -and $closed)) "the question opened with the focus on $(Short $f); Escape closed it and deleted nothing: $kept; Shift+Tab reached $(Short $first), Down $(Short $second), two Tabs $(Short $red), and Enter deleted fx00001: $deleted, 11 left: $fewer, and it closed: $closed"
+  }
+
+  # "Audio only" is chosen when the question opens, so none of these clicks it.
+  Try-Check "H" "delete-audio-one" "An entry's delete button takes its audio only, by keyboard" {
+    Fresh-History $h
+    $files = @(Btns $h "Show file").Count; $deletes = @(Calls | Where-Object { $_ -like "delete fx*" }).Count
+    Click-El (Btns $h "Delete transcript")[0]; Start-Sleep -Milliseconds 500
+    Press "Tab"; $f = Focused; Press "Enter"
+    $heard = Heard "delete-audio fx00001"
+    $one = [bool](Wait-Until "the row's Show file to go" { @(Btns $h "Show file").Count -eq ($files - 1) } 5)
+    $same = (Records $h) -eq "1-12 of 12 local records" -and @(Calls | Where-Object { $_ -like "delete fx*" }).Count -eq $deletes
+    Check "H" "delete-audio-one" "An entry's delete button takes its audio only, by keyboard" (Verdict ($f.name -eq "Delete audio" -and $heard -and $one -and $same)) "Tab reached $(Short $f) and Enter reached the engine: $heard; one Show file button of $files went: $one; all 12 entries stayed: $same"
+  }
+
+  Try-Check "H" "delete-audio" "Delete (n) with Audio only takes several recordings and keeps the entries" {
+    Fresh-History $h
+    $files = @(Btns $h "Show file").Count
+    Click-El (Btn $h "Select all")
+    [void](Wait-Until "Delete (12)" { Btn $h "Delete (12)" } 5)
+    Click-El (Btn $h "Delete (12)"); Start-Sleep -Milliseconds 500
+    Shot-Client $h "history-delete-several" | ForEach-Object { $_.Dispose() }
+    Click-El (Btn $h "Delete audio")
+    $heard = Heard-Like "delete-audio *fx00001*fx00004*"
+    $gone = [bool](Wait-Until "every Show file to go" { @(Btns $h "Show file").Count -eq 0 } 5)
+    $same = (Records $h) -eq "1-12 of 12 local records"
+    Check "H" "delete-audio" "Delete (n) with Audio only takes several recordings and keeps the entries" (Verdict ($files -ge 2 -and $heard -and $gone -and $same)) "all 12 selected, the engine heard several: $heard; the $files Show file buttons went: $gone; all 12 entries stayed: $same"
+  }
+
+  Try-Check "H" "clear-all-audio" "Clear all with Audio only keeps every entry" {
+    Fresh-History $h
+    $files = @(Btns $h "Show file").Count; $clears = @(Calls | Where-Object { $_ -eq "clear-history" }).Count
+    Click-El (Btn $h "Clear all"); Start-Sleep -Milliseconds 500
+    $dialog = [bool](Find-El $h "Clear all dictations?" "Group")
+    Shot-Client $h "history-clear-audio" | ForEach-Object { $_.Dispose() }
+    Click-El (Btn $h "Delete all audio")
+    $heard = Heard "clear-history-audio"
+    # Only the rows in view are in the tree. The recordings there are
+    # dictations'; the one of a note (fx00010) is further down, so searched for.
+    $gone = [bool](Wait-Until "the dictations' Show file to go" { @(Btns $h "Show file").Count -eq 0 } 5)
+    $same = (Records $h) -eq "1-12 of 12 local records" -and @(Calls | Where-Object { $_ -eq "clear-history" }).Count -eq $clears
+    Click-El (Search-Field $h); Type-Keys "garden shed"
+    $found = Wait-Records $h "1-1 of 1 local records"; $note = $found -and @(Btns $h "Show file").Count -eq 1
+    Clear-Search $h
+    Check "H" "clear-all-audio" "Clear all with Audio only keeps every entry" (Verdict ($dialog -and $files -ge 2 -and $heard -and $gone -and $same -and $note)) "the dialog: $dialog; the engine heard it: $heard; the $files Show file buttons in view went: $gone; all 12 entries stayed: $same; the note further down kept its recording: $note"
+  }
+
+  Try-Check "H" "space" "The space button opens its menu by mouse and keyboard, and the menu does what it says" {
+    Fresh-History $h
+    $name = "1.8 GB audio, kept 30 days"; $menu = "The space your history takes"
+    Click-El (Btn $h $name); Start-Sleep -Milliseconds 400
+    $opened = [bool](Find-El $h $menu "Group"); $f = Focused
+    $audio = Has-Text $h "Audio: 1.8 GB. Deleted after 30 days"; $text = Has-Text $h "Text: 3 MB. Kept forever"
+    Shot-Client $h "history-space" | ForEach-Object { $_.Dispose() }
+    Press "Escape"; Start-Sleep -Milliseconds 400
+    $closed = -not (Find-El $h $menu "Group"); $back = Focused
+    Press "Space"; Start-Sleep -Milliseconds 400; Press "Enter"
+    $folder = Heard "open-audio-folder"
+    Click-El (Btn $h $name); Start-Sleep -Milliseconds 400
+    Click-El (Btn $h "Change"); Start-Sleep -Milliseconds 500
+    $page = Page-Title $h
+    Open-Page $h "History"
+    Check "H" "space" "The space button opens its menu by mouse and keyboard, and the menu does what it says" (Verdict ($opened -and $f.name -eq "Open folder" -and $audio -and $text -and $closed -and $back.name -eq $name -and $folder -and $page -eq "Your data")) "a click opened it: $opened, on $(Short $f); it says audio: $audio, text: $text; Escape closed it: $closed, back on $(Short $back); Space and Enter opened the folder: $folder; Change opened '$page'"
   }
 
   Try-Check "H" "clear-all" "Clear all asks first, then clears the dictations and keeps the notes" {
     Fresh-History $h
     Click-El (Btn $h "Clear all"); Start-Sleep -Milliseconds 500
-    $dialog = Find-El $h "Clear transcript history?" "Group"
-    Click-El (Btns $h "Clear history" | Select-Object -Last 1)
+    $dialog = Find-El $h "Clear all dictations?" "Group"
+    Click-El (Find-El $h "Text and audio" "RadioButton"); Start-Sleep -Milliseconds 300
+    Click-El (Btn $h "Delete all dictations")
     $heard = Heard "clear-history"; $left = Wait-Records $h "1-3 of 3 local records"
-    Check "H" "clear-all" "Clear all asks first, then clears the dictations and keeps the notes" (Verdict ([bool]$dialog -and $heard -and $left)) "the dialog: $([bool]$dialog); a click on Clear history cleared: $heard; the three notes are listed: $left"
+    Check "H" "clear-all" "Clear all asks first, then clears the dictations and keeps the notes" (Verdict ([bool]$dialog -and $heard -and $left)) "the dialog: $([bool]$dialog); a click on Text and audio and one on the red button cleared: $heard; the three notes are listed: $left"
   }
 
   Try-Check "H" "error" "An engine error shows on the line, and Refresh clears it" {
@@ -356,7 +423,7 @@ function Run-Proofs {
     Fresh-History $h
     Click-El (Find-El $h "Notes" "TabItem")
     $notes = Wait-Records $h "1-3 of 3 local records"
-    $hint = Has-Text $h "Dictate notes: hold ~ and tap Q"; $noClear = -not (Btn $h "Clear all")
+    $hint = Has-Text $h "Dictate notes: tap ~, then Q"; $noClear = -not (Btn $h "Clear all")
     Click-El (Btns $h "Analyze with local LLM")[0]; $analyzed = Heard-Like "analyze fx*"
     Click-El (Find-El $h "Notes" "TabItem"); Press "Left"
     $back = Wait-Records $h "1-12 of 12 local records"

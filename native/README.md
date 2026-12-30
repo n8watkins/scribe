@@ -147,8 +147,9 @@ Stub means a clearly named function that does nothing or refuses.
 | 18 | `launch_at_login` | Real in the installed copy | Whether the `Run` value starts this exe and Windows' Startup apps switch is on (`SignInEntry`); `false` in any other copy. |
 | 19 | `set_launch_at_login` | Real in the installed copy | Writes this exe's `Run` value, or removes it when it starts this exe; any other copy refuses (`SIGN_IN_REFUSED`). |
 | 20 | `credential_service` | Real | The plain identifier in the installed copy (the sign-in entry is allowed: the exe is the installed Scribe and the run is not a test copy's, `sign_in_for`); `<identifier>.native` in every other copy, the GitHub sign-in's own entry, never the installed Scribe's. |
+| 21 | `show_file` | Real | `scribe_desktop::open::show_file`: Explorer with the file selected ("Show file" in History). |
 
-All twenty are real; three in a test copy only with `--hotkeys`, and two only in the installed copy.
+All twenty-one are real; three in a test copy only with `--hotkeys`, and two only in the installed copy.
 
 ### Switching over: the GitHub sign-in
 
@@ -620,7 +621,6 @@ Two independent code reviews of the seven pages found these faults more than onc
 | `--no-dialog` | Never shows a message box (a refusal is then on stderr and in the exit code only). |
 | `--minimized` | The sign-in flag, as the Tauri app's: the window stays hidden, and the tray is all there is until the window is asked for. |
 | `--frame-proof` | The main window also takes requests from `frame-request.txt` in the data folder (a theme, a size, a page, a dialog, an update state, a "What's new" card, a History scene and state; `window::REQUEST_FILE` lists them), for `scripts/frame.ps1` and `scripts/history.ps1`. Its update screens run on the fixture update engine (`update_view::fixtures::FixtureEngine`), never the network, which writes the commands it hears to `update-calls.txt`; its History page on the fixture History engine and player (`pages::history::fixtures`), never a real history, which write theirs to `history-calls.txt`. |
-| `--unfinished-pages` | A test copy's sidebar also has the pages still being built (`nav::unfinished`: Assistants, under Connections). The installed copy ignores it, and without it nothing opens such a page: no menu entry, search result, route or `page` request. |
 | `--proof-screen` | The Stage 1c proof screen is this copy's window. Closing it destroys the window and leaves the shell running; `show` from a second launch opens it again; with `--minimized` it starts closed. |
 | `toggle` and the other remote commands | Passed to the running copy of the same data folder, as with the Tauri app. |
 

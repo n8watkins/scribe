@@ -80,8 +80,6 @@ $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
 $PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
-# Assistants shows only in a copy started with this, until it is released.
-$STAGE6_FLAG = @("--unfinished-pages")
 $LOG_NAME = "stage6.log"
 $report = [ordered]@{
   machine = [ordered]@{}
@@ -103,13 +101,13 @@ $report = [ordered]@{
 # takes.
 $STAGE6_PAGES = @(
   @{ page = "Home"; proof = "home"; stops = 13; dialog = ""; before = "" }
-  @{ page = "History"; proof = "history"; stops = 90; dialog = "Clear all"; before = "" }
+  @{ page = "History"; proof = "history"; stops = 95; dialog = "Clear all"; before = "" }
   @{ page = "Transcribe a file"; proof = "transcribe"; stops = 2; dialog = ""; before = "" }
   @{ page = "Dictation"; proof = "dictation_page"; stops = 4; dialog = ""; before = "" }
   @{ page = "Words"; proof = "words"; stops = 21; dialog = "Format"; before = "" }
   @{ page = "Microphone"; proof = "microphone"; stops = 6; dialog = ""; before = "" }
   @{ page = "Hotkeys"; proof = "hotkeys"; stops = 13; dialog = ""; before = "" }
-  @{ page = "Your data"; proof = "your_data"; stops = 19; dialog = "Delete all history"; before = "" }
+  @{ page = "Your data"; proof = "your_data"; stops = 18; dialog = "Delete all history"; before = "" }
   @{ page = "Appearance"; proof = "appearance"; stops = 13; dialog = ""; before = "" }
   @{ page = "General"; proof = "general"; stops = 10; dialog = ""; before = "" }
   @{ page = "Developer"; proof = "developer"; stops = 3; dialog = ""; before = "developer on" }
@@ -646,7 +644,7 @@ function S6-Mouse-Dialog($h, [string]$s6Page, [string]$s6Opener, $s6O, [string]$
 # ---- the proofs ------------------------------------------------------------------
 function Run-Proofs {
   [S6]::Hook()
-  Start-Shell "stage6" "" $STAGE6_FLAG
+  Start-Shell "stage6"
   $h = Wait-Window; Start-Sleep -Seconds 3
   Request "size 1120 760"
   [void](Bring-Front $h)
@@ -772,7 +770,7 @@ function Run-Proofs {
   # window's own focus report (`focus-report`, not UI Automation) must say
   # "none" before the keys go. Only Tab keys are judged for loss here.
   S6-Try "K" "lost-keys" "Keys still arrive after Enter into a page with Slint's focus at none, and clicks into two more" {
-    Start-Shell "lost-keys" "" $STAGE6_FLAG
+    Start-Shell "lost-keys"
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
     [void](Bring-Front $h)
@@ -827,7 +825,7 @@ function Run-Proofs {
   $s6Set = [W]::HighContrast($true); Start-Sleep -Seconds 3
   try {
     Note "High Contrast Black turned on: $([W]::HighContrastOn()) (asked: $s6Set)"
-    Start-Shell "high-contrast" "" $STAGE6_FLAG
+    Start-Shell "high-contrast"
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
     [void](Bring-Front $h)

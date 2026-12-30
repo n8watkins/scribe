@@ -751,9 +751,9 @@ fn save_and_announce(
         keep_clip(state, source, &mut transcript);
     }
     state.set_unsaved_last_transcript(None);
-    // The save trimmed History to its retention window; a saved "Nothing
-    // heard" recording follows the same window while Scribe runs.
-    crate::nothing_heard::expire(state.dirs(), settings.history_retention_days);
+    // The save trimmed History to its retention windows; a saved "Nothing
+    // heard" recording follows the audio's while Scribe runs.
+    crate::nothing_heard::expire(state.dirs(), settings.retention_windows().dictation_audio);
 
     // A saved transcript flows to GitHub automatically when a relevant backup
     // is on: notes go to the curated notes log (github_sync_enabled), and
@@ -3894,6 +3894,10 @@ pub(crate) mod voice_wait_tests {
             self.0.open_path(path)
         }
 
+        fn show_file(&self, path: &Path) -> Result<(), String> {
+            self.0.show_file(path)
+        }
+
         fn open_url(&self, url: &str) -> Result<(), String> {
             self.0.open_url(url)
         }
@@ -3953,7 +3957,7 @@ pub(crate) mod voice_wait_tests {
             }
             *state.send_voice().test_keys.lock().unwrap() = Some(keys);
             send_voice::asked(core, Intent::StartHold);
-            send_voice::began(core, &recording.session_id);
+            send_voice::began(core, &recording.session_id, false);
             send_voice::ended(core, &recording.session_id);
 
             let parts = CoreParts {

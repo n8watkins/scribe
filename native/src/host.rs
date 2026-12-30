@@ -377,6 +377,10 @@ impl Host for NativeHost {
         scribe_desktop::open::path(path)
     }
 
+    fn show_file(&self, path: &Path) -> Result<(), String> {
+        scribe_desktop::open::show_file(path)
+    }
+
     /// Refused once the shell is quitting ([`NativeHost::quitting`]): a
     /// GitHub sign-in whose code arrives after Quit must not open the
     /// browser for an app that is gone.
@@ -426,8 +430,8 @@ impl Host for NativeHost {
         true
     }
 
-    /// And whether a note is recorded.
-    fn has_note_key(&self) -> bool {
+    /// And whether a note is recorded, so Q and A may switch what records.
+    fn letters_choose(&self) -> bool {
         true
     }
 
