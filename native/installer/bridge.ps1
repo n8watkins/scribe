@@ -427,11 +427,11 @@ function Check-NativeInstall([string] $folder, [string[]] $extraAllowed) {
     Check "Installed apps publisher is n8builds.dev" ($entries[0].Publisher -eq "n8builds.dev") "(was '$($entries[0].Publisher)')"
   }
   $files = Files-Under $folder
-  $expected = @("Scribe.exe", "scribe-mcp.exe") + $engineFiles + @(Get-ChildItem "$folder\models" -File -ErrorAction SilentlyContinue | ForEach-Object { "models\$($_.Name)" }) + $extraAllowed
+  $expected = @("Scribe.exe", "scribe-mcp.exe", "THIRD-PARTY-NOTICES.txt") + $engineFiles + @(Get-ChildItem "$folder\models" -File -ErrorAction SilentlyContinue | ForEach-Object { "models\$($_.Name)" }) + $extraAllowed
   $unexpected = @($files | Where-Object { $_ -notin $expected })
-  $missing = @(($engineFiles + "Scribe.exe" + "models\ggml-silero-v5.1.2.bin") | Where-Object { $_ -notin $files })
+  $missing = @(($engineFiles + "Scribe.exe" + "THIRD-PARTY-NOTICES.txt" + "models\ggml-silero-v5.1.2.bin") | Where-Object { $_ -notin $files })
   Check "the install folder holds only the native build's files" ($unexpected.Count -eq 0) "(not the native build's: $($unexpected -join ', '))"
-  Check "every engine file and the voice detector model are there" ($missing.Count -eq 0) "(missing: $($missing -join ', '))"
+  Check "every engine file, the voice detector model and the third-party licenses are there" ($missing.Count -eq 0) "(missing: $($missing -join ', '))"
   Note "install folder after the update: $($files -join ', ')"
 }
 
