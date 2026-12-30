@@ -185,6 +185,10 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   - While the engine is open, Windows tells it of the lock, other users, sleep, the screen and the default microphone (`ambient/pc.rs`, `platform/windows/pc_state.rs`).
     A locked PC, another user and sleep close the microphone; when that is over it opens again only if listening was on, so Paused stays paused.
     The screen going off pauses nothing by itself.
+  - Another app that has the microphone closes it too, until everyone agreed or the app is done (`ambient/calls.rs`, `platform/windows/mic_users.rs`).
+    What was heard since the app opened it is erased unless everyone agreed.
+    Scribe's own dictation is never such an app.
+  - "Someone's here" closes it until everyone said yes, also over a restart.
 - The old Tauri app never opens it.
 
 ### All-day listening and Delete the last 10 minutes (`hotkeys.toggleListening`, `hotkeys.deleteLastMinutes`)
