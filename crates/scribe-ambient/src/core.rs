@@ -14,6 +14,12 @@
 //! the microphone's phrase is cut there. Reported late, a sentence of about a
 //! second right at the edge can end up on the wrong side: a phrase keeps up
 //! to a second of the sound before its first word.
+//!
+//! **Calls.** What was heard since an app opened the microphone is held
+//! first, before any dictation has it: `questions.rs` says since when, and
+//! whether it is kept. Any part of a phrase in that time is enough. That it
+//! is to be held is written down before anything else is, so no text is made
+//! of it, and a crash finds what to erase.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -35,12 +41,15 @@ use crate::{
     app::{App, Dictated, News, Stop},
     engine::{lock, Parts, Shown},
     memory::{self, Memory, Mode, OpenGap, Session},
+    questions::{Fate, Held, Questions},
 };
 
 /// How long a deletion can be undone.
 pub(crate) const UNDO: Duration = Duration::from_secs(10);
 /// How often what is left of a deletion is tried again.
 const FINISH_ERASING: Duration = Duration::from_secs(3 * 60);
+/// The same for a call nobody agreed to.
+const FINISH_ERASING_CALL: Duration = Duration::from_secs(10);
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 const KEEP_AGAIN: Duration = Duration::from_secs(10 * 60);
 const ALIVE: Duration = Duration::from_secs(60);
@@ -57,6 +66,7 @@ pub(crate) struct Core {
     pub stop: Arc<Stop>,
     pub shown: Arc<Mutex<Shown>>,
     pub news: Arc<Mutex<Vec<News>>>,
+    questions: Arc<Mutex<Questions>>,
     /// What the listener told and is not stored yet.
     inbox: Receiver<Event>,
     waiting: VecDeque<Event>,
@@ -96,6 +106,8 @@ pub(crate) struct TextQueue {
 /// Who a phrase belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Owner {
+    /// Nobody yet: it was heard since an app opened the microphone.
+    Call,
     /// A dictation that is not settled, by its place in the list.
     Session(usize),
     /// One the Timeline has already.
@@ -104,14 +116,20 @@ enum Owner {
     This,
 }
 
+/// What the core shares with the rest of the engine.
+pub(crate) struct Shared {
+    pub stop: Arc<Stop>,
+    pub shown: Arc<Mutex<Shown>>,
+    pub news: Arc<Mutex<Vec<News>>>,
+    pub questions: Arc<Mutex<Questions>>,
+}
+
 impl Core {
     pub fn new(
         store: AmbientStore,
         memory: Memory,
         parts: &Parts,
-        stop: Arc<Stop>,
-        shown: Arc<Mutex<Shown>>,
-        news: Arc<Mutex<Vec<News>>>,
+        shared: Shared,
         inbox: Receiver<Event>,
     ) -> Self {
         let clock = Arc::clone(&parts.clock);
@@ -120,9 +138,10 @@ impl Core {
             store,
             app: Arc::clone(&parts.app),
             clock,
-            stop,
-            shown,
-            news,
+            stop: shared.stop,
+            shown: shared.shown,
+            news: shared.news,
+            questions: shared.questions,
             inbox,
             waiting: VecDeque::new(),
             heard_until: memory.heard_until,
@@ -226,6 +245,11 @@ impl Core {
     /// stored now stays in line, in order.
     pub fn drain(&mut self) {
         self.waiting.extend(self.inbox.try_iter());
+        if let Err(error) = self.hold_for_calls() {
+            log::error!("What was heard during a call can't be held yet: {error}");
+            lock(&self.shown).not_saved = true;
+            return;
+        }
         let mut stored = true;
         while let Some(event) = self.waiting.front().cloned() {
             match self.handle(event) {
@@ -374,6 +398,75 @@ impl Core {
         })?;
         if let (Added::Kept(id), Some(Owner::Stored(dictation))) = (added, owner) {
             self.join(dictation, id)?;
+        }
+        Ok(())
+    }
+
+    // ---- Questions ----
+
+    /// Writes down what is held for a call, and holds what the database has
+    /// of it already. Until that is done nothing else is stored.
+    fn hold_for_calls(&mut self) -> store::Result<()> {
+        let Some((held, not_yet)) = lock(&self.questions).held_to_write() else {
+            return Ok(());
+        };
+        memory::save_held(&mut self.store, &held)?;
+        for since in not_yet {
+            self.store.hold_since(utc(since))?;
+        }
+        lock(&self.questions).held_is_written(&held);
+        Ok(())
+    }
+
+    /// The oldest phrase that waits for its text.
+    pub fn next_pending(&self) -> store::Result<Option<store::Phrase>> {
+        // One of a call may still be among them.
+        if lock(&self.questions).held_to_write().is_some() {
+            return Ok(None);
+        }
+        self.store.next_pending()
+    }
+
+    /// Writes down what was pressed in the guest check, and keeps or erases
+    /// what was held for a call that is settled. What fails is tried again
+    /// with the next [`Self::tick`].
+    pub fn settle_questions(&mut self) -> store::Result<()> {
+        loop {
+            let next = lock(&self.questions).next_pressed();
+            let Some((choice, at)) = next else { break };
+            self.store.add_guest_check(choice, utc(at))?;
+            lock(&self.questions).pressed_is_written();
+        }
+        loop {
+            let next = lock(&self.questions).next_settled();
+            let Some((held, others)) = next else { break };
+            if let (Fate::Erase, Some(until)) = (held.fate, held.until) {
+                self.erase_held(&held, until)?;
+            }
+            memory::save_held(&mut self.store, &others)?;
+            lock(&self.questions).is_settled(&held);
+            self.sort_held()?;
+        }
+        Ok(())
+    }
+
+    /// Nobody agreed to it, so there is no undo. The time stays erased: what
+    /// still comes of it is not stored.
+    fn erase_held(&mut self, held: &Held, until: Time) -> store::Result<()> {
+        let now = self.clock.now();
+        // The database counts in milliseconds and takes no empty stretch. No
+        // longer than it was: a dictation may have begun the moment it ended.
+        let to = until.max(Time(held.since.0 + 1_000));
+        let range = store::What::Range(utc(held.since), utc(to));
+        let Some(deletion) = self.store.delete(range, utc(now.time.max(to)))? else {
+            return Ok(());
+        };
+        // Should erasing fail, it is due again at once.
+        self.open_deletions.push((deletion.id, now.steady));
+        let erased = self.store.erase(deletion.id)?;
+        self.open_deletions.retain(|(id, _)| *id != deletion.id);
+        if !erased.finished {
+            self.finish_erasing = now.steady + FINISH_ERASING_CALL;
         }
         Ok(())
     }
@@ -529,6 +622,9 @@ impl Core {
         to: i64,
         this: Option<(i64, i64, Option<usize>)>,
     ) -> store::Result<Option<Owner>> {
+        if lock(&self.questions).holds(from, to) {
+            return Ok(Some(Owner::Call));
+        }
         let mut windows = Vec::new();
         for (at, session) in self.sessions.iter().enumerate() {
             if this.is_none_or(|(_, _, own)| own != Some(at)) {
@@ -622,6 +718,9 @@ impl Core {
     /// What is due, one long thing at a time: the lock is free in between.
     pub fn tick(&mut self) {
         self.check_stop();
+        if let Err(error) = self.settle_questions() {
+            log::error!("An answer can't be written down yet: {error}");
+        }
         if let Err(error) = self.do_due() {
             log::error!("All-day listening can't tidy up: {error}");
         }

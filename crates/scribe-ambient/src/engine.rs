@@ -3,6 +3,13 @@
 //! **Locks**, always taken in this order: `switch` (what the user wants),
 //! `ears` (only while the listener is given a command), `core` (the database).
 //! The app is asked about dictations and told news with none of them held.
+//! `shown`, `news` and `questions` are held for a moment only, by whoever
+//! reads or changes them, and with no other lock taken while they are.
+//!
+//! **Questions.** A guest or a call closes the microphone before `switch` is
+//! taken, which may be held for seconds while something is written. And the
+//! microphone is opened only after `questions` said, with `ears` held, that
+//! it may: so whatever comes first, the last word is that it is closed.
 
 use std::{
     fmt, io,
@@ -20,9 +27,10 @@ use scribe_ambient_store::{self as store, AmbientStore, NewDictation, Reason};
 
 use crate::{
     app::{App, Dictated, MayListen, News, Speech, Stop},
-    core::Core,
+    core::{Core, Shared},
     ears::{Ears, Hire, OnEvent},
     memory::{Memory, Mode},
+    questions::{Answer, MicrophoneUser, Question, QuestionId, Questions},
 };
 
 /// How often the listening thread and the app are asked whether all is well.
@@ -44,6 +52,10 @@ pub struct Parts {
     /// Why it must not listen from its first moment on, as
     /// [`Engine::set_away`]: Windows may start Scribe on a locked PC.
     pub away: Option<Away>,
+    /// The other apps that have the microphone open already, as
+    /// [`Engine::microphone_users`]: they are asked about before listening
+    /// opens it.
+    pub microphone_users: Vec<MicrophoneUser>,
 }
 
 #[derive(Debug)]
@@ -80,7 +92,8 @@ pub enum Turned {
     Off,
     /// Nothing: setup comes first, so open it.
     SetupFirst,
-    /// Nothing: bring the guest question back.
+    /// Nothing but this: the guest question is asked again
+    /// ([`Engine::question`]).
     GuestCheck,
 }
 
@@ -89,9 +102,11 @@ pub enum Turned {
 pub enum Away {
     Locked,
     NobodyAnswered,
+    /// Another app has the microphone and not everyone agreed. The engine
+    /// says so itself, from [`Engine::microphone_users`].
     Call,
-    /// Somebody is here who has not said yes. The engine finds this out from
-    /// [`App::may_listen`].
+    /// Somebody is here who has not said yes. The engine says so itself, from
+    /// [`Engine::someone_is_here`].
     Guest,
 }
 
@@ -189,22 +204,20 @@ struct Switch {
 }
 
 impl Switch {
-    /// Why it rests though it is turned on.
-    fn away(&self) -> Option<Away> {
-        match self.may {
-            MayListen::GuestCheck => Some(Away::Guest),
-            _ => self.away,
-        }
-    }
-
-    fn wants(&self) -> Told {
+    /// `away` is why it rests though it is turned on.
+    fn wants(&self, away: Option<Away>) -> Told {
         match self.mode {
             Mode::Off => Told::Stop(audio::Reason::Off),
             Mode::Paused { .. } => Told::Stop(audio::Reason::Paused),
             Mode::On if self.may == MayListen::SetupFirst => Told::Stop(audio::Reason::Off),
-            Mode::On if self.away().is_some() => Told::Stop(audio::Reason::Away),
+            Mode::On if away.is_some() => Told::Stop(audio::Reason::Away),
             Mode::On => Told::Start,
         }
+    }
+
+    /// Whether the user has it on, whatever keeps it from listening.
+    fn is_on(&self) -> bool {
+        self.mode == Mode::On && self.may == MayListen::Yes
     }
 }
 
@@ -212,15 +225,16 @@ impl Switch {
 /// them.
 ///
 /// **Every method may block**, some for seconds: never call one on the thread
-/// that draws the window, except [`Engine::status`] and [`Engine::space`].
-/// The dictation calls belong on one thread of their own, in the order things
-/// happened.
+/// that draws the window, except [`Engine::status`], [`Engine::question`] and
+/// [`Engine::space`]. The dictation calls belong on one thread of their own,
+/// in the order things happened.
 pub struct Engine {
     pub(crate) parts: Parts,
     hire: Hire,
     pub(crate) stop: Arc<Stop>,
     shown: Arc<Mutex<Shown>>,
     news: Arc<Mutex<Vec<News>>>,
+    questions: Arc<Mutex<Questions>>,
     events: Sender<Event>,
     switch: Mutex<Switch>,
     ears: Mutex<Option<Box<dyn Ears>>>,
@@ -240,13 +254,21 @@ impl Engine {
     ///    is erased and one from a dictation is held.
     /// 3. The database finishes deletions and gives up what has no file.
     /// 4. The app says what became of the dictations.
-    /// 5. Only then does a new listener write files.
+    /// 5. What was held for a call nobody had agreed to is erased.
+    /// 6. Only then does a new listener write files.
     pub fn open(parts: Parts, hire: Hire) -> Result<Self, Error> {
         let now = parts.clock.now();
         let writer = AmbientStore::open(&parts.folder)?;
         let reader = AmbientStore::open(&parts.folder)?;
-        let memory = Memory::load(&writer, now.steady)?;
+        let mut memory = Memory::load(&writer, now.steady)?;
         let mode = memory.mode;
+        let mut questions =
+            Questions::new(memory.guest, std::mem::take(&mut memory.held), now.time);
+        if mode == Mode::Off {
+            questions.put_guest_away();
+        }
+        questions.microphone_users(&parts.microphone_users, now);
+        let questions = Arc::new(Mutex::new(questions));
         let stop = Arc::new(Stop::default());
         let news = Arc::new(Mutex::new(Vec::new()));
         let shown = Arc::new(Mutex::new(Shown {
@@ -258,15 +280,13 @@ impl Engine {
             not_saved: false,
         }));
         let (events, inbox) = unbounded();
-        let core = Core::new(
-            writer,
-            memory,
-            &parts,
-            Arc::clone(&stop),
-            Arc::clone(&shown),
-            Arc::clone(&news),
-            inbox,
-        );
+        let shared = Shared {
+            stop: Arc::clone(&stop),
+            shown: Arc::clone(&shown),
+            news: Arc::clone(&news),
+            questions: Arc::clone(&questions),
+        };
+        let core = Core::new(writer, memory, &parts, shared, inbox);
         let scorer = Mutex::new(parts.app.voice_detector());
         let may = parts.app.may_listen();
         let away = parts.away;
@@ -276,6 +296,7 @@ impl Engine {
             stop,
             shown,
             news,
+            questions,
             events,
             switch: Mutex::new(Switch {
                 mode,
@@ -303,6 +324,7 @@ impl Engine {
         engine.ask_about_dictations(true);
         engine.with_core(|core| {
             core.check_stop();
+            core.settle_questions()?;
             core.sort_held()
         })?;
         {
@@ -367,14 +389,22 @@ impl Engine {
     /// The key. It works during a dictation, which has a microphone of its
     /// own. Turned off, the microphone is closed when this returns, and it
     /// stays off over a restart.
+    ///
+    /// While the guest check waits it only brings that question back. During
+    /// a call it turns listening on, and the question about the call is still
+    /// to be answered.
     pub fn toggle(&self) -> Result<Turned, Error> {
         let mut switch = lock(&self.switch);
         switch.may = self.parts.app.may_listen();
-        let (turned, mode) = match (switch.may, switch.mode) {
-            (MayListen::SetupFirst, _) => (Turned::SetupFirst, switch.mode),
-            (MayListen::GuestCheck, _) => (Turned::GuestCheck, switch.mode),
-            (MayListen::Yes, Mode::On) => (Turned::Off, Mode::Paused { until: None }),
-            (MayListen::Yes, _) => (Turned::On, Mode::On),
+        let (turned, mode) = if switch.may == MayListen::SetupFirst {
+            (Turned::SetupFirst, switch.mode)
+        } else if lock(&self.questions).bring_guest_back() {
+            (Turned::GuestCheck, switch.mode)
+        } else if switch.mode == Mode::On {
+            (Turned::Off, Mode::Paused { until: None })
+        } else {
+            lock(&self.questions).turned_on();
+            (Turned::On, Mode::On)
         };
         self.set_mode(&mut switch, mode)?;
         drop(switch);
@@ -383,18 +413,21 @@ impl Engine {
     }
 
     /// For the settings switch and the end of setup. Does what the key does,
-    /// and nothing when it is on already.
+    /// and nothing when it is on already and no guest check waits.
     pub fn turn_on(&self) -> Result<Turned, Error> {
-        if lock(&self.switch).mode == Mode::On {
+        let on = lock(&self.switch).mode == Mode::On;
+        if on && !lock(&self.questions).guest_waits() {
             return Ok(Turned::On);
         }
         self.toggle()
     }
 
-    /// Not paused but not used any more: the settings switch. Whatever the
-    /// guest check says.
+    /// Not paused but not used any more: the settings switch. A guest check
+    /// still waits, but nobody is asked until it is turned on again.
     pub fn turn_off(&self) -> Result<(), Error> {
-        self.set_mode(&mut lock(&self.switch), Mode::Off)
+        let mut switch = lock(&self.switch);
+        lock(&self.questions).put_guest_away();
+        self.set_mode(&mut switch, Mode::Off)
     }
 
     /// Off for a while: it comes back by itself, also after a restart. Does
@@ -409,13 +442,102 @@ impl Engine {
         self.set_mode(&mut switch, Mode::Paused { until })
     }
 
-    /// The PC was locked, a call began, nobody answered; `None` when that is
-    /// over.
+    /// The PC was locked, or nobody answered; `None` when that is over. It
+    /// answers no question.
     pub fn set_away(&self, away: Option<Away>) -> Result<(), Error> {
         let mut switch = lock(&self.switch);
         switch.away = away;
         self.apply(&mut switch)
     }
+
+    // ---- Questions ----
+
+    /// "Someone's here": the microphone is closed when this returns, and only
+    /// [`Answer::EveryoneSaidYes`] opens it again, whatever else happens. It
+    /// may be pressed at any time, also again while the check waits.
+    pub fn someone_is_here(&self) -> Result<(), Error> {
+        lock(&self.questions).someone_is_here(self.parts.clock.now().time);
+        self.close_for_question()
+    }
+
+    /// What is asked now. It never waits for anything, so the window's thread
+    /// may ask.
+    pub fn question(&self) -> Option<Question> {
+        lock(&self.questions).asked()
+    }
+
+    /// The answer to that question. `false` when it is not asked any more:
+    /// the call is over, or another guest came. Then nothing happens.
+    ///
+    /// [`Answer::PauseForThisCall`] also takes a yes back while the call goes
+    /// on. A pause of the user's own stays, whatever the answer.
+    pub fn answer(&self, question: QuestionId, answer: Answer) -> Result<bool, Error> {
+        let now = self.parts.clock.now().time;
+        if !lock(&self.questions).answer(question, answer, now) {
+            return Ok(false);
+        }
+        self.close_for_question()?;
+        Ok(true)
+    }
+
+    /// The other apps that have the microphone open, all of them, whenever
+    /// that or a name changes. Scribe itself is never one of them. When there
+    /// is a new one, the microphone is closed when this returns.
+    pub fn microphone_users(&self, users: &[MicrophoneUser]) -> Result<(), Error> {
+        let now = self.parts.clock.now();
+        if lock(&self.questions).microphone_users(users, now) {
+            self.close_for_question()?;
+        }
+        Ok(())
+    }
+
+    /// A question has changed: closes the microphone if one keeps it closed,
+    /// writes down what is to be written, and opens it if none does.
+    fn close_for_question(&self) -> Result<(), Error> {
+        let open = lock(&self.questions).is_open();
+        let reason = self.waits_for().filter(|_| open);
+        if let Some(reason) = reason {
+            let mut shown = lock(&self.shown);
+            if shown.mode == Mode::On {
+                shown.away = Some(reason);
+            }
+            drop(shown);
+            // If this fails, `apply` tries again and tells.
+            let _ = self.command(|ears| self.stop_ears(ears, audio::Reason::Away));
+        }
+        let mut switch = lock(&self.switch);
+        if reason.is_some() {
+            switch.told = None;
+        }
+        // Erased or released before anything new is heard. What can't be
+        // written is tried again all the time.
+        let settled = self.with_core(|core| core.settle_questions());
+        log_error("An answer can't be written down yet", settled);
+        let applied = self.apply(&mut switch);
+        drop(switch);
+        self.tell();
+        applied
+    }
+
+    /// The question that keeps it from listening. The guest goes first.
+    fn waits_for(&self) -> Option<Away> {
+        let questions = lock(&self.questions);
+        if questions.guest_waits() {
+            Some(Away::Guest)
+        } else {
+            questions.call_waits().then_some(Away::Call)
+        }
+    }
+
+    /// Why it rests though it is turned on.
+    fn away(&self, switch: &Switch) -> Option<Away> {
+        match self.waits_for() {
+            Some(Away::Guest) => Some(Away::Guest),
+            call => switch.away.or(call),
+        }
+    }
+
+    // ---- What the PC does ----
 
     /// Windows says the PC is about to sleep.
     pub fn sleep(&self) -> Result<(), Error> {
@@ -434,7 +556,7 @@ impl Engine {
     pub fn device_changed(&self) -> Result<(), Error> {
         let mut switch = lock(&self.switch);
         if switch.told == Some(Told::Start) {
-            let closed = self.command(|ears| ears.stop(audio::Reason::NoMicrophone));
+            let closed = self.command(|ears| self.stop_ears(ears, audio::Reason::NoMicrophone));
             switch.told = None;
             still_open(closed)?;
         }
@@ -474,26 +596,43 @@ impl Engine {
 
     /// Makes the listener do what the switch says.
     fn apply(&self, switch: &mut Switch) -> Result<(), Error> {
-        let wants = switch.wants();
-        {
-            let mut shown = lock(&self.shown);
-            shown.mode = switch.mode;
-            // Until the listener rests, what it tells belongs to before.
-            if wants != Told::Start {
-                shown.away = switch.away();
+        lock(&self.questions).set_on(switch.is_on());
+        let (wants, done) = loop {
+            let away = self.away(switch);
+            let wants = switch.wants(away);
+            {
+                let mut shown = lock(&self.shown);
+                shown.mode = switch.mode;
+                // Until the listener rests, what it tells belongs to before.
+                if wants != Told::Start {
+                    shown.away = away;
+                }
             }
-        }
-        let mut done = Ok(());
-        if switch.told != Some(wants) {
-            done = self.command(|ears| match wants {
-                Told::Start => ears.start(),
-                Told::Stop(reason) => ears.stop(reason),
+            if switch.told == Some(wants) {
+                break (wants, Ok(()));
+            }
+            let mut may = true;
+            let done = self.command(|ears| match wants {
+                Told::Start => {
+                    may = lock(&self.questions).may_open();
+                    if may {
+                        ears.start()
+                    } else {
+                        Ok(())
+                    }
+                }
+                Told::Stop(reason) => self.stop_ears(ears, reason),
             });
-            switch.told = done.is_ok().then_some(wants);
-        }
+            // A question came up this very moment: it wants something else.
+            if may {
+                switch.told = done.is_ok().then_some(wants);
+                break (wants, done);
+            }
+        };
         let saved = self.with_core(|core| core.set_wanted(wants == Told::Start));
         if wants == Told::Start {
-            lock(&self.shown).away = None;
+            let away = self.away(switch);
+            lock(&self.shown).away = away;
         }
         still_open(done)?;
         Ok(saved?)
@@ -505,14 +644,33 @@ impl Engine {
         &self,
         what: impl FnOnce(&dyn Ears) -> Result<(), ServiceError>,
     ) -> Result<(), ServiceError> {
-        let done = match lock(&self.ears).as_deref() {
+        let ears = lock(&self.ears);
+        let done = match ears.as_deref() {
             Some(ears) => what(ears),
             None => Err(ServiceError::Gone),
         };
+        if done == Err(ServiceError::Gone) {
+            // The microphone went with its thread.
+            self.closed();
+        }
+        drop(ears);
         if let Err(error) = done {
             self.is_broken(Some(error));
         }
         done
+    }
+
+    /// For [`Self::command`]. That the microphone is closed has to be known
+    /// before the next command opens it again.
+    fn stop_ears(&self, ears: &dyn Ears, reason: audio::Reason) -> Result<(), ServiceError> {
+        ears.stop(reason)?;
+        self.closed();
+        Ok(())
+    }
+
+    fn closed(&self) {
+        let now = self.parts.clock.now().time;
+        lock(&self.questions).closed(now);
     }
 
     fn is_broken(&self, broken: Option<ServiceError>) {
@@ -596,12 +754,16 @@ impl Engine {
     // ---- All the time ----
 
     /// What is due: stores what was heard, looks after the listening thread
-    /// and the guest check, ends pauses, erases and tidies up. Call it a few
-    /// times a second.
+    /// and the calls, ends pauses, erases and tidies up. Call it a few times a
+    /// second.
     pub fn work(&self) {
         let now = self.parts.clock.now();
+        let call_over = lock(&self.questions).tick(now.steady);
         {
             let mut switch = lock(&self.switch);
+            if call_over {
+                switch.check_due = now.steady;
+            }
             if self.stop.closing.load(Ordering::SeqCst) {
                 return;
             }
@@ -633,7 +795,11 @@ impl Engine {
                     return;
                 }
                 switch.hire_due = now.steady + HIRE;
-                *lock(&self.ears) = None;
+                {
+                    let mut ears = lock(&self.ears);
+                    *ears = None;
+                    self.closed();
+                }
                 let hired = self
                     .take_in(switch.mode)
                     .and_then(|until| self.listen(until));
@@ -649,7 +815,8 @@ impl Engine {
             switch.mode = Mode::On;
             self.save_mode(switch);
         }
-        if health != Err(ServiceError::Stuck) && switch.told != Some(switch.wants()) {
+        let wants = switch.wants(self.away(switch));
+        if health != Err(ServiceError::Stuck) && switch.told != Some(wants) {
             log_error("Listening can't do what it should", self.apply(switch));
         }
     }
@@ -665,8 +832,14 @@ impl Engine {
                 // So that the last sentence is stored now.
                 let _ = ears.cut();
             }
+            drop(ears);
+            self.closed();
         }
-        self.with_core(|_| ());
+        // Closing is no answer. What can't be erased now is erased first
+        // thing at the next start.
+        lock(&self.questions).give_up_held();
+        let settled = self.with_core(|core| core.settle_questions());
+        log_error("What a call left can't be erased yet", settled);
     }
 }
 

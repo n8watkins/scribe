@@ -14,9 +14,10 @@ pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../migrations/001_initial.sql")),
     (2, include_str!("../migrations/002_remembered.sql")),
+    (3, include_str!("../migrations/003_guest_checks.sql")),
 ];
 
-pub(crate) const VERSION: i32 = 2;
+pub(crate) const VERSION: i32 = 3;
 
 pub(crate) fn prepare(conn: &Connection) -> Result<()> {
     conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -89,6 +90,34 @@ mod tests {
             assert_eq!(setting("secure_delete"), "1");
             assert_eq!(setting("temp_store"), "2");
             assert_eq!(setting("synchronous"), "2");
+        }
+    }
+
+    /// Each version a database can have goes on to the newest one, with what
+    /// is in it.
+    #[test]
+    fn an_older_database_is_brought_up_to_date() {
+        for from in 1..VERSION {
+            let folder = tempfile::tempdir().unwrap();
+            let conn = Connection::open(folder.path().join(DATABASE_FILE)).unwrap();
+            for (target, sql) in &MIGRATIONS[..from as usize] {
+                upgrade(&conn, *target, sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO spans (kind, reason, started_at, utc_offset)
+                 VALUES ('away', 'guest', 5, 0)",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            let store = AmbientStore::open(folder.path()).unwrap();
+            assert_eq!(version(&store.conn).unwrap(), VERSION);
+            assert_eq!(store.last_guest_check().unwrap(), None);
+            let spans: i64 = store
+                .conn
+                .query_row("SELECT count(*) FROM spans", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(spans, 1);
         }
     }
 

@@ -71,7 +71,6 @@ impl Pc for ThisPc {
 struct State {
     locked: bool,
     user_left: bool,
-    asleep: bool,
     /// Not done yet: the PC woke, and Windows has another default microphone.
     woke: bool,
     new_microphone: bool,
@@ -88,14 +87,8 @@ impl State {
             PcEvent::Unlocked => self.locked = false,
             PcEvent::UserLeft => self.user_left = true,
             PcEvent::UserBack => self.user_left = false,
-            PcEvent::Sleeps => {
-                self.asleep = true;
-                self.woke = false;
-            }
-            PcEvent::Woke => {
-                self.asleep = false;
-                self.woke = true;
-            }
+            PcEvent::Sleeps => self.woke = false,
+            PcEvent::Woke => self.woke = true,
             PcEvent::NewDefaultMicrophone => self.new_microphone = true,
             // Pauses nothing by itself. The question whether anybody is there
             // (docs/ROADMAP.md, "Pausing when you're away") starts here.

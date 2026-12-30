@@ -39,6 +39,16 @@ stored_as_text!(
     }
 );
 
+stored_as_text!(
+    /// What was pressed in the guest check. All of it that is kept, with the
+    /// time: no names, and nothing a guest said.
+    GuestChoice {
+        SomeoneIsHere = "someone_is_here",
+        EveryoneSaidYes = "everyone_said_yes",
+        StayPaused = "stay_paused",
+    }
+);
+
 /// When a dictation on the Timeline was said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DictationSpan {
@@ -160,6 +170,34 @@ impl AmbientStore {
             .conn
             .prepare_cached("SELECT value FROM remembered WHERE name = ?1")?
             .query_row([name], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// Writes down what was pressed in the guest check. Deleting talk leaves
+    /// these alone: they say nothing about it.
+    pub fn add_guest_check(&mut self, choice: GuestChoice, at: DateTime<Utc>) -> Result<()> {
+        self.write(|conn| {
+            conn.execute(
+                "INSERT INTO guest_checks (at, choice) VALUES (?1, ?2)",
+                params![ms(at), choice],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The last thing pressed. Listening has to wait unless it is
+    /// [`GuestChoice::EveryoneSaidYes`], or nothing was ever pressed.
+    pub fn last_guest_check(&self) -> Result<Option<(GuestChoice, DateTime<Utc>)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT choice, at FROM guest_checks ORDER BY id DESC LIMIT 1",
+                [],
+                |row| {
+                    let at = DateTime::from_timestamp_millis(row.get(1)?);
+                    Ok((row.get(0)?, at.unwrap_or_default()))
+                },
+            )
             .optional()?)
     }
 

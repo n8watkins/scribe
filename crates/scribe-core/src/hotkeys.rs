@@ -586,8 +586,12 @@ pub fn setup(
         .transform_enabled
         .store(transform_enabled, Ordering::SeqCst);
     validate_hotkeys(hotkeys)?;
+    // Not from this crate's tests: there is one portal per process, so of tests
+    // that run at once all but the first took it for the owner of their keys.
     #[cfg(target_os = "linux")]
-    wayland::start_portal(core, hotkeys);
+    if !cfg!(test) {
+        wayland::start_portal(core, hotkeys);
+    }
 
     let failures = register_hotkey_set(core, hotkeys);
     if portal_owns_hotkeys(runtime) {

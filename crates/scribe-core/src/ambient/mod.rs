@@ -19,8 +19,11 @@
 //!   the key never waits for a dictation, and the window for neither.
 //! - "ambient-windows" is told of the lock, sleep and so on, and "ambient-pc"
 //!   does what follows from it ([`pc`]).
+//! - "ambient-calls" is told which other apps have the microphone ([`calls`]).
+//! - "ambient-guest" lives for one press of "Someone's here".
 
 mod app;
+pub(crate) mod calls;
 pub(crate) mod pc;
 pub(crate) mod reports;
 #[cfg(test)]
@@ -40,7 +43,8 @@ use std::{
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
-    on_a_thread, Away, Dictated, Engine, Parts, Running, Status, Turned,
+    on_a_thread, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running, Status,
+    Turned,
 };
 
 pub(crate) use self::app::Devices;
@@ -178,6 +182,42 @@ impl Listening {
         });
     }
 
+    /// "Someone's here": closes the microphone until everyone said yes.
+    /// Returns at once, and waits for nothing that was asked before.
+    pub fn someone_is_here(&self) {
+        let ask = |engine: &Engine| {
+            if let Err(error) = engine.someone_is_here() {
+                log::error!("The guest check: {error}");
+            }
+        };
+        let Some(engine) = self.engine() else {
+            // It is still being opened, or there is none.
+            return self.order(ask);
+        };
+        let asked = thread::Builder::new()
+            .name("ambient-guest".into())
+            .spawn(move || ask(&engine));
+        if let Err(error) = asked {
+            log::error!("The guest check has no thread of its own: {error}");
+            self.order(ask);
+        }
+    }
+
+    /// What waits for an answer. Never waits itself, like [`Self::status`].
+    pub fn question(&self) -> Option<Question> {
+        self.engine()?.question()
+    }
+
+    /// The answer to that question. One that is not asked any more is left
+    /// alone. Returns at once.
+    pub fn answer(&self, question: QuestionId, answer: Answer) {
+        self.order(move |engine| match engine.answer(question, answer) {
+            Ok(true) => log::info!("All-day listening was answered: {answer:?}"),
+            Ok(false) => log::info!("An answer to all-day listening came too late"),
+            Err(error) => log::error!("An answer to all-day listening failed: {error}"),
+        });
+    }
+
     /// Before the setup there is no engine that could say so.
     fn is_waiting_for_setup(&self) -> bool {
         let state = lock(&self.0);
@@ -227,8 +267,8 @@ impl Listening {
 }
 
 /// **Here the pages come in**: `SetupFirst` has to open the setup, and
-/// `GuestCheck` has to bring its question back. Until they exist the key does
-/// nothing then.
+/// `GuestCheck` has to show its question, which [`Listening::question`] has
+/// again by now. Until they exist neither is seen.
 fn the_key_did(turned: Turned) {
     log::info!("The key of all-day listening: {turned:?}");
 }
@@ -268,6 +308,10 @@ fn open(core: &Core, devices: Devices, microphone: Option<String>) -> Option<Ope
         ended,
     })
 }
+
+/// The engine, what it asks of Scribe, and what tells it of the PC and of
+/// calls until that is dropped.
+type Opened = (Arc<Running>, Arc<Scribe>, (Following, Box<dyn Send>));
 
 /// What the "ambient-dictations" thread works with. No [`Core`]: that would
 /// keep itself alive.
@@ -329,9 +373,11 @@ impl Work {
         }
     }
 
-    fn open(&self) -> Result<(Arc<Running>, Arc<Scribe>, Following), String> {
+    fn open(&self) -> Result<Opened, String> {
         let pc = self.devices.pc.as_ref();
         let away = pc.is_locked().then_some(Away::Locked);
+        let microphones = &self.devices.microphones;
+        let microphone_users = microphones.users()?;
         let voice_detector = (self.devices.load_voice_detector)()?;
         // Of a phrase that was being transcribed in a crash.
         let _ = fs::remove_file(self.folder.join(app::PHRASE_FILE));
@@ -351,6 +397,7 @@ impl Work {
             clock: Arc::new(SystemClock::default()),
             rules: Rules::default(),
             away,
+            microphone_users,
         };
         let engine = Running::start(parts, on_a_thread()).map_err(|error| error.to_string())?;
         let engine = Arc::new(engine);
@@ -359,9 +406,11 @@ impl Work {
             let settings = backend.db().and_then(|db| db.get_settings());
             settings.is_ok_and(|settings| settings.selected_mic_id.is_none())
         };
-        // Without it a locked PC would be listened to, so it is not open.
-        let following = pc::follow(pc, &engine, away, follows_default)?;
-        Ok((engine, app, following))
+        // Without them a locked PC or a call would be listened to, so it is
+        // not open.
+        let pc = pc::follow(pc, &engine, away, follows_default)?;
+        let calls = calls::follow(microphones, &engine)?;
+        Ok((engine, app, (pc, calls)))
     }
 }
 

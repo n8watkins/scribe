@@ -26,7 +26,9 @@ use crate::mic_check::{CaptureEndpoint, MicOff};
 /// Group Policy, documented for Store apps with no reliable statement that it
 /// stops desktop apps. A microphone either of them does block sends silence,
 /// which the end-of-recording check reports.
-const CONSENT_STORE: &str =
+///
+/// It also says which apps use the microphone (`mic_users.rs`).
+pub(super) const CONSENT_STORE: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
 
 /// Which privacy switch, if any, stops Scribe from hearing the microphone.

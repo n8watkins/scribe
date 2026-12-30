@@ -31,16 +31,81 @@ fn threads_of_listening() -> usize {
             name.contains("ambient")
         })
         .count();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return windows_thread_names()
+        .iter()
+        .filter(|name| name.contains("ambient"))
+        .count();
+    #[cfg(not(any(target_os = "linux", windows)))]
     0
+}
+
+#[cfg(windows)]
+fn windows_thread_names() -> Vec<String> {
+    use windows::{
+        core::Owned,
+        Win32::System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                THREADENTRY32,
+            },
+            Threading::{
+                GetCurrentProcessId, GetThreadDescription, OpenThread,
+                THREAD_QUERY_LIMITED_INFORMATION,
+            },
+        },
+    };
+
+    let mut names = Vec::new();
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Windows fills in a structure that says its own size, and a text
+    // that is copied; the handles are closed. The few bytes of each text stay
+    // until the test ends.
+    unsafe {
+        let snapshot = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).unwrap());
+        let mut more = Thread32First(*snapshot, &mut entry).is_ok();
+        while more {
+            if entry.th32OwnerProcessID == GetCurrentProcessId() {
+                let thread =
+                    OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, entry.th32ThreadID);
+                if let Ok(thread) = thread {
+                    let thread = Owned::new(thread);
+                    names.push(GetThreadDescription(*thread).unwrap().to_string().unwrap());
+                }
+            }
+            more = Thread32Next(*snapshot, &mut entry).is_ok();
+        }
+    }
+    names
 }
 
 /// The native app says it listens all day. Its two hotkeys are not decided,
 /// not saved, not registered and not listed, even with a setup and keys stored
-/// by a Scribe that had them; and nothing asks Windows about locking or sleep,
-/// which only an open engine does.
+/// by a Scribe that had them; and nothing asks Windows about locking, sleep or
+/// who has the microphone, which only an open engine does, each on a thread
+/// of its own.
 #[test]
 fn before_its_pages_exist_nothing_of_it_is_on() {
+    // Such a thread would be seen.
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let (began, begun) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("ambient-calls".into())
+            .spawn(move || {
+                began.send(()).unwrap();
+                let _ = ended.recv();
+            })
+            .unwrap();
+        begun.recv().unwrap();
+        assert_eq!(threads_of_listening(), 1);
+        drop(end);
+        thread.join().unwrap();
+    }
     let dir = tempfile::tempdir().unwrap();
     let [data, cache, logs] = ["data", "cache", "logs"].map(|name| {
         let folder = dir.path().join(name);
@@ -105,7 +170,9 @@ fn before_its_pages_exist_nothing_of_it_is_on() {
     core.listening().start(&core);
     core.listening().toggle();
     core.listening().delete_last_minutes();
+    core.listening().someone_is_here();
     assert!(core.listening().status().is_none());
+    assert!(core.listening().question().is_none());
     assert_eq!(threads_of_listening(), 0);
     assert!(!cache.join("ambient").exists());
     core.shutdown();

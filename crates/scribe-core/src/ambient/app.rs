@@ -19,11 +19,11 @@ use scribe_ambient::{
     App, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop,
 };
 
+use super::{calls::Microphones, lock, reports::Known, Pc};
 #[cfg(not(windows))]
-use super::pc::ThisPc;
-use super::{lock, reports::Known, Pc};
+use super::{calls::TheseMicrophones, pc::ThisPc};
 #[cfg(windows)]
-use crate::platform::ThisPc;
+use crate::platform::{TheseMicrophones, ThisPc};
 use crate::{
     audio::{listening_microphone, MuteSwitch},
     backend::BackendState,
@@ -52,6 +52,8 @@ pub(crate) struct Devices {
     pub load_voice_detector: Arc<dyn Fn() -> Result<MakeDetector, String> + Send + Sync>,
     pub speech: Arc<dyn Speech>,
     pub pc: Arc<dyn Pc>,
+    /// Who else has a microphone of this PC open.
+    pub microphones: Arc<dyn Microphones>,
 }
 
 impl Devices {
@@ -76,6 +78,10 @@ impl Devices {
                 folder: super::folder(core.paths()),
             }),
             pc: Arc::new(ThisPc),
+            #[cfg(windows)]
+            microphones: Arc::new(TheseMicrophones::default()),
+            #[cfg(not(windows))]
+            microphones: Arc::new(TheseMicrophones),
         }
     }
 }
@@ -108,7 +114,7 @@ pub(super) struct Scribe {
 }
 
 impl App for Scribe {
-    /// The guest check comes with its page.
+    /// The guest check and the calls are the engine's own.
     fn may_listen(&self) -> MayListen {
         match self.set_up.load(Ordering::SeqCst) {
             true => MayListen::Yes,

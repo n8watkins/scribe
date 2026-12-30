@@ -97,6 +97,10 @@ windows = { version = "0.58", features = [
     # The assistants' named pipe (src/assistants/pipe.rs), with Win32_System_IO
     # and Win32_System_Pipes.
     "Win32_Storage_FileSystem",
+    # Which other app has the microphone, for all-day listening
+    # (src/platform/windows/mic_users.rs), with Win32_System_Registry and
+    # Win32_System_SystemInformation.
+    "Win32_Storage_Packaging_Appx",
     "Win32_UI_Shell_PropertiesSystem",
     # The foreground hook the paste's target follows (src/platform/windows/foreground.rs).
     "Win32_UI_Accessibility",
@@ -119,7 +123,9 @@ windows = { version = "0.58", features = [
     # (src/platform/windows/pc_state.rs).
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 

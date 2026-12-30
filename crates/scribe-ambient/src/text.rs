@@ -45,7 +45,7 @@ impl Engine {
             if clock.now().steady < core.text.wait_until {
                 return Ok(None);
             }
-            core.store.next_pending()
+            core.next_pending()
         });
         let phrase = match next {
             Ok(Some(phrase)) => phrase,

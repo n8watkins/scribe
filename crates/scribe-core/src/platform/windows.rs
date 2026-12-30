@@ -9,6 +9,7 @@ mod layouts;
 #[cfg(test)]
 mod letter_keys_proof;
 mod mic_state;
+mod mic_users;
 mod pc_state;
 
 pub use self::clipboard_loan::{lend_clipboard_file, lend_clipboard_text, ClipboardLoan};
@@ -16,6 +17,9 @@ pub use self::file_description::file_description;
 pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
 pub(crate) use self::layouts::types_a_character;
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
+#[cfg(test)]
+pub(crate) use self::mic_users::TestList;
+pub(crate) use self::mic_users::TheseMicrophones;
 pub(crate) use self::pc_state::ThisPc;
 #[cfg(test)]
 pub(crate) use self::pc_state::Watch;
