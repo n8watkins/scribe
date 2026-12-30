@@ -9,6 +9,11 @@
 //! phrase is gets asked again whenever something new is known: when the
 //! dictation ends, when it is saved or gone, and for phrases that arrive
 //! late.
+//!
+//! This is exact when the app reports the start and the end at once, since
+//! the microphone's phrase is cut there. Reported late, a sentence of about a
+//! second right at the edge can end up on the wrong side: a phrase keeps up
+//! to a second of the sound before its first word.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -22,8 +27,8 @@ use scribe_ambient_audio::{
     self as audio, Clock, Event, Gap, Rules, Scorer, Space, State as Hearing, Time,
 };
 use scribe_ambient_store::{
-    self as store, Added, AmbientStore, Arrival, DeletionId, DictationId, Keep, KeepFor, Moment,
-    NewDictation, NewPhrase, Reason, SavedAs, Source, StretchKind, LONGEST_PHRASE,
+    self as store, Added, AmbientStore, Arrival, DeletionId, DictationId, Item, Keep, KeepFor,
+    Moment, NewDictation, NewPhrase, Reason, SavedAs, Source, StretchKind, LONGEST_PHRASE,
 };
 
 use crate::{
@@ -442,10 +447,14 @@ impl Core {
                 said.push(phrase.id);
             }
         }
-        // One made while listening was off is not on the Timeline.
+        // One made while listening was off is not on the Timeline, unless it
+        // is there already and got new text.
         let heard = session.is_some_and(|at| self.sessions[at].heard);
         if !heard && said.is_empty() {
-            return Ok(());
+            let copy = self.store.copy_of(&dictation.history_id)?;
+            if !matches!(copy[..], [Item::Dictation(_)]) {
+                return Ok(());
+            }
         }
         self.store.hold(&said)?;
         let added = self.store.cover(dictation, &said)?;

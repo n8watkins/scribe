@@ -1,0 +1,375 @@
+//! On, off, paused and away; crashes, restarts and a listening thread that
+//! dies; and that every moment is heard or has a reason.
+
+mod common;
+
+use std::time::Duration;
+
+use common::World;
+use scribe_ambient::{
+    audio::{Reason, ServiceError, Space, Time},
+    Away, Error, MayListen, News, Problem, Status, Turned,
+};
+
+fn paused(seconds: i64) -> (String, i64) {
+    ("paused".into(), seconds)
+}
+
+#[test]
+fn it_is_off_until_it_is_turned_on() {
+    let mut world = World::new();
+    world.say(2.0);
+    assert_eq!(world.engine().status(), Status::Off);
+    assert!(world.room().tries.is_empty());
+    assert_eq!(world.engine().toggle().unwrap(), Turned::On);
+    assert_eq!(world.engine().status(), Status::Starting);
+    let heard = world.say(2.0);
+    assert_eq!(world.engine().status(), Status::Listening);
+    world.quiet(5.0);
+    assert_eq!(world.talk(), [heard]);
+    // The time before it was ever used is nobody's business.
+    assert!(world.stretches().is_empty());
+}
+
+#[test]
+fn the_key_closes_the_microphone_before_it_returns() {
+    let mut world = World::listening();
+    let before = world.say(2.0);
+    assert_eq!(world.engine().toggle().unwrap(), Turned::Off);
+    assert!(world.room().open.is_none());
+    assert_eq!(world.engine().status(), Status::Paused { until: None });
+    world.say(7.0);
+    assert_eq!(world.engine().toggle().unwrap(), Turned::On);
+    let after = world.say(2.0);
+    world.quiet(5.0);
+    assert_eq!(world.talk(), [before, after]);
+    assert_eq!(world.stretches(), [paused(7)]);
+}
+
+#[test]
+fn the_key_works_during_a_dictation() {
+    let mut world = World::listening();
+    let from = world.start_dictation("one");
+    world.say(2.0);
+    assert_eq!(world.engine().toggle().unwrap(), Turned::Off);
+    assert!(world.room().open.is_none());
+    world.say(2.0);
+    assert_eq!(world.engine().toggle().unwrap(), Turned::On);
+    world.say(2.0);
+    world.save_dictation("one", from, world.now());
+    world.catch_up();
+    assert_eq!(world.dictations(), ["word1 word2 word3"]);
+    assert!(world.talk().is_empty());
+    assert_eq!(world.stretches(), [paused(2)]);
+}
+
+#[test]
+fn paused_stays_paused_over_restarts_and_crashes() {
+    let mut world = World::listening();
+    world.say(2.0);
+    world.engine().toggle().unwrap();
+    for crash in [false, true, false] {
+        world.quiet(2.0);
+        if crash {
+            world.crash();
+        } else {
+            world.close();
+        }
+        world.quiet(3.0);
+        let tries = world.room().tries.len();
+        world.open();
+        world.say(5.0);
+        assert_eq!(world.room().tries.len(), tries, "it turned itself on");
+        assert_eq!(world.engine().status(), Status::Paused { until: None });
+    }
+    world.engine().toggle().unwrap();
+    world.quiet(1.0);
+    // One pause, not one for each start.
+    assert_eq!(world.stretches(), [paused(30)]);
+}
+
+#[test]
+fn listening_goes_on_after_a_restart() {
+    let mut world = World::listening();
+    let first = world.say(2.0);
+    world.close();
+    world.quiet(20.0);
+    world.open();
+    let second = world.say(2.0);
+    world.quiet(5.0);
+    assert_eq!(world.talk(), [first, second]);
+    assert_eq!(world.stretches(), [("not_running".into(), 20)]);
+}
+
+#[test]
+fn it_can_be_turned_off_for_good() {
+    let mut world = World::listening();
+    world.say(1.0);
+    // Even while the guest check waits.
+    *world.app.may.lock().unwrap() = MayListen::GuestCheck;
+    world.engine().turn_off().unwrap();
+    assert!(world.room().open.is_none());
+    *world.app.may.lock().unwrap() = MayListen::Yes;
+    world.close();
+    world.open();
+    world.quiet(3.0);
+    assert_eq!(world.engine().status(), Status::Off);
+    // Nothing to pause.
+    world.engine().pause_for(Duration::from_secs(1)).unwrap();
+    world.quiet(5.0);
+    assert_eq!(world.engine().status(), Status::Off);
+    assert_eq!(world.engine().turn_on().unwrap(), Turned::On);
+    assert_eq!(world.engine().turn_on().unwrap(), Turned::On);
+    world.quiet(1.0);
+    assert_eq!(world.engine().status(), Status::Listening);
+}
+
+#[test]
+fn off_for_a_while_comes_back_by_itself() {
+    let mut world = World::listening();
+    world.quiet(1.0);
+    world.engine().pause_for(Duration::from_secs(10)).unwrap();
+    assert!(world.room().open.is_none());
+    let until = Time(world.now().0 + 10_000_000);
+    let status = Status::Paused { until: Some(until) };
+    assert_eq!(world.engine().status(), status);
+    world.quiet(3.0);
+    world.crash();
+    world.open();
+    assert_eq!(world.engine().status(), status);
+    world.quiet(5.0);
+    assert!(world.room().open.is_none());
+    world.quiet(4.0);
+    assert_eq!(world.engine().status(), Status::Listening);
+    let stretches = world.stretches();
+    assert!(matches!(&stretches[..], [(why, 10..=11)] if why == "paused"));
+}
+
+#[test]
+fn it_never_starts_before_setup_or_while_the_guest_check_waits() {
+    for (may, turned) in [
+        (MayListen::SetupFirst, Turned::SetupFirst),
+        (MayListen::GuestCheck, Turned::GuestCheck),
+    ] {
+        let mut world = World::new();
+        *world.app.may.lock().unwrap() = may;
+        assert_eq!(world.engine().toggle().unwrap(), turned);
+        assert_eq!(world.engine().turn_on().unwrap(), turned);
+        world.say(3.0);
+        assert!(world.room().tries.is_empty());
+        assert_eq!(world.engine().status(), Status::Off);
+        // The answer alone does not turn it on either.
+        *world.app.may.lock().unwrap() = MayListen::Yes;
+        world.say(3.0);
+        assert!(world.room().tries.is_empty());
+        assert_eq!(world.engine().toggle().unwrap(), Turned::On);
+    }
+}
+
+#[test]
+fn a_guest_stops_it_until_everyone_said_yes() {
+    let mut world = World::listening();
+    world.say(3.0);
+    *world.app.may.lock().unwrap() = MayListen::GuestCheck;
+    world.quiet(2.0);
+    assert!(world.room().open.is_none());
+    assert_eq!(world.engine().status(), Status::Away(Away::Guest));
+    // The key brings the question back and answers nothing.
+    assert_eq!(world.engine().toggle().unwrap(), Turned::GuestCheck);
+    world.say(5.0);
+    assert!(world.room().open.is_none());
+    // Not after a restart either.
+    world.crash();
+    let tries = world.room().tries.len();
+    world.open();
+    world.say(5.0);
+    assert_eq!(world.room().tries.len(), tries);
+    *world.app.may.lock().unwrap() = MayListen::Yes;
+    world.quiet(2.0);
+    assert_eq!(world.engine().status(), Status::Listening);
+    world.catch_up();
+    assert_eq!(world.talk(), ["word1"]);
+    let whys: Vec<_> = world.stretches().into_iter().map(|(why, _)| why).collect();
+    assert!(whys
+        .iter()
+        .all(|why| why == "guest" || why == "not_running"));
+}
+
+#[test]
+fn being_away_has_its_reason() {
+    let mut world = World::listening();
+    world.quiet(1.0);
+    for (away, name) in [
+        (Away::Locked, "locked"),
+        (Away::Call, "call"),
+        (Away::NobodyAnswered, "nobody_answered"),
+    ] {
+        world.engine().set_away(Some(away)).unwrap();
+        assert!(world.room().open.is_none());
+        assert_eq!(world.engine().status(), Status::Away(away));
+        world.say(4.0);
+        world.engine().set_away(None).unwrap();
+        world.quiet(2.0);
+        assert_eq!(world.stretches().last().unwrap(), &(name.to_string(), 4));
+    }
+    // Paused while away stays paused when that is over.
+    world.engine().set_away(Some(Away::Locked)).unwrap();
+    world.engine().toggle().unwrap();
+    world.engine().set_away(None).unwrap();
+    world.quiet(2.0);
+    assert!(world.room().open.is_none());
+    assert_eq!(world.engine().status(), Status::Paused { until: None });
+}
+
+#[test]
+fn a_microphone_that_is_gone_is_a_problem_with_a_name() {
+    let mut world = World::listening();
+    let before = world.say(2.0);
+    world.unplug();
+    world.quiet(70.0);
+    let gone = Reason::NoMicrophone;
+    assert_eq!(
+        world.engine().status(),
+        Status::Problem(Problem::NotHearing(gone))
+    );
+    assert_eq!(*world.app.news.lock().unwrap(), [News::NotHearing(gone)]);
+    // The app says another one was chosen: no waiting for the next try.
+    world.room().unplugged = false;
+    world.engine().device_changed().unwrap();
+    let after = world.say(2.0);
+    world.quiet(5.0);
+    assert_eq!(world.talk(), [before, after]);
+    let whys: Vec<_> = world.stretches().into_iter().map(|(why, _)| why).collect();
+    assert!(whys.iter().all(|why| why == "unplugged"));
+}
+
+#[test]
+fn the_pc_sleeps() {
+    let mut world = World::listening();
+    let before = world.say(2.0);
+    world.sleep(Duration::from_secs(3600));
+    let after = world.say(2.0);
+    world.quiet(5.0);
+    assert_eq!(world.talk(), [before, after]);
+    assert_eq!(world.stretches(), [("asleep".into(), 3600)]);
+}
+
+/// Everything heard and not stored, a phrase in the middle of its file, and
+/// an open gap: a crash at any tenth of a second loses none of it.
+#[test]
+fn a_crash_becomes_a_gap_and_loses_no_phrase() {
+    for tenths in [3, 11, 20, 24, 31, 47, 60] {
+        let mut world = World::listening();
+        world.say(1.5);
+        world.quiet(3.0);
+        world.say(tenths as f64 / 10.0);
+        world.crash();
+        let crashed = world.now();
+        world.quiet(30.0);
+        world.open();
+        world.say(1.0);
+        world.quiet(5.0);
+        world.catch_up();
+        let talk = world.talk();
+        assert_eq!(talk.first().unwrap(), "word1", "{tenths}");
+        assert_eq!(talk.last().unwrap(), "word3");
+        let stretches = world.timeline().stretches;
+        assert_eq!(stretches.len(), 1);
+        // It begins where the file ends: what the crash took is in it.
+        let from = stretches[0].started_at.timestamp_micros();
+        let lost = crashed.0 - from;
+        assert!((0..5_000_000).contains(&lost), "{lost} for {tenths}");
+        let words = talk.join(" ");
+        assert!(words.contains("word2") || lost * 2 >= tenths * 100_000);
+    }
+}
+
+#[test]
+fn a_crash_during_a_gap_keeps_its_reason() {
+    let mut world = World::listening();
+    world.quiet(1.0);
+    world.unplug();
+    world.quiet(100.0);
+    world.crash();
+    world.quiet(50.0);
+    world.room().unplugged = false;
+    world.open();
+    world.quiet(2.0);
+    let stretches = world.stretches();
+    let [(gone, seconds), (down, rest)] = &stretches[..] else {
+        panic!("{stretches:?}");
+    };
+    assert_eq!((&gone[..], &down[..]), ("unplugged", "not_running"));
+    // It was looked at once a minute.
+    assert!((40..=100).contains(seconds));
+    assert_eq!(seconds + rest, 150);
+}
+
+#[test]
+fn a_listening_thread_that_dies_is_noticed_and_replaced() {
+    let mut world = World::listening();
+    let before = world.say(2.0);
+    world.quiet(4.0);
+    world.break_ears(Some(ServiceError::Gone));
+    world.quiet(3.0);
+    let after = world.say(2.0);
+    world.quiet(5.0);
+    assert_eq!(world.engine().status(), Status::Listening);
+    assert_eq!(world.talk(), [before, after]);
+    let news = [News::Broken(ServiceError::Gone)];
+    assert_eq!(*world.app.news.lock().unwrap(), news);
+    // Again within the minute: not at once, and it says so.
+    world.break_ears(Some(ServiceError::Gone));
+    world.quiet(5.0);
+    assert_eq!(world.engine().status(), Status::Problem(Problem::Died));
+    // Off is off, and the next one does not listen.
+    world.engine().toggle().unwrap();
+    world.quiet(60.0);
+    assert_eq!(world.engine().status(), Status::Paused { until: None });
+    assert!(world.room().open.is_none());
+    world.engine().toggle().unwrap();
+    world.quiet(2.0);
+    assert_eq!(world.engine().status(), Status::Listening);
+}
+
+#[test]
+fn a_microphone_that_may_still_be_open_is_never_called_off() {
+    let mut world = World::listening();
+    world.say(2.0);
+    world.break_ears(Some(ServiceError::Stuck));
+    let off = world.engine().toggle();
+    assert!(matches!(off, Err(Error::StillOpen)));
+    assert_eq!(world.engine().status(), Status::Problem(Problem::Stuck));
+    // A dictation does not wait for it.
+    world.start_dictation("one");
+    world.cancel_dictation("one");
+    // It wakes up, and does what was asked for then.
+    world.break_ears(None);
+    world.quiet(2.0);
+    assert!(world.room().open.is_none());
+    assert_eq!(world.engine().status(), Status::Paused { until: None });
+    let news = [News::Broken(ServiceError::Stuck)];
+    assert_eq!(*world.app.news.lock().unwrap(), news);
+}
+
+#[test]
+fn a_full_drive_is_told_once_and_stops_it() {
+    let mut world = World::listening();
+    let set = |world: &World, gigabytes: u64| {
+        let free = &world.disk.free;
+        free.store(gigabytes << 30, std::sync::atomic::Ordering::Relaxed);
+    };
+    world.say(2.0);
+    set(&world, 10);
+    world.quiet(90.0);
+    set(&world, 0);
+    world.quiet(90.0);
+    assert_eq!(world.engine().space(), Space::Full);
+    let full = Problem::NotHearing(Reason::DiskFull);
+    assert_eq!(world.engine().status(), Status::Problem(full));
+    let news = world.app.news.lock().unwrap().clone();
+    assert!(news.contains(&News::Space(Space::Low)));
+    assert!(news.contains(&News::Space(Space::Full)));
+    let spaces = news.iter().filter(|one| matches!(one, News::Space(_)));
+    assert_eq!(spaces.count(), 2);
+}

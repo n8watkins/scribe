@@ -4235,6 +4235,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",
+ "hound",
  "log",
  "scribe-ambient-audio",
  "scribe-ambient-store",
