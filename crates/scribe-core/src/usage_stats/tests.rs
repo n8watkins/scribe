@@ -1,4 +1,4 @@
-use chrono::{Duration, TimeDelta, Timelike};
+use chrono::{Duration, TimeDelta};
 
 use super::*;
 use crate::{
@@ -322,10 +322,7 @@ fn the_days_before_are_filled_in_once() {
         "not a sum"
     );
     assert_eq!(total(&stats, Kind::Sent), [("note", 1), ("text", 4)]);
-    // The one from far away was said at 22 o'clock. So was the one made just
-    // now, when this runs in that hour.
-    let at_22 = if new.created_at.hour() == 22 { 2 } else { 1 };
-    assert!(total(&stats, Kind::Hour).contains(&("22", at_22)));
+    assert!(total(&stats, Kind::Hour).contains(&("22", 1)));
     assert_eq!(by_day(&stats, Kind::App), [(today, 1)]);
     core.shutdown();
 }
