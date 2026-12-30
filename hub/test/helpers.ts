@@ -5,6 +5,7 @@ import { answer } from "../src/app";
 import type { Version } from "../src/entries";
 import { randomKey } from "../src/secrets";
 import { CLAUDE_REDIRECT, type Env } from "../src/settings";
+import type { Question } from "../src/store";
 
 export const ORIGIN = "https://hub.test";
 // Made anew for every run: nothing in the repository looks like a password.
@@ -40,6 +41,23 @@ export function note(id: string, text: string, more: Partial<Version> = {}): Ver
     ...more,
   };
 }
+
+/** Asks for everything, except for what `more` says. */
+export const question = (more: Partial<Question> = {}): Question => ({
+  kinds: ["note", "dictation"],
+  words: "",
+  exact: false,
+  without: "",
+  sources: null,
+  length: null,
+  order: "newest",
+  from: null,
+  to: null,
+  after: null,
+  limit: 50,
+  characters: 1000,
+  ...more,
+});
 
 /** The hub as a function, with settings of the test's own. */
 export function run(settings: Partial<Record<"HUB_PASSWORD" | "EXTRA_REDIRECT_URIS", string>> = {}, bindings: Partial<Env> = {}) {
