@@ -28,11 +28,13 @@ pub mod your_data;
 use crate::nav::Page;
 use crate::ui::PageKind;
 
-/// What the frame draws for a page.
+/// What the frame draws for a page. Every page is built but the Timeline,
+/// whose place in `ui/pages/host.slint` is still empty (`nav::unfinished`).
 pub fn kind(page: Page) -> PageKind {
     match page {
         Page::Home => PageKind::Home,
         Page::History => PageKind::History,
+        Page::Timeline => PageKind::Timeline,
         Page::General => PageKind::General,
         Page::About => PageKind::About,
         Page::Words => PageKind::Words,

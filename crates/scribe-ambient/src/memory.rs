@@ -7,13 +7,17 @@ use std::time::Duration;
 use scribe_ambient_audio::Time;
 use scribe_ambient_store::{AmbientStore, GuestChoice, Reason, Result};
 
-use crate::questions::Held;
+use crate::{
+    questions::Held,
+    still_there::{Unanswered, Unconfirmed},
+};
 
 const MODE: &str = "mode";
 const HEARD_UNTIL: &str = "heard_until";
 const GAP: &str = "gap";
 const DICTATIONS: &str = "dictations";
 const HELD_FOR_CALLS: &str = "held_for_calls";
+const UNANSWERED: &str = "unanswered";
 
 /// What the user wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +64,8 @@ pub(crate) struct Memory {
     pub sessions: Vec<Session>,
     /// Stretches held for a call prompt nobody answered, with their ends.
     pub held: Vec<(Time, Option<Time>)>,
+    /// Whether anybody was still there was asked, or nobody was.
+    pub unanswered: Option<Unanswered>,
     /// The last thing pressed in the guest check. It has a table of its own.
     pub guest: Option<(GuestChoice, Time)>,
 }
@@ -71,7 +77,9 @@ impl Memory {
         let sessions = store.recall(DICTATIONS)?.unwrap_or_default();
         let held = store.recall(HELD_FOR_CALLS)?.unwrap_or_default();
         let guest = store.last_guest_check()?;
+        let unanswered = store.recall(UNANSWERED)?;
         Ok(Self {
+            unanswered: unanswered.and_then(|text| read_unanswered(&text)),
             held: held.lines().filter_map(read_held).collect(),
             guest: guest.map(|(choice, at)| (choice, Time(at.timestamp_micros()))),
             mode: mode.map_or(Mode::Off, |text| read_mode(&text)),
@@ -187,6 +195,33 @@ fn read_held(line: &str) -> Option<(Time, Option<Time>)> {
     Some((time(since)?, time(until)))
 }
 
+/// The last sign of the user, and then the stretch that is not on the
+/// Timeline yet.
+pub(crate) fn save_unanswered(
+    store: &mut AmbientStore,
+    unanswered: Option<Unanswered>,
+) -> Result<()> {
+    let text = unanswered.map(|Unanswered { unconfirmed, sign }| {
+        let Some(Unconfirmed { from, until }) = unconfirmed else {
+            return sign.0.to_string();
+        };
+        let until = until.map_or("-".to_string(), |until| until.0.to_string());
+        format!("{} {} {until}", sign.0, from.0)
+    });
+    store.remember(UNANSWERED, text.as_deref())
+}
+
+fn read_unanswered(text: &str) -> Option<Unanswered> {
+    let mut parts = text.split(' ');
+    Some(Unanswered {
+        sign: time(parts.next()?)?,
+        unconfirmed: parts.next().and_then(time).map(|from| Unconfirmed {
+            from,
+            until: parts.next().and_then(time),
+        }),
+    })
+}
+
 fn time(text: &str) -> Option<Time> {
     text.parse().ok().map(Time)
 }
@@ -237,6 +272,24 @@ mod tests {
         assert_eq!(Memory::load(&store, now).unwrap().sessions, sessions);
         save_sessions(&mut store, &[]).unwrap();
         assert!(Memory::load(&store, now).unwrap().sessions.is_empty());
+        let unconfirmed = |until| Unconfirmed {
+            from: Time(6),
+            until,
+        };
+        for unconfirmed in [
+            None,
+            Some(unconfirmed(None)),
+            Some(unconfirmed(Some(Time(9)))),
+        ] {
+            let unanswered = Some(Unanswered {
+                unconfirmed,
+                sign: Time(5),
+            });
+            save_unanswered(&mut store, unanswered).unwrap();
+            assert_eq!(Memory::load(&store, now).unwrap().unanswered, unanswered);
+        }
+        save_unanswered(&mut store, None).unwrap();
+        assert_eq!(Memory::load(&store, now).unwrap().unanswered, None);
     }
 
     #[test]
