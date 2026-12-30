@@ -7,7 +7,10 @@ import { CLAUDE_REDIRECT, type Env } from "../src/settings";
 import type { Entry, NoteStore } from "../src/store";
 
 export const ORIGIN = "https://connector.test";
-export const PASSWORD = "maple-Canyon-47-lantern";
+/** Says of itself what it is, so that nobody, and no secret scan, takes it for a real one. */
+export const invented = (name: string) => `Invented for a test: ${name}`;
+export const PASSWORD = invented("first");
+export const OTHER_PASSWORD = invented("second");
 /** An app that shows who it is by an address of its own, as Claude does. */
 export const CLAUDE = "https://claude.ai/oauth/test-client";
 

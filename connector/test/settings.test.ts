@@ -20,11 +20,11 @@ describe("settings", () => {
     const published = /CONNECTOR_PASSWORD="(.+)"/.exec(example)![1]!;
     expect(published.length).toBeGreaterThanOrEqual(16);
     for (const password of ["", "   ", published, ` ${published}\n`]) expect(problems({ CONNECTOR_PASSWORD: password })).toContain("is missing");
-    expect(problems({ CONNECTOR_PASSWORD: "only-15-letters" })).toContain("at least 16");
+    expect(problems({ CONNECTOR_PASSWORD: PASSWORD.slice(0, 15) })).toContain("at least 16");
     // Eight emoji are 16 of JavaScript's units, but eight characters.
     expect(problems({ CONNECTOR_PASSWORD: "😀".repeat(8) })).toContain("at least 16");
     expect(problems({ CONNECTOR_PASSWORD: "a".repeat(20) })).toContain("same few");
-    expect(problems({ CONNECTOR_PASSWORD: "abcdefgh".repeat(40) })).toContain("at most");
+    expect(problems({ CONNECTOR_PASSWORD: PASSWORD.repeat(40) })).toContain("at most");
   });
 
   it("doesn't guess what an unclear setting means", () => {
@@ -35,17 +35,18 @@ describe("settings", () => {
   });
 
   it("answers nothing but the start page until it is set up, and never says the value", async () => {
-    const app = run({ settings: { CONNECTOR_PASSWORD: "too-short" } });
+    const short = PASSWORD.slice(0, 8);
+    const app = run({ settings: { CONNECTOR_PASSWORD: short } });
     for (const path of ["/mcp", "/authorize", "/oauth/token", "/oauth/register", "/.well-known/oauth-authorization-server"]) {
       const response = await app(path, { method: path === "/authorize" ? "GET" : "POST" });
       expect(response.status, path).toBe(503);
-      expect(await response.text()).not.toContain("too-short");
+      expect(await response.text()).not.toContain(short);
     }
     const start = await app("/");
     expect(start.status).toBe(503);
     const text = await start.text();
     expect(text).toContain("at least 16 characters");
-    expect(text).not.toContain("too-short");
+    expect(text).not.toContain(short);
   });
 
   it("shows the address to add once it is set up", async () => {

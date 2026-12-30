@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 const here = join(import.meta.dirname, "..");
 const AT_ONCE = 4;
@@ -60,7 +61,7 @@ function run([name, file, from, to]) {
     tests.on("close", (code) => {
       rmSync(copy, { recursive: true });
       // A run that fell over proves nothing: it has to be a test that failed.
-      const failed = /Tests\s+(\d+) failed/.exec(output)?.[1];
+      const failed = /Tests\s+(\d+) failed/.exec(stripVTControlCharacters(output))?.[1];
       done({ name, noticed: code !== 0 && Boolean(failed), failed, output });
     });
   });

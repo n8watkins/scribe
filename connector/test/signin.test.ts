@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryStore } from "../src/memory-store";
 import { CLAUDE_REDIRECT } from "../src/settings";
 import { GUESSES } from "../src/signin";
-import { ask, authorizePath, call, CLAUDE, entry, ORIGIN, PASSWORD, pkce, playInternet, run, sendPassword, signedIn, token, type Tokens } from "./helpers";
+import { ask, authorizePath, call, CLAUDE, entry, ORIGIN, OTHER_PASSWORD, PASSWORD, pkce, playInternet, run, sendPassword, signedIn, token, type Tokens } from "./helpers";
 
 const MINUTE = 60_000;
 const store = new MemoryStore([entry("tx_1", "2026-12-01", "09:00", "Buy oat milk.")]);
@@ -183,7 +183,7 @@ describe("guessing", () => {
     expect(await guess(app, "wrong", "192.0.2.200")).toBe(429);
     expect((await ask(app, access_token, "tools/list")).status).toBe(200);
     // The way out for an owner who is locked out: a new password.
-    expect(await guess(run({ settings: { CONNECTOR_PASSWORD: "another-Good-password-9" } }), "another-Good-password-9", "192.0.2.201")).toBe(302);
+    expect(await guess(run({ settings: { CONNECTOR_PASSWORD: OTHER_PASSWORD } }), OTHER_PASSWORD, "192.0.2.201")).toBe(302);
   });
 
   it("can't be beaten by guessing all at once", async () => {
@@ -243,7 +243,7 @@ describe("tokens", () => {
 
   it("signs everybody out when the password changes", async () => {
     const { access_token, refresh_token } = await signedIn(run({ store }));
-    const changed = run({ store, settings: { CONNECTOR_PASSWORD: "another-Good-password-9" } });
+    const changed = run({ store, settings: { CONNECTOR_PASSWORD: OTHER_PASSWORD } });
     expect((await ask(changed, access_token, "tools/list")).status).toBe(401);
     const response = await token(changed, { grant_type: "refresh_token", refresh_token });
     expect(response.status).toBe(400);
