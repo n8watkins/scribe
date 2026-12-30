@@ -121,6 +121,10 @@ Var SCRIBE_NATIVE_MCP_AT ; the old name scribe-mcp.exe got, if it was renamed
 Var SCRIBE_NATIVE_HELD   ; the file another program holds, or empty
 Var SCRIBE_NATIVE_LEFT   ; the same, while files are put back
 Var SCRIBE_NATIVE_WAITED ; milliseconds waited so far
+Var SCRIBE_NATIVE_RUNS   ; how many Scribes run from this folder
+Var SCRIBE_NATIVE_CLOSE  ; 1: they may be closed (nobody to ask, or asked)
+Var SCRIBE_NATIVE_OTHERS ; other programs last seen with the app's file open
+Var SCRIBE_NATIVE_STEP   ; what the setup is doing, for the note a failure leaves
 
 ; Every file this build writes but scribe-mcp.exe, which has names of its own
 ; (above), and uninstall.exe, which the template writes last and which the
@@ -217,6 +221,150 @@ Var SCRIBE_NATIVE_WAITED ; milliseconds waited so far
   ${EndIf}
 !macroend
 
+; Closes the Scribe that runs from this folder, and nothing else. Leaves in
+; $SCRIBE_NATIVE_RUNS how many still run; with $SCRIBE_NATIVE_CLOSE not 1 it
+; only counts them.
+; The template's check asks Windows' Restart Manager to close every program
+; that has Scribe.exe open, and ends the setup at once (exit code 2) when one
+; may not be closed. Windows itself or Explorer has it open for a few
+; milliseconds now and then, so an update failed when that was the moment. Who
+; else has the file open does not matter here: either it can be renamed all the
+; same, or it is waited for. So Restart Manager only says who has it open, and
+; is given the Scribes among them to close.
+; Its list has 668 bytes for each program (RM_PROCESS_INFO): the process id and
+; start time (12 bytes, RM_UNIQUE_PROCESS), then the name (256 characters).
+; The Scribes' first 12 bytes are moved together at the front of the list,
+; which is the form Restart Manager takes them in.
+Function ScribeNativeCloseApp
+  StrCpy $SCRIBE_NATIVE_RUNS 0
+  ${If} $SCRIBE_NATIVE_EXE == ""
+  ${OrIfNot} ${FileExists} "$INSTDIR\$SCRIBE_NATIVE_EXE"
+    Return
+  ${EndIf}
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  System::Alloc 21376 ; 32 programs
+  Pop $2
+  StrCpy $4 0
+  !insertmacro RestartManager_StartSession $1
+  ${If} $1 != ""
+    !insertmacro RestartManager_RegisterFile $1 "$INSTDIR\$SCRIBE_NATIVE_EXE"
+    ${If} $0 = 0
+      StrCpy $4 32
+      System::Call 'RSTRTMGR::RmGetList(i r1, *i .r3, *i r4r4, p r2, *i .r5) i .r0'
+      ${If} $0 <> 0
+        StrCpy $4 0
+      ${EndIf}
+    ${EndIf}
+    !insertmacro RestartManager_EndSession $1
+  ${EndIf}
+  ${If} $4 > 0
+    StrCpy $3 ""
+    StrCpy $5 0
+    StrCpy $6 $2
+    ${DoWhile} $5 < $4
+      System::Call '*$6(i .r7)'
+      StrCpy $9 ""
+      System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r7) p .r8'
+      ${If} $8 P<> 0
+        System::Call 'kernel32::QueryFullProcessImageNameW(p r8, i 0, w .r9, *i ${NSIS_MAX_STRLEN}) i .r0'
+        System::Call 'kernel32::CloseHandle(p r8)'
+        ${If} $0 = 0
+          StrCpy $9 ""
+        ${EndIf}
+      ${EndIf}
+      ${GetFileName} "$9" $9
+      ${If} $9 == $SCRIBE_NATIVE_EXE
+        IntOp $8 $SCRIBE_NATIVE_RUNS * 12
+        IntOp $8 $2 + $8
+        System::Call 'kernel32::RtlMoveMemory(p r8, p r6, i 12)'
+        IntOp $SCRIBE_NATIVE_RUNS $SCRIBE_NATIVE_RUNS + 1
+      ${Else}
+        IntOp $8 $6 + 12
+        System::Call '*$8(&w256 .r9)'
+        StrCpy $3 "$3$9 (process $7); "
+      ${EndIf}
+      IntOp $6 $6 + 668
+      IntOp $5 $5 + 1
+    ${Loop}
+    ${If} $3 != ""
+      StrCpy $SCRIBE_NATIVE_OTHERS $3
+    ${EndIf}
+  ${EndIf}
+  ${If} $SCRIBE_NATIVE_RUNS > 0
+  ${AndIf} $SCRIBE_NATIVE_CLOSE = 1
+    !insertmacro RestartManager_StartSession $1
+    ${If} $1 != ""
+      StrCpy $4 $SCRIBE_NATIVE_RUNS
+      System::Call 'RSTRTMGR::RmRegisterResources(i r1, i 0, p 0, i r4, p r2, i 0, p 0) i .r0'
+      ${If} $0 = 0
+        System::Call 'RSTRTMGR::RmShutdown(i r1, i ${RmForceShutdown}, p 0) i .r0'
+        ${If} $0 = 0
+          StrCpy $SCRIBE_NATIVE_RUNS 0
+        ${EndIf}
+      ${EndIf}
+      !insertmacro RestartManager_EndSession $1
+    ${EndIf}
+  ${EndIf}
+  System::Free $2
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; The same for the setup: a window that is open asks first, once, in the
+; template's words. Names Scribe.exe as held when Scribe could not be closed.
+!macro SCRIBE_NATIVE_CLOSE_APP
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+    StrCpy $SCRIBE_NATIVE_CLOSE 1
+  ${EndIf}
+  Call ScribeNativeCloseApp
+  ${If} $SCRIBE_NATIVE_RUNS > 0
+  ${AndIf} $SCRIBE_NATIVE_CLOSE <> 1
+    nsis_tauri_utils::StrReplace "$(appRunning)" "{{product_name}}" "${PRODUCTNAME}"
+    Pop $R1
+    nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "{{product_name}}" "${PRODUCTNAME}"
+    Pop $R2
+    ${If} ${Cmd} `MessageBox MB_OKCANCEL "$R2" IDCANCEL`
+      Abort $R1
+    ${EndIf}
+    StrCpy $SCRIBE_NATIVE_CLOSE 1
+    Call ScribeNativeCloseApp
+  ${EndIf}
+  ${If} $SCRIBE_NATIVE_RUNS > 0
+    StrCpy $SCRIBE_NATIVE_HELD $SCRIBE_NATIVE_EXE
+  ${EndIf}
+!macroend
+
+; The last resort of a silent or passive setup, when the wait ran out: closes
+; the programs that have Scribe.exe open, those Windows lets it close.
+!macro SCRIBE_NATIVE_CLOSE_HOLDERS
+  !insertmacro RestartManager_StartSession $1
+  ${If} $1 != ""
+    !insertmacro RestartManager_RegisterFile $1 "$INSTDIR\$SCRIBE_NATIVE_EXE"
+    ${If} $0 = 0
+      System::Call 'RSTRTMGR::RmShutdown(i r1, i ${RmForceShutdown}, p 0) i .r0'
+    ${EndIf}
+    !insertmacro RestartManager_EndSession $1
+  ${EndIf}
+!macroend
+
 !macro SCRIBE_NATIVE_WAIT
   ${If} $SCRIBE_NATIVE_WAITED = 0
     DetailPrint "Another program has $SCRIBE_NATIVE_HELD open. Waiting up to 30 seconds for it..."
@@ -238,16 +386,17 @@ Var SCRIBE_NATIVE_WAITED ; milliseconds waited so far
 
 ; One try at having no old file in the way, waiting included. Leaves
 ; $SCRIBE_NATIVE_HELD empty, or naming the file that stayed held.
-; 1. Wait for Scribe.exe before the template's check for a running app, which
-;    would try to end the program that holds it, and end the setup at once
-;    when it may not. If the wait runs out, that check has its turn.
+; 1. Wait for Scribe.exe while another program keeps it from being renamed. If
+;    the wait runs out and there is nobody to ask, that program is closed when
+;    Windows lets it be.
 ; 2. The app is stopped, then the engines, since a running app could start one
-;    again.
+;    again. Never with the template's check (see ScribeNativeCloseApp).
 ; 3. The files are set aside, scribe-mcp.exe last. The app is looked for again
 ;    right before, in case it was started in the meantime. The running
 ;    scribe-mcp.exe are stopped only when no rename works, and an assistant
 ;    may start another at once, so that is tried again too.
 !macro SCRIBE_NATIVE_CLEAR_THE_WAY
+  StrCpy $SCRIBE_NATIVE_STEP "looking for files another program holds"
   StrCpy $SCRIBE_NATIVE_WAITED 0
   ${Do}
     StrCpy $SCRIBE_NATIVE_HELD ""
@@ -262,14 +411,24 @@ Var SCRIBE_NATIVE_WAITED ; milliseconds waited so far
   ; With a leftover still there, an old file would have nowhere to go.
   ${If} $SCRIBE_NATIVE_HELD == ""
   ${OrIf} $SCRIBE_NATIVE_HELD == $SCRIBE_NATIVE_EXE
-    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    StrCpy $SCRIBE_NATIVE_STEP "closing Scribe"
+    ${If} $SCRIBE_NATIVE_HELD != ""
+      ${If} ${Silent}
+      ${OrIf} $PassiveMode = 1
+        !insertmacro SCRIBE_NATIVE_CLOSE_HOLDERS
+      ${EndIf}
+    ${EndIf}
+    !insertmacro SCRIBE_NATIVE_CLOSE_APP
     !insertmacro SCRIBE_NATIVE_STOP_ENGINES
+    StrCpy $SCRIBE_NATIVE_STEP "setting the old files aside"
     StrCpy $SCRIBE_NATIVE_ASIDE 1
     ${Do}
       StrCpy $SCRIBE_NATIVE_HELD ""
       !insertmacro SCRIBE_NATIVE_PROBE_EXE
       ${If} $SCRIBE_NATIVE_HELD == ""
-        !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+        !insertmacro SCRIBE_NATIVE_CLOSE_APP
+      ${EndIf}
+      ${If} $SCRIBE_NATIVE_HELD == ""
         !insertmacro SCRIBE_NATIVE_EACH_FILE SCRIBE_NATIVE_SET_ASIDE
       ${EndIf}
       ${If} $SCRIBE_NATIVE_HELD == ""
@@ -296,6 +455,7 @@ Var SCRIBE_NATIVE_WAITED ; milliseconds waited so far
 ; check for a running app runs once more after this and finds nothing.)
 !macro SCRIBE_NATIVE_PREINSTALL
   AllowSkipFiles off
+  Delete "$TEMP\scribe-setup-failed.txt"
   StrCpy $SCRIBE_NATIVE_EXE "${MAINBINARYNAME}.exe"
   ${If} ${FileExists} "$INSTDIR\$SCRIBE_NATIVE_EXE"
   ${OrIf} ${FileExists} "$INSTDIR\$SCRIBE_NATIVE_EXE.scribe-old"
@@ -321,6 +481,7 @@ Var SCRIBE_NATIVE_WAITED ; milliseconds waited so far
   ${Else}
     !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   ${EndIf}
+  StrCpy $SCRIBE_NATIVE_STEP "writing the new files"
 !macroend
 
 ; An install that failed or was cancelled: the old files get their names back,
@@ -329,12 +490,30 @@ Var SCRIBE_NATIVE_WAITED ; milliseconds waited so far
 ; start sees that it is still the old version and says the update did not
 ; finish (crates/scribe-core/src/updates.rs). In a silent setup this runs at
 ; once, in one with a window when that is closed.
+; A silent setup shows nobody why it failed, so a note stays behind in
+; %TEMP%\scribe-setup-failed.txt: the step it reached and who had the app's file
+; open. The next setup deletes it. A failed setup without a note never got as
+; far as its first section.
 ; This file comes before the template's own definitions, so the app's name is
 ; a variable here, and ExecShell stands in for the plugin the template uses:
 ; the two differ only in a setup run as administrator.
 Function .onInstFailed
   ${If} $SCRIBE_NATIVE_ASIDE = 1
     !insertmacro SCRIBE_NATIVE_PUT_ALL_BACK
+  ${EndIf}
+  StrCpy $SCRIBE_NATIVE_CLOSE 0
+  Call ScribeNativeCloseApp
+  ${If} $SCRIBE_NATIVE_STEP == ""
+    StrCpy $SCRIBE_NATIVE_STEP "before the first step"
+  ${EndIf}
+  ClearErrors
+  FileOpen $0 "$TEMP\scribe-setup-failed.txt" w
+  ${IfNot} ${Errors}
+    FileWrite $0 "Step: $SCRIBE_NATIVE_STEP$\r$\n"
+    FileWrite $0 "File that was held: $SCRIBE_NATIVE_HELD$\r$\n"
+    FileWrite $0 "Other programs with $SCRIBE_NATIVE_EXE open: $SCRIBE_NATIVE_OTHERS$\r$\n"
+    FileWrite $0 "Scribes running from the folder: $SCRIBE_NATIVE_RUNS$\r$\n"
+    FileClose $0
   ${EndIf}
   ${If} $SCRIBE_NATIVE_HAD = 1
   ${AndIf} ${FileExists} "$INSTDIR\$SCRIBE_NATIVE_EXE"
