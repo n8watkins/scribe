@@ -198,7 +198,8 @@ A test (`hub/test/cost.test.ts`) keeps the database numbers true.
 
 **Processor time** is the limit to watch.
 The simulator can't measure it as Cloudflare does: its numbers include its own web server and the database, which Cloudflare runs elsewhere and doesn't count here.
-So these are upper bounds, with 10,000 entries in the hub, after taking off the 4.5 ms that a request costs there that does nothing:
+So these are rough, and more likely too high than too low.
+They were taken with 10,000 entries in the hub, less the 4.5 ms that a request costs there when it does nothing:
 
 | Request | Processor time |
 | --- | --- |
@@ -207,7 +208,7 @@ So these are upper bounds, with 10,000 entries in the hub, after taking off the 
 | Sync that fetches 200 entries | 5 ms |
 | The page's list, one entry or settings | 2 to 3 ms |
 | Search for a rare word | 4 to 6 ms |
-| Search for a word that nearly every entry has | 18 ms, nearly all of it in the database |
+| Search for a word that nearly every entry has | 18 ms, probably most of it in the database |
 | An assistant's search | 9 to 10 ms |
 
 Cloudflare lets a Worker run over the limit now and then, and stops it with error 1102 if that happens all the time [1].
