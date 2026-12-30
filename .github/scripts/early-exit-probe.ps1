@@ -122,8 +122,21 @@ if ($Mode -eq "repeat") {
       $since = Get-Date
       $hold = [IO.File]::Open("\\localhost\C`$\SharedApps\Scribe.exe", "Open", "Read", $share)
       try {
+        $log = "$env:LOCALAPPDATA\com.natkins.scribe\logs\Scribe.log"
+        $from = if (Test-Path $log) { @(Get-Content $log).Count } else { 0 }
         $new = Run $setup "/S /UPDATE /R /ARGS --minimized"
-        Start-Sleep -Seconds 3
+        $was = "?"; $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ($clock.Elapsed.TotalSeconds -lt 8) {
+          $now = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -like "Scribe*" } | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ", "
+          if ($now -ne $was) { Write-Host "    $([math]::Round($clock.Elapsed.TotalSeconds, 2)) s after the setup, running: $now"; $was = $now }
+        }
+        if ($new.Code -ne 0) { Get-Content "$env:TEMP\scribe-setup-failed.txt" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    note: $_" } }
+        if (Test-Path $log) { Get-Content $log | Select-Object -Skip $from | Select-Object -Last 25 | ForEach-Object { Write-Host "    log: $_" } }
+        if (-not (Get-Process Scribe -ErrorAction SilentlyContinue)) {
+          $hand = Start-Process $exe -ArgumentList "--minimized" -PassThru
+          $ended = $hand.WaitForExit(8000)
+          Write-Host "    started by hand: ended by itself: $ended $(if ($ended) { "exit code $($hand.ExitCode)" })"
+        }
         Write-Host "$(Split-Path $setup -Leaf), held with sharing '$share': exit code $($new.Code) in $($new.Seconds) s; Scribe.exe is $((Get-Item $exe).VersionInfo.ProductVersion); running: $(@(Get-Process Scribe -ErrorAction SilentlyContinue).Count); left aside: $(@(Get-ChildItem $folder -Recurse -Filter *.scribe-old).Name -join ', ')"
         Rm-Events $since | ForEach-Object { Write-Host "    event: $_" }
       } finally { $hold.Dispose() }
