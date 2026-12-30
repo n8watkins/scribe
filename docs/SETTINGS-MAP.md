@@ -219,6 +219,21 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   History says the time in force beside its title: "1.8 GB audio, kept 30 days".
 - In the Tauri app: no control.
 
+### Keep usage stats (`keepUsageStats`)
+
+- Connects to: the daily totals (`daily_totals`, `app_names`) and the hotkey uses (`hotkey_uses`), all in the database on this PC.
+- Engine: both. On by default.
+- Off: nothing more is counted, and nothing is held back to count later.
+  What was counted stays until "Delete usage stats".
+- Implications:
+  - The totals don't depend on "Keep history": a dictation that is not kept is counted too, as numbers only.
+  - Clearing history, a retention time and "All audio" leave them; the clear's dialog offers to delete them too.
+  - The first start with them adds the past days from the history that is still there, once, without the apps and the replacements of those days.
+    With the switch off at that start, or after a delete, the past days are not added.
+  - They are never in the GitHub backup, an export, the diagnostics or the log, and the assistants' tools have none of the daily totals.
+- In the native app: a switch in the History card of Your data, and "Usage stats" with Delete in On this device.
+- In the Tauri app: no control.
+
 ## Local AI
 
 ### Use local AI (`notesAnalysisEnabled`), Server address, Model, Analysis prompt

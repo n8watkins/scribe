@@ -41,6 +41,7 @@ export global YourDataData {
     in-out property <int> keep-note-audio;
     in property <int> note-audio-choices: 5;
     in-out property <bool> save-clips;
+    in-out property <bool> keep-usage-stats;
     // A save is running: every setting waits (`savingSettings`).
     in property <bool> saving;
     // The window's error line (today's `saveError`), with Refresh.
@@ -56,6 +57,7 @@ export global YourDataData {
     in property <bool> clearing-last;
     in property <bool> deleting-audio;
     in property <bool> clearing-history;
+    in property <bool> deleting-stats;
     // The backup from before the native switch: when it was taken and its
     // size, "" when none is kept (then its row is not shown).
     in property <string> backup-note;
@@ -90,12 +92,14 @@ export global YourDataData {
     callback keep-notes-changed(int);
     callback keep-note-audio-changed(int);
     callback save-clips-changed(bool);
+    callback keep-usage-stats-changed(bool);
     callback retry();
     // A folder by its row, in the order of `sizes`.
     callback open-folder(int);
     callback clear-last();
     callback delete-audio();
     callback clear-history();
+    callback delete-usage-stats();
     // "Remove now" on the backup from before the native switch.
     callback remove-backup();
     callback export-format-changed(int);
@@ -258,6 +262,19 @@ component HistoryCard inherits Card {
             }
         }
     }
+    SettingRow {
+        compact: root.compact;
+        label: "Keep usage stats";
+        description: "Daily totals and the apps you paste into. They stay on this PC and are never sent anywhere.";
+        Toggle {
+            label: "Keep usage stats";
+            checked <=> YourDataData.keep-usage-stats;
+            enabled: !YourDataData.saving;
+            toggled(on) => {
+                YourDataData.keep-usage-stats-changed(on);
+            }
+        }
+    }
 }
 
 // One row of "On this device" (`FolderRow`): its name and what it holds,
@@ -331,6 +348,62 @@ component FolderRow {
                 tip-leftward: true;
                 clicked => {
                     YourDataData.open-folder(root.index);
+                }
+            }
+        }
+    }
+}
+
+// The usage stats, between the folders and the backup: what they are, and a
+// button that deletes them all, which asks first. They are in the database,
+// so their size is the text's.
+component UsageStatsRow {
+    min-height: 40px;
+    preferred-height: 40px;
+    accessible-role: groupbox;
+    accessible-label: "Usage stats";
+    accessible-description: "Daily totals, on this PC only";
+
+    Rectangle {
+        y: root.height - Theme.hairline;
+        height: Theme.hairline;
+        background: Theme.line(0.1);
+    }
+    HorizontalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px + Theme.hairline;
+        spacing: 10px;
+        // As a folder's: the name and what it is, on one baseline.
+        Rectangle {
+            horizontal-stretch: 1;
+            name := Label {
+                x: 0;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                text: "Usage stats";
+                font-size: 12.5px;
+                font-weight: Theme.weight-bold;
+                color: Theme.p.text;
+            }
+            Label {
+                x: name.width + 8px;
+                y: name.y + Theme.css-baseline(12.5px, 12.5px * Theme.line-height) - Theme.css-baseline(11.5px, 11.5px * Theme.line-height);
+                width: max(0px, parent.width - self.x);
+                text: "Daily totals, on this PC only";
+                font-size: 11.5px;
+                color: Theme.p.text-muted;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Button {
+                text: YourDataData.deleting-stats ? "Deleting..." : "Delete";
+                accessible-label: YourDataData.deleting-stats ? "Deleting..." : "Delete usage stats";
+                kind: ButtonKind.compact;
+                enabled: !YourDataData.deleting-stats;
+                clicked => {
+                    YourDataData.delete-usage-stats();
                 }
             }
         }
@@ -566,6 +639,7 @@ component DeviceCard inherits Card {
             note: "Up to 20, to retry";
             open: "Open the failed recordings folder";
         }
+        UsageStatsRow { }
         if YourDataData.backup-note != "": BackupRow { }
         }
     }

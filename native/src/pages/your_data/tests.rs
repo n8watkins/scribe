@@ -12,6 +12,7 @@ use super::fixtures::{self, Dialogs, FixtureYourData, old_install};
 use super::model::{
     Shorter, YourDataModel, audio_choices, audio_confirm, count, free_text, import_message,
     keep_older_label, older_message, report_text, retention_index, shorter_confirm, size_texts,
+    stats_confirm,
 };
 use super::{WeakYourData, YourDataController};
 use crate::pages::history::model::Confirm;
@@ -33,6 +34,7 @@ fn every_change_names_a_stored_setting() {
         Change::KeepNoteAudio(Some(90)),
         Change::KeepNoteAudio(None),
         Change::SaveClips(false),
+        Change::KeepUsageStats(false),
     ] {
         for before in [DataSettings::default(), old_install()] {
             let stored = before.to_settings();
@@ -300,7 +302,7 @@ fn the_sizes_block_nothing_and_are_read_again_after_a_delete() {
     page.wait_idle();
     assert_eq!(page.model().sizes, Some(less));
     let reads = engine.sizes_read();
-    page.clear_history(|_| ());
+    page.clear_history(false, |_| ());
     page.wait_idle();
     assert!(engine.sizes_read() > reads);
 
@@ -640,17 +642,49 @@ fn the_controller_reaches_the_engine_for_every_control() {
         assert!(!engine.calls().contains(&"clear-history".to_string()));
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    page.clear_history(move |ok| tx.send(ok).unwrap());
+    page.clear_history(false, move |ok| tx.send(ok).unwrap());
     assert!(rx.recv().unwrap());
     assert!(engine.calls().contains(&"clear-history".to_string()));
     engine.fail_next("The database is locked.");
     let (tx, rx) = std::sync::mpsc::channel();
-    page.clear_history(move |ok| tx.send(ok).unwrap());
+    page.clear_history(false, move |ok| tx.send(ok).unwrap());
     assert!(!rx.recv().unwrap());
     assert_eq!(
         page.model().data_error.as_deref(),
         Some("The transcript history could not be cleared. The database is locked.")
     );
+
+    // The usage stats: by their own button, and with the history when
+    // chosen there; a history that could not be cleared takes them not.
+    let stats = || {
+        let calls = engine.calls();
+        calls.iter().filter(|c| *c == "delete-usage-stats").count()
+    };
+    assert_eq!(stats(), 0, "a clear leaves them");
+    let deleted = |too: bool| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if too {
+            page.clear_history(true, move |ok| tx.send(ok).unwrap());
+        } else {
+            page.delete_usage_stats(move |ok| tx.send(ok).unwrap());
+        }
+        rx.recv().unwrap()
+    };
+    assert!(deleted(false));
+    assert_eq!((stats(), page.model().data_error), (1, None));
+    engine.fail_next("The database is locked.");
+    assert!(!deleted(false));
+    assert_eq!(
+        page.model().data_error.as_deref(),
+        Some("The usage stats could not be deleted. The database is locked.")
+    );
+    assert!(!page.model().deleting_stats);
+    let before = stats();
+    engine.fail_next("The database is locked.");
+    assert!(!deleted(true));
+    assert_eq!(stats(), before, "the history stayed, so they do");
+    assert!(deleted(true));
+    assert_eq!((stats(), page.model().data_error), (before + 1, None));
 
     // Export: the scope and format chosen, the path said; a cancelled
     // dialog says nothing.
@@ -723,6 +757,20 @@ fn the_controller_reaches_the_engine_for_every_control() {
     assert!(!page.model().settings.save_clips);
 }
 
+/// What "Delete usage stats" says: what goes, what stays, and that counting
+/// goes on while it is on.
+#[test]
+fn the_stats_dialog_says_what_goes_and_what_starts_again() {
+    let on = stats_confirm(true);
+    assert_eq!(on.title, "Delete usage stats?");
+    assert!(
+        on.message
+            .contains("Your history, notes and settings stay as they are.")
+    );
+    assert!(on.message.contains("turn off Keep usage stats to stop it"));
+    assert!(!stats_confirm(false).message.contains("starts again"));
+}
+
 /// Waits (a little) for `ready`.
 fn soon(ready: impl Fn() -> bool) -> bool {
     for _ in 0..500 {
@@ -759,7 +807,7 @@ fn an_open_file_dialog_holds_up_no_save_and_no_clear() {
     assert!(!page.model().saving, "the settings are free again");
     // A confirmed clear runs and says it is done.
     let (tx, rx) = std::sync::mpsc::channel();
-    page.clear_history(move |ok| tx.send(ok).unwrap());
+    page.clear_history(false, move |ok| tx.send(ok).unwrap());
     assert_eq!(
         rx.recv_timeout(std::time::Duration::from_secs(5)),
         Ok(true),
@@ -795,7 +843,7 @@ fn what_was_asked_reaches_the_engine_after_the_page_closed() {
     page.set(Change::SaveClips(false));
     page.clear_last();
     let (tx, rx) = std::sync::mpsc::channel();
-    page.clear_history(move |ok| tx.send(ok).unwrap());
+    page.clear_history(false, move |ok| tx.send(ok).unwrap());
     // The page closes before any of it ran.
     drop(page);
     engine.hold_calls(false);
@@ -822,7 +870,7 @@ fn a_quit_waits_for_a_confirmed_clear() {
     let deletes = Outstanding::default();
     let page = YourDataController::keeping(engine.clone(), deletes.clone());
     engine.hold_calls(true);
-    page.clear_history(|_| ());
+    page.clear_history(false, |_| ());
     drop(page);
     let now = crate::clock::Instant::now;
     assert_eq!(deletes.wait_until(now()), ["a delete on Your data"]);
@@ -856,7 +904,7 @@ fn a_page_opened_again_is_told_how_the_clear_ended() {
     let refused = "The transcript history could not be cleared. The database is busy.";
     for fails in [false, true] {
         engine.hold_clears(true);
-        page.clear_history(|_| ());
+        page.clear_history(false, |_| ());
         drop(page);
         page = open();
         let before = reads();
@@ -871,7 +919,7 @@ fn a_page_opened_again_is_told_how_the_clear_ended() {
     }
     // Nobody there to read it: the next opening says it, once.
     engine.hold_clears(true);
-    page.clear_history(|_| ());
+    page.clear_history(false, |_| ());
     drop(page);
     engine.fail_next("The database is busy.");
     engine.hold_clears(false);
@@ -890,7 +938,7 @@ fn history_reads_again_after_a_clear_on_your_data() {
     let of_history = Outstanding::default();
     let page = YourDataController::keeping(engine.clone(), Outstanding::telling(&of_history));
     engine.hold_clears(true);
-    page.clear_history(|_| ());
+    page.clear_history(false, |_| ());
     drop(page);
     let entries = Arc::new(history::FixtureHistory::new(12, None));
     let listed = HistoryController::keeping(
@@ -984,6 +1032,9 @@ impl YourDataEngine for Announcing {
     fn clear_history(&self, at: chrono::DateTime<chrono::Utc>) -> Result<(), CommandError> {
         self.inner.clear_history(at)
     }
+    fn delete_usage_stats(&self) -> Result<(), CommandError> {
+        self.inner.delete_usage_stats()
+    }
     fn export(
         &self,
         scope: ExportScope,
@@ -1030,7 +1081,7 @@ fn the_read_after_a_clear_does_not_undo_another_windows_change() {
     page.wait_idle();
     let (stop, go) = engine.after_read.arm();
     let before = engine.stored().save_clips;
-    page.clear_history(|_| {});
+    page.clear_history(false, |_| {});
     stopped(&stop);
     engine.save(Change::SaveClips(!before));
     go.send(()).unwrap();

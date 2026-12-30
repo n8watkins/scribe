@@ -55,7 +55,7 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes and the window size each is drawn at.
-const SCENES: [(&str, (u32, u32)); 14] = [
+const SCENES: [(&str, (u32, u32)); 15] = [
     ("default", (1120, 760)),
     ("loading", (1120, 760)),
     ("old-install", (1120, 760)),
@@ -68,6 +68,7 @@ const SCENES: [(&str, (u32, u32)); 14] = [
     ("restore-replace", (1120, 760)),
     ("restore-older", (1120, 760)),
     ("clear", (1120, 760)),
+    ("delete-stats", (1120, 760)),
     ("compact", (960, 660)),
     ("narrow", (860, 660)),
 ];
@@ -183,6 +184,7 @@ fn stage(ui: &ScribeWindow, page: &YourDataController, engine: &FixtureYourData,
             page.choose_backup();
         }
         "clear" => data.invoke_clear_history(),
+        "delete-stats" => data.invoke_delete_usage_stats(),
         _ => {}
     }
 }

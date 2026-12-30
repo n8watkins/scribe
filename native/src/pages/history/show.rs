@@ -25,6 +25,8 @@ use crate::ui::{Day, FixRule, HistoryData, HistoryRow, ScribeWindow, WordSpan};
 pub type DialogDone = Box<dyn FnOnce() + Send>;
 /// What runs on a confirm, with the dialog's [`DialogDone`].
 pub type OnConfirm = Box<dyn FnOnce(DialogDone)>;
+/// The same, with whether the dialog's choice was ticked.
+pub type OnConfirmWith = Box<dyn FnOnce(bool, DialogDone)>;
 
 /// What the page needs from the window around it.
 pub trait PageShell {
@@ -32,6 +34,10 @@ pub trait PageShell {
     /// `done` that closes the dialog; until then it shows "Working…". On
     /// cancel nothing runs.
     fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm);
+    /// A red confirm dialog with a choice in it, `option`, not ticked.
+    fn confirm_with(&self, confirm: Confirm, _option: &str, then: OnConfirmWith) {
+        self.confirm(confirm, true, Box::new(move |done| then(false, done)));
+    }
     /// Opens another page (History's Settings button).
     fn navigate(&self, page: Page);
 }

@@ -46,6 +46,7 @@ export component ScribeWindow inherits Window {
     // A dialog is open, and what it says.
     in-out property <bool> dialog-open;
     in property <DialogSpec> dialog;
+    in-out property <bool> dialog-option;
 
     callback navigate(int);
     callback search(string);
@@ -344,6 +345,7 @@ export component ScribeWindow inherits Window {
         width: 100%;
         height: 100%;
         spec: root.dialog;
+        option-on <=> root.dialog-option;
         answered(yes) => {
             // The window takes the focus back from the closed dialog.
             keys.focus();

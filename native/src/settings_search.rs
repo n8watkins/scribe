@@ -298,6 +298,11 @@ pub const INDEX: &[Entry] = &[
         YourData,
         "raw audio clips recordings privacy keep playback wav",
     ),
+    e(
+        "Keep usage stats",
+        YourData,
+        "statistics daily totals apps count words privacy telemetry off",
+    ),
     t(
         "Folders on this device",
         YourData,
@@ -324,7 +329,7 @@ pub const INDEX: &[Entry] = &[
         "Delete data",
         YourData,
         "On this device",
-        "delete clear erase wipe remove history buffer",
+        "delete clear erase wipe remove history buffer usage stats",
     ),
     e(
         "Color theme",
