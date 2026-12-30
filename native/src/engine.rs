@@ -214,12 +214,16 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
         settings.dev_hotkeys_seeded = true;
         settings_migrated = true;
     }
-    if scribe_core::hotkeys::give_new_keys(&mut settings.hotkeys, host.flavor().is_dev()) {
-        settings_migrated = true;
-    }
     if settings_migrated {
         db.save_settings(&settings)
             .map_err(|e| failed("Saving the settings", e.message))?;
+    }
+    // A disk that takes no more never stops the start: the next one decides
+    // again.
+    if scribe_core::hotkeys::give_new_keys(&mut settings.hotkeys, host.flavor().is_dev())
+        && let Err(error) = db.save_given_keys(&settings)
+    {
+        log::warn!("The new paste keys could not be saved. {}", error.message);
     }
     log::info!(
         "Settings loaded (defaults version {}, output mode {:?}, model {:?})",

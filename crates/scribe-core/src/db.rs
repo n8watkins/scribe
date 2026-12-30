@@ -283,6 +283,31 @@ impl Database {
         Ok(())
     }
 
+    /// Saves which shortcuts Paste last audio and Paste last note were given
+    /// ([`crate::hotkeys::give_new_keys`]) and leaves the rest of the stored
+    /// settings as they are, also what only another version of Scribe knows:
+    /// a start alone never takes that away.
+    pub fn save_given_keys(&self, settings: &AppSettings) -> Result<(), CommandError> {
+        let stored = self.get_setting_value(SETTINGS_KEY)?;
+        let mut stored: serde_json::Value = match &stored {
+            Some(stored) => serde_json::from_str(stored)?,
+            None => return self.save_settings(settings),
+        };
+        let Some(hotkeys) = stored
+            .get_mut("hotkeys")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            return self.save_settings(settings);
+        };
+        let given = &settings.hotkeys;
+        hotkeys.insert(
+            "pasteLastAudio".into(),
+            given.paste_last_audio.clone().into(),
+        );
+        hotkeys.insert("pasteLastNote".into(), given.paste_last_note.clone().into());
+        self.upsert_setting(SETTINGS_KEY, &stored.to_string())
+    }
+
     pub fn save_settings_and_clear_github_activity(
         &mut self,
         settings: &AppSettings,
@@ -4035,6 +4060,31 @@ mod tests {
         );
         // The repaired value is persisted, so the next load reads cleanly.
         assert_eq!(db.get_settings().unwrap(), recovered);
+    }
+
+    #[test]
+    fn the_given_keys_are_saved_beside_what_another_version_stored() {
+        let db = Database::in_memory().unwrap();
+        let mut stored = serde_json::to_value(AppSettings::default()).unwrap();
+        stored["fromAnotherVersion"] = serde_json::json!("kept");
+        stored["hotkeys"]["alsoFromIt"] = serde_json::json!("kept");
+        let hotkeys = stored["hotkeys"].as_object_mut().unwrap();
+        hotkeys.remove("pasteLastAudio");
+        hotkeys.remove("pasteLastNote");
+        db.upsert_setting(SETTINGS_KEY, &stored.to_string())
+            .unwrap();
+
+        let mut settings = db.get_settings().unwrap();
+        settings.hotkeys.paste_last_audio = Some("Ctrl+Alt+A".into());
+        settings.hotkeys.paste_last_note = Some(String::new());
+        db.save_given_keys(&settings).unwrap();
+
+        assert_eq!(db.get_settings().unwrap(), settings);
+        stored["hotkeys"]["pasteLastAudio"] = serde_json::json!("Ctrl+Alt+A");
+        stored["hotkeys"]["pasteLastNote"] = serde_json::json!("");
+        let now = db.get_setting_value(SETTINGS_KEY).unwrap().unwrap();
+        let now: serde_json::Value = serde_json::from_str(&now).unwrap();
+        assert_eq!(now, stored);
     }
 
     #[test]
