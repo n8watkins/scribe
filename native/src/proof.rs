@@ -33,13 +33,11 @@ pub const DPI_REQUEST_FILE: &str = "proof-dpi.txt";
 /// alone (`e2e-audio`): on CI nothing listens all day. `Some(None)` is not
 /// set up.
 #[cfg(feature = "e2e-audio")]
-pub fn made_up_listening(
-    args: &[std::ffi::OsString],
-) -> Option<Option<scribe_core::ambient::shown::Shown>> {
+pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient::shown::Shown>> {
     use scribe_core::ambient::shown::{Main, Mark, Shown};
     let word = args
         .iter()
-        .find_map(|arg| arg.to_str()?.strip_prefix("--show-listening="))?;
+        .find_map(|arg| arg.strip_prefix("--show-listening="))?;
     let (mark, text, main) = match word {
         "listening" => (Mark::Listening, "Listening since 9:00 AM", Main::Pause),
         "paused" => (
