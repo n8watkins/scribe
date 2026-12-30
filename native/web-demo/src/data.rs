@@ -236,7 +236,7 @@ impl HistoryEngine for DemoHistory {
     fn save_combined(&self, text: &str) -> Result<(), CommandError> {
         self.0.save_combined(text)
     }
-    fn set_kind(&self, id: &str, note: bool) -> Result<String, CommandError> {
+    fn set_kind(&self, id: &str, note: bool) -> Result<(), CommandError> {
         self.0.set_kind(id, note)
     }
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError> {
