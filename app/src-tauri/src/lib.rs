@@ -459,9 +459,10 @@ pub fn run() {
             }
             // A disk that takes no more never stops the start: the next one
             // decides again.
-            if hotkeys::give_new_keys(&mut settings.hotkeys, host.flavor().is_dev()) {
+            let dev = host.flavor().is_dev();
+            if hotkeys::give_new_keys(&mut settings.hotkeys, host.as_ref(), dev) {
                 if let Err(error) = db.save_given_keys(&settings) {
-                    log::warn!("The new paste keys could not be saved. {}", error.message);
+                    log::warn!("The new hotkeys could not be saved. {}", error.message);
                 }
             }
             log::info!(

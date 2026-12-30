@@ -435,6 +435,11 @@ impl Host for NativeHost {
         true
     }
 
+    /// It has the pages of it, once they exist (`scribe_core::ambient`).
+    fn listens_all_day(&self) -> bool {
+        true
+    }
+
     /// Real in the installed copy: whether the entry starts this exe and
     /// Windows' Startup apps switch is on. Any other copy answers "no".
     fn launch_at_login(&self) -> Result<bool, String> {

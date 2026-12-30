@@ -17,17 +17,11 @@ use scribe_core::{
     settings::{AppSettings, HotkeySettings, OutputMode, TriggerEdge},
 };
 
-/// The actions in the engine's order (`HOTKEY_ACTIONS`).
-pub const ACTIONS: [HotkeyAction; 8] = [
-    HotkeyAction::HoldToTalk,
-    HotkeyAction::ToggleDictation,
-    HotkeyAction::PasteLastTranscript,
-    HotkeyAction::PasteLastAudio,
-    HotkeyAction::PasteLastNote,
-    HotkeyAction::OpenDashboard,
-    HotkeyAction::DiscardDictation,
-    HotkeyAction::TransformSelection,
-];
+/// The actions this app has, in the engine's order. The two of all-day
+/// listening come by themselves once its pages exist.
+pub fn actions() -> impl Iterator<Item = HotkeyAction> {
+    scribe_core::hotkeys::actions(true)
+}
 
 /// Each row's name (`HOTKEY_LABELS`, `app/src/lib/format.ts`).
 pub fn label(action: HotkeyAction) -> &'static str {
@@ -37,6 +31,8 @@ pub fn label(action: HotkeyAction) -> &'static str {
         HotkeyAction::PasteLastTranscript => "Paste last transcript",
         HotkeyAction::PasteLastAudio => "Paste last audio",
         HotkeyAction::PasteLastNote => "Paste last note",
+        HotkeyAction::ToggleListening => "All-day listening",
+        HotkeyAction::DeleteLastMinutes => "Delete the last 10 minutes",
         HotkeyAction::OpenDashboard => "Open Scribe",
         HotkeyAction::DiscardDictation => "Discard recording",
         HotkeyAction::TransformSelection => "Transform selection",
@@ -53,6 +49,10 @@ pub fn hint(action: HotkeyAction) -> &'static str {
             "Paste your last recording as an audio file, or its text in a terminal"
         }
         HotkeyAction::PasteLastNote => "Paste the last note you saved, as text",
+        HotkeyAction::ToggleListening => "Turn listening off, and back on",
+        HotkeyAction::DeleteLastMinutes => {
+            "Delete what all-day listening heard in the last 10 minutes"
+        }
         HotkeyAction::OpenDashboard => "Show this window",
         HotkeyAction::DiscardDictation => "Cancel the current recording without transcribing",
         HotkeyAction::TransformSelection => {
@@ -428,10 +428,9 @@ impl HotkeysModel {
         let Some(stored) = &self.stored else {
             return Vec::new();
         };
-        ACTIONS
-            .iter()
+        actions()
             .map(|action| HotkeyBindingStatus {
-                action: *action,
+                action,
                 shortcut: action.shortcut(stored).to_string(),
                 normalized_shortcut: None,
                 trigger: action.trigger(stored),

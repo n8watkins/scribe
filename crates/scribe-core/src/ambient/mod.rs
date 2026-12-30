@@ -37,7 +37,7 @@ use std::{
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
-    on_a_thread, Dictated, Engine, Parts, Running, Status,
+    on_a_thread, Dictated, Engine, Parts, Running, Status, Turned,
 };
 
 pub(crate) use self::app::Devices;
@@ -48,7 +48,12 @@ use crate::{backend::BackendState, core::Core, host::Host, paths::Paths, setting
 /// pages. Until then the setting alone does nothing, however it got there: a
 /// setup nobody went through must never open a microphone. The tests of this
 /// crate go through one.
-const PAGES_EXIST: bool = cfg!(test);
+///
+/// The hotkeys of all-day listening ([`crate::hotkeys::actions`]) wait for it
+/// too: with it they are given, registered and listed on Hotkeys. (The
+/// native app's settings search then asks for entries of theirs: its test
+/// `every_setting_is_found_by_its_name` fails until they are there.)
+pub(crate) const PAGES_EXIST: bool = cfg!(test);
 
 /// How long `Core::shutdown` waits for listening to close. The shell gives
 /// the whole shutdown five seconds; what is not finished by then is put right
@@ -65,6 +70,9 @@ pub fn is_set_up(settings: &AppSettings) -> bool {
 pub fn folder(paths: &Paths) -> PathBuf {
     paths.cache_dir().join("ambient")
 }
+
+/// What the key for it deletes.
+const LAST_MINUTES: Duration = Duration::from_secs(10 * 60);
 
 type Order = Box<dyn FnOnce(&Engine) + Send>;
 
@@ -138,10 +146,35 @@ impl Listening {
 
     /// The key: listening on or off. Returns at once.
     pub fn toggle(&self) {
+        if self.is_waiting_for_setup() {
+            return the_key_did(Turned::SetupFirst);
+        }
         self.order(|engine| match engine.toggle() {
-            Ok(turned) => log::info!("The key of all-day listening: {turned:?}"),
+            Ok(turned) => the_key_did(turned),
             Err(error) => log::error!("The key of all-day listening failed: {error}"),
         });
+    }
+
+    /// The key: forgets what was heard in the last ten minutes. Returns at
+    /// once. The page that lists it offers to take it back
+    /// (`Engine::undo`).
+    pub fn delete_last_minutes(&self) {
+        self.order(|engine| match engine.delete_last(LAST_MINUTES) {
+            Ok(deleted) => log::info!(
+                "The last minutes of all-day listening: {}",
+                match deleted {
+                    Some(_) => "deleted",
+                    None => "nothing was there",
+                }
+            ),
+            Err(error) => log::error!("The last minutes can't be deleted: {error}"),
+        });
+    }
+
+    /// Before the setup there is no engine that could say so.
+    fn is_waiting_for_setup(&self) -> bool {
+        let state = lock(&self.0);
+        state.devices.is_some() && state.open.is_none()
     }
 
     /// Has the engine do something that may take a while, after what was
@@ -184,6 +217,13 @@ impl Listening {
             log::error!("All-day listening did not close in time");
         }
     }
+}
+
+/// **Here the pages come in**: `SetupFirst` has to open the setup, and
+/// `GuestCheck` has to bring its question back. Until they exist the key does
+/// nothing then.
+fn the_key_did(turned: Turned) {
+    log::info!("The key of all-day listening: {turned:?}");
 }
 
 fn open(core: &Core, devices: Devices, microphone: Option<String>) -> Option<Open> {

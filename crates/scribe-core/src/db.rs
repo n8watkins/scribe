@@ -280,7 +280,7 @@ impl Database {
         Ok(())
     }
 
-    /// Saves which shortcuts Paste last audio and Paste last note were given
+    /// Saves which shortcuts Scribe gave by itself
     /// ([`crate::hotkeys::give_new_keys`]) and leaves the rest of the stored
     /// settings as they are, also what only another version of Scribe knows:
     /// a start alone never takes that away.
@@ -302,6 +302,14 @@ impl Database {
             given.paste_last_audio.clone().into(),
         );
         hotkeys.insert("pasteLastNote".into(), given.paste_last_note.clone().into());
+        for (name, shortcut) in [
+            ("toggleListening", &given.toggle_listening),
+            ("deleteLastMinutes", &given.delete_last_minutes),
+        ] {
+            if let Some(shortcut) = shortcut {
+                hotkeys.insert(name.into(), shortcut.clone().into());
+            }
+        }
         self.upsert_setting(SETTINGS_KEY, &stored.to_string())
     }
 
@@ -3985,6 +3993,16 @@ mod tests {
         assert_eq!(db.get_settings().unwrap(), settings);
         stored["hotkeys"]["pasteLastAudio"] = serde_json::json!("Ctrl+Alt+A");
         stored["hotkeys"]["pasteLastNote"] = serde_json::json!("");
+        let now = db.get_setting_value(SETTINGS_KEY).unwrap().unwrap();
+        let now: serde_json::Value = serde_json::from_str(&now).unwrap();
+        assert_eq!(now, stored);
+
+        settings.hotkeys.toggle_listening = Some("Ctrl+Alt+L".into());
+        settings.hotkeys.delete_last_minutes = Some(String::new());
+        db.save_given_keys(&settings).unwrap();
+        assert_eq!(db.get_settings().unwrap(), settings);
+        stored["hotkeys"]["toggleListening"] = serde_json::json!("Ctrl+Alt+L");
+        stored["hotkeys"]["deleteLastMinutes"] = serde_json::json!("");
         let now = db.get_setting_value(SETTINGS_KEY).unwrap().unwrap();
         let now: serde_json::Value = serde_json::from_str(&now).unwrap();
         assert_eq!(now, stored);

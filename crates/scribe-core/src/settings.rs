@@ -606,6 +606,12 @@ pub enum TriggerEdge {
     Release,
 }
 
+impl TriggerEdge {
+    fn is_press(&self) -> bool {
+        *self == Self::Press
+    }
+}
+
 fn default_discard_dictation() -> String {
     "Ctrl+Alt+X".to_string()
 }
@@ -647,6 +653,15 @@ pub struct HotkeySettings {
     /// Pastes the last note, as text. Empty and `None` as above.
     #[serde(default)]
     pub paste_last_note: Option<String>,
+    /// Turns all-day listening on and off. Empty and `None` as above. This one
+    /// and the next are written down only once they are decided, so a Scribe
+    /// without all-day listening stores what it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle_listening: Option<String>,
+    /// Deletes the last 10 minutes of all-day listening. Empty and `None` as
+    /// above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_last_minutes: Option<String>,
     /// Which edge Toggle Dictation acts on. Release (default) keeps the
     /// hold-and-tap-Q note chord; Press fires immediately and disables it.
     #[serde(default = "default_toggle_trigger")]
@@ -669,6 +684,13 @@ pub struct HotkeySettings {
     /// Which edge Paste Last Note acts on (default Press).
     #[serde(default)]
     pub paste_last_note_trigger: TriggerEdge,
+    /// Which edge the key of all-day listening acts on (default Press, and
+    /// then not written down).
+    #[serde(default, skip_serializing_if = "TriggerEdge::is_press")]
+    pub toggle_listening_trigger: TriggerEdge,
+    /// Which edge Delete the last 10 minutes acts on (as above).
+    #[serde(default, skip_serializing_if = "TriggerEdge::is_press")]
+    pub delete_last_minutes_trigger: TriggerEdge,
 }
 
 /// The dictation binds a new install starts with: (hold to talk, toggle,
@@ -729,6 +751,8 @@ impl Default for HotkeySettings {
             transform_selection: default_transform_selection(),
             paste_last_audio: None,
             paste_last_note: None,
+            toggle_listening: None,
+            delete_last_minutes: None,
             toggle_dictation_trigger,
             paste_last_transcript_trigger: TriggerEdge::Press,
             open_dashboard_trigger: TriggerEdge::Press,
@@ -736,6 +760,8 @@ impl Default for HotkeySettings {
             transform_selection_trigger: TriggerEdge::Press,
             paste_last_audio_trigger: TriggerEdge::Press,
             paste_last_note_trigger: TriggerEdge::Press,
+            toggle_listening_trigger: TriggerEdge::Press,
+            delete_last_minutes_trigger: TriggerEdge::Press,
         }
     }
 }
@@ -811,6 +837,8 @@ impl HotkeySettings {
             transform_selection: "Ctrl+Alt+Shift+R".to_string(),
             paste_last_audio: None,
             paste_last_note: None,
+            toggle_listening: None,
+            delete_last_minutes: None,
             toggle_dictation_trigger,
             paste_last_transcript_trigger: TriggerEdge::Press,
             open_dashboard_trigger: TriggerEdge::Press,
@@ -818,6 +846,8 @@ impl HotkeySettings {
             transform_selection_trigger: TriggerEdge::Press,
             paste_last_audio_trigger: TriggerEdge::Press,
             paste_last_note_trigger: TriggerEdge::Press,
+            toggle_listening_trigger: TriggerEdge::Press,
+            delete_last_minutes_trigger: TriggerEdge::Press,
         }
     }
 }
@@ -2320,6 +2350,28 @@ mod tests {
         let stored = serde_json::to_string(&hotkeys).unwrap();
         let read: HotkeySettings = serde_json::from_str(&stored).unwrap();
         assert_eq!(read.paste_last_note.as_deref(), Some(""));
+    }
+
+    /// Undecided keys of all-day listening are not written down at all, so a
+    /// Scribe without it stores what it did before they existed.
+    #[test]
+    fn the_listening_keys_are_stored_only_once_decided() {
+        let named = |hotkeys: &HotkeySettings| {
+            let stored = serde_json::to_string(hotkeys).unwrap();
+            assert_eq!(
+                &serde_json::from_str::<HotkeySettings>(&stored).unwrap(),
+                hotkeys
+            );
+            ["toggleListening", "deleteLastMinutes"].map(|name| stored.matches(name).count())
+        };
+        for mut hotkeys in [HotkeySettings::default(), HotkeySettings::dev_defaults()] {
+            assert_eq!(named(&hotkeys), [0, 0]);
+            hotkeys.toggle_listening = Some("Ctrl+Alt+L".into());
+            hotkeys.delete_last_minutes = Some(String::new());
+            assert_eq!(named(&hotkeys), [1, 1]);
+            hotkeys.toggle_listening_trigger = TriggerEdge::Release;
+            assert_eq!(named(&hotkeys), [2, 1]);
+        }
     }
 
     #[test]

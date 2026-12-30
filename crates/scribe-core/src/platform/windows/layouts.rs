@@ -11,12 +11,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 /// still joins its letter (Windows 10 1607 and later).
 const KEEP_KEYBOARD_STATE: u32 = 1 << 2;
 
-/// Whether the key of `letter` (A to Z) types something with Ctrl and Alt
-/// held, and Shift too when `shift`, on any keyboard layout the user has.
-pub fn types_a_character(letter: char, shift: bool) -> bool {
+/// Whether the key with the number `key` (a virtual key; a letter's is its
+/// capital) types something with Ctrl and Alt held, and Shift too when `shift`,
+/// on any keyboard layout the user has.
+pub fn types_a_character(key: u8, shift: bool) -> bool {
     layouts()
         .into_iter()
-        .any(|layout| types_on(layout, letter, shift))
+        .any(|layout| types_on(layout, key, shift))
 }
 
 fn layouts() -> Vec<HKL> {
@@ -30,9 +31,8 @@ fn layouts() -> Vec<HKL> {
     }
 }
 
-fn types_on(layout: HKL, letter: char, shift: bool) -> bool {
-    // A letter's key has the number of its capital.
-    let key = letter.to_ascii_uppercase() as u32;
+fn types_on(layout: HKL, key: u8, shift: bool) -> bool {
+    let key = u32::from(key);
     let mut held = [0_u8; 256];
     // As Windows tells AltGr: the left Ctrl and the right Alt.
     let altgr = [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU];
@@ -47,8 +47,12 @@ fn types_on(layout: HKL, letter: char, shift: bool) -> bool {
         ToUnicodeEx(key, scan, &held, &mut typed, KEEP_KEYBOARD_STATE, layout)
     };
     match usize::try_from(count) {
-        // Ctrl alone gives control characters, which nobody types so.
-        Ok(count) => typed.iter().take(count).any(|unit| *unit >= 0x20),
+        // Ctrl alone gives control characters, which nobody types so. Delete
+        // is one too, which Ctrl gives with Backspace.
+        Ok(count) => typed
+            .iter()
+            .take(count)
+            .any(|unit| *unit >= 0x20 && *unit != 0x7F),
         // An accent that waits for its letter.
         Err(_) => true,
     }
@@ -59,18 +63,26 @@ mod tests {
     use super::*;
     use windows::core::{w, PCWSTR};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        LoadKeyboardLayoutW, UnloadKeyboardLayout, KLF_NOTELLSHELL,
+        LoadKeyboardLayoutW, UnloadKeyboardLayout, KLF_NOTELLSHELL, VK_BACK,
     };
 
-    /// Which of A and Q type something with AltGr on the layout `id`.
+    /// Which of A, Q, L and Backspace (written "<") type something with AltGr
+    /// on the layout `id`.
     fn typed_on(id: PCWSTR) -> String {
         let before = layouts();
         // SAFETY: loads a layout Windows comes with, and unloads it when it
         // was not there.
         unsafe {
             let layout = LoadKeyboardLayoutW(id, KLF_NOTELLSHELL).expect("the layout");
-            let mut typed = String::from("AQ");
-            typed.retain(|letter| types_on(layout, letter, false));
+            let mut typed = String::from("AQL<");
+            typed.retain(|key| {
+                let key = if key == '<' {
+                    VK_BACK.0 as u8
+                } else {
+                    key as u8
+                };
+                types_on(layout, key, false)
+            });
             if !before.contains(&layout) {
                 let _ = UnloadKeyboardLayout(layout);
             }
@@ -89,8 +101,12 @@ mod tests {
             ("UK", w!("00000809"), "A"),
             ("German, @ on Q", w!("00000407"), "Q"),
             ("French", w!("0000040C"), ""),
-            ("Polish (Programmers), a letter on A", w!("00000415"), "A"),
-            ("US-International", w!("00020409"), "AQ"),
+            (
+                "Polish (Programmers), letters on A and L",
+                w!("00000415"),
+                "AL",
+            ),
+            ("US-International", w!("00020409"), "AQL"),
         ] {
             assert_eq!(typed_on(id), typed, "{layout}");
         }

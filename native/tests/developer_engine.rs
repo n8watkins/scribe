@@ -110,7 +110,7 @@ fn the_page_loads_the_production_binds_on_the_real_engine() {
     // since this copy registers no hotkey on purpose. Paste last audio and
     // note get their production keys with it.
     let mut production = production;
-    scribe_core::hotkeys::give_new_keys(&mut production, false);
+    scribe_core::hotkeys::give_new_keys(&mut production, core.host().as_ref(), false);
     let engine = Arc::new(CoreDeveloper(core.clone()));
     assert!(engine.dev_flavor());
     assert!(!engine.hotkeys_enabled());

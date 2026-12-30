@@ -8,7 +8,7 @@
 //! microphone, no text to paste, nothing to discard).
 //! A desktop shortcut that runs `Scribe toggle` ([`crate::remote_command`])
 //! counts as the hotkey it stands for. The tray and the window's buttons do
-//! not count.
+//! not count, nor do the keys of all-day listening.
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};

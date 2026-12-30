@@ -21,7 +21,7 @@ use scribe_core::{
 };
 
 use super::engine::HotkeysEngine;
-use super::model::ACTIONS;
+use super::model::actions;
 use crate::demo_text::not_in_demo;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -39,6 +39,8 @@ pub fn windows_defaults() -> HotkeySettings {
         transform_selection: "Ctrl+Alt+R".into(),
         paste_last_audio: Some("Ctrl+Alt+A".into()),
         paste_last_note: Some("Ctrl+Alt+Q".into()),
+        toggle_listening: None,
+        delete_last_minutes: None,
         toggle_dictation_trigger: TriggerEdge::Release,
         paste_last_transcript_trigger: TriggerEdge::Press,
         open_dashboard_trigger: TriggerEdge::Press,
@@ -46,6 +48,8 @@ pub fn windows_defaults() -> HotkeySettings {
         transform_selection_trigger: TriggerEdge::Press,
         paste_last_audio_trigger: TriggerEdge::Press,
         paste_last_note_trigger: TriggerEdge::Press,
+        toggle_listening_trigger: TriggerEdge::Press,
+        delete_last_minutes_trigger: TriggerEdge::Press,
     }
 }
 
@@ -126,8 +130,7 @@ impl FixtureHotkeys {
     pub fn refuse(&self, shortcut: &str) {
         let mut state = lock(&self.state);
         state.refused.insert(shortcut.to_string());
-        let failed: Vec<HotkeyAction> = ACTIONS
-            .into_iter()
+        let failed: Vec<HotkeyAction> = actions()
             .filter(|a| a.shortcut(&state.hotkeys) == shortcut)
             .collect();
         state.failed.extend(failed);
@@ -184,8 +187,7 @@ impl FixtureHotkeys {
     /// Registers `hotkeys` as the engine does, binding by binding; the
     /// bindings refused.
     fn register(state: &mut State, hotkeys: &HotkeySettings) -> Vec<HotkeyAction> {
-        let failed: Vec<HotkeyAction> = ACTIONS
-            .into_iter()
+        let failed: Vec<HotkeyAction> = actions()
             .filter(|a| *a != HotkeyAction::TransformSelection || state.local_ai)
             .filter(|a| state.refused.contains(a.shortcut(hotkeys)))
             .collect();
@@ -196,8 +198,7 @@ impl FixtureHotkeys {
 
     fn status_of(state: &State) -> HotkeyStatus {
         let hotkeys = &state.hotkeys;
-        let bindings = ACTIONS
-            .into_iter()
+        let bindings = actions()
             .map(|action| {
                 let shortcut = action.shortcut(hotkeys).to_string();
                 let off = action == HotkeyAction::TransformSelection && !state.local_ai;

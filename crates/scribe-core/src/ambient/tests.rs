@@ -9,6 +9,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, HotKeyState};
 use scribe_ambient::{
     audio::{Input, InputError, OpenInput, Scorer, Sink, Time, WINDOW},
     store::{AmbientStore, SavedAs, Timeline},
@@ -21,6 +22,7 @@ use crate::{
     core::test_core::TestCore,
     dictation_worker::{submit, Intent},
     note_sync::NoteSyncWorker,
+    settings::HotkeySettings,
 };
 
 const RATE: usize = 16_000;
@@ -102,6 +104,10 @@ impl Room {
             }),
             speech: Arc::new(RoomSpeech(Arc::clone(self))),
         }
+    }
+
+    fn is_open(&self) -> bool {
+        lock(&self.open).is_some()
     }
 
     /// Sound in the room, as long as it takes.
@@ -548,6 +554,59 @@ fn it_listens_beside_dictation_and_closes_with_scribe() {
     assert_eq!(read(&folder).dictations.len(), 1);
     let store = AmbientStore::open(&folder).unwrap();
     assert!(store.held().unwrap().is_empty());
+    core.shutdown();
+}
+
+/// Both keys, from the press Windows reports to the microphone and the
+/// database, during a dictation too.
+#[test]
+fn the_keys_turn_it_on_and_off_and_delete_the_last_minutes() {
+    let bench = Bench::new();
+    let core = bench.core();
+    bench.test.host.listen_all_day();
+    let hotkeys = HotkeySettings {
+        toggle_listening: Some("Ctrl+Alt+L".into()),
+        delete_last_minutes: Some("Ctrl+Alt+Backspace".into()),
+        ..HotkeySettings::default()
+    };
+    crate::hotkeys::setup(core, &hotkeys, false).unwrap();
+    let press = |keys: &str| {
+        let key: HotKey = keys.parse().unwrap();
+        assert!(core.host().is_shortcut_registered(key), "{keys}");
+        for state in [HotKeyState::Pressed, HotKeyState::Released] {
+            let id = key.id();
+            crate::hotkeys::handle_shortcut(core, &key, GlobalHotKeyEvent { id, state });
+        }
+    };
+
+    // Before the setup the key only says that it comes first.
+    core.listening().start_with(core, bench.room.devices());
+    press("Ctrl+Alt+L");
+    assert!(core.listening().status().is_none());
+
+    bench.listen();
+    press("Ctrl+Alt+L");
+    until("it listens", || {
+        bench.room.sounds(false, 0.05);
+        core.listening().status() == Some(Status::Listening)
+    });
+    bench.room.sounds(true, 1.0);
+    until("the talk is there", || {
+        bench.room.sounds(false, 0.05);
+        bench.timeline().phrases.len() == 1
+    });
+    press("Ctrl+Alt+Backspace");
+    until("it is deleted", || bench.timeline().phrases.is_empty());
+
+    bench.start(Intent::Toggle);
+    press("Ctrl+Alt+L");
+    until("the microphone is closed", || !bench.room.is_open());
+    assert_eq!(
+        core.listening().status(),
+        Some(Status::Paused { until: None })
+    );
+    assert_eq!(bench.status(), AppStatus::Recording, "dictation goes on");
+    bench.end(Intent::Cancel);
     core.shutdown();
 }
 
