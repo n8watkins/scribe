@@ -297,13 +297,15 @@ describe("the demo in a browser", () => {
   test("real clicks: the sidebar opens pages, the title bar's Start, Stop and Discard", async () => {
     await call("reset");
     await until({ scene: "home", page: "Home", dictation: "idle" }, "reset");
-    // The sidebar's entries: 36 px apart under the search field.
+    // The sidebar's entries: 24 px apart under the search field.
     for (const [y, want] of [
-      [138, "History"],
-      [102, "Home"],
+      [132, "History"],
+      [156, "Stats"],
+      [108, "Home"],
     ]) {
       await click(90, y);
       await until({ page: want }, `the sidebar entry at y ${y}`);
+      if (want === "Stats") await picture("stats");
     }
     await picture("click-sidebar");
     // While idle the title bar's right holds Start (1068 by 60 in the

@@ -198,9 +198,25 @@ export component SectionHeading {
     }
 }
 
-// `.panel-card`: the card face (gradient over the elevated base, 7 px
-// corners, a soft shadow), 10 px of padding, an optional heading and the
-// rows under it 6 px apart.
+// A card's face alone (gradient over the elevated base, 7 px corners, a soft
+// shadow), for a page that places a card's content itself and says what the
+// card is. It is nothing to a screen reader.
+export component CardFace inherits Rectangle {
+    border-radius: Theme.radius-card;
+    background: Theme.p.bg-elevated;
+    drop-shadow-offset-y: 12px;
+    drop-shadow-blur: 30px;
+    drop-shadow-color: rgba(0, 0, 0, 0.2);
+    Rectangle {
+        border-radius: Theme.radius-card;
+        border-width: Theme.hairline;
+        border-color: Theme.p.border;
+        background: Theme.card-gradient;
+    }
+}
+
+// `.panel-card`: the card face, 10 px of padding, an optional heading and
+// the rows under it 6 px apart.
 export component Card {
     in property <string> title;
     in property <IconName> icon: IconName.none;
@@ -214,19 +230,7 @@ export component Card {
     accessible-role: groupbox;
     accessible-label: root.title;
 
-    Rectangle {
-        border-radius: Theme.radius-card;
-        background: Theme.p.bg-elevated;
-        drop-shadow-offset-y: 12px;
-        drop-shadow-blur: 30px;
-        drop-shadow-color: rgba(0, 0, 0, 0.2);
-    }
-    Rectangle {
-        border-radius: Theme.radius-card;
-        border-width: Theme.hairline;
-        border-color: Theme.p.border;
-        background: Theme.card-gradient;
-    }
+    CardFace { }
     // A card stretched taller than its rows (a grid row's other card)
     // keeps them at the top, as a block does.
     VerticalLayout {

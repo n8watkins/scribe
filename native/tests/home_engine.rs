@@ -98,6 +98,13 @@ fn every_call_of_the_page_answers_on_the_real_engine() {
             .map_or_else(|e| e.code, |w| format!("{w:?}"))
     });
     assert_eq!(last, "Some(6)");
+    // With the days of the last six months, whose switch is on.
+    let days = call("the dashboard's days")(|p| {
+        p.dashboard()
+            .map(|d| d.days.map(|days| days.on))
+            .map_or_else(|e| e.code, |on| format!("{on:?}"))
+    });
+    assert_eq!(days, "Some(true)");
 
     // Everything else the page reads; a machine without a microphone or a
     // graphics card answers too.
@@ -140,6 +147,12 @@ fn every_call_of_the_page_answers_on_the_real_engine() {
             .map_or_else(|e| e.code, |on| on.to_string())
     });
     assert_eq!(live, "true");
+    let stats = call("Turn on usage stats")(|p| {
+        p.fix(&Fix::StatsOn)
+            .map(|s| s.keep_usage_stats)
+            .map_or_else(|e| e.code, |on| on.to_string())
+    });
+    assert_eq!(stats, "true");
     let gpu = call("Turn on GPU")(|p| {
         p.fix(&Fix::GpuOn)
             .map(|s| s.gpu_acceleration != GpuAcceleration::Off)

@@ -1,0 +1,252 @@
+// The heat map Home and the Stats page share: a square a day, a column a
+// week from Sunday to Saturday, the last square today. Darker to brighter is
+// fewer to more words (`HeatMap` in `src/pages/stats/model.rs` decides the
+// levels and each day's words).
+//
+// All days of one shade are one shape. An element a day is some 20 small
+// blocks of memory each, which the window's memory kept feeling after it
+// closed; Home shows 180 days whenever it is open.
+//
+// Pointing at a day shows its numbers in the window's tooltip. The keyboard
+// gets the same: the map is one Tab stop, Left and Right go a week back and
+// on, Up and Down a day, Home and End to the first day and to today. To a
+// screen reader it is one control whose value is the day it stands on.
+import { Theme, Presets, Label, Pressable, FocusRing, Tip } from "../../kit/kit.slint";
+
+// A month's name over the week it starts in.
+export struct HeatLabel {
+    week: int,
+    name: string,
+}
+
+// The outline of all days of one shade (`squares` in
+// `src/pages/stats/model.rs`): `pitch` apart and `side` wide, on whole
+// pixels of a screen with `dot` pixels to the unit.
+export global HeatSquares {
+    pure callback outline(shades: string, shade: int, pitch: float, side: float, dot: float) -> string;
+}
+
+// The colors of the days and of the bars beside them, all of the theme's
+// accent on the card's face, so every theme and the custom one has them.
+export global StatsColors {
+    pure function on-card(c: color, amount: float) -> color {
+        return Presets.mix(Theme.card-face, Theme.over(c, Theme.card-face), amount);
+    }
+    pure function full(level: int) -> color {
+        return level <= 0 ? on-card(Theme.p.text, 0.055)
+            : level == 1 ? on-card(Theme.p.accent, 0.25)
+            : level == 2 ? on-card(Theme.p.accent, 0.45)
+            : level == 3 ? on-card(Theme.p.accent, 0.72)
+            : Presets.mix(Theme.p.accent, Theme.p.accent-bright, 0.5);
+    }
+    public pure function day(level: int, faded: bool) -> color {
+        return faded ? on-card(full(level), 0.4) : full(level);
+    }
+    out property <color> bar: on-card(Theme.p.accent, 0.77);
+    out property <color> rest: on-card(Theme.p.text-muted, 0.5);
+    out property <color> hour: on-card(Theme.p.accent, 0.6);
+    out property <color> peak: full(4);
+}
+
+// "Less" to "More", the five levels between.
+export component HeatLegend {
+    property <length> square: 10px;
+    height: 10.5px * 1.4;
+    width: more.x + more.width;
+    less := Label {
+        x: 0;
+        y: 0;
+        width: self.preferred-width;
+        text: "Less";
+        font-size: 10.5px;
+        line-height: 1.4;
+        color: Theme.p.text-muted;
+        accessible-role: none;
+    }
+    for level in 5: Rectangle {
+        x: less.width + 6px + level * (root.square + 3px);
+        y: (root.height - root.square) / 2;
+        width: root.square;
+        height: root.square;
+        border-radius: 2px;
+        background: StatsColors.day(level, false);
+    }
+    more := Label {
+        x: less.width + 6px + 5 * (root.square + 3px) + 3px;
+        y: 0;
+        width: self.preferred-width;
+        text: "More";
+        font-size: 10.5px;
+        line-height: 1.4;
+        color: Theme.p.text-muted;
+        accessible-role: none;
+    }
+}
+
+export component HeatMap {
+    in property <int> weeks: 1;
+    // What is said of each day, a week after another from its Sunday; the
+    // last one is today.
+    in property <[string]> days;
+    // A digit a day: 0 none, 1 to 4 fewer to more; 5 more for a day the
+    // numbers beside the map leave out.
+    in property <string> shades;
+    in property <[HeatLabel]> months;
+    in property <string> label;
+    // As wide as it is given, up to this height.
+    in property <length> at-most: 400px;
+
+    // The names of the days left of the squares, the months' above them.
+    property <length> left: 30px;
+    property <length> above: 16px;
+    property <length> pitch: max(4px, min((root.width - root.left) / (root.weeks - 0.185), (root.at-most - root.above) / 6.815));
+    // A square's side, whole pixels of the screen, so all are alike; the
+    // squares stand on whole pixels too. The 0.01 (in `squares` as well)
+    // keeps a place halfway between two pixels from being one here and the
+    // other there.
+    property <float> dot: max(0.5, Theme.device-scale);
+    property <length> side: max(1px, floor(root.pitch * 0.815 / 1px * root.dot) * 1px / root.dot);
+    pure function at(n: int) -> length {
+        return round(n * root.pitch / 1px * root.dot - 0.01) * 1px / root.dot;
+    }
+    // A rectangle is drawn on whole pixels wherever it stands; a path is not.
+    pure function on-pixel(place: length) -> length {
+        return round(place / 1px * root.dot) * 1px / root.dot;
+    }
+    out property <length> natural-height: root.above + root.at(6) + root.side;
+
+    property <int> count: root.days.length;
+    // The day the keyboard stands on: so many before today.
+    property <int> back: 0;
+    property <int> chosen: max(0, root.count - 1 - root.back);
+    property <int> pointed: touch.over < root.count ? touch.over : -1;
+    property <int> shown: root.pointed >= 0 ? root.pointed : press.focus-visible && root.count > 0 ? root.chosen : -1;
+    property <string> said: root.shown >= 0 ? root.days[root.shown] : "";
+    property <length> shown-x: root.left + root.at(floor(max(0, root.shown) / 7));
+    property <length> shown-y: root.above + root.at(mod(max(0, root.shown), 7));
+    // What this map put in the tooltip, so it takes away only its own.
+    property <string> tipped;
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.count > 0 ? root.days[root.chosen] : "";
+    accessible-description: "Left and Right arrow keys move a week, Up and Down a day";
+    accessible-action-increment => { root.move(-1); }
+    accessible-action-decrement => { root.move(1); }
+    forward-focus: press;
+
+    // So many days further back; past an end it stays where it is.
+    function move(by: int) {
+        if root.back + by >= 0 && root.back + by < root.count {
+            root.back += by;
+        }
+    }
+    changed count => {
+        root.back = clamp(root.back, 0, max(0, root.count - 1));
+    }
+    changed said => {
+        if root.said != "" {
+            root.tipped = root.said;
+            Tip.text = root.said;
+            Tip.center-x = root.absolute-position.x + root.shown-x + root.side / 2;
+            // Near the right end a tooltip in the middle would leave the
+            // window: it opens leftward from the square there.
+            Tip.right = root.absolute-position.x + root.shown-x + root.side;
+            Tip.leftward = root.shown-x > root.width - 130px;
+            Tip.top = root.absolute-position.y + root.shown-y;
+            Tip.below = false;
+            Tip.bottom = root.absolute-position.y + root.shown-y + root.side;
+            Tip.shown = true;
+        } else if Tip.text == root.tipped {
+            Tip.shown = false;
+        }
+    }
+
+    for month in root.months: Label {
+        x: root.left + root.at(month.week);
+        y: 0;
+        width: self.preferred-width;
+        text: month.name;
+        font-size: 10.5px;
+        line-height: 1.3;
+        color: Theme.p.text-muted;
+        accessible-role: none;
+    }
+    for name[i] in ["Mon", "Wed", "Fri"]: Label {
+        x: 0;
+        y: root.above + root.at(2 * i + 1) + (root.side - self.height) / 2;
+        width: root.left - 4px;
+        height: 10.5px * 1.3;
+        text: name;
+        font-size: 10.5px;
+        line-height: 1.3;
+        color: Theme.p.text-muted;
+        accessible-role: none;
+    }
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        key(event) => {
+            if event.text == Key.LeftArrow {
+                root.move(7);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.move(-7);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                root.move(1);
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                root.move(-1);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.back = max(0, root.count - 1);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.back = 0;
+                return accept;
+            }
+            return reject;
+        }
+    }
+    for shade in 10: Path {
+        x: root.on-pixel(root.absolute-position.x + root.left) - root.absolute-position.x;
+        y: root.on-pixel(root.absolute-position.y + root.above) - root.absolute-position.y;
+        width: root.at(root.weeks - 1) + root.side;
+        height: root.at(6) + root.side;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        commands: HeatSquares.outline(root.shades, shade, root.pitch / 1px, root.side / 1px, root.dot);
+        fill: StatsColors.day(mod(shade, 5), shade >= 5);
+    }
+    if root.shown >= 0: Rectangle {
+        x: root.shown-x;
+        y: root.shown-y;
+        width: root.side;
+        height: root.side;
+        border-radius: root.side * 0.2;
+        border-width: root.pointed >= 0 ? Theme.hairline : 0px;
+        border-color: Theme.p.text;
+        FocusRing {
+            width: 100%;
+            height: 100%;
+            shown: root.pointed < 0;
+            radius: root.side * 0.2;
+        }
+    }
+    touch := TouchArea {
+        property <int> week: floor((self.mouse-x - root.left) / root.pitch);
+        property <int> day: floor((self.mouse-y - root.above) / root.pitch);
+        out property <int> over: self.has-hover && self.week >= 0 && self.week < root.weeks && self.day >= 0 && self.day < 7 ? self.week * 7 + self.day : -1;
+        clicked => {
+            if root.pointed >= 0 {
+                root.back = root.count - 1 - root.pointed;
+            }
+        }
+    }
+}
