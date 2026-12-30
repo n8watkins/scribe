@@ -123,9 +123,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemInformation",
     # COM kept loaded for the engine's microphone list (src/engine.rs).
     "Win32_System_Com",
-    # Free memory handed back once the window closed (src/heap.rs).
-    "Win32_System_Memory",
-    "Win32_System_SystemServices",
     "Wdk_System_SystemServices",
     # A proof run's keyboard hook on the UI thread (src/win.rs, `keys`).
     "Win32_System_Threading",

@@ -3175,8 +3175,6 @@ impl Inner {
         self.hits.borrow_mut().clear();
         self.drop_pages();
         self.dialog_waits.set(false);
-        // Once, when the pages' threads have let go of theirs too.
-        slint::Timer::single_shot(Duration::from_secs(1), crate::heap::give_back);
     }
 
     /// Hides the window to the tray whatever "Minimize to tray" says: the

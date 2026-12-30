@@ -89,37 +89,6 @@ pub fn live_bytes() -> usize {
     LIVE.load(Ordering::Relaxed)
 }
 
-/// Asks Windows to take back what its heaps keep of freed memory. The
-/// segment heap (the exe's manifest) does it by itself only bit by bit, so
-/// a closed window's memory stayed with Scribe in the tray. A refusal
-/// changes nothing.
-pub fn give_back() {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
-        use windows_sys::Win32::System::SystemServices::{
-            HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
-        };
-        let ask = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
-            Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
-            Flags: 0,
-        };
-        // SAFETY: no heap named means all of the process's; the structure
-        // and its size are the documented ones and are only read.
-        let done = unsafe {
-            HeapSetInformation(
-                core::ptr::null_mut(),
-                HeapOptimizeResources,
-                (&raw const ask).cast(),
-                size_of::<HEAP_OPTIMIZE_RESOURCES_INFORMATION>(),
-            )
-        };
-        if done == 0 {
-            log::debug!("Windows did not take the heaps' free memory back");
-        }
-    }
-}
-
 // ---- where the live count is: by size, and the large blocks ----
 //
 // For the memory proofs' reports (`heap detail`, `scripts/round_trips.ps1`):
@@ -373,14 +342,6 @@ pub fn detail() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn what_is_held_outlives_giving_the_rest_back() {
-        let kept: Vec<Vec<u8>> = (0..200).map(|n| vec![n; 5000]).collect();
-        drop(vec![1_u8; 1 << 20]);
-        give_back();
-        assert!((0..200).zip(&kept).all(|(n, v)| *v == vec![n; 5000]));
-    }
 
     #[test]
     fn the_count_follows_what_is_held() {
