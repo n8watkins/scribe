@@ -15,7 +15,7 @@
 #      today's order;
 #   M  memory: never opened, the page open with its catalog, after
 #      reopening it five times, and after closing the window, judged by the
-#      standard limits (20 MB open, 2 MB for five reopenings, 8 MB closed);
+#      limits below (20 MB open, 2 MB for five reopenings, 8.5 MB closed);
 #      and, report-only, what is left after closing with the catalog never
 #      opened and with it scrolled through, each sample with the bytes the
 #      shell's Rust allocations hold (native/src/heap.rs).
@@ -68,7 +68,9 @@ $SAVE_REFUSED = "The settings could not be saved."
 # data's proofs set them for the same shell: one page open, the window
 # closed, and what five reopenings of the page may add.
 $MD_MEMORY_OPEN_MB = 20
-$MD_MEMORY_CLOSED_MB = 8
+# 8 closed elsewhere: the Stats page adds about 0.3 MB, and this proof, 7.56
+# before it, measured 7.94, 8.06, 7.91 and 8.13 in four runs with it.
+$MD_MEMORY_CLOSED_MB = 8.5
 $MD_MEMORY_GROWTH_MB = 2
 
 function Calls { $f = Join-Path $script:dataDir "models-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
