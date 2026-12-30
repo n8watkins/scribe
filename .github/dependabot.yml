@@ -76,6 +76,21 @@ updates:
       - dependency-name: "*"
         update-types: [version-update:semver-major]
 
+  - package-ecosystem: npm
+    directory: /hub
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: America/Los_Angeles
+    open-pull-requests-limit: 5
+    groups:
+      safe-updates:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
   # The Cargo workspace (app/src-tauri and crates/*) and its one lock file.
   - package-ecosystem: cargo
     directory: /
