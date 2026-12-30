@@ -322,7 +322,11 @@ fn the_days_before_are_filled_in_once() {
         "not a sum"
     );
     assert_eq!(total(&stats, Kind::Sent), [("note", 1), ("text", 4)]);
-    assert!(total(&stats, Kind::Hour).contains(&("22", 1)));
+    // Of that evening only: the new one has the hour this test runs in.
+    let evening = |total: &&DayTotal| total.kind == Kind::Hour && total.day == day("2026-03-03");
+    let hours = stats.totals.iter().filter(evening);
+    let hours: Vec<_> = hours.map(|total| (&total.name[..], total.amount)).collect();
+    assert_eq!(hours, [("22", 1)]);
     assert_eq!(by_day(&stats, Kind::App), [(today, 1)]);
     core.shutdown();
 }
