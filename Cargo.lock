@@ -4241,7 +4241,6 @@ dependencies = [
  "scribe-ambient-audio",
  "scribe-ambient-store",
  "tempfile",
- "uuid",
 ]
 
 [[package]]
