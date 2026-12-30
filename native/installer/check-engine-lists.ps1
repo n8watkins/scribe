@@ -62,10 +62,10 @@ if (Compare-Object $wantExes $exes) {
   $failures.Add("hooks.nsh SCRIBE_NATIVE_ENGINE_EXES is $($exes -join ', '), not stage.ps1's engines $($wantExes -join ', ')")
 }
 
-# The other files an update sets aside first: the app and the models folder,
-# which stage.ps1 ships whole.
+# The other files an update sets aside first: the app, the third-party notices
+# and the models folder, which stage.ps1 ships whole.
 $others = @($eachFile | Where-Object { $_ -notlike "bin\windows\*" } | Sort-Object)
-$wantOthers = @('$SCRIBE_NATIVE_EXE') + @(Get-ChildItem (Join-Path $Repo "app/src-tauri/resources/models") -File | ForEach-Object { "models\$($_.Name)" }) | Sort-Object
+$wantOthers = @('$SCRIBE_NATIVE_EXE', 'THIRD-PARTY-NOTICES.txt') + @(Get-ChildItem (Join-Path $Repo "app/src-tauri/resources/models") -File | ForEach-Object { "models\$($_.Name)" }) | Sort-Object
 if (Compare-Object $wantOthers $others) {
   $failures.Add("hooks.nsh SCRIBE_NATIVE_EACH_FILE has $($others -join ', ') beside the engine files, not $($wantOthers -join ', ')")
 }

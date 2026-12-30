@@ -13,6 +13,8 @@
 # - resources: the speech engine files by name (the list release.yml copies
 #   and its smoke test checks) and the models folder, in today's layout.
 #   bin/windows/README.md, a repository placeholder, is not shipped.
+#   THIRD-PARTY-NOTICES.txt, the licenses of the libraries inside Scribe.exe
+#   that must come with it, is taken from the repository.
 #   scribe-mcp.exe, the program assistants start, goes beside Scribe.exe.
 # - createUpdaterArtifacts: false; signing is its own step afterwards, with
 #   `tauri signer sign`, as in release.yml.
@@ -77,6 +79,10 @@ foreach ($model in $models) {
   Copy-Item $model.FullName "$Out/resources/models/$($model.Name)"
   $resourceMap["resources/models/$($model.Name)"] = "models/$($model.Name)"
 }
+
+$notices = "THIRD-PARTY-NOTICES.txt"
+Copy-Item (Join-Path $tauriDir "resources/$notices") "$Out/resources/$notices"
+$resourceMap["resources/$notices"] = $notices
 
 # check-engine-lists.ps1 reads this name too.
 $mcpFile = "scribe-mcp.exe"
