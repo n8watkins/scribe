@@ -56,8 +56,9 @@ fn start() -> Moment {
 
 /// A store with a mix of everything, and what must survive in it.
 struct World {
-    folder: tempfile::TempDir,
+    /// Before the folder: Windows removes no file that is open.
     store: AmbientStore,
+    folder: tempfile::TempDir,
     /// The items to delete, and stretches of time.
     doomed: Vec<Item>,
     ranges: Vec<(Moment, Moment)>,
@@ -254,6 +255,73 @@ fn deleted_words_are_in_no_file() {
         }
         world.check(&world.store, world.folder.path());
     }
+}
+
+/// Titles and draft names are in small tables of their own. Set in any order,
+/// they make SQLite move rows between pages, which leaves copies behind.
+#[test]
+fn deleted_titles_and_draft_names_are_in_no_file() {
+    let mut rng = fastrand::Rng::with_seed(5);
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = AmbientStore::open(folder.path()).unwrap();
+    store
+        .conn
+        .pragma_update(None, "synchronous", "OFF")
+        .unwrap();
+    let mut talks = Vec::new();
+    for hour in 0..1600 {
+        let at = start() + TimeDelta::hours(hour);
+        let phrase = NewPhrase {
+            uuid: Uuid::from_u128(rng.u128(..)),
+            source: Source::Room,
+            started_at: at,
+            ended_at: at.to_utc(),
+            arrives: Arrival::Pending,
+            audio: None,
+        };
+        let Added::Kept(id) = store.add_phrase(&phrase).unwrap() else {
+            panic!()
+        };
+        talks.push((id, rng.u8(..4) == 0));
+    }
+    rng.shuffle(&mut talks);
+    let mut drafts = Vec::new();
+    for (id, gone) in &talks {
+        let letters = if *gone { GONE } else { STAYS };
+        let talk = store.phrase(*id).unwrap().unwrap().conversation.unwrap();
+        let count = rng.usize(1..30);
+        let title = words(&mut rng, letters, count);
+        store.set_title(talk, &title, TitleBy::Hand).unwrap();
+        if rng.u8(..8) == 0 {
+            let item = [Item::Phrase(*id)];
+            let draft = store.add_draft(&title, "", at_noon(), &item).unwrap();
+            if *gone {
+                drafts.push(draft);
+            }
+        }
+    }
+    assert!(!leftovers(folder.path()).is_empty());
+
+    let gone = talks.iter().filter(|(_, gone)| *gone);
+    let gone: Vec<Item> = gone.map(|(id, _)| Item::Phrase(*id)).collect();
+    let deletion = store.delete(What::Items(&gone), at_noon()).unwrap();
+    assert!(store.erase(deletion.unwrap().id).unwrap().finished);
+    for draft in drafts {
+        store.forget_draft(draft).unwrap();
+    }
+    assert!(store.drafts_to_settle().unwrap().is_empty());
+    assert_eq!(leftovers(folder.path()), []);
+    for (id, gone) in talks {
+        let talk = store.phrase(id).unwrap().and_then(|it| it.conversation);
+        assert_eq!(talk.is_none(), gone);
+        if let Some(talk) = talk {
+            assert!(store.conversation(talk).unwrap().unwrap().title.is_some());
+        }
+    }
+}
+
+fn at_noon() -> chrono::DateTime<Utc> {
+    start().to_utc() + TimeDelta::days(90)
 }
 
 /// The folder as a crash would leave it. Not the log's index, which SQLite

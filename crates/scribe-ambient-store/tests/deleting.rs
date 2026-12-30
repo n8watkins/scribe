@@ -398,8 +398,7 @@ fn a_file_someone_holds_is_erased_later_and_not_taken_in_again() {
     let held = Held::new(&audio);
     let erased = room.store.erase(deletion.id).unwrap();
     assert_eq!((erased.finished, erased.files_held), (false, 1));
-    assert!(!erased.log_held && !room.on_disk("turnips"));
-    assert!(audio.exists());
+    assert!(!erased.log_held && audio.exists());
 
     let mut room = room.restart();
     let recovered = room
@@ -408,6 +407,7 @@ fn a_file_someone_holds_is_erased_later_and_not_taken_in_again() {
         .unwrap();
     assert!(!recovered.erased && audio.exists());
     drop(held);
+    assert!(!room.on_disk("turnips"));
     assert!(room.store.finish_erasing().unwrap().finished);
     assert!(!audio.exists());
 }

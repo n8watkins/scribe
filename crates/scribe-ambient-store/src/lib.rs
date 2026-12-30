@@ -34,6 +34,8 @@ mod words;
 
 #[cfg(test)]
 mod erase_tests;
+#[cfg(test)]
+mod speed_tests;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
