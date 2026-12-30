@@ -171,13 +171,14 @@ Write-Json "devscen/$stablePath" (Feed "0.99.5" "files/tampered.exe" $sig)
 Write-Json "devscen/$devPath" (Feed "0.99.0" "files/devname.exe" $sigDevNamed)
 Set-PluginFeed (Feed "0.0.1" "files/setup.exe" $sig)
 
+Start-Watchdog $watchdogSeconds $stable.Folder, $dev.Folder
 $server = Start-FeedServer "ok/$stablePath"
 
 try {
   # ---- MSI ------------------------------------------------------------------
   Write-Host "Scenario: an MSI install links to the release"
-  $code = (Start-Process $msiexec -ArgumentList "/i `"$Msi98`" /quiet /norestart /l*v `"$env:RUNNER_TEMP\msi-install.log`"" -Wait -PassThru).ExitCode
-  Check "MSI: msiexec installs 0.98.0" ($code -eq 0) "(exit code $code)"
+  $result = Invoke-Limited $msiexec "/i `"$Msi98`" /quiet /norestart /l*v `"$env:RUNNER_TEMP\msi-install.log`"" -folders (Split-Path $msiExe)
+  Check "MSI: msiexec installs 0.98.0" $result.Ok $result.Detail
   Check "MSI: Scribe 0.98.0 is under Program Files" ((Version-Of $msiExe) -like "0.98.0*") "(is $(Version-Of $msiExe))"
   $offset = Log-Length $stable.Log
   $process = Start-App $msiExe "$base/ok"
@@ -190,8 +191,8 @@ try {
   Check "MSI: 0.99.0 is announced, not installed" ($null -ne $announced)
   Check-Unchanged "MSI" $process $msiExe (Version-Of $msiExe)
   Stop-Scribe
-  $code = (Start-Process $msiexec -ArgumentList "/x `"$Msi98`" /quiet /norestart" -Wait -PassThru).ExitCode
-  Check "MSI: msiexec uninstalls it" ($code -eq 0) "(exit code $code)"
+  $result = Invoke-Limited $msiexec "/x `"$Msi98`" /quiet /norestart" -folders (Split-Path $msiExe)
+  Check "MSI: msiexec uninstalls it" $result.Ok $result.Detail
   # The running MSI copy remembered its folder where the NSIS setup looks
   # for an earlier install (HKCU\Software\<publisher>\Scribe), which would
   # send the NSIS setup to Program Files; a fresh machine has no such key.
@@ -310,7 +311,7 @@ try {
     Start-Sleep -Seconds 1
   }
   Check "new to newer: status.json reports 0.99.0" ($statusVersion -like "0.99.0*") "(was '$statusVersion')"
-  $engines = @(Get-CimInstance Win32_Process -Filter "Name = 'whisper-server.exe' OR Name = 'scribe-parakeet.exe'" | Where-Object { $_.ParentProcessId -ne $relaunched.ProcessId })
+  $engines = @(Get-CimInstance Win32_Process -Filter "Name = 'whisper-server.exe' OR Name = 'scribe-parakeet.exe'" -OperationTimeoutSec 60 | Where-Object { $_.ParentProcessId -ne $relaunched.ProcessId })
   Check "new to newer: no speech engine is left from 0.98.0" ($engines.Count -eq 0) "($($engines.ProcessId -join ', '))"
   Remove-ItemProperty -LiteralPath $runKey -Name "Scribe" -ErrorAction SilentlyContinue
   Stop-Scribe
@@ -538,6 +539,7 @@ try {
   if ($env:GITHUB_STEP_SUMMARY) {
     @("## Native updater scenarios", "", "| Scenario | Outcome |", "|---|---|") + $summary | Add-Content $env:GITHUB_STEP_SUMMARY
   }
+  Stop-Watchdog
 }
 
 if ($failures.Count -gt 0) {
