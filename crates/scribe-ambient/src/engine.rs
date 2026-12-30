@@ -581,8 +581,10 @@ impl Engine {
     /// So that everything said until now is stored, and is not one phrase
     /// with what comes.
     pub(crate) fn cut(&self) {
-        // One that does not answer would hold up the dictation.
-        if lock(&self.shown).broken.is_none() {
+        // One that does not answer would hold up the dictation, and while the
+        // engine opens there is none yet: that is no failure.
+        let works = lock(&self.shown).broken.is_none() && lock(&self.ears).is_some();
+        if works {
             let _ = self.command(|ears| ears.cut());
         }
     }

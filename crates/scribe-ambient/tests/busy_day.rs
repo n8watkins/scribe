@@ -122,7 +122,11 @@ impl Day {
                 self.talk();
                 self.world.room().unplugged = false;
             }
-            193 => self.world.sleep(Duration::from_secs(120)),
+            193 => {
+                self.world.sleep(Duration::from_secs(120));
+                // The engine wakes up before anyone can press a key.
+                self.world.quiet(0.5);
+            }
             194 => self.restart(false),
             195..=197 => self.restart(true),
             _ => {

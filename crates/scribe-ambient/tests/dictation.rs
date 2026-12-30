@@ -8,7 +8,7 @@ use common::World;
 use scribe_ambient::{
     audio::Time,
     store::{NewDictation, SavedAs},
-    Dictated,
+    Dictated, Status,
 };
 
 #[test]
@@ -305,6 +305,28 @@ fn a_crash_during_a_dictation_is_settled_at_the_next_start() {
         assert_eq!(world.dictations(), dictations, "{point}");
         assert_eq!(world.talk(), talk, "{point}");
     }
+}
+
+/// Found by a busy day: settling the lost dictation at the start is no reason
+/// to think that the listening thread died.
+#[test]
+fn a_dictation_right_after_a_crash_in_another_one_is_cut_off_cleanly() {
+    let mut world = World::listening();
+    world.start_dictation("lost");
+    world.say(2.0);
+    world.crash();
+    world.quiet(3.0);
+    world.open();
+    assert_eq!(world.engine().status(), Status::Starting);
+    let before = world.say(0.8);
+    let from = world.start_dictation("one");
+    world.say(3.0);
+    world.save_dictation("one", from, world.now());
+    world.quiet(5.0);
+    world.catch_up();
+    assert_eq!(world.talk(), ["word1".to_string(), before]);
+    assert_eq!(world.dictations(), ["word3"]);
+    assert!(world.app.news.lock().unwrap().is_empty());
 }
 
 /// A phrase whose row was lost in the crash is found as a file after its
