@@ -260,6 +260,12 @@ def compare(before: dict, after: dict, label: str, newer: bool = False) -> None:
         if added:
             emit(None, f"{label}: settings the newer version added", ", ".join(added))
         b = {k: v for k, v in b.items() if k in a}
+        # So may a group of settings, as the hotkeys.
+        for name in [k for k in b if isinstance(a[k], dict) and isinstance(b[k], dict)]:
+            inner = sorted(set(b[name]) - set(a[name]))
+            if inner:
+                emit(None, f"{label}: {name} the newer version added", ", ".join(inner))
+                b[name] = {k: v for k, v in b[name].items() if k in a[name]}
     changed = [f"{k}: {short(a.get(k))} -> {short(b.get(k))}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
     emit(not changed, f"{label}: the settings are value for value as before", "; ".join(changed[:10]))
     ra, rb = before["settingsRows"], after["settingsRows"]

@@ -1245,6 +1245,12 @@ def window_class(hwnd: int) -> str:
     return kind.value
 
 
+def raise_window(hwnd: int) -> None:
+    """Puts a topmost window above the others that are, without the focus, so
+    that a click meant for it lands on it."""
+    user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013)  # no size, no move, no activation
+
+
 class Notepad(Target):
     """Windows' own Notepad on an empty file. Used like a Target."""
 
@@ -1268,6 +1274,11 @@ class Notepad(Target):
             return found and found[0]
 
         self.box = wait_until("Notepad's text", edit, 30)
+
+    def focus(self) -> None:
+        if not self.has_focus():
+            raise_window(self.form)
+        super().focus()
 
     def close(self) -> None:
         # Its process may be another than the one started; what is typed is
@@ -1296,6 +1307,7 @@ class Terminal:
     def focus(self) -> None:
         if self.has_focus():
             return
+        raise_window(self.form)
         user32.SetForegroundWindow(self.form)
         try:
             wait_until("", self.has_focus, timeout=1)
@@ -4608,6 +4620,12 @@ class Run:
             text_in(chat, audio_key, said["text"])
             self.shot("paste-again-audio-gone")
             check(len(log_lines("goes out as text, not as voice: Some(Gone)")) == gone + 1, "Scribe did not say that the audio is gone")
+        except Exception:
+            # The run's own picture comes once these windows are closed.
+            self.shot("paste-again-failed")
+            front = user32.GetForegroundWindow()
+            print(f"In front: {window_class(front)} {window_title(front)!r}; its focus: {window_class(focused_control(front) or 0)}")
+            raise
         finally:
             for app in opened:
                 app.close()

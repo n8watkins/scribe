@@ -101,12 +101,12 @@ $report = [ordered]@{
 # takes.
 $STAGE6_PAGES = @(
   @{ page = "Home"; proof = "home"; stops = 13; dialog = ""; before = "" }
-  @{ page = "History"; proof = "history"; stops = 95; dialog = "Clear all"; before = "" }
+  @{ page = "History"; proof = "history"; stops = 107; dialog = "Clear all"; before = "" }
   @{ page = "Transcribe a file"; proof = "transcribe"; stops = 2; dialog = ""; before = "" }
   @{ page = "Dictation"; proof = "dictation_page"; stops = 4; dialog = ""; before = "" }
   @{ page = "Words"; proof = "words"; stops = 21; dialog = "Format"; before = "" }
   @{ page = "Microphone"; proof = "microphone"; stops = 6; dialog = ""; before = "" }
-  @{ page = "Hotkeys"; proof = "hotkeys"; stops = 13; dialog = ""; before = "" }
+  @{ page = "Hotkeys"; proof = "hotkeys"; stops = 19; dialog = ""; before = "" }
   @{ page = "Your data"; proof = "your_data"; stops = 18; dialog = "Delete all history"; before = "" }
   @{ page = "Appearance"; proof = "appearance"; stops = 13; dialog = ""; before = "" }
   @{ page = "General"; proof = "general"; stops = 10; dialog = ""; before = "" }
