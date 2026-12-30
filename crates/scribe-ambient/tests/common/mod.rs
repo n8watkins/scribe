@@ -17,10 +17,10 @@ use scribe_ambient::{
     },
     store::{
         AmbientStore, Item, Keep, KeepFor, Moment, NewDictation, Phrase as Stored, SavedAs,
-        Timeline,
+        StretchKind, Timeline,
     },
-    App, Away, Dictated, Ears, Engine, Hire, MayListen, MicrophoneUser, News, NoText, OnEvent,
-    Parts, Phrase, Said, Speech, Stop,
+    About, App, Away, Dictated, Ears, Engine, Hire, MayListen, MicrophoneUser, News, NoText,
+    OnEvent, Parts, Phrase, Said, Speech, Stop,
 };
 
 #[path = "../../../scribe-ambient-audio/tests/common/mod.rs"]
@@ -58,6 +58,10 @@ pub struct TestApp {
     /// What it would answer about its dictations.
     pub dictations: Mutex<HashMap<String, Dictated>>,
     pub news: Mutex<Vec<News>>,
+    /// When the PC was last used, by the steady clock. `None`: all the time.
+    pub used: Mutex<Option<Duration>>,
+    /// How often that was asked.
+    pub looks: Mutex<usize>,
     room: Arc<Mutex<Room>>,
     clock: Arc<TestClock>,
 }
@@ -82,6 +86,13 @@ impl App for TestApp {
     fn dictation(&self, session: &str) -> Dictated {
         let dictations = self.dictations.lock().unwrap();
         dictations.get(session).cloned().unwrap_or(Dictated::Gone)
+    }
+
+    fn last_input(&self) -> Option<Duration> {
+        *self.looks.lock().unwrap() += 1;
+        let now = self.clock.now().steady;
+        let used = self.used.lock().unwrap().unwrap_or(now);
+        Some(now.saturating_sub(used))
     }
 
     fn tell(&self, news: News) {
@@ -221,6 +232,8 @@ pub struct World {
     pub away: Option<Away>,
     /// The other apps that have the microphone.
     pub users: Vec<MicrophoneUser>,
+    /// The setting of the away rule.
+    pub asks: bool,
     tenths: u64,
     count: usize,
 }
@@ -238,6 +251,8 @@ impl World {
             keep: Mutex::new(FOREVER),
             dictations: Mutex::default(),
             news: Mutex::default(),
+            used: Mutex::default(),
+            looks: Mutex::default(),
             room: Arc::clone(&room),
             clock: Arc::clone(&clock),
         });
@@ -255,6 +270,7 @@ impl World {
             busy: true,
             away: None,
             users: Vec::new(),
+            asks: true,
             tenths: 0,
             count: 0,
         };
@@ -279,6 +295,7 @@ impl World {
             rules: Rules::default(),
             away: self.away,
             microphone_users: self.users.clone(),
+            asks_when_away: self.asks,
         }
     }
 
@@ -390,16 +407,27 @@ impl World {
     pub fn say(&mut self, seconds: f64) -> String {
         self.count += 1;
         let word = format!("word{}", self.count);
+        self.speak(&word, seconds);
+        word
+    }
+
+    /// These words are said, or played by the speakers.
+    pub fn speak(&mut self, words: &str, seconds: f64) {
         let from = self.now();
         let to = Time(from.0 + (seconds * 1e6) as i64);
         self.speech.said.lock().unwrap().push(Word {
-            word: word.clone(),
+            word: words.into(),
             from,
             to,
         });
         let sound = noise(&mut self.dice, VOICE, seconds);
         self.play(&sound);
-        word
+    }
+
+    /// A key or the mouse. From the first one on, the PC is not in use all
+    /// the time any more.
+    pub fn touch(&self) {
+        *self.app.used.lock().unwrap() = Some(self.clock.now().steady);
     }
 
     /// Hours without a sound worth simulating: the PC sleeps.
@@ -442,7 +470,17 @@ impl World {
 
     /// The text thread's turn. Returns whether it did a phrase.
     pub fn make_text(&self) -> bool {
-        let next = self.other_store().next_pending().unwrap();
+        let store = self.other_store();
+        // As the engine does: first what may be an answer.
+        let asked = self.engine().question().and_then(|question| {
+            let by_voice = About::StillThere { by_voice: true };
+            (question.about == by_voice).then_some(question.since)
+        });
+        let answer = asked.and_then(|since| {
+            let since = moment(since).to_utc();
+            store.next_pending_since(since).unwrap()
+        });
+        let next = answer.or_else(|| store.next_pending().unwrap());
         *self.speech.next.lock().unwrap() = next.map(|phrase| span(&phrase));
         self.engine().make_text()
     }
@@ -520,10 +558,21 @@ impl World {
 
     /// The stretches without talk: why, and how many seconds, rounded.
     pub fn stretches(&self) -> Vec<(String, i64)> {
-        let stretches = self.timeline().stretches.into_iter().map(|stretch| {
+        let stretches = self.timeline().stretches.into_iter();
+        let stretches = stretches.filter_map(|stretch| {
             let length = stretch.ended_at.unwrap() - stretch.started_at;
             let seconds = (length.num_milliseconds() as f64 / 1e3).round() as i64;
-            (stretch.reason.unwrap().as_str().to_string(), seconds)
+            Some((stretch.reason?.as_str().to_string(), seconds))
+        });
+        stretches.collect()
+    }
+
+    /// The stretches of this kind, which lie over what was heard.
+    pub fn over_talk(&self, kind: StretchKind) -> Vec<(Time, Time)> {
+        let stretches = self.timeline().stretches.into_iter();
+        let stretches = stretches.filter(|one| one.kind == kind).map(|one| {
+            let end = one.ended_at.unwrap().timestamp_micros();
+            (Time(one.started_at.timestamp_micros()), Time(end))
         });
         stretches.collect()
     }

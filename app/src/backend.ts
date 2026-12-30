@@ -221,6 +221,8 @@ export type AppSettings = {
   modelSuggestionDismissed: boolean;
   /** All-day listening was set up. Only the native app has it. */
   listeningSetUp: boolean;
+  /** It asks whether anybody is still there. Only the native app does. */
+  listeningAsksWhenAway: boolean;
 };
 
 export type Transcript = {

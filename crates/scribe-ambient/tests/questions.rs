@@ -27,7 +27,7 @@ fn answer(world: &World, answer: Answer) {
 fn app(world: &World) -> Option<String> {
     match world.engine().question()?.about {
         About::Call { app } => Some(app),
-        About::Guest => panic!("it asks about a guest"),
+        other => panic!("it asks about {other:?}"),
     }
 }
 
@@ -495,6 +495,30 @@ fn a_dictation_works_in_every_state_and_changes_none() {
         // Listening did not hear it, so it is in History only.
         assert!(world.dictations().is_empty());
     }
+}
+
+/// The microphone closes the moment the app opens it, so nothing was heard of
+/// the call, and the dictation that begins there is the user's own.
+#[test]
+fn a_call_that_was_never_heard_erases_nothing() {
+    let mut world = World::listening();
+    let before = world.say(2.0);
+    world.quiet(5.0);
+    world.app_opens("Talk");
+    let from = world.start_dictation("one");
+    world.tell_users();
+    world.quiet(3.5);
+    let word = world.say(2.0);
+    world.app_closes("Talk");
+    world.tell_users();
+    world.quiet(4.0);
+    let to = world.now();
+    world.engine().dictation_stopped("one", to);
+    world.save_dictation("one", from, to);
+    world.quiet(3.0);
+    world.catch_up();
+    assert_eq!(world.dictations(), [word]);
+    assert_eq!(world.talk(), [before]);
 }
 
 /// A call begins in the middle of a dictation: the dictation goes on, and
