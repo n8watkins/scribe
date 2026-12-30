@@ -313,6 +313,8 @@ user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+# Without these, -1 (topmost) is passed as 32 bits and the call fails.
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, *[ctypes.c_int] * 4, wintypes.UINT]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindow.argtypes = [wintypes.HWND]
 user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
