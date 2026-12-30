@@ -101,6 +101,11 @@ pub fn usage(stats: &BasicStats) -> Read {
             match total.kind {
                 Kind::Words => total.amount = stats.words_today.into(),
                 Kind::Dictations => total.amount = stats.dictations_today.into(),
+                // As fast as Home says, so that today is no record.
+                Kind::SpokenMs => {
+                    let minutes = f64::from(stats.words_today) / stats.average_wpm.unwrap_or(148.0);
+                    total.amount = (minutes * 60_000.0) as u64;
+                }
                 _ => {}
             }
         }
