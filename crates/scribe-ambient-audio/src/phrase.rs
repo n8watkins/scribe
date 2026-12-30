@@ -391,9 +391,16 @@ fn names(folder: &Path) -> io::Result<Vec<String>> {
 /// The highest score of a saved phrase and how long it has a sure voice.
 fn scores(path: &Path, rules: &Rules, scorer: &mut dyn Scorer) -> io::Result<(f32, Duration)> {
     let sound = opus_file::read_phrase(path, opus_file::For::Text)?;
+    Ok(voice_in(&sound.samples, rules, scorer))
+}
+
+/// The voice detector's highest score in some sound at 16 kHz, and how long
+/// it was sure of a voice: many words from hardly any voice are ones the
+/// speech engine made up.
+pub fn voice_in(samples: &[f32], rules: &Rules, scorer: &mut dyn Scorer) -> (f32, Duration) {
     scorer.reset();
     let (mut peak, mut voice) = (0.0_f32, 0);
-    for part in sound.samples.chunks(WINDOW) {
+    for part in samples.chunks(WINDOW) {
         let mut window = [0.0; WINDOW];
         window[..part.len()].copy_from_slice(part);
         let score = scorer.score(&window);
@@ -403,7 +410,7 @@ fn scores(path: &Path, rules: &Rules, scorer: &mut dyn Scorer) -> io::Result<(f3
         }
     }
     scorer.reset();
-    Ok((peak, Duration::from_micros(samples_to_micros(voice) as u64)))
+    (peak, Duration::from_micros(samples_to_micros(voice) as u64))
 }
 
 #[cfg(test)]

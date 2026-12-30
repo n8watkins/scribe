@@ -66,6 +66,8 @@ pub const LATELY: TimeDelta = TimeDelta::hours(1);
 /// No phrase is longer. Listening cuts at 25 seconds; this only keeps the
 /// search for what overlaps a time range short.
 pub const LONGEST_PHRASE: TimeDelta = TimeDelta::hours(1);
+/// Dictation has its own limit; this only keeps out nonsense.
+pub const LONGEST_DICTATION: TimeDelta = TimeDelta::hours(24);
 
 /// An instant with the PC's offset from UTC at that moment.
 pub type Moment = DateTime<FixedOffset>;

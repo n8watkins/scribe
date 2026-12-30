@@ -36,7 +36,7 @@ pub use export::{export_wav, Exported, Part, LONGEST_SILENCE};
 pub use input::{Input, InputError, OpenInput, Sink};
 pub use listener::{Event, Gap, Listener, Reason, State};
 pub use opus_file::{read_phrase, For, Sound};
-pub use phrase::{recover, EndedBy, Phrase};
+pub use phrase::{recover, voice_in, EndedBy, Phrase};
 pub use service::{Service, ServiceError};
 pub use time::{Clock, Now, SystemClock, Time};
 

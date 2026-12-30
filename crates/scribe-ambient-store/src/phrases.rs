@@ -7,7 +7,8 @@ use uuid::Uuid;
 
 use crate::{
     erase, moment, ms, recover, talk, words, words::Words, AmbientStore, DeletionId, DictationId,
-    Error, Item, Moment, Phrase, PhraseId, Result, SavedAs, Source, State, LONGEST_PHRASE,
+    Error, Item, Moment, Phrase, PhraseId, Result, SavedAs, Source, State, LONGEST_DICTATION,
+    LONGEST_PHRASE,
 };
 
 /// How a phrase arrives.
@@ -260,12 +261,7 @@ impl AmbientStore {
         dictation: &NewDictation,
         phrases: &[PhraseId],
     ) -> Result<Added<DictationId>> {
-        // Dictation has its own limit; a day only keeps out nonsense.
-        check_times(
-            dictation.started_at,
-            dictation.ended_at,
-            TimeDelta::hours(24),
-        )?;
+        check_times(dictation.started_at, dictation.ended_at, LONGEST_DICTATION)?;
         let covered = self.write(|conn| cover(conn, dictation, phrases))?;
         match covered {
             Covered::Kept(id) => Ok(Added::Kept(id)),

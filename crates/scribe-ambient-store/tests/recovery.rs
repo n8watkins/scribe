@@ -3,7 +3,7 @@
 
 mod common;
 
-use chrono::{TimeDelta, Utc};
+use chrono::TimeDelta;
 use common::{at, utc, Room};
 use scribe_ambient_store::*;
 use uuid::Uuid;
@@ -160,12 +160,10 @@ fn quitting_before_the_time_to_undo_is_over_finishes_the_deletion() {
 fn a_stretch_told_twice_is_one() {
     let mut room = Room::new();
     let reason = Some(Reason::NotRunning);
-    for (to, ends) in [("09:05", "09:05"), ("09:07", "09:07"), ("09:06", "09:07")] {
-        let ended = room
-            .store
+    for to in ["09:05", "09:07", "09:06"] {
+        room.store
             .add_stretch(StretchKind::Gap, reason, at("09:00"), utc(to))
             .unwrap();
-        assert_eq!(ended, utc(ends));
     }
     let stretches = room.day().stretches;
     assert_eq!(stretches.len(), 1);
@@ -187,15 +185,16 @@ fn what_is_remembered_survives_a_restart() {
 }
 
 #[test]
-fn the_last_end_is_that_of_the_phrase_that_ended_last() {
+fn a_dictation_is_found_by_its_time_also_while_it_is_being_deleted() {
     let mut room = Room::new();
-    assert_eq!(
-        room.store.last_end().unwrap(),
-        None::<chrono::DateTime<Utc>>
-    );
-    for (from, seconds) in [("09:00", 40), ("09:00:10", 5), ("08:00", 10)] {
-        let phrase = room.phrase(at(from), seconds, Arrival::Held);
-        room.store.add_phrase(&phrase).unwrap();
-    }
-    assert_eq!(room.store.last_end().unwrap(), Some(utc("09:00:40")));
+    let id = room.dictate("h1", "09:00", "09:02", "a letter", &[]);
+    let over = |room: &Room, from, to| room.store.dictations_over(utc(from), utc(to)).unwrap();
+    let found = [(id, utc("09:00"), utc("09:02"))];
+    assert_eq!(over(&room, "09:01", "09:05"), found);
+    assert!(over(&room, "09:02", "09:05").is_empty());
+    assert!(over(&room, "08:00", "09:00").is_empty());
+    let deletion = room.delete(&[Item::Dictation(id)]);
+    assert_eq!(over(&room, "09:01", "09:05"), found);
+    let _ = room.store.erase(deletion.id).unwrap();
+    assert!(over(&room, "09:01", "09:05").is_empty());
 }

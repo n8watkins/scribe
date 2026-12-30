@@ -65,6 +65,11 @@ pub struct Service {
     over: Receiver<()>,
     /// Goes up with everything the thread does.
     turns: Arc<AtomicU64>,
+    /// Commands it was given, and how many of them it has done.
+    given: AtomicU64,
+    done: Arc<AtomicU64>,
+    /// The last command nobody waited for any longer.
+    late: AtomicU64,
     /// Where the last checks found it, and how many of them.
     checked: Mutex<(u64, u32)>,
     patience: Duration,
@@ -82,13 +87,15 @@ impl Service {
         let (alive, over) = bounded::<()>(0);
         let turns = Arc::new(AtomicU64::new(0));
         let turn = Arc::clone(&turns);
+        let done = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&done);
         let thread = thread::Builder::new()
             .name("scribe-ambient".to_string())
             .spawn(move || {
                 let _alive = alive;
                 loop {
                     turn.fetch_add(1, Ordering::Relaxed);
-                    let done = match received.recv_timeout(EVERY) {
+                    let waits = match received.recv_timeout(EVERY) {
                         Ok((command, done)) => {
                             match command {
                                 Command::Start => listener.start(),
@@ -110,8 +117,9 @@ impl Service {
                         }
                     };
                     listener.events().into_iter().for_each(&mut on_event);
-                    if let Some(done) = done {
-                        let _ = done.send(());
+                    if let Some(waits) = waits {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        let _ = waits.send(());
                     }
                 }
             })?;
@@ -120,6 +128,9 @@ impl Service {
             thread: Some(thread),
             over,
             turns,
+            given: AtomicU64::new(0),
+            done,
+            late: AtomicU64::new(0),
             checked: Mutex::new((0, 0)),
             patience: PATIENCE,
         })
@@ -151,12 +162,15 @@ impl Service {
         self.run(Command::Wake)
     }
 
-    /// Whether the thread still works. Call it about once a second; it never
-    /// waits. A listener that hangs reports nothing, so without this its last
-    /// state would be shown for good.
+    /// Whether the thread still works and has done what it was asked. Call it
+    /// about once a second; it never waits. A listener that hangs reports
+    /// nothing, so without this its last state would be shown for good.
     pub fn check(&self) -> Result<(), ServiceError> {
         if self.thread.as_ref().is_none_or(JoinHandle::is_finished) {
             return Err(ServiceError::Gone);
+        }
+        if self.done.load(Ordering::SeqCst) < self.late.load(Ordering::SeqCst) {
+            return Err(ServiceError::Stuck);
         }
         let turn = self.turns.load(Ordering::Relaxed);
         let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
@@ -173,13 +187,19 @@ impl Service {
     fn run(&self, command: Command) -> Result<(), ServiceError> {
         let (done, finished) = bounded(1);
         let commands = self.commands.as_ref().ok_or(ServiceError::Gone)?;
+        // The engine gives one command at a time, so they are done in the
+        // order of their numbers.
+        let number = self.given.fetch_add(1, Ordering::SeqCst) + 1;
         commands
             .send((command, done))
             .map_err(|_| ServiceError::Gone)?;
         finished
             .recv_timeout(self.patience)
             .map_err(|error| match error {
-                RecvTimeoutError::Timeout => ServiceError::Stuck,
+                RecvTimeoutError::Timeout => {
+                    self.late.fetch_max(number, Ordering::SeqCst);
+                    ServiceError::Stuck
+                }
                 RecvTimeoutError::Disconnected => ServiceError::Gone,
             })
     }
@@ -271,8 +291,7 @@ mod tests {
         assert_eq!(service.start(), Ok(()));
         assert_eq!(service.check(), Ok(()));
         assert_eq!(service.stop(Reason::Paused), Err(ServiceError::Stuck));
-        let checks: Vec<_> = (0..=STUCK_AFTER).map(|_| service.check()).collect();
-        assert_eq!(checks.last(), Some(&Err(ServiceError::Stuck)));
+        assert_eq!(service.check(), Err(ServiceError::Stuck));
         // It is let go after all: the thread catches up, and is closed.
         drop(let_go);
         while service.check().is_err() {

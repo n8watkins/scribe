@@ -212,6 +212,30 @@ fn a_phrase_can_be_had_at_any_moment_without_losing_a_sample() {
     assert_eq!(joined, sound);
 }
 
+#[test]
+fn a_cut_in_silence_keeps_the_next_phrase_on_its_side() {
+    // Someone spoke before it, just now or a while ago.
+    for pause in [0.3, 5.0] {
+        let mut dice = Dice(5);
+        let mut cutter = Cutter::new(Rules::default());
+        let mut phrases = Phrases::default();
+        let mut cuts = Vec::new();
+        let mut before = noise(&mut dice, VOICE, 1.0);
+        before.extend(noise(&mut dice, ROOM, pause));
+        cutter.push(&before, &mut ByLoudness, &mut cuts);
+        cutter.end_phrase(&mut cuts);
+        let mut after = noise(&mut dice, ROOM, 0.1);
+        after.extend(noise(&mut dice, VOICE, 0.3));
+        cutter.push(&after, &mut ByLoudness, &mut cuts);
+        cutter.finish(&mut ByLoudness, &mut cuts);
+        phrases.take(cuts);
+        assert_eq!(phrases.done.len(), 2);
+        let asked = seconds(before.len() as u64);
+        let next = seconds(phrases.done[1].ended.start);
+        assert!((asked - 0.24..asked).contains(&next), "{next} for {asked}");
+    }
+}
+
 /// The repo's clips, with room noise in between.
 fn an_evening() -> Vec<f32> {
     let mut dice = Dice(11);

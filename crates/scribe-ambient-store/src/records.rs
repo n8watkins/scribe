@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{
     erase, ms, stored_as_text, talk, AmbientStore, DeletionId, DictationId, DraftId, Error, Item,
-    Moment, Result, Stretch, StretchId, LONGEST_PHRASE,
+    Moment, Result, Stretch, StretchId, LONGEST_DICTATION,
 };
 
 stored_as_text!(
@@ -94,14 +94,14 @@ impl AmbientStore {
 
     /// Notes a stretch that is over, in one write. A stretch of this kind
     /// that began at the same moment is the same one, told again after a
-    /// crash; it ends at the later of the two ends. Returns when it ended.
+    /// crash; it ends at the later of the two ends.
     pub fn add_stretch(
         &mut self,
         kind: StretchKind,
         reason: Option<Reason>,
         from: Moment,
         to: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>> {
+    ) -> Result<()> {
         let (started_at, offset) = talk::columns(from);
         self.write(|conn| {
             let known: Option<(i64, Option<i64>)> = conn
@@ -124,7 +124,7 @@ impl AmbientStore {
                     params![kind, reason, started_at, ended_at, offset],
                 )?,
             };
-            Ok(DateTime::from_timestamp_millis(ended_at).unwrap_or(to))
+            Ok(())
         })
     }
 
@@ -155,15 +155,35 @@ impl AmbientStore {
             .optional()?)
     }
 
-    /// When the last phrase that is stored ended, whatever became of it.
-    pub fn last_end(&self) -> Result<Option<DateTime<Utc>>> {
-        let end: Option<i64> = self.conn.query_row(
-            "SELECT max(ended_at) FROM segments
-             WHERE started_at >= (SELECT max(started_at) FROM segments) - ?1",
-            [LONGEST_PHRASE.num_milliseconds()],
-            |row| row.get(0),
-        )?;
-        Ok(end.and_then(DateTime::from_timestamp_millis))
+    /// The dictations that overlap a stretch of time, with their start and
+    /// end, for a phrase that arrives after they were stored. Also ones that
+    /// are being deleted: the phrase then goes, or comes back, with them.
+    pub fn dictations_over(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<(DictationId, DateTime<Utc>, DateTime<Utc>)>> {
+        let time = |row: &rusqlite::Row<'_>, column| {
+            let at = DateTime::from_timestamp_millis(row.get(column)?);
+            Ok::<_, rusqlite::Error>(at.unwrap_or_default())
+        };
+        let found = self
+            .conn
+            .prepare_cached(
+                "SELECT id, started_at, ended_at FROM spans
+                 WHERE kind = 'dictation' AND started_at < ?2 AND ended_at > ?1
+                   AND started_at > ?3 ORDER BY started_at, id",
+            )?
+            .query_map(
+                [
+                    ms(from),
+                    ms(to),
+                    ms(from) - LONGEST_DICTATION.num_milliseconds(),
+                ],
+                |row| Ok((DictationId(row.get(0)?), time(row, 1)?, time(row, 2)?)),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(found)
     }
 
     /// The stretches that have not ended: after a crash, the app ends them or
