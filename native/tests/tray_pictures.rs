@@ -257,6 +257,10 @@ fn a_size_windows_never_asks_for_is_brought_to_the_nearest_drawn_one() {
     assert_eq!(draw(Look::new(256, false, Mark::None)).len(), 64 * 64 * 4);
 }
 
+fn pixels(picture: &[u8]) -> impl Iterator<Item = &[u8; 4]> {
+    picture.as_chunks::<4>().0.iter()
+}
+
 /// Every mark is there at every size, in its own color, touches the corner
 /// and leaves most of the microphone; and no two are alike without color.
 #[test]
@@ -268,19 +272,18 @@ fn every_mark_has_a_shape_of_its_own_at_every_size() {
             for mark in MARKS {
                 let picture = draw(Look::new(size, light, mark));
                 let ink = &plain[..3];
-                let is_mark = |pixel: &[u8]| pixel[3] > 0 && &pixel[..3] != ink;
-                let covered = picture.chunks_exact(4).filter(|p| is_mark(p)).count() as u32;
+                let is_mark = |pixel: &[u8; 4]| pixel[3] > 0 && &pixel[..3] != ink;
+                let covered = pixels(&picture).filter(|p| is_mark(p)).count() as u32;
                 assert!(covered * 16 >= size * size, "{mark:?} at {size}: {covered}");
                 let left = |picture: &[u8]| -> u32 {
-                    let pixels = picture.chunks_exact(4).filter(|p| &p[..3] == ink);
-                    pixels.map(|p| u32::from(p[3])).sum()
+                    let plain = pixels(picture).filter(|p| &p[..3] == ink);
+                    plain.map(|p| u32::from(p[3])).sum()
                 };
                 let share = left(&picture) as f32 / left(&plain) as f32;
                 assert!(share > 0.45, "{mark:?} at {size} leaves {share}");
                 let last_row = (size * (size - 1) * 4) as usize;
-                assert!(picture[last_row..].chunks_exact(4).any(is_mark));
-                let shape: Vec<u8> = picture
-                    .chunks_exact(4)
+                assert!(pixels(&picture[last_row..]).any(is_mark));
+                let shape: Vec<u8> = pixels(&picture)
                     .map(|p| if is_mark(p) { p[3] } else { 0 })
                     .collect();
                 shapes.push((mark, shape));

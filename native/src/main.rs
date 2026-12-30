@@ -541,9 +541,10 @@ fn launch_setup(pending: updates::PendingInstall) -> Result<(), String> {
     updates::launch_pending_logged(pending, LogPaths::ByKind)
 }
 
-/// The pill, the listening mark and the tray icon, ended when `run` returns on any path. The
-/// process ends with `exit`, which runs no thread-local destructor, so the
-/// tray icon is taken out here, or Windows would keep a dead one.
+/// The pill, the listening mark and the tray icon, ended when `run` returns
+/// on any path. The process ends with `exit`, which runs no thread-local
+/// destructor, so the tray icon is taken out here, or Windows would keep a
+/// dead one.
 struct Surfaces;
 
 impl Drop for Surfaces {
