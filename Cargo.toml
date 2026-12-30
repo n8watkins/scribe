@@ -15,6 +15,14 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = "none"
 
+# The voice detector and the sound encoder work through every sample; without
+# optimization a debug build, or a test of a whole day, can't keep up.
+[profile.dev.package.scribe-ambient-audio]
+opt-level = 3
+
+[profile.dev.package.opusic-sys]
+opt-level = 3
+
 [profile.test]
 debug = "line-tables-only"
 
