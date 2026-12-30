@@ -416,15 +416,6 @@ jobs:
           }
           if ($failures.Count) { throw "$($failures.Count) check(s) failed: $($failures -join '; ')" }
 
-      # TEMPORARY, removed before review.
-      - name: The held file on a clean machine
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          ./.github/scripts/early-exit-probe.ps1 -Mode forced -OldSetup "${{ steps.old.outputs.tauri_setup }}" -Setups "${{ steps.bundle.outputs.setup }}"
-          Remove-Item "$env:APPDATA\com.natkins.scribe", "$env:LOCALAPPDATA\com.natkins.scribe" -Recurse -Force -ErrorAction SilentlyContinue
-
       # Runs even when the script comparison above fails, so one run
       # reports both.
       - name: Install over the old releases, launch, uninstall
@@ -450,14 +441,6 @@ jobs:
           -Staged "$env:RUNNER_TEMP\native-bundle"
           -EarlierMsi "${{ steps.earlier.outputs.msi }}"
           -EarlierMcp "${{ steps.earlier.outputs.mcp }}"
-
-      # TEMPORARY, removed before review (.github/scripts/early-exit-probe.ps1).
-      - name: The setup that ended early, many times
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        timeout-minutes: 30
-        shell: pwsh
-        run: |
-          ./.github/scripts/early-exit-probe.ps1 -Mode forced -OldSetup "${{ steps.old.outputs.tauri_setup }}" -Setups "${{ steps.bundle.outputs.setup }}"
 
       - name: Collect logs
         if: ${{ !cancelled() }}
