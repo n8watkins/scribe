@@ -1,0 +1,31 @@
+[package]
+name = "scribe-ambient-audio"
+# Not the app's version: nothing reads this one.
+version = "0.1.0"
+description = "The sound side of Scribe's all-day listening: a microphone stream becomes saved phrases."
+authors = ["Nat Atkins"]
+license = "MIT"
+edition = "2021"
+publish = false
+
+# No scribe-core here: this crate compiles and tests on its own, and what it
+# hands out is plain data.
+[dependencies]
+log = "0.4"
+# The folder a phrase goes in is named after the local day.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4"] }
+crossbeam-channel = "0.5"
+hound = "3.5"
+# The same versions scribe-core uses, so the tree holds one copy of each.
+rubato = "0.15"
+cpal = "0.15"
+# libopus itself (BSD-3-Clause), built from the source in opusic-sys with
+# CMake, which the speech engine's build already needs. No default feature
+# brings its neural network parts in. The container (Ogg) is src/ogg.rs.
+opus = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+# Another reader of Ogg files than ours, to check what we write.
+ogg = "0.9"

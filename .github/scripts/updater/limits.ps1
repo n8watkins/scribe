@@ -79,8 +79,11 @@ function Format-ProcessTree($list, [datetime] $since) {
   $lines -join "`n"
 }
 
+# Ends them, and waits until they are gone: Windows ends a program a moment
+# after it is told to.
 function Stop-Known($running) {
   foreach ($one in $running) { try { Stop-Process -Id $one.Id -Force -ErrorAction Stop } catch { } }
+  foreach ($one in $running) { Wait-Process -Id $one.Id -Timeout 10 -ErrorAction SilentlyContinue }
 }
 
 # Runs $file and waits up to $seconds for it to end, then up to $after seconds

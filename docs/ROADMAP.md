@@ -149,7 +149,7 @@ The voice detector is Silero, which Scribe already ships but starts as a separat
 - **Falling behind is safe.** Phrases wait on disk in order. The Timeline shows "Text is 4 min behind", and nothing is dropped.
 - **Background failures stay in the background.** Three in a row pause listening's text for 10 minutes. They never switch off dictation's fast engine.
 - **Invented text is hidden, not deleted.** Whisper can make up "Thank you" on near-silence. Scribe hides silence phrases with under half a second of voice, long repeats, and echoes of its own prompt. The audio stays.
-- **Dictated words show up once.** Phrases spoken during a dictation are held. If the dictation is saved to History, the Timeline shows it once, with the dictation's text and listening's own audio, so History's 30-day cleanup doesn't remove it. If the dictation is cancelled, the phrases become normal talk.
+- **Dictated words show up once.** Phrases spoken during a dictation are held. If the dictation is saved to History, as text, a note or pasted audio, the Timeline shows it once, with the dictation's text and listening's own audio, so History's 30-day cleanup doesn't remove it. If the dictation is cancelled, the phrases become normal talk.
 - **Recording a sound file still works.** Dictation and voice pasting write their own WAV file from their own microphone stream. Listening never opens, cuts or renames that file.
 
 ### Grouping into conversations
@@ -198,6 +198,13 @@ A phrase is always in one of seven states: `pending`, `held` (during a dictation
 - **Edit:** your correction becomes what search and Claude see. The original wording is kept, and **Restore original** brings it back.
 - **Export:** any selection or conversation to Markdown, with audio if you want it. The audio is one WAV file: the phrases joined in order, with long silences shortened.
 
+### Making a note from a conversation
+
+**Make a note** copies the text of the selected phrases into a new note in History, with the time they were said.
+The note is a copy: it follows the notes timer, goes wherever your other notes go, and stays when the Timeline part is deleted, unless you delete both.
+The audio stays in the Timeline.
+Private phrases are left out, and Scribe says how many.
+
 ### Deleting
 
 There is one delete action for every case, from one phrase to "last 10 minutes".
@@ -207,6 +214,11 @@ There is one delete action for every case, from one phrase to "last 10 minutes".
 3. Scribe erases the audio, text, search entries, automatic titles and unchanged drafts made from them. Quitting early finishes the job.
 4. It offers to delete drafts you edited and dictations from the same minutes, since those are separate.
 5. It tells you what it cannot recall, such as "Part of this went to Claude at 14:02".
+
+**Deleting in History never touches the Timeline by itself.**
+When you delete a dictation or a note that the Timeline also has, the confirmation shows a box, "Also delete it from the Timeline", which is not ticked.
+A setting changes that for good: **Ask** (the default), **Never** or **Always**.
+History's own timers never ask and never touch the Timeline, which has its own **Keep** setting.
 
 Crash recovery checks `deletions` first, so an audio file that was locked during a delete is erased, not transcribed again.
 
@@ -277,7 +289,11 @@ The screen always shows what the microphone is really doing. Paused and Away clo
 
 ### Your controls
 
-- **Pause or resume:** `Ctrl+Alt+L`, the tray, or a click on the mark. Pause for 15 minutes, an hour, or until you resume.
+- **On or off:** `Ctrl+Alt+L`, the tray, or a click on the mark. One press closes the microphone, the next opens it again. Off this way is the Paused state, and it stays off after a restart until you turn it back on.
+  - Before setup is finished, the key opens setup and records nothing.
+  - While the guest check waits, the key brings its question back. It never answers it.
+  - It works during a dictation too, and doesn't touch the dictation.
+- **Off for a while:** the tray also offers 15 minutes or an hour, after which listening comes back by itself.
 - **Someone's here:** starts the guest check from the tray or the Timeline.
 - **Delete the last 10 minutes:** `Ctrl+Alt+Backspace`, with a 10-second undo.
 - **Private:** mark a phrase, a selection or a whole conversation. Private text never goes to Claude, workflows or backup, but you can still search and play it.
@@ -327,7 +343,7 @@ Scribe is used in many places, so the notice users see stays general rather than
 | Listening, searching, playing, editing, exporting | Nothing |
 | **Write it up**, or a workflow you approved | The text of that selection |
 | Claude reads through a tool | The text it asked for, within the level you set |
-| Scribe's GitHub backup | Nothing from listening |
+| Scribe's GitHub backup | Nothing from listening, except parts you turned into a note |
 | Calls through a special number (optional, later) | Audio is held by that company too |
 
 ## Screens
@@ -350,7 +366,8 @@ v 14:02-14:31  "so the article idea is"        29 min   [Write it up]
      [ ] 14:03:05  Hang on, the door.                    [Play] [Edit]
 -  14:31-14:50  Not listening: PC locked
 -----------------------------------------------------------------------
-2 phrases  [Write it up] [Copy] [Export] [Private] [Split here] [Delete]
+2 phrases  [Write it up] [Make a note] [Copy] [Export]
+           [Private] [Split here] [Delete]
 ```
 
 **Listening** is the settings page, after Microphone:
@@ -364,6 +381,7 @@ v 14:02-14:31  "so the article idea is"        29 min   [Write it up]
 | When I'm not using the PC | Ask, then pause |
 | Save audio | On |
 | Keep text and audio | Forever |
+| When I delete a dictation or note, delete the Timeline's copy | Ask, with the box not ticked |
 | Claude can read | Asked during setup |
 | Offer to act when a conversation ends (stage 3) | On, asks each time |
 | Delete all listening data | Asks first |
@@ -398,7 +416,7 @@ Scribe can already back up notes to a private GitHub repo, as one Markdown file 
 - **Text only.** Audio stays on the device that recorded it.
 - **Limited sign-in.** The phone gets access to the notes repo only.
 
-The text is stored on GitHub, and a deleted note stays in the repo's history. All-day listening is never sent there.
+The text is stored on GitHub, and a deleted note stays in the repo's history. All-day listening is never sent there, except parts you turned into a note.
 
 ### Reading notes with an assistant
 
@@ -556,6 +574,10 @@ The database, capture, voice detection, text queue, setup notice, states, pause,
 
 - [ ] A full day runs with less than 25 MB of extra memory and no lost stretches without a reason
 - [ ] Dictation works in every state and never changes the listening state
+- [ ] `Ctrl+Alt+L` turns listening off and on in any app and during a dictation, and with it off and no dictation running, Windows shows that Scribe isn't using the microphone
+- [ ] `Ctrl+Alt+L` never starts listening before setup is finished or while the guest check waits
+- [ ] With listening on, a dictation, a note and pasted audio each appear once in the Timeline
+- [ ] Deleting a note in History without ticking the box leaves the Timeline as it was; with the box ticked, its words are in neither place
 - [ ] 45 minutes of sofa talk with one "keep listening" is captured in full
 - [ ] Ending Scribe mid-sentence loses about one second, and the phrase gets its text after restart
 - [ ] Unplugging the microphone shows Problem within 5 seconds, and plugging it in resumes without a click
