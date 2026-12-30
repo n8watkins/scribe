@@ -189,7 +189,11 @@ fn a_dictation_is_found_by_its_time_also_while_it_is_being_deleted() {
     let mut room = Room::new();
     let id = room.dictate("h1", "09:00", "09:02", "a letter", &[]);
     let over = |room: &Room, from, to| room.store.dictations_over(utc(from), utc(to)).unwrap();
-    let found = [(id, utc("09:00"), utc("09:02"))];
+    let found = [DictationSpan {
+        id,
+        started_at: utc("09:00"),
+        ended_at: utc("09:02"),
+    }];
     assert_eq!(over(&room, "09:01", "09:05"), found);
     assert!(over(&room, "09:02", "09:05").is_empty());
     assert!(over(&room, "08:00", "09:00").is_empty());

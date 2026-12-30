@@ -39,6 +39,14 @@ stored_as_text!(
     }
 );
 
+/// When a dictation on the Timeline was said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DictationSpan {
+    pub id: DictationId,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+}
+
 /// A file that was written from phrases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
@@ -155,18 +163,14 @@ impl AmbientStore {
             .optional()?)
     }
 
-    /// The dictations that overlap a stretch of time, with their start and
-    /// end, for a phrase that arrives after they were stored. Also ones that
-    /// are being deleted: the phrase then goes, or comes back, with them.
+    /// The dictations that overlap a stretch of time, for a phrase that
+    /// arrives after they were stored. Also ones that are being deleted: the
+    /// phrase then goes, or comes back, with them.
     pub fn dictations_over(
         &self,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
-    ) -> Result<Vec<(DictationId, DateTime<Utc>, DateTime<Utc>)>> {
-        let time = |row: &rusqlite::Row<'_>, column| {
-            let at = DateTime::from_timestamp_millis(row.get(column)?);
-            Ok::<_, rusqlite::Error>(at.unwrap_or_default())
-        };
+    ) -> Result<Vec<DictationSpan>> {
         let found = self
             .conn
             .prepare_cached(
@@ -180,7 +184,14 @@ impl AmbientStore {
                     ms(to),
                     ms(from) - LONGEST_DICTATION.num_milliseconds(),
                 ],
-                |row| Ok((DictationId(row.get(0)?), time(row, 1)?, time(row, 2)?)),
+                |row| {
+                    let time = |at| DateTime::from_timestamp_millis(at).unwrap_or_default();
+                    Ok(DictationSpan {
+                        id: DictationId(row.get(0)?),
+                        started_at: time(row.get(1)?),
+                        ended_at: time(row.get(2)?),
+                    })
+                },
             )?
             .collect::<rusqlite::Result<_>>()?;
         Ok(found)

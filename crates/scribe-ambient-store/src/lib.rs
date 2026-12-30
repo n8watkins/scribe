@@ -47,7 +47,7 @@ use rusqlite::{Connection, TransactionBehavior};
 pub use erase::{Deletion, Erased, HistoryCopy, Keep, KeepFor, What};
 pub use phrases::{Added, Arrival, Behind, NewDictation, NewPhrase, Outcome};
 pub use read::{Conversation, Dictation, Found, NoteText, Phrase, Search, Stretch, Timeline};
-pub use records::{Disclosure, Draft, Reason, StretchKind};
+pub use records::{DictationSpan, Disclosure, Draft, Reason, StretchKind};
 pub use recover::{audio_path, Recovered};
 pub use talk::TitleBy;
 
