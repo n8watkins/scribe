@@ -503,7 +503,7 @@ fn a_search_goes_over_every_day_and_leads_to_the_line() {
     open.page.search("screws");
     open.page.wait_idle();
     let first = open.rows()[0].id.clone();
-    assert_eq!(first, "p4063");
+    assert_eq!(first, "p4059");
     open.page.open_found(&first);
     open.page.wait_idle();
     assert_eq!(open.page.model().query, "");

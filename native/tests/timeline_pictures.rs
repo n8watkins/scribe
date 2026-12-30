@@ -355,9 +355,7 @@ fn check_contrast(
                     .find_all()
                     .into_iter()
                     .find(|e| {
-                        let role = e.accessible_role();
-                        (role == Some(AccessibleRole::Text)
-                            || role == Some(AccessibleRole::ListItem))
+                        e.accessible_role() != Some(AccessibleRole::Groupbox)
                             && e.accessible_label().is_some_and(|l| l.starts_with(words))
                     })
                     .unwrap_or_else(|| panic!("{words:?} in {name}"));

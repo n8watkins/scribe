@@ -166,7 +166,7 @@ component Words {
     max-height: self.min-height;
     horizontal-stretch: 1;
     min-width: 40px;
-    accessible-role: text;
+    accessible-role: AccessibleRole.text;
     accessible-label: root.text;
     label := WrapLabel {
         x: 0px;
@@ -1149,7 +1149,7 @@ component TickedBar {
                 min-width: self.preferred-width;
                 text: TimelineData.ticked;
                 font-weight: Theme.weight-bold;
-                accessible-role: text;
+                accessible-role: AccessibleRole.text;
                 accessible-label: self.text + " selected";
                 accessible-live-region: polite;
             }
@@ -1255,7 +1255,7 @@ export component TimelinePage {
                         text: TimelineData.cut;
                         font-size: Theme.text-button;
                         color: Theme.p.text-muted;
-                        accessible-role: text;
+                        accessible-role: AccessibleRole.text;
                         accessible-label: self.text;
                     }
                 }
