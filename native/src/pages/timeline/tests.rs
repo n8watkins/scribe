@@ -161,7 +161,7 @@ fn long_text_is_cut_after_a_word() {
 #[test]
 fn the_header_says_why_and_never_marks_two_things_alike() {
     let mut open = open(Scene::Day);
-    let mut header = |name: &str| {
+    let header = |name: &str| {
         open.engine.set_now(now_named(name).unwrap());
         open.page.refresh();
         open.page.wait_idle();
