@@ -85,8 +85,9 @@ pub enum Line {
 /// the same while the state changes: only words and what can be clicked do.
 pub fn listening_menu(shown: &Shown) -> Vec<Line> {
     let item = |action, enabled| Line::Item { action, enabled };
-    // Off there is nothing to pause, and a question comes first.
-    let may_pause = matches!(shown.main, Main::Pause | Main::Resume);
+    // Off there is nothing to pause, and a question that keeps the microphone
+    // closed comes first.
+    let may_pause = matches!(shown.main, Main::Pause | Main::Resume | Main::KeepListening);
     let mut more = vec![
         item(TrayAction::PauseFor15Minutes, may_pause),
         item(TrayAction::PauseForAnHour, may_pause),
@@ -139,6 +140,7 @@ impl TrayAction {
             TrayAction::Listening(Main::Pause) => "Pause Listening",
             TrayAction::Listening(Main::Resume) => "Resume Listening",
             TrayAction::Listening(Main::Answer) => "Answer in Scribe",
+            TrayAction::Listening(Main::KeepListening) => "Keep Listening",
             TrayAction::PauseFor15Minutes => "Pause for 15 minutes",
             TrayAction::PauseForAnHour => "Pause for 1 hour",
             TrayAction::PauseForGuest => "Pause for a guest",
@@ -451,6 +453,7 @@ mod tests {
             (Main::Pause, "Pause Listening", true),
             (Main::Resume, "Resume Listening", true),
             (Main::Answer, "Answer in Scribe", false),
+            (Main::KeepListening, "Keep Listening", true),
         ] {
             let lines = words(&listening_menu(&shown("", main)));
             assert_eq!(lines.len(), 9, "the shape stays");

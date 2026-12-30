@@ -285,10 +285,12 @@ The screen always shows what the microphone is really doing. Paused and Away clo
 | Listening | Sound is arriving | Blue dot |
 | Paused | You paused it, or chose to pause for a call | Two bars |
 | Away | Scribe paused itself: the PC is locked or asleep, or nobody answered | Hollow ring |
-| Needs your answer | A call question or a guest pause waits for you | Question mark |
+| Needs your answer | A call question or a guest pause waits for you, or Scribe asks whether you are still here | Question mark |
 | Problem | It should be listening but can't | Exclamation mark |
 
-While Scribe asks whether you are still here the microphone is open, so the blue dot stays and only the words change: "Listening: are you still here?".
+While Scribe asks whether you are still here the microphone is still open: "Needs your answer: are you still here?".
+A click on the mark then keeps it listening, as any key or the mouse does.
+Without an answer it closes: "Away: nobody answered at 3:10 PM".
 
 The exact reason is always in words, in the tray icon's tooltip, at the top of its menu and on the Timeline: "Paused: Discord is using the microphone".
 One place decides the mark and the words for all of them (`crates/scribe-core/src/ambient/shown.rs`).
@@ -401,7 +403,7 @@ v 14:02-14:31  "so the article idea is"        29 min   [Write it up]
 The tray menu gains, above dictation's own items:
 
 - the current state in words
-- **Pause Listening**, **Resume Listening**, **Turn On Listening** or **Answer in Scribe**, whichever the state calls for
+- **Pause Listening**, **Resume Listening**, **Turn On Listening**, **Keep Listening** or **Answer in Scribe**, whichever the state calls for
 - **More Listening**, with **Pause for 15 minutes**, **Pause for 1 hour**, **Pause for a guest** and, unless the away setting is not to ask, **Don't ask if I'm still here** (**For 1 hour**, **For 2 hours**, **Until I lock the PC**)
 - **Delete the last 10 minutes...**
 - **Open Timeline**

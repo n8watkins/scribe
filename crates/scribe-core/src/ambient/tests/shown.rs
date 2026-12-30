@@ -157,9 +157,9 @@ fn a_guest_and_a_locked_pc_are_told_apart() {
     bench.core().shutdown();
 }
 
-/// The microphone is open while it asks, so the mark stays the blue dot.
+/// It asks with the microphone open. A click says yes, and never pauses.
 #[test]
-fn being_asked_whether_anybody_is_there_changes_only_the_words() {
+fn whether_anybody_is_there_is_asked_and_a_click_answers_it() {
     let bench = Bench::new();
     let _quiet = Quiet::in_the_room(&bench);
     bench.listen();
@@ -171,8 +171,17 @@ fn being_asked_whether_anybody_is_there_changes_only_the_words() {
     thread::sleep(Duration::from_millis(300));
     *lock(&bench.room.left) = Some((Instant::now(), MINUTE));
     bench.room.tell(PcEvent::ScreenOff);
-    let shown = bench.shows(Mark::Listening, "Listening: are you still here?");
-    assert!(shown.hears && shown.main == Main::Pause);
+    let asks = "Needs your answer: are you still here?";
+    let shown = bench.shows(Mark::Answer, asks);
+    assert!(shown.hears && shown.main == Main::KeepListening);
+    listening.click(shown.main);
+    bench.shows(Mark::Listening, "Listening since");
+    assert!(bench.room.is_open());
+    thread::sleep(Duration::from_millis(300));
+    *lock(&bench.room.left) = Some((Instant::now(), MINUTE));
+    bench.room.tell(PcEvent::ScreenOn);
+    bench.room.tell(PcEvent::ScreenOff);
+    bench.shows(Mark::Answer, asks);
     let patch = serde_json::json!({ "listeningAsksWhenAway": false });
     crate::settings_store::patch_settings_now(bench.core(), patch.as_object().unwrap()).unwrap();
     let shown = bench.shows(Mark::Listening, "Listening since");

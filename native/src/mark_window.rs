@@ -327,6 +327,7 @@ impl Controller {
             Main::Pause => "Click to pause listening - drag to move",
             Main::Resume => "Click to resume listening - drag to move",
             Main::Answer => "Click to answer in Scribe - drag to move",
+            Main::KeepListening => "Click to keep listening - drag to move",
         };
         ui.set_hint(click.into());
     }

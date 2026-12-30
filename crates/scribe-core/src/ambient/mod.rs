@@ -46,8 +46,8 @@ use std::{
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
-    on_a_thread, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running, Status,
-    Turned,
+    on_a_thread, About, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running,
+    Status, Turned,
 };
 
 pub use scribe_ambient::Stay;
@@ -252,6 +252,15 @@ impl Listening {
                 Main::Answer if engine.question().is_some() => Ok(()),
                 Main::Answer if status == Status::Away(Away::Guest) => engine.toggle().map(drop),
                 Main::Answer => Ok(()),
+                Main::KeepListening => match engine.question() {
+                    Some(Question {
+                        id,
+                        about: About::StillThere { .. },
+                        ..
+                    }) => engine.answer(id, Answer::StillHere).map(drop),
+                    // The mouse on its way here was an answer already.
+                    _ => Ok(()),
+                },
             };
             if let Err(error) = done {
                 log::error!("All-day listening can't {main:?}: {error}");

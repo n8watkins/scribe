@@ -25,7 +25,7 @@ pub enum Mark {
     /// A hollow ring: the PC is locked or slept, or nobody answered.
     Away,
     /// A question mark: Scribe asked something and waits with the microphone
-    /// closed.
+    /// closed, or, while it asks whether anybody is still there, soon will.
     Answer,
     /// An exclamation mark: it should listen and can't.
     Problem,
@@ -41,6 +41,9 @@ pub enum Main {
     Resume,
     /// Only the user can go on from here, and the Timeline has the question.
     Answer,
+    /// Scribe asks whether anybody is still there: yes. The microphone is open
+    /// meanwhile, so a click must not turn it off.
+    KeepListening,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -93,12 +96,12 @@ pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
             format!("Needs your answer: {app} is using the microphone"),
             Main::Answer,
         ),
-        // Asked with the microphone open, so the mark stays the dot. Every
-        // click and key answers it.
+        // Asked with the microphone open. One that hears nothing or can't
+        // save says that instead, below.
         (Some(About::StillThere { .. }), Status::Listening) => (
-            Mark::Listening,
-            "Listening: are you still here?".into(),
-            Main::Pause,
+            Mark::Answer,
+            "Needs your answer: are you still here?".into(),
+            Main::KeepListening,
         ),
         (_, Status::Off) => (Mark::None, "Listening is off".into(), Main::TurnOn),
         (_, Status::Starting) => (Mark::None, "Starting to listen".into(), Main::Pause),
@@ -211,7 +214,9 @@ mod tests {
             (look(Status::Off, None, &[]), Mark::None, "Listening is off", Main::TurnOn),
             (look(Status::Starting, None, &[]), Mark::None, "Starting to listen", Main::Pause),
             (look(Status::Listening, None, &[]), Mark::Listening, "Listening since 9:00 AM", Main::Pause),
-            (look(Status::Listening, still_there(), &[]), Mark::Listening, "Listening: are you still here?", Main::Pause),
+            (look(Status::Listening, still_there(), &[]), Mark::Answer, "Needs your answer: are you still here?", Main::KeepListening),
+            // Nobody answered, and the question is not taken back yet.
+            (look(Status::Away(Away::NobodyAnswered), still_there(), &[]), Mark::Away, "Away: nobody answered at 9:00 AM", Main::Pause),
             (look(silent(Reason::Muted), still_there(), &[]), Mark::Problem, "Hearing nothing: your microphone is muted", Main::Pause),
             (look(paused(None), None, &[]), Mark::Paused, "Paused: you paused it at 9:00 AM", Main::Resume),
             (look(paused(Some(TEN)), None, &[]), Mark::Paused, "Paused: you paused it until 10:00 AM", Main::Resume),
