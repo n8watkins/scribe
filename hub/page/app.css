@@ -302,15 +302,31 @@ p:focus-visible,
 .brand .square {
   margin-right: -10px;
 }
-/* On a phone, within reach of a thumb. */
-.new {
+/* On a phone, one bar at the bottom, within reach of a thumb: Notes, New note, Transcriptions. */
+.button.new {
   position: fixed;
   z-index: 3;
-  right: max(16px, env(safe-area-inset-right));
-  bottom: calc(18px + env(safe-area-inset-bottom));
-  min-height: 50px;
-  padding: 0 20px 0 16px;
-  box-shadow: 0 6px 20px rgb(2 6 14 / 0.45);
+  bottom: env(safe-area-inset-bottom);
+  left: calc(100% / 3);
+  flex-direction: column;
+  gap: 3px;
+  width: calc(100% / 3);
+  min-height: 57px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+}
+.button.new:hover {
+  background: none;
+}
+.new .icon {
+  box-sizing: content-box;
+  padding: 4px 14px;
+  border-radius: 14px;
+  background: var(--accent);
+  color: var(--accent-on);
 }
 
 .tools {
@@ -323,37 +339,41 @@ p:focus-visible,
   padding: 6px 16px 10px;
 }
 .switch {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: grid;
-  /* The longer word gets more room. */
-  grid-template-columns: auto auto;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  /* "New note" lies over the middle. */
+  grid-template-columns: 1fr 1fr;
+  gap: calc(100% / 3);
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border-strong);
   background: var(--raised);
 }
 .switch a {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-height: 40px;
-  padding: 0 8px;
-  border-radius: 5px;
+  gap: 3px;
+  min-height: 57px;
   color: var(--text-2);
+  font-size: 12px;
   font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
 }
-.switch a:hover {
-  background: var(--strong);
+.switch .icon {
+  box-sizing: content-box;
+  padding: 4px 0;
 }
 .switch a[aria-current] {
-  background: var(--accent-soft);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--link);
+  box-shadow: inset 0 2px 0 var(--link);
 }
 .count {
+  display: none;
   color: var(--muted);
   font-size: 13px;
   font-weight: 400;
@@ -461,7 +481,7 @@ mark {
 /* ---- One entry, writing, settings ---- */
 
 .detail-pane {
-  padding: 0 max(16px, env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  padding: 0 max(16px, env(safe-area-inset-right)) calc(140px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 .bar {
   position: sticky;
@@ -805,6 +825,13 @@ input[type="checkbox"] {
     background: var(--raised);
   }
   .switch {
+    position: static;
+    /* The longer word gets more room. */
+    grid-template-columns: auto auto;
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
     background: var(--sunken);
   }
   .button,
@@ -815,7 +842,26 @@ input[type="checkbox"] {
     width: 36px;
   }
   .switch a {
+    flex-direction: row;
+    gap: 7px;
     min-height: 32px;
+    padding: 0 8px;
+    border-radius: 5px;
+    font-size: inherit;
+  }
+  .switch a:hover {
+    background: var(--strong);
+  }
+  .switch a[aria-current] {
+    background: var(--accent-soft);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .switch .icon {
+    display: none;
+  }
+  .count {
+    display: inline;
   }
   .search .icon {
     top: 9px;
@@ -823,15 +869,29 @@ input[type="checkbox"] {
   .field {
     font-size: 14px;
   }
-  .new {
+  .button.new {
     position: static;
+    flex-direction: row;
+    gap: 7px;
+    width: auto;
+    min-height: 36px;
     padding: 0 14px 0 10px;
-    box-shadow: none;
+    background: var(--accent);
+    color: var(--accent-on);
+    font-size: inherit;
+  }
+  .button.new:hover {
+    background: var(--accent-hover);
+  }
+  .new .icon {
+    padding: 0;
+    background: none;
   }
   .brand .square {
     margin-right: 0;
   }
   .detail-pane {
+    padding-bottom: 40px;
     padding-right: 32px;
     padding-left: 32px;
   }

@@ -60,22 +60,28 @@ const dayOf = (date) => date.toISOString().slice(0, 10);
 /** @param {Date} date @param {Intl.DateTimeFormatOptions} parts */
 const inWords = (date, parts) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...parts }).format(date);
 
-/** @param {{ made: number, offset: number | null }} entry */
-function dayName(entry) {
-  const date = localDate(entry);
+/** @param {Date} date A local one. @returns {"Today" | "Yesterday" | null} */
+function nearDay(date) {
   const now = Date.now();
   if (dayOf(date) === dayOf(localDate({ made: now, offset: null }))) return "Today";
   if (dayOf(date) === dayOf(localDate({ made: now - 24 * 3600 * 1000, offset: null }))) return "Yesterday";
-  const thisYear = date.getUTCFullYear() === new Date(now).getFullYear();
-  return inWords(date, { weekday: "long", month: "long", day: "numeric", ...(!thisYear && { year: "numeric" }) });
+  return null;
+}
+/** Always with the date: "Today, December 30". @param {{ made: number, offset: number | null }} entry */
+function dayName(entry) {
+  const date = localDate(entry);
+  const near = nearDay(date);
+  const thisYear = date.getUTCFullYear() === new Date().getFullYear();
+  const words = inWords(date, { ...(!near && { weekday: "long" }), month: "long", day: "numeric", ...(!thisYear && { year: "numeric" }) });
+  return near ? `${near}, ${words}` : words;
 }
 /** @param {{ made: number, offset: number | null }} entry */
 const timeOf = (entry) => inWords(localDate(entry), { hour: "numeric", minute: "2-digit" });
 /** Inside of a sentence. @param {number} made */
 function shortDay(made) {
-  const name = dayName({ made, offset: null });
-  if (name === "Today" || name === "Yesterday") return name.toLowerCase();
   const date = localDate({ made, offset: null });
+  const near = nearDay(date);
+  if (near) return near.toLowerCase();
   return inWords(date, { month: "short", day: "numeric", ...(date.getUTCFullYear() !== new Date().getFullYear() && { year: "numeric" }) });
 }
 
@@ -316,7 +322,7 @@ function startHub(api) {
   /** @param {Kind} kind */
   function tab(kind) {
     const count = h("span", { class: "count" });
-    return { link: h("a", { href: pathOf({ view: "list", kind }), onclick: follow({ view: "list", kind }) }, NAMES[kind], count), count };
+    return { link: h("a", { href: pathOf({ view: "list", kind }), onclick: follow({ view: "list", kind }) }, icon(kind === "note" ? "note" : "mic"), NAMES[kind], count), count };
   }
 
   /** A link that works without loading the page again. @param {Route} route */
@@ -335,7 +341,8 @@ function startHub(api) {
       else link.removeAttribute("aria-current");
       count.textContent = (kind === "note" ? list.counts.notes : list.counts.dictations).toLocaleString("en-US");
     }
-    search.placeholder = list.kind === "note" ? "Search notes" : "Search transcriptions";
+    const amount = tabs[list.kind].count.textContent;
+    search.placeholder = `Search ${amount === "0" ? "" : `${amount} `}${NAMES[list.kind].toLowerCase()}`;
   }
 
   /** @param {Row} row */
@@ -582,7 +589,7 @@ function startHub(api) {
     const isNote = entry.kind === "note";
     const day = dayName(entry);
     document.title = `${isNote ? "Note" : "Transcription"}, ${day} - Scribe`;
-    const from = [entry.device && `From ${entry.device}`, entry.saved_by && `Saved by ${entry.saved_by}`, count(entry.words, "word", "words")].filter((part) => part !== null && part !== "");
+    const from = [timeOf(entry), entry.device && `From ${entry.device}`, entry.saved_by && `Saved by ${entry.saved_by}`, count(entry.words, "word", "words")].filter((part) => part !== null && part !== "");
     draw(
       h(
         "div",
@@ -602,7 +609,7 @@ function startHub(api) {
       h(
         "article",
         { class: "entry" },
-        h("h1", { tabindex: -1, "data-focus": true }, `${day}, ${timeOf(entry)}`),
+        h("h1", { tabindex: -1, "data-focus": true }, day),
         h("ul", { class: "facts-line" }, ...from.map((part) => h("li", {}, part))),
         entry.copy_of !== null &&
           h(
