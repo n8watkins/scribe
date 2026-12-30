@@ -70,7 +70,7 @@ function Run([string] $file, [string] $arguments) {
   [pscustomobject]@{ Code = $process.ExitCode; Seconds = [math]::Round($clock.Elapsed.TotalSeconds, 2) }
 }
 
-function Clean {
+function Clear-Scribe {
   Get-Process Scribe, other-tool -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep -Milliseconds 700
   if (Test-Path "$folder\uninstall.exe") { [void](Run "$folder\uninstall.exe" "/S _?=$folder") }
@@ -78,7 +78,7 @@ function Clean {
 }
 
 function Prepare {
-  Clean
+  Clear-Scribe
   New-Item -ItemType Directory -Force "$folder\bin\windows" | Out-Null
   Copy-Item (Get-Command node -CommandType Application | Select-Object -First 1).Source "$folder\bin\other-tool.exe"
   Start-Process "$folder\bin\other-tool.exe" -ArgumentList "-e", "setInterval(()=>{},1000)" -WindowStyle Hidden
@@ -130,5 +130,5 @@ if ($Mode -eq "repeat") {
     }
   }
 }
-Clean
+Clear-Scribe
 $global:LASTEXITCODE = 0
