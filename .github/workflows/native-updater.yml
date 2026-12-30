@@ -166,19 +166,6 @@ jobs:
           "version=$($tag.TrimStart('v'))" | Out-File $env:GITHUB_OUTPUT -Append
           "setup=$($setup[0].FullName)" | Out-File $env:GITHUB_OUTPUT -Append
 
-      # TEMPORARY, removed before review: today's published setup over a held
-      # Scribe.exe.
-      - name: "Probe: a held Scribe.exe under the published setup"
-        continue-on-error: true
-        timeout-minutes: 15
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v0.21.2 --repo ${{ github.repository }} --pattern "*_x64-setup.exe" --dir "$env:RUNNER_TEMP\tauri"
-          if ($LASTEXITCODE -ne 0) { throw "Could not download the v0.21.2 setup" }
-          ./.github/scripts/updater/held-probe.ps1 -OldSetup (Get-Item "$env:RUNNER_TEMP\tauri\*.exe").FullName -NewSetup "${{ steps.old.outputs.setup }}"
-
       # The speech engines a release ships, taken from its own setup as
       # native-installer.yml does; nothing runs here.
       - name: Take the engine files from the release's setup
@@ -318,38 +305,6 @@ jobs:
         timeout-minutes: 20
         shell: pwsh
         run: ./.github/scripts/updater/native.ps1 -Scenario "going back" -OldSetup "${{ steps.old.outputs.setup }}" -OldVersion "${{ steps.old.outputs.version }}" -Port $env:FEED_PORT
-
-      # TEMPORARY, removed before review: 0.99.0 packaged once more with main's
-      # hooks, and an ordinary update timed with each.
-      - name: "Probe: how long an ordinary update takes, before and after"
-        if: ${{ !cancelled() && steps.setups.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          $main = "$env:RUNNER_TEMP\main"
-          New-Item -ItemType Directory -Force "$main\native\installer", "$main\app\src-tauri" | Out-Null
-          git fetch --no-tags --depth 1 origin main
-          foreach ($file in "native/installer/hooks.nsh", "app/src-tauri/installer-hooks.nsh") {
-            git show "FETCH_HEAD:$file" | Set-Content "$main\$file" -Encoding ascii
-            if ($LASTEXITCODE -ne 0) { throw "Could not read main's $file" }
-          }
-          $bundle = "$env:RUNNER_TEMP\native-bundle"
-          $config = Get-Content "$bundle\tauri.conf.json" -Raw | ConvertFrom-Json
-          $config.bundle.windows.nsis.installerHooks = "$main\native\installer\hooks.nsh"
-          $config | ConvertTo-Json -Depth 20 | Set-Content "$bundle\tauri.conf.json" -Encoding utf8
-          Push-Location $bundle
-          try {
-            node "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles nsis --no-sign
-            if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
-          } finally { Pop-Location }
-          $setups = "$env:RUNNER_TEMP\updater-setups"
-          Copy-Item "$bundle\target\release\bundle\nsis\Scribe_0.99.0_x64-setup.exe" "$main\before-setup.exe"
-          ./.github/scripts/updater/setup-times.ps1 -From "$setups\Scribe_0.99.0-rc.1_x64-setup.exe" -Before "$main\before-setup.exe" -After "$setups\Scribe_0.99.0_x64-setup.exe"
-          foreach ($kind in "$main\before-setup.exe", "$setups\Scribe_0.99.0_x64-setup.exe") {
-            Write-Host "##### $kind"
-            ./.github/scripts/updater/held-probe.ps1 -OldSetup "$setups\Scribe_0.99.0-rc.1_x64-setup.exe" -NewSetup $kind
-          }
 
       - name: Collect logs
         if: always()
