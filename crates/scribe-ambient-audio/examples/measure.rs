@@ -155,8 +155,10 @@ fn main() {
         sound.as_secs_f64() / 60.0,
         bytes as f64 / 1e6
     );
-    println!(
-        "size: {:.2} MB per hour of saved sound",
-        bytes as f64 / 1e6 / (sound.as_secs_f64() / 3600.0)
-    );
+    if phrases > 0 {
+        println!(
+            "size: {:.2} MB per hour of saved sound",
+            bytes as f64 / 1e6 / (sound.as_secs_f64() / 3600.0)
+        );
+    }
 }
