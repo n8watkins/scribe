@@ -371,10 +371,14 @@ function Run-Proofs {
     Shot-Client $h "history-clear-audio" | ForEach-Object { $_.Dispose() }
     Click-El (Btn $h "Delete all audio")
     $heard = Heard "clear-history-audio"
-    # One of the four entries with a recording is a note (fx00010).
-    $fewer = [bool](Wait-Until "the dictations' Show file to go" { @(Btns $h "Show file").Count -eq 1 } 5)
+    # Only the rows in view are in the tree. The recordings there are
+    # dictations'; the one of a note (fx00010) is further down, so searched for.
+    $gone = [bool](Wait-Until "the dictations' Show file to go" { @(Btns $h "Show file").Count -eq 0 } 5)
     $same = (Records $h) -eq "1-12 of 12 local records" -and @(Calls | Where-Object { $_ -eq "clear-history" }).Count -eq $clears
-    Check "H" "clear-all-audio" "Clear all with Audio only keeps every entry" (Verdict ($dialog -and $files -eq 4 -and $heard -and $fewer -and $same)) "the dialog: $dialog; the engine heard it: $heard; Show file buttons before: $files, only the note's left: $fewer; all 12 entries stayed: $same"
+    Click-El (Search-Field $h); Type-Keys "garden shed"
+    $found = Wait-Records $h "1-1 of 1 local records"; $note = $found -and @(Btns $h "Show file").Count -eq 1
+    Clear-Search $h
+    Check "H" "clear-all-audio" "Clear all with Audio only keeps every entry" (Verdict ($dialog -and $files -ge 2 -and $heard -and $gone -and $same -and $note)) "the dialog: $dialog; the engine heard it: $heard; the $files Show file buttons in view went: $gone; all 12 entries stayed: $same; the note further down kept its recording: $note"
   }
 
   Try-Check "H" "space" "The space button opens its menu by mouse and keyboard, and the menu does what it says" {

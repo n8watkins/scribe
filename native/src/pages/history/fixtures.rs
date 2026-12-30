@@ -291,9 +291,11 @@ impl FixtureHistory {
         }
     }
 
-    /// Another scene's transcripts from now on.
+    /// Another scene's transcripts from now on, and the space of a history
+    /// nobody deleted from.
     pub fn set_count(&self, count: usize) {
         *lock(&self.transcripts) = history(count);
+        self.set_space(Some(space()));
     }
 
     /// The scene for fixing a word, with its rules as they were at first.

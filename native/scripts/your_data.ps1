@@ -178,7 +178,8 @@ function Run-Proofs {
     Click-El (Control $h "Keep history"); Press "Tab" @() 2; $box = Focused; Press "Up"
     $asked = [bool](Wait-Until "the question" { Find-El $h $title "Group" } 5); $f = Focused
     Shot-Client $h "shorter-audio" | ForEach-Object { $_.Dispose() }
-    $says = [bool](@(Find-All $h "Text" | Where-Object { try { $_.Current.Name -like "*212 recordings older than 7 days*The text of every dictation stays.*" } catch { $false } }).Count)
+    # A screen reader reads a dialog's message as the description of its group.
+    $says = [bool](@(Uia-Elements $h | Where-Object { $_.name -eq $title -and $_.description -like "*212 recordings older than 7 days*The text of every dictation stays.*" }).Count)
     Press "Escape"; Start-Sleep -Milliseconds 400
     $shown = Times-Shown $h
     $kept = -not (Find-El $h $title "Group") -and (Times $call) -eq $had -and $shown -eq "Forever, 30 days, Forever, 30 days"
