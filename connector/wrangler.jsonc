@@ -12,7 +12,6 @@
   // What is changed in Cloudflare's dashboard stays after the next deploy.
   "keep_vars": true,
   "vars": {
-    "NOTES_REPO": "your-name/your-notes-repo",
     "SHARE_DICTATIONS": "no"
   },
   // Which apps are signed in. Never notes. The Deploy button makes a namespace

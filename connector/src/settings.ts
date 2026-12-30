@@ -4,17 +4,12 @@ import type { Gate } from "./gate";
 export interface Env {
   OAUTH_KV: KVNamespace;
   GATE: DurableObjectNamespace<Gate>;
-  NOTES_REPO?: string;
-  GITHUB_TOKEN?: string;
   CONNECTOR_PASSWORD?: string;
   SHARE_DICTATIONS?: string;
   EXTRA_REDIRECT_URIS?: string;
 }
 
 export interface Settings {
-  owner: string;
-  repo: string;
-  token: string;
   password: string;
   shareDictations: boolean;
   /** Where an app may be sent back to after signing in. */
@@ -24,11 +19,11 @@ export interface Settings {
 export const SHORTEST_PASSWORD = 16;
 const LONGEST_PASSWORD = 256;
 
-/** The one address the Claude apps use: https://claude.com/docs/connectors/building/authentication#callback-urls */
+/** The one address the Claude apps use: https://claude.com/docs/connectors/building/authentication */
 export const CLAUDE_REDIRECT = "https://claude.ai/api/mcp/auth_callback";
 
-/** The texts in `.dev.vars.example` and `wrangler.jsonc`: public, so never good enough. */
-const EXAMPLES = ["paste-your-github-token-here", "choose-a-long-password-here", "your-name/your-notes-repo"];
+/** The text in `.dev.vars.example`: public, so never good enough. A test compares the two. */
+const EXAMPLE_PASSWORD = "choose-a-long-password-here";
 
 /**
  * The settings, or what is wrong with them in words for the person who set
@@ -38,51 +33,27 @@ const EXAMPLES = ["paste-your-github-token-here", "choose-a-long-password-here",
 export function readSettings(env: Env): { settings: Settings } | { problems: string[] } {
   const problems: string[] = [];
 
-  const notesRepo = (env.NOTES_REPO ?? "").trim();
-  // GitHub's own rules for the two names, so that nothing else gets into an address or a query.
-  const names = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/.exec(notesRepo);
-  if (!names || EXAMPLES.includes(notesRepo) || names[2] === "." || names[2] === "..") {
-    problems.push("NOTES_REPO must be your notes repository, written as owner/name.");
-  }
-
-  const token = (env.GITHUB_TOKEN ?? "").trim();
-  if (!token || EXAMPLES.includes(token)) {
-    problems.push("GITHUB_TOKEN is missing.");
-  } else if (!/^github_pat_[A-Za-z0-9_]{20,}$/.test(token)) {
-    // The older kinds reach every repository, and can write to them.
-    problems.push("GITHUB_TOKEN must be a fine-grained token, which starts with github_pat_.");
-  }
-
   const password = tidyPassword(env.CONNECTOR_PASSWORD ?? "");
-  if (!password || EXAMPLES.includes(password)) {
+  if (!password || password === EXAMPLE_PASSWORD) {
     problems.push("CONNECTOR_PASSWORD is missing.");
   } else if ([...password].length < SHORTEST_PASSWORD) {
     problems.push(`CONNECTOR_PASSWORD must have at least ${SHORTEST_PASSWORD} characters.`);
   } else if (password.length > LONGEST_PASSWORD) {
     problems.push(`CONNECTOR_PASSWORD must have at most ${LONGEST_PASSWORD} characters.`);
+  } else if (new Set(password).size < 5) {
+    problems.push("CONNECTOR_PASSWORD repeats the same few characters. Choose a real one.");
   }
 
-  const share = (env.SHARE_DICTATIONS ?? "no").trim().toLowerCase();
-  if (share !== "yes" && share !== "no" && share !== "") {
-    problems.push("SHARE_DICTATIONS must be yes or no.");
-  }
+  const share = (env.SHARE_DICTATIONS ?? "").trim().toLowerCase() || "no";
+  if (share !== "yes" && share !== "no") problems.push("SHARE_DICTATIONS must be yes or no.");
 
   const extra = (env.EXTRA_REDIRECT_URIS ?? "").split(/[\s,]+/).filter(Boolean);
   if (!extra.every(possibleRedirect)) {
     problems.push("EXTRA_REDIRECT_URIS may only hold https addresses, or http ones on localhost.");
   }
 
-  if (problems.length > 0 || !names) return { problems };
-  return {
-    settings: {
-      owner: names[1]!,
-      repo: names[2]!,
-      token,
-      password,
-      shareDictations: share === "yes",
-      redirects: [CLAUDE_REDIRECT, ...extra],
-    },
-  };
+  if (problems.length > 0) return { problems };
+  return { settings: { password, shareDictations: share === "yes", redirects: [CLAUDE_REDIRECT, ...extra] } };
 }
 
 /** A password as it is compared: a copied one often brings a space or a line break along. */

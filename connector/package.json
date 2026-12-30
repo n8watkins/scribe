@@ -11,22 +11,15 @@
   "scripts": {
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
-    "types": "tsc --noEmit && tsc --noEmit -p test",
+    "types": "tsc --noEmit",
     "test": "vitest run",
-    "build": "wrangler deploy --dry-run --outdir dist",
     "mutants": "node test/mutants.mjs",
-    "measure": "npm run build && node test/measure.mjs"
+    "build": "wrangler deploy --dry-run --outdir dist"
   },
   "cloudflare": {
     "bindings": {
-      "NOTES_REPO": {
-        "description": "Your notes repository, as `owner/name`. Scribe shows it on its **GitHub backup** page."
-      },
       "SHARE_DICTATIONS": {
-        "description": "Leave `no` to share only your notes. `yes` also lets Claude read the dictations that Scribe backs up."
-      },
-      "GITHUB_TOKEN": {
-        "description": "A GitHub token that can only read that one repository. [Create it with this link](https://github.com/settings/personal-access-tokens/new?name=Scribe+connector&description=Lets+my+Scribe+connector+read+my+notes&expires_in=366&contents=read), choose **Only select repositories**, and pick your notes repository."
+        "description": "Leave `no` to share only your notes. `yes` also lets Claude read your dictations."
       },
       "CONNECTOR_PASSWORD": {
         "description": "A new password of at least 16 characters, best made by your password manager. You type it once, when you connect Claude."
@@ -46,9 +39,8 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.13.2",
-    "@cloudflare/workers-types": "latest",
+    "@cloudflare/workers-types": "5.20261223.1",
     "@modelcontextprotocol/client": "2.6.0",
-    "@types/node": "^24",
     "typescript": "7.1.2",
     "vitest": "5.1.2",
     "wrangler": "4.177.0"
