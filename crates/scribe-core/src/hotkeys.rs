@@ -933,14 +933,20 @@ pub fn validate_hotkeys(hotkeys: &HotkeySettings) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// Whether Delete the last 10 minutes is given Ctrl+Alt+Backspace. With `false`
+/// here it starts without a shortcut, and the user can still give it one on
+/// Hotkeys. Nothing else has to change.
+const DELETE_LAST_MINUTES_GETS_A_KEY: bool = true;
+
 /// Gives the actions that came later their first shortcuts (with Shift too in
 /// Scribe Dev): Paste Last Audio Ctrl+Alt+A and Paste Last Note Ctrl+Alt+Q, and
 /// in an app with all-day listening ([`actions`]) its own two, Ctrl+Alt+L to
-/// turn it on and off and Ctrl+Alt+Backspace to delete the last 10 minutes.
-/// Those come before its setup: the key is one way to it. One stays without
-/// a shortcut when another action has those keys, or when they type a character on one of
-/// the user's keyboard layouts, as AltGr+Q types "@" on a German one: Windows
-/// reads AltGr as Ctrl+Alt, and Scribe would take that character away.
+/// turn it on and off and Ctrl+Alt+Backspace to delete the last 10 minutes
+/// ([`DELETE_LAST_MINUTES_GETS_A_KEY`]). Those come before its setup: the key is
+/// one way to it. One stays without a shortcut when another action has those
+/// keys, or when they type a character on one of the user's keyboard layouts, as
+/// AltGr+Q types "@" on a German one: Windows reads AltGr as Ctrl+Alt, and
+/// Scribe would take that character away.
 ///
 /// Decided once, at the first start that has them and by Reset to defaults, and
 /// saved either way, so a shortcut the user took away stays away. Only on
@@ -973,7 +979,9 @@ fn give_new_keys_in(
             HotkeyAction::PasteLastAudio => (&hotkeys.paste_last_audio, "A", b'A'),
             HotkeyAction::PasteLastNote => (&hotkeys.paste_last_note, "Q", b'Q'),
             HotkeyAction::ToggleListening => (&hotkeys.toggle_listening, "L", b'L'),
-            HotkeyAction::DeleteLastMinutes => (&hotkeys.delete_last_minutes, "Backspace", VK_BACK),
+            HotkeyAction::DeleteLastMinutes if DELETE_LAST_MINUTES_GETS_A_KEY => {
+                (&hotkeys.delete_last_minutes, "Backspace", VK_BACK)
+            }
             _ => continue,
         };
         if given.is_some() {
@@ -2736,6 +2744,7 @@ mod tests {
     #[test]
     fn the_listening_keys_go_only_where_nothing_uses_them() {
         let nothing = |_, _| false;
+        let delete = |key| DELETE_LAST_MINUTES_GETS_A_KEY.then_some(key);
         let (without, with) = (recording_host(), listening_host());
         let mut hotkeys = keyed_hotkeys();
         assert!(give_new_keys_in(&mut hotkeys, &without, false, nothing));
@@ -2744,7 +2753,7 @@ mod tests {
         assert!(give_new_keys_in(&mut hotkeys, &with, false, nothing));
         assert_eq!(
             listening_keys(&hotkeys),
-            [Some("Ctrl+Alt+L"), Some("Ctrl+Alt+Backspace")]
+            [Some("Ctrl+Alt+L"), delete("Ctrl+Alt+Backspace")]
         );
         assert!(
             !give_new_keys_in(&mut hotkeys, &with, false, nothing),
@@ -2756,7 +2765,7 @@ mod tests {
         assert!(give_new_keys_in(&mut dev, &with, true, nothing));
         assert_eq!(
             listening_keys(&dev),
-            [Some("Ctrl+Alt+Shift+L"), Some("Ctrl+Alt+Shift+Backspace")]
+            [Some("Ctrl+Alt+Shift+L"), delete("Ctrl+Alt+Shift+Backspace")]
         );
         validate_hotkeys(&dev).unwrap();
 
@@ -2767,7 +2776,7 @@ mod tests {
             ..keyed_hotkeys()
         };
         assert!(give_new_keys_in(&mut hotkeys, &with, false, polish));
-        assert_eq!(listening_keys(&hotkeys), [Some(""), Some("")]);
+        assert_eq!(listening_keys(&hotkeys), [Some(""), delete("")]);
         assert!(!give_new_keys_in(&mut hotkeys, &with, false, nothing));
         assert_eq!(hotkeys.discard_dictation, "Ctrl+Alt+Backspace");
     }
