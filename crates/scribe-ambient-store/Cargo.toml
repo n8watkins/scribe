@@ -1,0 +1,23 @@
+[package]
+name = "scribe-ambient-store"
+# Not the app's version: nothing reports this crate's version, so release-kit
+# does not bump it (.release.json).
+version = "0.1.0"
+description = "Where Scribe's all-day listening keeps its phrases: a database of its own, apart from dictation's."
+authors = ["Nat Atkins"]
+license = "MIT"
+edition = "2021"
+publish = false
+
+# Never scribe-core: this crate compiles in seconds, and dictation's database
+# stays out of its reach.
+[dependencies]
+# The version scribe-core uses, so the tree has one SQLite.
+rusqlite = { version = "0.41", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+# Random phrases from a fixed seed. Already in the tree through tempfile.
+fastrand = "2"
