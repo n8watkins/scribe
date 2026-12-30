@@ -1,0 +1,140 @@
+{
+  "_note": "Fictional projects for the learned-words eval. Any resemblance to real projects is accidental. The 'term' field is the canonical spelling a fix must produce.",
+  "projects": [
+    {
+      "id": "quillmate",
+      "name": "Quillmate",
+      "description": "Note-taking and drafting desktop app.",
+      "terms": [
+        { "term": "Quillmate", "type": "product" },
+        { "term": "quill-sync", "type": "cli" },
+        { "term": "@quillmate/editor", "type": "package" },
+        { "term": "inkwell-ui", "type": "package" },
+        { "term": "draftQueue", "type": "identifier" },
+        { "term": "flush_drafts", "type": "identifier" },
+        { "term": "QuillDoc", "type": "identifier" },
+        { "term": "Siobhan Okafor", "type": "person" },
+        { "term": "Teodor Lisk", "type": "person" },
+        { "term": "Marisol Qian", "type": "person" }
+      ]
+    },
+    {
+      "id": "n4tlogs",
+      "name": "n4tlogs",
+      "description": "Terminal log viewer and tailer.",
+      "terms": [
+        { "term": "n4tlogs", "type": "product" },
+        { "term": "n4t", "type": "cli" },
+        { "term": "n4t-parser", "type": "package" },
+        { "term": "grepline", "type": "package" },
+        { "term": "log_tail", "type": "identifier" },
+        { "term": "parseLineV2", "type": "identifier" },
+        { "term": "LogRing", "type": "identifier" },
+        { "term": "Anouk Verhaegen", "type": "person" },
+        { "term": "Priyesh Rao", "type": "person" },
+        { "term": "Kwame Asante", "type": "person" }
+      ]
+    },
+    {
+      "id": "tray-forge",
+      "name": "tray-forge",
+      "description": "Toolkit for building system tray apps.",
+      "terms": [
+        { "term": "tray-forge", "type": "product" },
+        { "term": "tforge", "type": "cli" },
+        { "term": "tray-forge-core", "type": "package" },
+        { "term": "winshim", "type": "package" },
+        { "term": "iconCache", "type": "identifier" },
+        { "term": "build_menu", "type": "identifier" },
+        { "term": "TrayItem", "type": "identifier" },
+        { "term": "Ilse Brandt", "type": "person" },
+        { "term": "Dmitri Vashko", "type": "person" },
+        { "term": "Noor Haddad", "type": "person" }
+      ]
+    },
+    {
+      "id": "pass-vault",
+      "name": "pass-vault",
+      "description": "Local secrets manager.",
+      "terms": [
+        { "term": "pass-vault", "type": "product" },
+        { "term": "pvault", "type": "cli" },
+        { "term": "pv-crypt", "type": "package" },
+        { "term": "argon-lite", "type": "package" },
+        { "term": "unseal_key", "type": "identifier" },
+        { "term": "vaultPath", "type": "identifier" },
+        { "term": "KeyRing", "type": "identifier" },
+        { "term": "Ciaran Doyle", "type": "person" },
+        { "term": "Yusuf Demir", "type": "person" },
+        { "term": "Hana Kobayashi", "type": "person" }
+      ]
+    },
+    {
+      "id": "orbit",
+      "name": "Orbit",
+      "description": "Calendar and meeting scheduler.",
+      "terms": [
+        { "term": "Orbit", "type": "product" },
+        { "term": "orbitctl", "type": "cli" },
+        { "term": "orbit-cal", "type": "package" },
+        { "term": "tzshift", "type": "package" },
+        { "term": "slot_finder", "type": "identifier" },
+        { "term": "nextOpening", "type": "identifier" },
+        { "term": "OrbitEvent", "type": "identifier" },
+        { "term": "Rhiannon Pryce", "type": "person" },
+        { "term": "Tobiah Mensah", "type": "person" },
+        { "term": "Lucja Wren", "type": "person" }
+      ]
+    },
+    {
+      "id": "pulse",
+      "name": "Pulse",
+      "description": "Metrics dashboard and collector.",
+      "terms": [
+        { "term": "Pulse", "type": "product" },
+        { "term": "pulsed", "type": "cli", "notes": "the collector daemon" },
+        { "term": "pulsar-db", "type": "package" },
+        { "term": "emit_gauge", "type": "identifier" },
+        { "term": "heartbeatMs", "type": "identifier" },
+        { "term": "PulseFrame", "type": "identifier" },
+        { "term": "Zainab Adeyemi", "type": "person" },
+        { "term": "Gunnar Holt", "type": "person" },
+        { "term": "Mireille Tanaka", "type": "person" }
+      ]
+    },
+    {
+      "id": "anchor",
+      "name": "Anchor",
+      "description": "Deploy and release tool.",
+      "terms": [
+        { "term": "Anchor", "type": "product" },
+        { "term": "anchr", "type": "cli" },
+        { "term": "anchor-hooks", "type": "package" },
+        { "term": "k8s-moor", "type": "package" },
+        { "term": "pin_release", "type": "identifier" },
+        { "term": "dockAt", "type": "identifier" },
+        { "term": "AnchorPoint", "type": "identifier" },
+        { "term": "Bartek Nowak", "type": "person" },
+        { "term": "Esme Laurent", "type": "person" },
+        { "term": "Jovan Ilic", "type": "person" }
+      ]
+    },
+    {
+      "id": "kitebench",
+      "name": "Kitebench",
+      "description": "Benchmark harness.",
+      "terms": [
+        { "term": "Kitebench", "type": "product" },
+        { "term": "kbench", "type": "cli" },
+        { "term": "kite-runner", "type": "package" },
+        { "term": "p99x", "type": "package" },
+        { "term": "warmup_iters", "type": "identifier" },
+        { "term": "runSuite", "type": "identifier" },
+        { "term": "KiteReport", "type": "identifier" },
+        { "term": "Aoife Brennan", "type": "person" },
+        { "term": "Sunil Varma", "type": "person" },
+        { "term": "Tamsin Hale", "type": "person" }
+      ]
+    }
+  ]
+}
