@@ -31,7 +31,7 @@
 #                    fails, every file and the Installed apps entry stay
 #                    0.99.0-rc.1's, and it is started again. The same when a
 #                    file is taken while the setup writes the new version;
-#   going back      the switches off, the beta uninstalled, the newest
+#   going back       the switches off, the beta uninstalled, the newest
 #                    published release installed, which stays, with the data
 #                    kept. Always the newest one, Tauri or native: this checks
 #                    that it finds itself up to date, which an older one would

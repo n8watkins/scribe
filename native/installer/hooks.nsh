@@ -97,9 +97,10 @@
 !macroend
 
 ; ALL OR NOTHING. The template writes the new files over the old ones, and a
-; silent setup skips a file it cannot write: when a virus scanner had
-; Scribe.exe open at that moment, the old one stayed, Installed apps said the
-; new version, and the setup reported success. So before anything is written,
+; silent setup skips a file it cannot write: when another program (a virus
+; scanner, say) had Scribe.exe open at that moment, the old one stayed,
+; Installed apps said the new version, and the setup reported success. So
+; before anything is written,
 ; each old file gets a second name (Scribe.exe.scribe-old). Windows refuses
 ; that while another program has the file open without allowing it, so this is
 ; also the test; and once it is done, nobody can be holding the place a new

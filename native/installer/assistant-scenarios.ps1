@@ -6,8 +6,9 @@
 #   a fresh install; two updates in a row while the program of each runs; an
 #   update after one of them ended; an update with every old name taken by a
 #   running one; an update while another program keeps the file from being
-#   renamed at all, which fails and changes nothing; an uninstall while two run. A scribe-mcp.exe that runs from
-#   another folder must live through all of it. The space also covers the
+#   renamed at all, which fails and changes nothing; an uninstall while two
+#   run. A scribe-mcp.exe that runs from another folder must live through all
+#   of it. The space also covers the
 #   hooks' two older stops: a speech engine that runs during an update, and
 #   (the command alone, not through the setup) the old app's WebView2.
 # The MSI: an earlier MSI (only native-installer.yml builds one) updated while
