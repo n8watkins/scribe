@@ -18,6 +18,7 @@ import {
 } from "./access";
 import { json, problem, readJson } from "./body";
 import { isDay, isId, LIMITS, readChange, type Entry, type Kind } from "./entries";
+import { hear } from "./hear";
 import { OWNER } from "./oauth";
 import { same } from "./secrets";
 import type { Env, Settings } from "./settings";
@@ -46,7 +47,7 @@ export async function pageApi(asked: Asked): Promise<Response> {
   const { request, url, env, settings, now } = asked;
   const changes = request.method !== "GET";
   // Another website must not be able to act for the owner. This is the first
-  // of three locks: the others are the JSON body and the token.
+  // of three locks: the others are the kind of body and the token.
   if (changes && request.headers.get("origin") !== url.origin) return problem(403, "other_website");
 
   const [area = "", id, ...more] = url.pathname.slice("/api/".length).split("/");
@@ -71,6 +72,8 @@ export async function pageApi(asked: Asked): Promise<Response> {
       return writeEntry(asked, id!);
     case "DELETE entries/:id":
       return deleteEntry(asked, id!);
+    case "POST hear":
+      return hear(request, env, now);
     case "GET settings":
       return readAll(asked);
     case "PUT keep":
@@ -91,7 +94,7 @@ export async function pageApi(asked: Asked): Promise<Response> {
 
 async function start({ env, now }: Asked, session: Session): Promise<Response> {
   const { counts, sources } = await overview(env.DB, now);
-  return json({ token: session.token, counts, sources: await listSources(env.DB, sources) });
+  return json({ token: session.token, counts, sources: await listSources(env.DB, sources), can_hear: env.AI !== undefined });
 }
 
 async function signIn({ request, env, settings, now }: Asked): Promise<Response> {

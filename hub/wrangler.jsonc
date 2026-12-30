@@ -24,6 +24,9 @@
     "bindings": [{ "name": "GATE", "class_name": "Gate" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gate"] }],
+  // Turns what is said into the page's microphone into text. There is no such
+  // thing on a PC: without `--local`, `wrangler dev` asks the real one.
+  "ai": { "binding": "AI" },
   // Erases transcriptions past the age limit.
   "triggers": { "crons": ["23 * * * *"] },
   // Nothing is logged, so no request can leave a trace of what was asked.
