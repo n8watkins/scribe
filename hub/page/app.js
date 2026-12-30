@@ -10,8 +10,13 @@
  * @typedef {"note" | "dictation"} Kind
  * @typedef {{ id: string, rev: number, kind: Kind, text: string, summary: string, made: number, offset: number | null, words: number, saved_by: string | null, device: string | null, copy_of: string | null }} Entry
  * @typedef {Omit<Entry, "summary"> & { summary: boolean, cut: boolean, excerpt: string | null }} Row
- * @typedef {{ view: "list", kind: Kind } | { view: "entry" | "edit", id: string } | { view: "new" } | { view: "settings" }} Route
+ * @typedef {{ view: "list", kind: Shown } | { view: "entry" | "edit", id: string } | { view: "new" } | { view: "record" } | { view: "settings" }} Route
  * @typedef {{ id: string, base: number, kind: Kind, text: string }} Draft
+ * @typedef {Kind | "all"} Shown
+ * @typedef {{ add(id: string, piece: Blob): Promise<void>, find(id: string): Promise<{ seconds: number, open(): Promise<Blob | null> } | null>, drop(id: string): Promise<void> }} Sounds
+ * @typedef {{ stop(): Promise<void>, cancel(): void }} Recording
+ * @typedef {(to: { onLevel: (level: number) => void, onPiece: (sound: Blob) => void, onEnd?: () => void }) => Promise<Recording>} Microphone
+ * @typedef {{ when: "" | "today" | "7" | "30" | "pick", from: string, to: string, source: string, length: "" | "short" | "long", exact: boolean, without: string, order: "newest" | "oldest" }} Filters
  */
 
 /** Said to the user as it is. */
@@ -85,8 +90,9 @@ function shortDay(made) {
   return inWords(date, { month: "short", day: "numeric", ...(date.getUTCFullYear() !== new Date().getFullYear() && { year: "numeric" }) });
 }
 
-const NAMES = { note: "Notes", dictation: "Transcriptions" };
-const PATHS = { note: "notes", dictation: "transcriptions" };
+const NAMES = { all: "Timeline", note: "Notes", dictation: "Transcriptions" };
+const PATHS = { all: "timeline", note: "notes", dictation: "transcriptions" };
+const ICONS = { all: "timeline", note: "note", dictation: "mic" };
 
 /** @param {Route} route */
 function pathOf(route) {
@@ -102,15 +108,19 @@ function readPath(path) {
     try {
       return { view, id: decodeURIComponent(id) };
     } catch {
-      return { view: "list", kind: "note" };
+      return { view: "list", kind: "all" };
     }
   }
+  // Not "record": loading the page again must not open the microphone.
   if (view === "new" || view === "settings") return { view };
-  return { view: "list", kind: view === "transcriptions" ? "dictation" : "note" };
+  return { view: "list", kind: view === "transcriptions" ? "dictation" : view === "notes" ? "note" : "all" };
 }
 
-/** @param {Api} api */
-function startHub(api) {
+/** @returns {Filters} */
+const noFilters = () => ({ when: "", from: "", to: "", source: "", length: "", exact: false, without: "", order: "newest" });
+
+/** @param {Api} api @param {Microphone} [openMicrophone] @param {Sounds} [sounds] */
+function startHub(api, openMicrophone, sounds) {
   const app = /** @type {HTMLElement} */ (document.getElementById("app"));
   const wide = matchMedia("(min-width: 900px)");
 
@@ -271,11 +281,13 @@ function startHub(api) {
   // ---- The list ----
 
   const list = {
-    /** @type {Kind} */ kind: "note",
+    /** @type {Shown} */ kind: "all",
     words: "",
     /** @type {Row[]} */ rows: [],
     /** @type {string | null} */ next: null,
     counts: { notes: 0, dictations: 0 },
+    filters: noFilters(),
+    /** Where entries can come from. @type {{ id: string, name: string | null }[]} */ sources: [],
     turn: 0,
     fresh: false,
     readAt: 0,
@@ -294,8 +306,13 @@ function startHub(api) {
     spellcheck: "false",
     maxlength: 200,
   });
-  /** @type {Record<Kind, { link: HTMLAnchorElement, count: HTMLElement }>} */
-  const tabs = { note: tab("note"), dictation: tab("dictation") };
+  const filterCount = h("span", { class: "badge", hidden: true });
+  const filterButton = h("button", { class: "button square filter", type: "button", "aria-label": "Filters", title: "Filters", onclick: () => askFilters() }, icon("filters"), filterCount);
+  const searchBox = h("div", { class: "search" }, icon("search"), h("label", { class: "hidden", for: "search" }, "Search"), search);
+  const searchRow = h("div", { class: "search-row", role: "search" }, searchBox, filterButton);
+  const chips = h("ul", { class: "chips", "aria-label": "Filters in use", hidden: true });
+  const tabs = { all: tab("all"), note: tab("note"), dictation: tab("dictation") };
+  const recordButton = h("button", { class: "button main record", type: "button", hidden: true, onclick: () => go({ view: "record" }) }, icon("mic"), "Record");
   const listPane = h(
     "section",
     { class: "list-pane", "aria-label": "Your entries" },
@@ -304,14 +321,16 @@ function startHub(api) {
       { class: "brand" },
       h("img", { src: "icon-64.png", alt: "", width: 30, height: 30 }),
       h("h1", { class: "brand-name" }, "Scribe"),
-      h("a", { class: "button main new", href: "#/new", onclick: follow({ view: "new" }) }, icon("plus"), "New note"),
+      recordButton,
+      h("a", { class: "button plain square", href: "#/new", "aria-label": "Write a note", title: "Write a note", onclick: follow({ view: "new" }) }, icon("pencil")),
       h("a", { class: "button plain square", href: "#/settings", "aria-label": "Settings", title: "Settings", onclick: follow({ view: "settings" }) }, icon("settings")),
     ),
     h(
       "div",
       { class: "tools" },
-      h("nav", { class: "switch", "aria-label": "What to show" }, tabs.note.link, tabs.dictation.link),
-      h("div", { class: "search", role: "search" }, icon("search"), h("label", { class: "hidden", for: "search" }, "Search"), search),
+      h("nav", { class: "switch", "aria-label": "What to show" }, tabs.all, tabs.note, tabs.dictation),
+      searchRow,
+      chips,
     ),
     rows,
     more,
@@ -319,10 +338,9 @@ function startHub(api) {
   const detail = h("section", { class: "detail-pane", "aria-label": "Open entry" });
   const main = h("main", { class: "panes" }, listPane, detail);
 
-  /** @param {Kind} kind */
+  /** @param {Shown} kind */
   function tab(kind) {
-    const count = h("span", { class: "count" });
-    return { link: h("a", { href: pathOf({ view: "list", kind }), onclick: follow({ view: "list", kind }) }, icon(kind === "note" ? "note" : "mic"), NAMES[kind], count), count };
+    return h("a", { href: pathOf({ view: "list", kind }), onclick: follow({ view: "list", kind }) }, icon(ICONS[kind]), NAMES[kind]);
   }
 
   /** A link that works without loading the page again. @param {Route} route */
@@ -335,14 +353,14 @@ function startHub(api) {
   }
 
   function drawTabs() {
-    for (const kind of /** @type {Kind[]} */ (["note", "dictation"])) {
-      const { link, count } = tabs[kind];
+    drawFilters();
+    for (const [kind, link] of Object.entries(tabs)) {
       if (kind === list.kind) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
-      count.textContent = (kind === "note" ? list.counts.notes : list.counts.dictations).toLocaleString("en-US");
     }
-    const amount = tabs[list.kind].count.textContent;
-    search.placeholder = `Search ${amount === "0" ? "" : `${amount} `}${NAMES[list.kind].toLowerCase()}`;
+    const { notes, dictations } = list.counts;
+    const amount = { all: notes + dictations, note: notes, dictation: dictations }[list.kind];
+    search.placeholder = `Search ${amount === 0 ? "" : `${amount.toLocaleString("en-US")} `}${list.kind === "all" ? "entries" : NAMES[list.kind].toLowerCase()}`;
   }
 
   /** @param {Row} row */
@@ -365,6 +383,7 @@ function startHub(api) {
         h(
           "span",
           { class: "row-facts" },
+          list.kind === "all" && h("span", { class: "row-kind" }, icon(row.kind === "note" ? "note" : "mic"), row.kind === "note" ? "Note" : "Transcription"),
           h("span", {}, timeOf(row)),
           from && h("span", { class: "row-from" }, from),
           row.copy_of && h("span", { class: "tag" }, "Other version"),
@@ -396,20 +415,27 @@ function startHub(api) {
   }
 
   function drawNothing() {
-    const other = list.kind === "note" ? "dictation" : "note";
+    if (filtersInUse().length > 0) {
+      return h(
+        "div",
+        { class: "nothing" },
+        h("p", {}, list.words ? `Nothing found for "${list.words}" with these filters.` : "Nothing fits these filters."),
+        h("button", { class: "button", type: "button", onclick: () => setFilters(noFilters()) }, "Clear filters"),
+      );
+    }
     if (list.words) {
       return h(
         "div",
         { class: "nothing" },
         h("p", {}, `Nothing found for "${list.words}".`),
-        h("button", { class: "button", type: "button", onclick: () => go({ view: "list", kind: other }) }, `Search ${NAMES[other].toLowerCase()}`),
+        list.kind !== "all" && h("button", { class: "button", type: "button", onclick: () => go({ view: "list", kind: "all" }) }, "Search everything"),
       );
     }
     return h(
       "div",
       { class: "nothing" },
-      h("p", {}, list.kind === "note" ? "No notes yet." : "No transcriptions yet."),
-      h("p", { class: "soft" }, list.kind === "note" ? "Write one here, or connect Scribe on your PC in Settings." : "Connect Scribe on your PC in Settings, and choose to send transcriptions."),
+      h("p", {}, { all: "Nothing here yet.", note: "No notes yet.", dictation: "No transcriptions yet." }[list.kind]),
+      h("p", { class: "soft" }, `${canHear ? "Record something here" : "Write a note here"}, or connect Scribe on your PC in Settings.`),
     );
   }
 
@@ -425,8 +451,7 @@ function startHub(api) {
   /** @param {boolean} [onward] the next page, instead of the list anew */
   async function load(onward = false) {
     const turn = ++list.turn;
-    const query = new URLSearchParams({ kind: list.kind });
-    if (list.words) query.set("words", list.words);
+    const query = askedFor();
     if (onward && list.next) query.set("after", list.next);
     listPane.setAttribute("aria-busy", "true");
     try {
@@ -455,8 +480,17 @@ function startHub(api) {
 
   async function readCounts() {
     const { data } = await ask("GET", "start");
-    list.counts = data.counts;
+    readStart(data);
     drawTabs();
+  }
+
+  /** @param {any} data */
+  function readStart(data) {
+    list.counts = data.counts;
+    list.sources = data.sources ?? [];
+    canHear = openMicrophone !== undefined && data.can_hear === true;
+    searchMic.hidden = !canHear;
+    recordButton.hidden = !canHear;
   }
 
   /** After a change that this page made itself. */
@@ -480,6 +514,475 @@ function startHub(api) {
   search.addEventListener("keydown", (event) => {
     // Puts the phone's keyboard away, so that the results can be seen.
     if (event.key === "Enter" && !wide.matches) search.blur();
+  });
+
+  // ---- Filters ----
+
+  /** @param {{ id: string, name: string | null }} source */
+  const sourceName = ({ id, name }) => name ?? (id === "page" ? "This page" : "Saved by an assistant");
+  const LENGTHS = { short: "Under 50 words", long: "200 words or more" };
+
+  /** The question for the hub: what to look for, and in what. */
+  function askedFor() {
+    const { when, from, to, source, length, exact, without, order } = list.filters;
+    const query = new URLSearchParams({ kind: list.kind });
+    if (list.words) query.set("words", list.words);
+    if (list.words && exact) query.set("exact", "1");
+    if (without) query.set("without", without);
+    const today = dayOf(localDate({ made: Date.now(), offset: null }));
+    if (when === "today") query.set("from", today);
+    // Today is one of the days.
+    else if (when === "7" || when === "30") query.set("from", dayOf(new Date(Date.parse(today) - (Number(when) - 1) * 24 * 3600 * 1000)));
+    else if (when === "pick") {
+      if (from) query.set("from", from);
+      if (to) query.set("to", to);
+    }
+    if (source) query.set("source", source);
+    if (length) query.set("length", length);
+    if (order !== "newest") query.set("order", order);
+    return query;
+  }
+
+  /** In words, each with the change that takes it away. @returns {[string, Partial<Filters>][]} */
+  function filtersInUse() {
+    const { when, from, to, source, length, exact, without, order } = list.filters;
+    /** @param {string} day */
+    const said = (day) => inWords(new Date(`${day}T00:00:00Z`), { month: "short", day: "numeric", ...(day.slice(0, 4) !== String(new Date().getFullYear()) && { year: "numeric" }) });
+    const days = when === "pick" ? (from && to ? (from === to ? said(from) : `${said(from)} to ${said(to)}`) : from ? `Since ${said(from)}` : `Until ${said(to)}`) : { "": "", today: "Today", 7: "Last 7 days", 30: "Last 30 days" }[when];
+    const place = list.sources.find(({ id }) => id === source);
+    /** @type {[string | false | "", Partial<Filters>][]} */
+    const all = [
+      [days, { when: "", from: "", to: "" }],
+      [source && (place ? sourceName(place) : "One place"), { source: "" }],
+      [length && LENGTHS[length], { length: "" }],
+      [exact && "Exact words", { exact: false }],
+      [without && `Without "${without}"`, { without: "" }],
+      [order === "oldest" && "Oldest first", { order: "newest" }],
+    ];
+    return /** @type {[string, Partial<Filters>][]} */ (all.filter(([words]) => words));
+  }
+
+  function drawFilters() {
+    const used = filtersInUse();
+    filterCount.textContent = String(used.length);
+    filterCount.hidden = used.length === 0;
+    filterButton.setAttribute("aria-label", used.length === 0 ? "Filters" : `Filters, ${used.length} in use`);
+    chips.hidden = used.length === 0;
+    chips.replaceChildren(
+      ...used.map(([words, without]) =>
+        h("li", {}, h("button", { class: "chip", type: "button", "aria-label": `Remove the filter ${words}`, onclick: () => setFilters({ ...list.filters, ...without }) }, h("span", {}, words), icon("x"))),
+      ),
+    );
+  }
+
+  /** @param {Filters} filters */
+  function setFilters(filters) {
+    const had = chips.contains(document.activeElement) || rows.contains(document.activeElement);
+    list.filters = filters;
+    drawFilters();
+    if (had) filterButton.focus({ preventScroll: true });
+    if (wide.matches) listPane.scrollTop = 0;
+    else scrollTo(0, 0);
+    void load();
+  }
+
+  /**
+   * One of a few, to press.
+   * @param {string} name @param {string} legend @param {[string, string][]} choices @param {string} chosen
+   */
+  function pills(name, legend, choices, chosen) {
+    return h(
+      "fieldset",
+      { class: "pills" },
+      h("legend", { class: "label" }, legend),
+      ...choices.map(([value, label]) => h("label", { class: "pill" }, h("input", { type: "radio", name, value, checked: value === chosen }), h("span", {}, label))),
+    );
+  }
+
+  /** @param {string} name @param {string} words @param {boolean} on */
+  const tick = (name, words, on) => h("label", { class: "tick" }, h("input", { type: "checkbox", name, checked: on }), h("span", {}, words));
+
+  function askFilters() {
+    const now = list.filters;
+    const from = h("input", { class: "field", type: "date", name: "from", id: "filter-from", value: now.from });
+    const to = h("input", { class: "field", type: "date", name: "to", id: "filter-to", value: now.to });
+    const days = h("div", { class: "days", hidden: now.when !== "pick" }, h("label", { class: "label", for: "filter-from" }, "From"), h("label", { class: "label", for: "filter-to" }, "To"), from, to);
+    const form = h(
+      "form",
+      { class: "filters", method: "dialog" },
+      h("div", { class: "sheet-head" }, h("h2", { id: "filters-title" }, "Filters"), h("button", { class: "button plain square", type: "button", "aria-label": "Close", title: "Close", onclick: () => dialog.close() }, icon("x"))),
+      h(
+        "div",
+        { class: "sheet-body" },
+        pills("when", "When", [["", "Any time"], ["today", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["pick", "Choose days"]], now.when),
+        days,
+        list.sources.length > 1 && pills("source", "Where from", [["", "Anywhere"], ...list.sources.map((source) => /** @type {[string, string]} */ ([source.id, sourceName(source)]))], now.source),
+        pills("length", "Length", [["", "Any"], ["short", LENGTHS.short], ["long", LENGTHS.long]], now.length),
+        pills("order", "Order", [["newest", "Newest first"], ["oldest", "Oldest first"]], now.order),
+        h(
+          "div",
+          { class: "words" },
+          h("label", { class: "label", for: "filter-without" }, "Without these words"),
+          h("input", { class: "field", id: "filter-without", name: "without", maxlength: 200, autocomplete: "off", spellcheck: "false", value: now.without }),
+          tick("exact", "Search for the exact words, in that order", now.exact),
+        ),
+      ),
+      h("div", { class: "sheet-buttons" }, h("button", { class: "button", type: "button", onclick: () => apply(noFilters()) }, "Clear all"), h("button", { class: "button main", type: "button", onclick: () => use() }, "Show entries")),
+    );
+    /** @param {Filters} filters */
+    const apply = (filters) => {
+      dialog.close();
+      setFilters(filters);
+    };
+    form.addEventListener("change", () => {
+      days.hidden = new FormData(form).get("when") !== "pick";
+    });
+    form.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || !(event.target instanceof HTMLInputElement)) return;
+      event.preventDefault();
+      use();
+    });
+    const use = () => {
+      const said = new FormData(form);
+      /** @param {string} name */
+      const word = (name) => String(said.get(name) ?? "").trim();
+      const picked = word("when") === "pick" ? [word("from"), word("to")] : ["", ""];
+      // The other way round is meant the same.
+      if (picked[0] && picked[1]) picked.sort();
+      const when = /** @type {Filters["when"]} */ (word("when") === "pick" && !picked[0] && !picked[1] ? "" : word("when"));
+      apply({
+        when,
+        from: picked[0] ?? "",
+        to: picked[1] ?? "",
+        source: word("source"),
+        length: /** @type {Filters["length"]} */ (word("length")),
+        exact: said.has("exact"),
+        without: word("without"),
+        order: word("order") === "oldest" ? "oldest" : "newest",
+      });
+    };
+    const dialog = h("dialog", { class: "dialog sheet", "aria-labelledby": "filters-title" }, form);
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  // ---- Talking: the sound goes to the hub, which sends back the words and keeps no sound ----
+
+  let canHear = false;
+  /** The microphone in use: only one at a time. @type {{ cancel(): void, leave(): void, stayAwake?: () => Promise<void> } | null} */
+  let listening = null;
+
+  /** @param {unknown} error */
+  function whyNoSound(error) {
+    const name = error instanceof DOMException ? error.name : "";
+    if (name === "NotAllowedError") return "This page may not use your microphone. Allow it in the browser's settings for this page, and try again.";
+    if (name === "NotFoundError") return "No microphone found.";
+    if (name === "NotReadableError") return "Another app is using your microphone. Close it and try again.";
+    return "The microphone didn't start. Try again.";
+  }
+
+  /** @param {Blob} sound @returns {Promise<string>} */
+  async function hear(sound) {
+    const { status, data } = await ask("POST", "hear", sound);
+    if (status === 429) {
+      const next = new Date();
+      next.setUTCHours(24, 0, 0, 0);
+      throw new Trouble(`Today's free talking time is used up. It starts again at ${new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(next)}.`);
+    }
+    if (status !== 200) throw new Trouble("Couldn't turn that into text. Try again.");
+    return data.text.trim();
+  }
+
+  /**
+   * From opening the microphone until the last word is there. What was said
+   * and isn't text yet is kept, so that a failure loses nothing.
+   * @param {{ onState: (state: "listening" | "working" | "failed", why: string) => void, onLevel: (level: number) => void, onSeconds: (seconds: number) => void, onPiece?: (sound: Blob) => void, onText: (text: string) => void, onEnd: (heard: boolean) => void }} to
+   */
+  function listen({ onState, onLevel, onSeconds, onPiece, onText, onEnd }) {
+    /** @type {Blob[]} */
+    const waiting = [];
+    /** @type {Recording | null} */
+    let recording = null;
+    let over = false;
+    let stopped = false;
+    let working = false;
+    let timer = 0;
+
+    /** @param {boolean} heard */
+    const end = (heard) => {
+      if (over) return;
+      over = true;
+      clearInterval(timer);
+      onEnd(heard);
+    };
+    const work = async () => {
+      if (working) return;
+      working = true;
+      try {
+        while (waiting[0] && !over) {
+          if (stopped) onState("working", "");
+          const text = await hear(waiting[0]);
+          if (over) return;
+          waiting.shift();
+          if (text) onText(text);
+        }
+        if (stopped) end(true);
+      } catch (error) {
+        const why = wordsOf(error);
+        // While somebody still talks, the next piece tries again.
+        if (stopped && !over) onState("failed", why);
+      } finally {
+        working = false;
+      }
+    };
+
+    /** @type {Microphone} */ (openMicrophone)({
+      onLevel,
+      onPiece: (sound) => {
+        waiting.push(sound);
+        onPiece?.(sound);
+        void work();
+      },
+      // Unplugged, or no longer allowed: what was said until then is saved.
+      onEnd: () => void stop(),
+    }).then(
+      (opened) => {
+        if (over) return opened.cancel();
+        recording = opened;
+        if (stopped) return void opened.stop().then(work);
+        const since = Date.now();
+        onState("listening", "");
+        timer = window.setInterval(() => onSeconds(Math.floor((Date.now() - since) / 1000)), 250);
+      },
+      (error) => {
+        if (over) return;
+        end(false);
+        say(whyNoSound(error));
+      },
+    );
+    const stop = async () => {
+      if (stopped || over) return;
+      stopped = true;
+      clearInterval(timer);
+      onState("working", "");
+      if (!recording) return;
+      await recording.stop();
+      await work();
+    };
+    return {
+      stop,
+      cancel: () => {
+        recording?.cancel();
+        end(false);
+      },
+      again: work,
+    };
+  }
+
+  /** @param {number} seconds */
+  const clock = (seconds) => {
+    const rest = `${String(Math.floor(seconds / 60) % 60).padStart(seconds < 3600 ? 1 : 2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+    return seconds < 3600 ? rest : `${Math.floor(seconds / 3600)}:${rest}`;
+  };
+
+  /** Bars that move with the voice. @param {number} many */
+  function drawMeter(many) {
+    const bars = Array.from({ length: many }, () => h("i", {}));
+    const levels = bars.map(() => 0);
+    const element = h("span", { class: "meter", "aria-hidden": "true" }, ...bars);
+    /** @param {number} level */
+    const onLevel = (level) => {
+      levels.shift();
+      levels.push(level);
+      bars.forEach((bar, at) => (bar.style.transform = `scaleY(${Math.max(0.06, Math.min(1, levels[at] ?? 0))})`));
+    };
+    return { element, onLevel };
+  }
+
+  /** A new recording: it saves itself when it is stopped, also by leaving. */
+  function drawRecorder() {
+    document.title = "Recording - Scribe";
+    listening?.leave();
+    const id = newId();
+    let text = "";
+    let seconds = 0;
+    let asNote = false;
+    let discarded = false;
+    /** @type {{ release(): Promise<void> } | null} */
+    let awake = null;
+    // The screen stays on: with it off, a browser stops listening.
+    const stayAwake = async () => {
+      try {
+        const lock = await /** @type {any} */ (navigator).wakeLock?.request("screen");
+        if (listening === self) awake = lock ?? null;
+        else void lock?.release();
+      } catch {
+        // Not allowed here, or the battery is low.
+      }
+    };
+
+    const meter = drawMeter(40);
+    const time = h("p", { class: "record-time", role: "timer" }, "0:00");
+    const state = h("p", { class: "record-state", role: "status" }, "Starting the microphone");
+    const words = h("p", { class: "text" });
+    const hint = h("p", { class: "soft" }, "Your words show up here while you talk.");
+    const live = h("div", { class: "record-words", tabindex: 0, role: "region", "aria-label": "What you said" }, hint, words);
+    const noteTick = h("input", { type: "checkbox", onchange: () => {
+      asNote = noteTick.checked;
+      sayWhere();
+    } });
+    const where = h("p", { class: "soft record-note", role: "status" });
+    const sayWhere = () => (where.textContent = `Goes to your ${asNote ? "notes" : "transcriptions"}.${sounds ? " The sound stays on this phone." : ""}`);
+    sayWhere();
+    const noteButton = h("label", { class: "pill note-pill" }, noteTick, h("span", {}, icon("note"), "Note"));
+    const stopButton = h("button", { class: "button stop", type: "button", "data-focus": true, onclick: () => heard.stop() }, icon("stop"), "Stop");
+    const againButton = h("button", { class: "button main", type: "button", hidden: true, onclick: () => again() }, "Try again");
+    const discard = async () => {
+      if (seconds >= 3 || text) {
+        if (!(await question({ title: "Discard this recording?", text: "The words and the sound go away. You can't undo this.", yes: "Discard", no: "Keep it" }))) return;
+      }
+      discarded = true;
+      heard.cancel();
+    };
+
+    /** @param {string} why */
+    const failed = (why) => {
+      state.textContent = why;
+      state.classList.add("problem");
+      againButton.hidden = false;
+      stopButton.hidden = true;
+      if (!live.isConnected) say(why);
+    };
+    let unsaved = false;
+    const again = async () => {
+      againButton.hidden = true;
+      state.classList.remove("problem");
+      if (unsaved) await save();
+      else await heard.again();
+    };
+
+    const began = Date.now();
+    const save = async () => {
+      unsaved = true;
+      const shown = live.isConnected;
+      if (!text) {
+        void sounds?.drop(id);
+        say("Nobody spoke, so nothing was saved.");
+        if (shown) leaveEntry();
+        return;
+      }
+      state.textContent = "Saving";
+      try {
+        const { status, data } = await ask("PUT", `entries/${encodeURIComponent(id)}`, { base: 0, kind: asNote ? "note" : "dictation", text, started: began, stopped: began + seconds * 1000, offset: -new Date().getTimezoneOffset() });
+        if (status !== 200) throw new Trouble("Couldn't save. Your recording is still here. Try again.");
+        refresh();
+        if (live.isConnected) go({ view: "entry", id: data.entry.id }, { replace: true });
+        say(asNote ? "Saved to your notes" : "Saved to your transcriptions");
+      } catch (error) {
+        failed(wordsOf(error));
+      }
+    };
+
+    const heard = listen({
+      onState: (now, why) => {
+        if (now === "failed") return failed(why);
+        state.textContent = now === "listening" ? "Listening" : "Turning the last words into text";
+        box.dataset.state = now;
+        if (now !== "listening") stopButton.setAttribute("aria-disabled", "true");
+      },
+      onLevel: meter.onLevel,
+      onSeconds: (now) => {
+        seconds = now;
+        time.textContent = clock(now);
+      },
+      onPiece: (sound) => void sounds?.add(id, sound),
+      onText: (more) => {
+        text = text ? `${text} ${more}` : more;
+        hint.hidden = true;
+        words.textContent = text;
+        live.scrollTop = live.scrollHeight;
+      },
+      onEnd: (all) => {
+        if (listening === self) listening = null;
+        void awake?.release();
+        if (all) void save();
+        else {
+          void sounds?.drop(id);
+          if (discarded) say("Discarded");
+          if (box.isConnected) leaveEntry();
+        }
+      },
+    });
+    const self = { cancel: heard.cancel, leave: () => void heard.stop(), stayAwake };
+    listening = self;
+    void stayAwake();
+
+    const box = h(
+      "div",
+      { class: "recorder", "data-state": "starting" },
+      h("div", { class: "record-top" }, time, meter.element, state),
+      live,
+      h("div", { class: "record-buttons" }, h("button", { class: "button", type: "button", onclick: discard }, "Discard"), stopButton, againButton, noteButton),
+      where,
+    );
+    draw(box);
+  }
+
+  addEventListener("beforeunload", (event) => {
+    if (listening) event.preventDefault();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void listening?.stayAwake?.();
+  });
+
+  const searchMic = h("button", { class: "button plain square search-mic", type: "button", "aria-label": "Say what to search for", title: "Say what to search for", hidden: true }, icon("mic"));
+  searchBox.append(searchMic);
+  searchMic.addEventListener("click", () => {
+    listening?.leave();
+    const meter = drawMeter(20);
+    const words = h("span", { class: "talk-words", role: "status" }, "Starting the microphone");
+    const time = h("span", { class: "talk-time", hidden: true }, "0:00");
+    const stopper = h("button", { class: "button main", type: "button", hidden: true, onclick: () => heard.stop() }, icon("stop"), "Stop");
+    const retry = h("button", { class: "button main", type: "button", hidden: true, onclick: () => heard.again() }, "Try again");
+    const place = h("div", { class: "search-talk" }, h("button", { class: "button plain square", type: "button", "aria-label": "Don't search", title: "Don't search", onclick: () => heard.cancel() }, icon("x")), meter.element, time, words, stopper, retry);
+    meter.element.hidden = true;
+    let said = "";
+    const heard = listen({
+      onState: (now, why) => {
+        const open = now === "listening";
+        meter.element.hidden = !open;
+        time.hidden = !open;
+        stopper.hidden = !open;
+        words.hidden = open;
+        words.textContent = why || "Turning it into text";
+        retry.hidden = now !== "failed";
+        if (open) stopper.focus({ preventScroll: true });
+      },
+      onLevel: meter.onLevel,
+      onSeconds: (seconds) => (time.textContent = clock(seconds)),
+      onText: (text) => {
+        // A search has no full stop.
+        said = `${said} ${text}`.replace(/[.!?\u2026]+$/u, "").trim();
+      },
+      onEnd: (all) => {
+        if (listening === self) listening = null;
+        place.remove();
+        searchRow.classList.remove("busy");
+        searchMic.focus({ preventScroll: true });
+        if (!all || !said) return;
+        search.value = said.slice(0, 200);
+        list.words = search.value;
+        void load();
+      },
+    });
+    const self = { cancel: heard.cancel, leave: heard.cancel };
+    listening = self;
+    searchRow.classList.add("busy");
+    searchRow.append(place);
   });
 
   new IntersectionObserver(
@@ -507,6 +1010,7 @@ function startHub(api) {
   function show() {
     const turn = ++viewTurn;
     const route = here();
+    if (route.view !== "record") listening?.leave();
     if (!main.isConnected) app.replaceChildren(main);
     main.dataset.view = route.view;
     if (route.view === "list") {
@@ -538,6 +1042,8 @@ function startHub(api) {
     } else if (route.view === "new") {
       document.title = "New note - Scribe";
       drawEditor(readDraft("new") ?? { id: newId(), base: 0, kind: "note", text: "" }, "new");
+    } else if (route.view === "record") {
+      drawRecorder();
     } else {
       list.opened = route.id;
       void showEntry(route, turn);
@@ -589,7 +1095,9 @@ function startHub(api) {
     const isNote = entry.kind === "note";
     const day = dayName(entry);
     document.title = `${isNote ? "Note" : "Transcription"}, ${day} - Scribe`;
-    const from = [timeOf(entry), entry.device && `From ${entry.device}`, entry.saved_by && `Saved by ${entry.saved_by}`, count(entry.words, "word", "words")].filter((part) => part !== null && part !== "");
+    const soundPlace = h("div", { class: "sound", hidden: true });
+    void drawSound(entry.id, soundPlace);
+    const from = [timeOf(entry), isNote ? "Note" : "Transcription", entry.device && `From ${entry.device}`, entry.saved_by && `Saved by ${entry.saved_by}`, count(entry.words, "word", "words")].filter((part) => part !== null && part !== "");
     draw(
       h(
         "div",
@@ -619,6 +1127,7 @@ function startHub(api) {
             h("a", { href: pathOf({ view: "entry", id: entry.copy_of }), onclick: follow({ view: "entry", id: entry.copy_of }) }, "Open the other one"),
           ),
         entry.summary !== "" && h("section", { class: "summary" }, h("h2", {}, icon("sparkles"), "Summary"), h("p", { class: "text" }, entry.summary)),
+        soundPlace,
         h("p", { class: "text" }, entry.text),
         !isNote &&
           h(
@@ -628,6 +1137,37 @@ function startHub(api) {
           ),
       ),
     );
+  }
+
+  /** The sound, if this is the phone it was recorded on. @param {string} id @param {HTMLElement} place */
+  async function drawSound(id, place) {
+    const sound = await sounds?.find(id).catch(() => null);
+    if (!sound) return;
+    const player = h("audio", {});
+    const now = h("span", { class: "talk-time" }, clock(Math.round(sound.seconds)));
+    const line = h("progress", { max: 1, value: 0, "aria-label": "How much was played" });
+    const label = h("span", { class: "hidden" }, "Play the recording");
+    const play = button({ class: "button square round" }, async () => {
+      if (!player.paused) return player.pause();
+      if (!player.src) {
+        const blob = await sound.open();
+        if (!blob) throw new Trouble("This preview has no sound to play.");
+        player.src = URL.createObjectURL(blob);
+      }
+      await player.play();
+    }, icon("play"), label);
+    const change = () => {
+      play.replaceChildren(icon(player.paused ? "play" : "pause"), label);
+      label.textContent = player.paused ? "Play the recording" : "Pause";
+    };
+    player.addEventListener("play", change);
+    player.addEventListener("pause", change);
+    player.addEventListener("timeupdate", () => {
+      line.value = player.currentTime / sound.seconds;
+      now.textContent = clock(Math.floor(player.currentTime));
+    });
+    place.replaceChildren(play, h("div", { class: "sound-words" }, line, h("span", { class: "soft" }, "Sound on this phone")), now);
+    place.hidden = false;
   }
 
   /** @param {Entry} entry */
@@ -648,6 +1188,7 @@ function startHub(api) {
     const { status } = await ask("DELETE", `entries/${encodeURIComponent(entry.id)}`);
     if (status !== 200) throw new Trouble("Couldn't delete it. Try again.");
     dropDraft(entry.id);
+    void sounds?.drop(entry.id);
     say("Deleted");
     list.opened = "";
     list.rows = list.rows.filter(({ id }) => id !== entry.id);
@@ -755,6 +1296,7 @@ function startHub(api) {
         if (isNew) {
           list.words = "";
           search.value = "";
+          list.filters = noFilters();
           list.kind = "note";
         }
         refresh();
@@ -1025,7 +1567,7 @@ function startHub(api) {
     /** @param {boolean} everywhere */
     const leave = async (everywhere) => {
       await ask("POST", "sign-out", { everywhere });
-      trail = [{ view: "list", kind: "note" }];
+      trail = [{ view: "list", kind: "all" }];
       showDoor();
     };
     return h(
@@ -1044,7 +1586,9 @@ function startHub(api) {
     ready = false;
     viewTurn += 1;
     list.turn += 1;
-    Object.assign(list, { rows: [], next: null, fresh: false, words: "" });
+    listening?.cancel();
+    Object.assign(list, { rows: [], next: null, fresh: false, words: "", filters: noFilters() });
+    drawFilters();
     search.value = "";
     rows.replaceChildren();
     detail.replaceChildren();
@@ -1093,7 +1637,7 @@ function startHub(api) {
   async function open() {
     const { status, data } = await ask("GET", "start");
     if (status !== 200) throw new Trouble("That didn't work. Load the page again.");
-    list.counts = data.counts;
+    readStart(data);
     ready = true;
     app.replaceChildren(main);
     document.body.append(toast);

@@ -96,6 +96,7 @@ body,
 html {
   background: var(--bg);
   -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -281,7 +282,7 @@ p:focus-visible,
 /* ---- The two panes ---- */
 
 .list-pane {
-  padding: 0 max(16px, env(safe-area-inset-right)) calc(96px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  padding: 0 max(16px, env(safe-area-inset-right)) calc(150px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 .panes:not([data-view="list"]) .list-pane,
 .panes[data-view="list"] .detail-pane {
@@ -299,34 +300,25 @@ p:focus-visible,
   font-size: 20px;
   font-weight: 700;
 }
-.brand .square {
+.brand .square + .square {
   margin-right: -10px;
 }
-/* On a phone, one bar at the bottom, within reach of a thumb: Notes, New note, Transcriptions. */
-.button.new {
+/* On a phone, over the bar at the bottom, within reach of a thumb. */
+.button.record {
   position: fixed;
   z-index: 3;
-  bottom: env(safe-area-inset-bottom);
-  left: calc(100% / 3);
-  flex-direction: column;
-  gap: 3px;
-  width: calc(100% / 3);
-  min-height: 57px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text);
-  font-size: 12px;
+  bottom: calc(70px + env(safe-area-inset-bottom));
+  left: 50%;
+  min-height: 56px;
+  padding: 0 28px 0 22px;
+  border-radius: 28px;
+  box-shadow: 0 6px 20px rgb(2 6 14 / 0.45);
+  font-size: 17px;
+  transform: translateX(-50%);
 }
-.button.new:hover {
-  background: none;
-}
-.new .icon {
-  box-sizing: content-box;
-  padding: 4px 14px;
-  border-radius: 14px;
-  background: var(--accent);
-  color: var(--accent-on);
+.record .icon {
+  width: 22px;
+  height: 22px;
 }
 
 .tools {
@@ -344,9 +336,7 @@ p:focus-visible,
   bottom: 0;
   left: 0;
   display: grid;
-  /* "New note" lies over the middle. */
-  grid-template-columns: 1fr 1fr;
-  gap: calc(100% / 3);
+  grid-template-columns: repeat(3, 1fr);
   padding-bottom: env(safe-area-inset-bottom);
   border-top: 1px solid var(--border-strong);
   background: var(--raised);
@@ -372,13 +362,6 @@ p:focus-visible,
   color: var(--link);
   box-shadow: inset 0 2px 0 var(--link);
 }
-.count {
-  display: none;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
 .search {
   position: relative;
 }
@@ -391,6 +374,239 @@ p:focus-visible,
 }
 .search .field {
   padding-left: 40px;
+  text-overflow: ellipsis;
+}
+/* Its own cross, so that the microphone has a place beside it. */
+.search:has(.search-mic:not([hidden])) .field {
+  padding-right: 46px;
+}
+.search-mic {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.search .search-mic .icon {
+  position: static;
+}
+.search-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+.search-row.busy > :not(.search-talk) {
+  visibility: hidden;
+}
+.search-talk {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 1px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--sunken);
+}
+.filter {
+  position: relative;
+}
+.badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 20px;
+  padding: 0 5px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-on);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--accent);
+  border-radius: 20px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip .icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---- Recording ---- */
+
+.talk-words {
+  flex: 1;
+  line-height: 1.3;
+}
+.talk-time {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.meter {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+}
+.meter i {
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleY(0.06);
+}
+.panes[data-view="record"] .detail-pane {
+  height: 100dvh;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
+}
+.recorder {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  padding-top: calc(24px + env(safe-area-inset-top));
+}
+.record-top {
+  display: grid;
+  flex: none;
+  gap: 10px;
+  text-align: center;
+}
+.record-time {
+  font-size: 56px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.record-top .meter {
+  height: 64px;
+}
+.recorder:not([data-state="listening"]) .meter {
+  opacity: 0.35;
+}
+.record-state {
+  color: var(--text-2);
+}
+.record-words {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+}
+.record-buttons {
+  display: grid;
+  flex: none;
+  grid-template-columns: 1fr 1.4fr 1fr;
+  gap: 10px;
+}
+.record-buttons > .button,
+.record-buttons .pill span {
+  min-height: 56px;
+  border-radius: 28px;
+}
+.button.stop {
+  border-color: transparent;
+  background: #dc2626;
+  color: #fff5f5;
+  font-size: 17px;
+}
+.button.stop:hover {
+  background: #b91c1c;
+}
+.pill.note-pill span {
+  padding: 0 8px;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.record-note {
+  flex: none;
+  font-size: 14px;
+  text-align: center;
+}
+.sound {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 68ch;
+  margin-bottom: 20px;
+  padding: 10px 14px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+}
+.button.round {
+  border-radius: 50%;
+}
+.sound-words {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  font-size: 13px;
+}
+progress {
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--strong);
+  appearance: none;
+}
+progress::-webkit-progress-bar {
+  border-radius: 2px;
+  background: var(--strong);
+}
+progress::-webkit-progress-value {
+  border-radius: 2px;
+  background: var(--accent);
+}
+progress::-moz-progress-bar {
+  background: var(--accent);
+}
+/* In the place of the search field, and as high as it. */
+.search-talk .button {
+  min-height: 40px;
+  border-radius: 5px;
+}
+.search-talk .button.square {
+  width: 40px;
+}
+.search-talk .meter {
+  height: 22px;
+}
+.search-talk .talk-words {
+  overflow: hidden;
+  max-height: 40px;
+  font-size: 14px;
 }
 
 .day {
@@ -448,11 +664,13 @@ p:focus-visible,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.row-kind,
 .row-summary {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
+.row-kind .icon,
 .row-summary .icon {
   width: 13px;
   height: 13px;
@@ -760,10 +978,110 @@ input[type="checkbox"] {
   gap: 10px;
   margin-top: 20px;
 }
+/* The filters: from below on a phone, in the middle on a bigger screen. */
+.sheet {
+  overflow: hidden;
+  width: 100%;
+  max-width: 100%;
+  max-height: 88dvh;
+  margin: auto 0 0;
+  padding: 0;
+  border-width: 1px 0 0;
+  border-radius: 16px 16px 0 0;
+}
+.filters {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(88dvh - 1px);
+}
+.sheet-head,
+.sheet-buttons {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+}
+.sheet-head h2 {
+  flex: 1;
+  margin: 0;
+}
+.sheet-head .button {
+  margin-right: -10px;
+}
+.sheet-body {
+  display: grid;
+  gap: 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 16px 16px;
+}
+.sheet-buttons {
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+}
+.sheet-buttons .main {
+  flex: 1;
+}
+.pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.pills .label {
+  margin-bottom: 8px;
+  padding: 0;
+}
+.pill {
+  position: relative;
+  cursor: pointer;
+}
+.pill span {
+  display: grid;
+  place-items: center;
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 21px;
+  background: var(--sunken);
+  color: var(--text-2);
+}
+.pill input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.pill input:checked + span {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+.pill input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.days {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+}
+.words .field {
+  margin: 6px 0 4px;
+}
+.words .tick {
+  padding: 0;
+}
 .toast {
   position: fixed;
   z-index: 4;
-  bottom: calc(84px + env(safe-area-inset-bottom));
+  bottom: calc(24px + env(safe-area-inset-bottom));
   left: 50%;
   visibility: hidden;
   width: max-content;
@@ -778,6 +1096,10 @@ input[type="checkbox"] {
   transition:
     opacity 140ms,
     visibility 140ms;
+}
+/* Over the bar and the Record button. */
+body:has(.panes[data-view="list"]) .toast {
+  bottom: calc(140px + env(safe-area-inset-bottom));
 }
 .toast.shown {
   visibility: visible;
@@ -827,7 +1149,7 @@ input[type="checkbox"] {
   .switch {
     position: static;
     /* The longer word gets more room. */
-    grid-template-columns: auto auto;
+    grid-template-columns: auto auto auto;
     gap: 4px;
     padding: 4px;
     border: 1px solid var(--border);
@@ -840,6 +1162,32 @@ input[type="checkbox"] {
   }
   .button.square {
     width: 36px;
+  }
+  .chip {
+    min-height: 30px;
+    font-size: 13px;
+  }
+  .recorder {
+    padding-top: 40px;
+  }
+  .search-talk .button {
+    min-height: 32px;
+  }
+  .search-talk .button.square {
+    width: 32px;
+  }
+  .sheet {
+    width: 460px;
+    margin: auto;
+    border-width: 1px;
+    border-radius: 9px;
+  }
+  .pill span {
+    min-height: 34px;
+    padding: 0 12px;
+  }
+  .words .tick {
+    min-height: 34px;
   }
   .switch a {
     flex-direction: row;
@@ -860,32 +1208,24 @@ input[type="checkbox"] {
   .switch .icon {
     display: none;
   }
-  .count {
-    display: inline;
-  }
   .search .icon {
     top: 9px;
   }
   .field {
     font-size: 14px;
   }
-  .button.new {
+  .button.record {
     position: static;
-    flex-direction: row;
-    gap: 7px;
-    width: auto;
     min-height: 36px;
     padding: 0 14px 0 10px;
-    background: var(--accent);
-    color: var(--accent-on);
+    border-radius: 6px;
+    box-shadow: none;
     font-size: inherit;
+    transform: none;
   }
-  .button.new:hover {
-    background: var(--accent-hover);
-  }
-  .new .icon {
-    padding: 0;
-    background: none;
+  .record .icon {
+    width: 18px;
+    height: 18px;
   }
   .brand .square {
     margin-right: 0;
@@ -935,7 +1275,8 @@ input[type="checkbox"] {
     min-height: 42px;
     font-size: 15px;
   }
-  .toast {
+  .toast,
+  body:has(.panes[data-view="list"]) .toast {
     bottom: 28px;
   }
 }
@@ -943,6 +1284,29 @@ input[type="checkbox"] {
 @media (max-width: 899px) {
   .empty {
     display: none;
+  }
+}
+
+/* A phone held sideways: the words need the height. */
+@media (max-height: 480px) {
+  .recorder {
+    gap: 10px;
+    padding-top: 10px;
+  }
+  .record-top {
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 18px;
+  }
+  .record-time {
+    font-size: 30px;
+  }
+  .record-top .meter {
+    height: 32px;
+  }
+  .record-buttons > .button,
+  .record-buttons .pill span {
+    min-height: 46px;
   }
 }
 
