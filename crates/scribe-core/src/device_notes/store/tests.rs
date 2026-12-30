@@ -808,6 +808,64 @@ fn a_deleted_note_never_comes_back() {
     assert_eq!(words(&pc), words(&laptop));
 }
 
+/// To the other devices a note made a dictation is a deleted one. Made a note
+/// again it is one they have never seen.
+#[test]
+fn a_note_made_a_dictation_goes_from_the_others() {
+    let mut pc = database();
+    let mut laptop = database();
+    let mut repo = Repo::default();
+    save(&pc, "tx_1", "a thought");
+    save(&pc, "tx_2", "stays");
+    repo.round(&mut pc);
+    repo.round(&mut laptop);
+    assert_eq!(words(&laptop).len(), 2);
+
+    pc.set_kind("tx_1", false).unwrap();
+    repo.round(&mut pc);
+    assert!(!repo.has_words("a thought"));
+    repo.round(&mut laptop);
+    assert_eq!(words(&laptop), ["tx_2 stays"]);
+    assert_eq!(words(&pc), ["tx_1 a thought", "tx_2 stays"]);
+
+    let again = pc.set_kind("tx_1", true).unwrap();
+    assert_ne!(again.id, "tx_1");
+    repo.round(&mut pc);
+    repo.round(&mut laptop);
+    assert_eq!(words(&pc).len(), 2);
+    assert_eq!(words(&laptop), words(&pc));
+}
+
+/// While nobody was told of either change there is nothing to say, and it
+/// keeps its id.
+#[test]
+fn a_kind_changed_back_before_a_sync_is_no_change() {
+    let mut db = database();
+    let mut repo = Repo::default();
+    save(&db, "tx_1", "a thought");
+    db.set_kind("tx_1", false).unwrap();
+    assert_eq!(db.set_kind("tx_1", true).unwrap().id, "tx_1");
+    repo.round(&mut db);
+    assert!(repo.has_words("a thought"));
+    assert!(repo.days()[0].1.removed.is_empty());
+}
+
+/// A dictation is never sent, also when it was a note as its file was made.
+#[test]
+fn a_note_made_a_dictation_while_its_file_is_on_the_way_goes_after_it() {
+    let mut db = database();
+    let mut repo = Repo::default();
+    save(&db, "tx_1", "one");
+    let sending = db.notes_to_send(Utc::now()).unwrap();
+    let sha = repo.write(&sending.days[0]);
+    db.set_kind("tx_1", false).unwrap();
+    db.note_day_was_sent(&sending.days[0], &sha).unwrap();
+    repo.send(&mut db, east(0));
+    assert!(!repo.has_words("one"));
+    assert_eq!(repo.days()[0].1.removed, ["tx_1"]);
+    assert_eq!(words(&db), ["tx_1 one"]);
+}
+
 #[test]
 fn clearing_and_age_limits_leave_the_notes_in_the_repository() {
     let mut pc = database();
@@ -1112,7 +1170,7 @@ fn devices_end_up_the_same_whatever_happens() {
             let at = random(3);
             let db = &mut devices[at];
             let picked = |random: usize| alive[at].keys().nth(random).cloned();
-            match random(6) {
+            match random(7) {
                 0 | 1 => {
                     let mut new = own(&format!("tx_{step}"), &format!("words {step}"));
                     new.created_at -= Duration::hours(random(72) as i64);
@@ -1133,6 +1191,19 @@ fn devices_end_up_the_same_whatever_happens() {
                     }
                 }
                 4 => {
+                    // Made a dictation and a note again, with a sync between
+                    // or not.
+                    if let Some(id) = picked(random(8)) {
+                        db.set_kind(&id, false).unwrap();
+                        if random(2) == 0 {
+                            repo.round(db);
+                        }
+                        let again = db.set_kind(&id, true).unwrap();
+                        alive[at].remove(&id);
+                        alive[at].insert(again.id, again.text);
+                    }
+                }
+                5 => {
                     // It stops half way.
                     repo.bring_in(db);
                     let sending = db.notes_to_send(Utc::now()).unwrap();

@@ -102,6 +102,9 @@ pub enum VoiceSendEvent {
 pub enum NoVoice {
     /// "Save audio clips" is off, so there is no recording to send.
     NotKept,
+    /// This recording is not on the PC any more, or never was: its timer or
+    /// the user deleted it, or saving audio was off when it was made.
+    Gone,
     /// The file could not be made.
     Failed,
     /// Another program had the clipboard, or what is on it could not have been
@@ -120,7 +123,7 @@ impl NoVoice {
     /// In a few words, for the pill.
     pub fn label(self) -> &'static str {
         match self {
-            NoVoice::NotKept => "Typed instead · no recording kept",
+            NoVoice::NotKept | NoVoice::Gone => "Typed instead · no recording kept",
             NoVoice::Failed => "Typed instead · no audio file",
             NoVoice::ClipboardInUse => "Typed instead · clipboard in use",
             NoVoice::Terminal => "Typed instead · terminals take text",
@@ -134,6 +137,9 @@ impl NoVoice {
         match self {
             NoVoice::NotKept => {
                 "Scribe sent text instead of your audio, because saving audio is turned off."
+            }
+            NoVoice::Gone => {
+                "Scribe sent text instead of your audio, because no recording of it is kept on this PC."
             }
             NoVoice::Failed => {
                 "Scribe sent text instead of your audio, because it couldn't make the sound file."

@@ -75,6 +75,10 @@ pub enum Intent {
     Cancel,
     /// Paste Last hotkey or tray item.
     PasteLast,
+    /// Paste Last Audio hotkey.
+    PasteLastAudio,
+    /// Paste Last Note hotkey.
+    PasteLastNote,
 }
 
 /// A concrete dictation action, run on the worker thread.
@@ -97,6 +101,10 @@ pub enum DictationCommand {
     Cancel,
     /// Paste the Last Transcript Buffer.
     PasteLast,
+    /// Paste the audio of the last thing recorded.
+    PasteLastAudio,
+    /// Paste the last note, as text.
+    PasteLastNote,
     /// The max-duration timer of `session_id` fired: stop and transcribe it if
     /// it is still the active recording.
     FinishTimedOut { session_id: String },
@@ -181,6 +189,8 @@ pub fn resolve(
         Intent::Stop => Some(DictationCommand::Stop),
         Intent::Cancel => Some(DictationCommand::Cancel),
         Intent::PasteLast => Some(DictationCommand::PasteLast),
+        Intent::PasteLastAudio => Some(DictationCommand::PasteLastAudio),
+        Intent::PasteLastNote => Some(DictationCommand::PasteLastNote),
     }
 }
 
@@ -203,6 +213,8 @@ pub fn admits(status: &AppStatus, command: &DictationCommand) -> bool {
         // transcript) and no-op cleanly without one.
         DictationCommand::Cancel
         | DictationCommand::PasteLast
+        | DictationCommand::PasteLastAudio
+        | DictationCommand::PasteLastNote
         | DictationCommand::FinishTimedOut { .. }
         | DictationCommand::FinishDisconnected { .. }
         | DictationCommand::FinishSilent { .. }
@@ -604,7 +616,10 @@ fn begins_output(command: &DictationCommand) -> bool {
     is_start(command)
         || matches!(
             command,
-            DictationCommand::PasteLast | DictationCommand::StartNext
+            DictationCommand::PasteLast
+                | DictationCommand::PasteLastAudio
+                | DictationCommand::PasteLastNote
+                | DictationCommand::StartNext
         )
 }
 
@@ -965,6 +980,8 @@ fn execute(
             Outcome::Done
         }
         DictationCommand::PasteLast => Outcome::Output(output::paste_last_transcript(core)?),
+        DictationCommand::PasteLastAudio => Outcome::Output(output::paste_last_audio(core)?),
+        DictationCommand::PasteLastNote => Outcome::Output(output::paste_last_note(core)?),
         DictationCommand::FinishTimedOut { session_id } => {
             audio::finish_timed_out_recording(core, &session_id)?;
             Outcome::Done
@@ -1087,6 +1104,8 @@ mod tests {
             DictationCommand::Stop => "stop",
             DictationCommand::Cancel => "cancel",
             DictationCommand::PasteLast => "paste-last",
+            DictationCommand::PasteLastAudio => "paste-last-audio",
+            DictationCommand::PasteLastNote => "paste-last-note",
             DictationCommand::FinishTimedOut { .. } => "timed-out",
             DictationCommand::FinishDisconnected { .. } => "disconnected",
             DictationCommand::FinishSilent { .. } => "silent",
@@ -1195,7 +1214,13 @@ mod tests {
         for status in ALL_STATUSES {
             assert_eq!(resolved(status.clone(), Intent::Stop), Some("stop"));
             assert_eq!(resolved(status.clone(), Intent::Cancel), Some("cancel"));
-            assert_eq!(resolved(status, Intent::PasteLast), Some("paste-last"));
+            for (intent, command) in [
+                (Intent::PasteLast, "paste-last"),
+                (Intent::PasteLastAudio, "paste-last-audio"),
+                (Intent::PasteLastNote, "paste-last-note"),
+            ] {
+                assert_eq!(resolved(status.clone(), intent), Some(command));
+            }
         }
     }
 
@@ -1307,7 +1332,9 @@ mod tests {
                 }
                 DictationCommand::Cancel if self.panic_on_cancel => panic!("cancel blew up"),
                 DictationCommand::Cancel => self.set(AppStatus::Idle),
-                DictationCommand::PasteLast => {
+                DictationCommand::PasteLast
+                | DictationCommand::PasteLastAudio
+                | DictationCommand::PasteLastNote => {
                     return Err(CommandError::new("no_last_transcript", "Nothing to paste."))
                 }
                 DictationCommand::FinishTimedOut { .. }
@@ -1427,7 +1454,8 @@ mod tests {
             [HotkeyUse::TransformSelection]
         );
         // Nothing to drop, nothing to paste, no microphone.
-        assert!(counted(&slow(), &[Cancel, PasteLast]).is_empty());
+        let nothing = [Cancel, PasteLast, PasteLastAudio, PasteLastNote];
+        assert!(counted(&slow(), &nothing).is_empty());
         let no_mic = Fake {
             no_mic: true,
             ..Fake::default()

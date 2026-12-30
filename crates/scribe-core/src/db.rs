@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::{
     day_file::Removed,
-    device_notes::{hide_device_notes, mark_note_deleted, Hide},
+    device_notes::{can_be_a_note_again, hide_device_notes, mark_note_deleted, Hide},
     error::CommandError,
     github_backup::{Zone, ZonesSeen},
     hotkey_uses::{HotkeyUse, HotkeyUseCount, HotkeyUses},
@@ -17,7 +17,9 @@ use crate::{
     stats::BasicStats,
     sync_history::{GitHubSyncActivity, SyncOutcome},
     text_replace::TextReplacement,
-    transcript::{metadata_for_text, Transcript, TranscriptSearchResult, TranscriptSort},
+    transcript::{
+        metadata_for_text, new_id, newer, Transcript, TranscriptSearchResult, TranscriptSort,
+    },
 };
 
 const INITIAL_MIGRATION: &str = include_str!("../migrations/001_initial.sql");
@@ -161,7 +163,7 @@ impl Database {
     /// Rows left the history (deleted, edited, replaced by a restore, or
     /// trimmed by a window): the backup from before the native switch loses
     /// them too, row by row. One file check when there is no backup.
-    fn history_rows_removed(&self, rows: crate::before_native::Rows) {
+    pub(crate) fn history_rows_removed(&self, rows: crate::before_native::Rows) {
         if let Some(data_dir) = &self.data_dir {
             crate::before_native::remove_rows(data_dir, &rows);
         }
@@ -570,7 +572,7 @@ impl Database {
     /// with "Clear history" are not noted here: the backup is there to
     /// outlive them. Nor is a note still held from the backup
     /// ([`Self::save_held_note`]).
-    fn leaves_github_too(&self, items: &[Transcript]) -> Result<(), CommandError> {
+    pub(crate) fn leaves_github_too(&self, items: &[Transcript]) -> Result<(), CommandError> {
         if items.is_empty() || self.github_repos()?.is_empty() {
             return Ok(());
         }
@@ -834,6 +836,50 @@ impl Database {
         }
 
         self.get_transcript_by_id(&id)
+    }
+
+    /// The last thing recorded that is still here, a dictation or a note
+    /// ([`Transcript::was_recorded`]): the newest in History, or the Last
+    /// Transcript Buffer's when that is newer, as with "Keep history" off.
+    pub(crate) fn last_recorded(&self) -> Result<Option<Transcript>, CommandError> {
+        let saved =
+            self.newest("duration_ms IS NOT NULL AND (origin IS NULL OR origin = 'spoken')")?;
+        let buffer = self.buffer_transcript()?.filter(Transcript::was_recorded);
+        // The buffer is a copy: the entry may have been edited since, or have
+        // lost its audio.
+        let buffer = match buffer {
+            Some(last) => self.get_transcript_by_id(&last.id)?.or(Some(last)),
+            None => None,
+        };
+        Ok(newer(saved, buffer))
+    }
+
+    /// The last note taken on this PC. Not one an assistant saved, nor one
+    /// from another device: the user asks for their own words, and must not
+    /// paste somebody else's unseen.
+    pub(crate) fn last_note(&self) -> Result<Option<Transcript>, CommandError> {
+        self.newest("is_note = 1 AND origin IS NOT 'assistant'")
+    }
+
+    /// The newest entry of History that `which` names.
+    fn newest(&self, which: &str) -> Result<Option<Transcript>, CommandError> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT id, text, created_at, duration_ms, word_count, character_count,
+                            model_id, language, output_mode, paste_method, transcription_latency_ms,
+                            audio_path, is_note, analysis, analysis_model, analysis_created_at,
+                            started_at, stopped_at, utc_offset_minutes, origin, saved_by
+                     FROM transcripts
+                     WHERE {which}
+                     ORDER BY created_at DESC
+                     LIMIT 1"
+                ),
+                [],
+                transcript_from_row,
+            )
+            .optional()
+            .map_err(CommandError::database)
     }
 
     pub fn clear_last_transcript(&self) -> Result<(), CommandError> {
@@ -1488,6 +1534,76 @@ impl Database {
             .ok_or_else(|| transcript_not_found(id))
     }
 
+    /// Makes the entry a note, or a dictation, and answers it as it is then.
+    /// Its text, times, audio and summary stay. Nothing is deleted here, also
+    /// when the other kind's timers are past; they run with the next save.
+    ///
+    /// In the GitHub backup it leaves the files of the kind it was. To the
+    /// user's other devices a note that becomes a dictation is a deleted note.
+    /// Once they were told so, that id is never a note's again
+    /// (docs/NOTE-SYNC.md), so the entry gets a new one if it becomes a note
+    /// once more.
+    pub fn set_kind(&self, id: &str, note: bool) -> Result<Transcript, CommandError> {
+        // One transaction, as in `delete_transcript`.
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(CommandError::database)?;
+        let mut entry = self
+            .get_transcript_by_id(id)?
+            .ok_or_else(|| transcript_not_found(id))?;
+        if entry.is_note == note {
+            return Ok(entry);
+        }
+        self.leaves_github_too(std::slice::from_ref(&entry))?;
+        if entry.is_note {
+            mark_note_deleted(&transaction, &entry).map_err(CommandError::database)?;
+        } else if !can_be_a_note_again(&transaction, id).map_err(CommandError::database)? {
+            entry.id = new_id();
+            self.id_changed(id, &entry.id)?;
+        }
+        entry.is_note = note;
+        // The user has seen a note that waited for them (`save_held_note`).
+        transaction
+            .execute(
+                "UPDATE transcripts SET id = ?2, is_note = ?3, backup_after = NULL WHERE id = ?1",
+                params![id, entry.id, note],
+            )
+            .map_err(CommandError::database)?;
+        transaction.commit().map_err(CommandError::database)?;
+        if !note {
+            // As a note it could outlive the dictations' timer in there.
+            self.history_rows_removed(crate::before_native::Rows::Ids(vec![id.to_string()]));
+        }
+        Ok(entry)
+    }
+
+    /// What names the entry `old` by its id names `new` instead: the Last
+    /// Transcript Buffer, and what assistants did and suggested.
+    fn id_changed(&self, old: &str, new: &str) -> Result<(), CommandError> {
+        if let Some(mut last) = self.buffer_transcript()?.filter(|last| last.id == old) {
+            last.id = new.to_string();
+            self.upsert_setting(LAST_TRANSCRIPT_BUFFER_KEY, &serde_json::to_string(&last)?)?;
+        }
+        if self.get_setting_value(LAST_TRANSCRIPT_ID_KEY)?.as_deref() == Some(old) {
+            self.upsert_setting(LAST_TRANSCRIPT_ID_KEY, new)?;
+        }
+        self.conn
+            .execute(
+                "UPDATE assistant_activity SET note_id = ?2 WHERE note_id = ?1",
+                [old, new],
+            )
+            .map_err(CommandError::database)?;
+        // As they stand in the list, quoted.
+        let quoted = [old, new].map(|id| serde_json::json!(id).to_string());
+        self.conn
+            .execute(
+                "UPDATE suggestions SET transcript_ids = REPLACE(transcript_ids, ?1, ?2)
+                 WHERE INSTR(transcript_ids, ?1) > 0",
+                quoted,
+            )
+            .map_err(CommandError::database)?;
+        Ok(())
+    }
+
     pub fn delete_transcript(&self, id: &str) -> Result<(), CommandError> {
         // One transaction: a note that is gone here without its mark would
         // stay on the user's other devices.
@@ -1924,7 +2040,7 @@ impl Database {
     }
 
     /// The Last Transcript Buffer as stored, if any and readable.
-    fn buffer_transcript(&self) -> Result<Option<Transcript>, CommandError> {
+    pub(crate) fn buffer_transcript(&self) -> Result<Option<Transcript>, CommandError> {
         let Some(value) = self.get_setting_value(LAST_TRANSCRIPT_BUFFER_KEY)? else {
             return Ok(None);
         };
@@ -5061,5 +5177,144 @@ mod tests {
         assert!(db
             .combine_transcripts(&["tx_a".to_string(), "tx_b".to_string()], "\n\n")
             .is_err());
+    }
+
+    /// Saved this many minutes ago, as a recording that ended then.
+    fn recorded(text: &str, minutes: i64, is_note: bool) -> Transcript {
+        let mut said = Transcript::new_last_buffer(text, None, None, None).unwrap();
+        said.duration_ms = Some(1_000);
+        said.origin = Some(TranscriptOrigin::Spoken);
+        said.created_at = Utc::now() - Duration::minutes(minutes);
+        said.is_note = is_note;
+        said
+    }
+
+    #[test]
+    fn the_last_recording_and_the_last_note_are_the_users_own() {
+        let mut db = Database::in_memory().unwrap();
+        assert!(db.last_recorded().unwrap().is_none() && db.last_note().unwrap().is_none());
+        let texts = |db: &Database| {
+            [db.last_recorded().unwrap(), db.last_note().unwrap()]
+                .map(|found| found.map(|found| found.text).unwrap_or_default())
+        };
+
+        let said = recorded("a dictation", 9, false);
+        db.save_last_transcript(&said).unwrap();
+        assert_eq!(texts(&db), ["a dictation", ""]);
+        db.save_note_transcript(&recorded("a note", 8, true))
+            .unwrap();
+        assert_eq!(texts(&db), ["a note", "a note"]);
+
+        // What was never recorded here: a combined note is the user's own
+        // all the same, an assistant's and the phone's are not.
+        let mut combined = recorded("combined", 7, true);
+        combined.duration_ms = None;
+        combined.origin = Some(TranscriptOrigin::Combined);
+        db.save_note_transcript(&combined).unwrap();
+        let mut saved = recorded("by an assistant", 6, true);
+        saved.duration_ms = None;
+        saved.origin = Some(TranscriptOrigin::Assistant);
+        db.save_note_transcript(&saved).unwrap();
+        bring_in_from_the_phone(&mut db, vec![note_from_the_phone("tx_phone", Utc::now())]);
+        assert_eq!(texts(&db), ["a note", "combined"]);
+
+        // With "Keep history" off only the buffer has it.
+        let unkept = recorded("not in History", 5, false);
+        db.save_last_transcript_with_history(&unkept, false)
+            .unwrap();
+        assert_eq!(texts(&db), ["not in History", "combined"]);
+
+        // As it is in History now, not as the buffer has it.
+        let last = recorded("n8 bilds", 4, false);
+        db.save_last_transcript(&last).unwrap();
+        db.update_transcript(&last.id, "n8builds").unwrap();
+        assert_eq!(texts(&db), ["n8builds", "combined"]);
+    }
+
+    #[test]
+    fn a_dictation_becomes_a_note_and_one_again() {
+        let db = Database::in_memory().unwrap();
+        let mut said = recorded("a thought", 3, false);
+        said.audio_path = Some("a.wav".into());
+        said.model_id = Some("parakeet".into());
+        said.analysis = Some("in short".into());
+        db.save_last_transcript(&said).unwrap();
+        let before = db.get_transcript_by_id(&said.id).unwrap().unwrap();
+        assert!(before.analysis.is_some() && before.audio_path.is_some());
+
+        let note = db.set_kind(&said.id, true).unwrap();
+        assert_eq!(
+            note,
+            Transcript {
+                is_note: true,
+                ..before.clone()
+            }
+        );
+        assert_eq!(db.get_transcript_by_id(&said.id).unwrap(), Some(note));
+        assert_eq!(db.last_note().unwrap().unwrap().id, said.id);
+        // Ctrl+Alt+V still has it.
+        assert_eq!(db.buffer_transcript().unwrap().unwrap().id, said.id);
+
+        assert_eq!(db.set_kind(&said.id, false).unwrap(), before);
+        assert_eq!(db.set_kind(&said.id, false).unwrap(), before);
+        assert_eq!(db.get_transcript_by_id(&said.id).unwrap(), Some(before));
+        assert!(db.last_note().unwrap().is_none());
+        assert_eq!(
+            db.set_kind("tx_none", true).unwrap_err().code,
+            "transcript_not_found"
+        );
+    }
+
+    /// A note of another device is changed there.
+    #[test]
+    fn a_note_from_another_device_stays_one() {
+        let mut db = Database::in_memory().unwrap();
+        bring_in_from_the_phone(&mut db, vec![note_from_the_phone("tx_phone", Utc::now())]);
+        assert!(db.set_kind("tx_phone", false).is_err());
+        assert_eq!(device_note_states(&db.conn), ["shown"]);
+    }
+
+    /// Its new id is everywhere the old one was.
+    #[test]
+    fn a_new_id_is_known_to_all_that_named_the_old() {
+        let db = Database::in_memory().unwrap();
+        let said = recorded("a thought", 3, false);
+        db.save_last_transcript(&said).unwrap();
+        db.conn
+            .execute_batch(&format!(
+                "INSERT INTO assistant_activity (assistant_id, at, action, note_id)
+                 VALUES ('a', '2026-12-01', 'save_note', '{id}'), ('a', '2026-12-01', 'save_note', 'tx_2');
+                 INSERT INTO suggestions
+                     (id, heard, heard_key, written, source, transcript_ids, state, created_at)
+                 VALUES ('s', 'a', 'a', 'b', 'assistant', '[\"tx_2\",\"{id}\"]', 'open', '2026-12-01');",
+                id = said.id
+            ))
+            .unwrap();
+        db.set_kind(&said.id, true).unwrap();
+        // The other devices have it, and hear that it is gone.
+        db.conn
+            .execute(
+                "INSERT INTO sent_notes (id, rev, hash, removed, created_at, utc_offset_minutes)
+                 VALUES (?1, 1, 'h', 0, '2026-12-01T00:00:00+00:00', 0)",
+                [&said.id],
+            )
+            .unwrap();
+        db.set_kind(&said.id, false).unwrap();
+
+        let new = db.set_kind(&said.id, true).unwrap().id;
+        assert_ne!(new, said.id);
+        assert!(db.get_transcript_by_id(&said.id).unwrap().is_none());
+        assert_eq!(db.buffer_transcript().unwrap().unwrap().id, new);
+        let id = db.get_setting_value(LAST_TRANSCRIPT_ID_KEY).unwrap();
+        assert_eq!(id.as_ref(), Some(&new));
+        let one = |sql: &str| -> String { db.conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            one("SELECT GROUP_CONCAT(note_id) FROM assistant_activity"),
+            format!("{new},tx_2")
+        );
+        assert_eq!(
+            one("SELECT transcript_ids FROM suggestions"),
+            format!("[\"tx_2\",\"{new}\"]")
+        );
     }
 }

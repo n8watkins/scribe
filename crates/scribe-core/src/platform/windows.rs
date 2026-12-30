@@ -4,12 +4,14 @@
 mod clipboard_loan;
 mod foreground;
 mod key_events;
+mod layouts;
 #[cfg(test)]
 mod letter_keys_proof;
 mod mic_state;
 
 pub use self::clipboard_loan::{lend_clipboard_file, lend_clipboard_text, ClipboardLoan};
 pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
+pub(crate) use self::layouts::types_a_character;
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
 use super::{
     app_process, choose_stop_target, file_drop::file_list, in_front_for_the_paste, window_kind,

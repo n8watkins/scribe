@@ -66,7 +66,30 @@ pub struct RecordingTimes {
     pub utc_offset_minutes: i32,
 }
 
+/// An id no entry has.
+pub(crate) fn new_id() -> String {
+    format!("tx_{}", Uuid::new_v4().simple())
+}
+
+/// The one made later.
+pub(crate) fn newer(one: Option<Transcript>, other: Option<Transcript>) -> Option<Transcript> {
+    one.into_iter()
+        .chain(other)
+        .max_by_key(|entry| entry.created_at)
+}
+
 impl Transcript {
+    /// Made by one recording: not joined from other entries, nor saved by an
+    /// assistant. An entry from before Scribe kept origins tells by its length.
+    pub(crate) fn was_recorded(&self) -> bool {
+        self.duration_ms.is_some() && matches!(self.origin, None | Some(TranscriptOrigin::Spoken))
+    }
+
+    /// A note, and not one an assistant saved.
+    pub(crate) fn is_own_note(&self) -> bool {
+        self.is_note && self.origin != Some(TranscriptOrigin::Assistant)
+    }
+
     /// When its recording was made. None when a part is missing or can't be
     /// right: the others say nothing without it.
     pub(crate) fn recording_times(&self) -> Option<RecordingTimes> {
@@ -176,7 +199,7 @@ impl Transcript {
         let metadata = metadata_for_text(&text);
 
         Some(Self {
-            id: format!("tx_{}", Uuid::new_v4().simple()),
+            id: new_id(),
             text,
             created_at: Utc::now(),
             duration_ms,

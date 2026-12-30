@@ -730,9 +730,13 @@ impl<Z: TimeZone> ToolCall<'_, Z> {
         let first = if everything { NaiveDate::MIN } else { today };
         let mut uses = self.db.hotkey_uses(first).map_err(failed)?;
         if self.assistant.notes == Level::Off {
-            // How often a note was taken is about notes.
-            uses.days
-                .retain(|used| used.action != HotkeyUse::NoteDictation);
+            // How often a note was taken or pasted is about notes.
+            uses.days.retain(|used| {
+                !matches!(
+                    used.action,
+                    HotkeyUse::NoteDictation | HotkeyUse::PasteLastNote
+                )
+            });
         }
         let span = |count: Count, days: &dyn Fn(&HotkeyUseCount) -> bool| {
             json!({

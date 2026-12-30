@@ -454,6 +454,9 @@ pub fn run() {
                 settings.dev_hotkeys_seeded = true;
                 settings_migrated = true;
             }
+            if hotkeys::give_new_keys(&mut settings.hotkeys, host.flavor().is_dev()) {
+                settings_migrated = true;
+            }
             if settings_migrated {
                 db.save_settings(&settings)?;
             }

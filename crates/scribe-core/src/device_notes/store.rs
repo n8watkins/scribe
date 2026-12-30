@@ -485,6 +485,23 @@ fn mark_deleted_in<Z: TimeZone>(conn: &Connection, note: &Transcript, zone: &Z) 
     Ok(())
 }
 
+/// Whether the entry `id`, which is to be a note, can have that id. It can't
+/// when it was one before and another device was told that it is gone, which
+/// holds for good. A mark that no device was told of goes.
+pub(crate) fn can_be_a_note_again(conn: &Connection, id: &str) -> Sql<bool> {
+    let told = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sent_notes WHERE id = ?1 AND removed = 1 AND rev > 0)
+             OR EXISTS (SELECT 1 FROM device_notes WHERE id = ?1 AND state = 'removed')",
+        [id],
+        |row| row.get(0),
+    )?;
+    if told {
+        return Ok(false);
+    }
+    conn.execute("DELETE FROM sent_notes WHERE id = ?1 AND removed = 1", [id])?;
+    Ok(true)
+}
+
 /// Which imported notes leave this PC, here only.
 pub(crate) enum Hide<'a> {
     One(&'a str),

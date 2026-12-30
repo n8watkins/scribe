@@ -214,6 +214,9 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
         settings.dev_hotkeys_seeded = true;
         settings_migrated = true;
     }
+    if scribe_core::hotkeys::give_new_keys(&mut settings.hotkeys, host.flavor().is_dev()) {
+        settings_migrated = true;
+    }
     if settings_migrated {
         db.save_settings(&settings)
             .map_err(|e| failed("Saving the settings", e.message))?;
