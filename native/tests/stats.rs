@@ -155,29 +155,8 @@ fn the_stats_page_works_on_the_fixture_engine() {
     let year = numbers(&main);
     says_all(&ui, &year);
 
-    // ---- the days chosen in the title bar ----
-    for range in Range::ALL {
-        let tab = with_role(&ui, range.label(), AccessibleRole::Tab)
-            .unwrap_or_else(|| panic!("{}", range.label()));
-        assert_eq!(
-            tab.accessible_item_selected(),
-            Some(range == Range::Year),
-            "{} at first",
-            range.label()
-        );
-    }
-    act(&ui, "7 days", AccessibleRole::Tab);
-    pump(&main);
-    assert_eq!(main.stats().unwrap().model().range, Range::Week);
-    let week = numbers(&main);
-    assert_ne!(week.tiles, year.tiles);
-    says_all(&ui, &week);
-    act(&ui, "Year", AccessibleRole::Tab);
-    pump(&main);
-    assert_eq!(engine.calls().len(), 1, "a range needs no read");
-
     // ---- the map by keyboard: the page's last stop is the window's, so
-    // Shift+Tab goes to it first ----
+    // Shift+Tab goes to it first while nothing else has the focus ----
     let cells = year.map.cells;
     let back = |days: usize| cells[cells.len() - 1 - days].text.clone();
     assert_eq!(day(&ui), back(0), "today first");
@@ -203,6 +182,27 @@ fn the_stats_page_works_on_the_fixture_engine() {
         press(&ui, key);
         assert_eq!(day(&ui), back(days), "{what}");
     }
+
+    // ---- the days chosen in the title bar ----
+    for range in Range::ALL {
+        let tab = with_role(&ui, range.label(), AccessibleRole::Tab)
+            .unwrap_or_else(|| panic!("{}", range.label()));
+        assert_eq!(
+            tab.accessible_item_selected(),
+            Some(range == Range::Year),
+            "{} at first",
+            range.label()
+        );
+    }
+    act(&ui, "7 days", AccessibleRole::Tab);
+    pump(&main);
+    assert_eq!(main.stats().unwrap().model().range, Range::Week);
+    let week = numbers(&main);
+    assert_ne!(week.tiles, year.tiles);
+    says_all(&ui, &week);
+    act(&ui, "Year", AccessibleRole::Tab);
+    pump(&main);
+    assert_eq!(engine.calls().len(), 1, "a range needs no read");
 
     // ---- a dictation while the page is open is counted ----
     engine.edit(|read| {
