@@ -10,6 +10,11 @@
 //! taken, which may be held for seconds while something is written. And the
 //! microphone is opened only after `questions` said, with `ears` held, that
 //! it may: so whatever comes first, the last word is that it is closed.
+//!
+//! Whether anybody is still there is asked, answered and given up in the same
+//! place, by anyone and at once, also by a dictation. When the microphone has
+//! to follow, `questions` remembers it, and whoever has the time next moves
+//! it: [`Engine::follow`], a few times a second at the latest.
 
 use std::{
     fmt, io,
@@ -31,6 +36,7 @@ use crate::{
     ears::{Ears, Hire, OnEvent},
     memory::{Memory, Mode},
     questions::{Answer, MicrophoneUser, Question, QuestionId, Questions},
+    still_there::{Stay, StillThere},
 };
 
 /// How often the listening thread and the app are asked whether all is well.
@@ -56,6 +62,8 @@ pub struct Parts {
     /// [`Engine::microphone_users`]: they are asked about before listening
     /// opens it.
     pub microphone_users: Vec<MicrophoneUser>,
+    /// As [`Engine::set_asks_when_away`].
+    pub asks_when_away: bool,
 }
 
 #[derive(Debug)]
@@ -101,6 +109,9 @@ pub enum Turned {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Away {
     Locked,
+    /// Nobody said that they are still there, or nobody has used the PC since
+    /// long before it woke or Scribe started. The next key or mouse movement
+    /// ends it. The engine says so itself.
     NobodyAnswered,
     /// Another app has the microphone and not everyone agreed. The engine
     /// says so itself, from [`Engine::microphone_users`].
@@ -262,8 +273,18 @@ impl Engine {
         let reader = AmbientStore::open(&parts.folder)?;
         let mut memory = Memory::load(&writer, now.steady)?;
         let mode = memory.mode;
-        let mut questions =
-            Questions::new(memory.guest, std::mem::take(&mut memory.held), now.time);
+        let may = parts.app.may_listen();
+        let away = parts.away;
+        let locked = away == Some(Away::Locked);
+        // Windows starts Scribe by itself, maybe with nobody there.
+        let would_listen = mode == Mode::On && may == MayListen::Yes && !locked;
+        let last_input = (would_listen && parts.asks_when_away)
+            .then(|| parts.app.last_input())
+            .flatten();
+        let left = memory.unanswered;
+        let still_there = StillThere::new(parts.asks_when_away, left, locked, last_input, now);
+        let held = std::mem::take(&mut memory.held);
+        let mut questions = Questions::new(memory.guest, held, still_there, now.time);
         if mode == Mode::Off {
             questions.put_guest_away();
         }
@@ -288,8 +309,6 @@ impl Engine {
         };
         let core = Core::new(writer, memory, &parts, shared, inbox);
         let scorer = Mutex::new(parts.app.voice_detector());
-        let may = parts.app.may_listen();
-        let away = parts.away;
         let engine = Self {
             parts,
             hire,
@@ -394,6 +413,7 @@ impl Engine {
     /// a call it turns listening on, and the question about the call is still
     /// to be answered.
     pub fn toggle(&self) -> Result<Turned, Error> {
+        self.user_is_here();
         let mut switch = lock(&self.switch);
         switch.may = self.parts.app.may_listen();
         let (turned, mode) = if switch.may == MayListen::SetupFirst {
@@ -417,6 +437,8 @@ impl Engine {
     pub fn turn_on(&self) -> Result<Turned, Error> {
         let on = lock(&self.switch).mode == Mode::On;
         if on && !lock(&self.questions).guest_waits() {
+            self.user_is_here();
+            self.follow()?;
             return Ok(Turned::On);
         }
         self.toggle()
@@ -426,7 +448,11 @@ impl Engine {
     /// still waits, but nobody is asked until it is turned on again.
     pub fn turn_off(&self) -> Result<(), Error> {
         let mut switch = lock(&self.switch);
-        lock(&self.questions).put_guest_away();
+        {
+            let mut questions = lock(&self.questions);
+            questions.put_guest_away();
+            questions.still_there.turned_off(self.parts.clock.now());
+        }
         self.set_mode(&mut switch, Mode::Off)
     }
 
@@ -437,17 +463,138 @@ impl Engine {
         if switch.mode == Mode::Off {
             return Ok(());
         }
+        self.user_is_here();
         let now = self.parts.clock.now().time;
         let until = Some(Time(now.0.saturating_add(length.as_micros() as i64)));
         self.set_mode(&mut switch, Mode::Paused { until })
     }
 
-    /// The PC was locked, or nobody answered; `None` when that is over. It
-    /// answers no question.
+    /// The PC was locked; `None` when that is over. It answers neither a
+    /// guest check nor a call. Whether anybody is still there it does answer:
+    /// a lock with no, and unlocking with yes.
     pub fn set_away(&self, away: Option<Away>) -> Result<(), Error> {
+        let locks = away == Some(Away::Locked);
+        if locks {
+            self.last_look();
+        }
         let mut switch = lock(&self.switch);
         switch.away = away;
+        {
+            let now = self.parts.clock.now();
+            let mut questions = lock(&self.questions);
+            if locks {
+                questions.still_there.locks(now);
+            } else {
+                questions.still_there.unlocks(now);
+            }
+        }
         self.apply(&mut switch)
+    }
+
+    // ---- Whether anybody is still there ----
+
+    /// Whether to ask when nobody uses the PC, or to rest only while it is
+    /// locked. A question that is on the screen goes away with it.
+    pub fn set_asks_when_away(&self, asks: bool) -> Result<(), Error> {
+        let now = self.parts.clock.now();
+        lock(&self.questions).still_there.set_rule(asks, now);
+        self.follow()
+    }
+
+    /// "I'm staying", at any time and also as an [`Answer`]: nobody is asked
+    /// for so long. The lock, sleep, a restart and [`Self::turn_off`] end it,
+    /// and so does `None`. Does nothing when listening is off.
+    pub fn stay(&self, stay: Option<Stay>) -> Result<(), Error> {
+        if lock(&self.switch).mode == Mode::Off {
+            return Ok(());
+        }
+        let now = self.parts.clock.now();
+        lock(&self.questions).still_there.stay(stay, now);
+        self.follow()
+    }
+
+    /// The screen went off by itself or was turned off, or is on again. It
+    /// waits for nothing.
+    pub fn screen(&self, off: bool) {
+        let now = self.parts.clock.now();
+        lock(&self.questions).still_there.screen(off, now);
+    }
+
+    /// Scribe is about to ask that question out loud, and plays nothing
+    /// before this said `true`. Everything the microphone hears from here to
+    /// [`Self::prompt_ends`] is erased, before there is any text of it: the
+    /// prompt has the words in it that are the answer.
+    ///
+    /// `false`: it is not asked any more, so say nothing.
+    ///
+    /// The voice has to stop when [`Self::question`] is another one or none:
+    /// somebody answered, or dictates.
+    pub fn prompt_begins(&self, question: QuestionId) -> bool {
+        // What was said until now is a phrase of its own.
+        self.cut();
+        let now = self.parts.clock.now();
+        let begins = lock(&self.questions).prompt_begins(question, now);
+        if begins {
+            // For a crash, written down before the first word.
+            self.with_core(|_| ());
+        }
+        begins
+    }
+
+    /// The voice is silent, not only in the program but in the room: call it
+    /// a moment after the last sound was handed to Windows. An answer counts
+    /// from here on. Without this call it is over after 30 seconds.
+    pub fn prompt_ends(&self) {
+        if !lock(&self.questions).is_speaking() {
+            return;
+        }
+        // From before the cut: the next phrase reaches back over it.
+        let now = self.parts.clock.now().time;
+        self.cut();
+        lock(&self.questions).prompt_ends(now);
+        let settled = self.with_core(|core| core.settle_questions());
+        log_error("Scribe's own voice can't be erased yet", settled);
+    }
+
+    /// The user did something in Scribe.
+    fn user_is_here(&self) {
+        let now = self.parts.clock.now();
+        lock(&self.questions).still_there.user(now);
+    }
+
+    /// Looks whether the PC was used, if that matters now, and asks if it
+    /// has to be asked.
+    fn watch(&self) {
+        let steady = self.parts.clock.now().steady;
+        let too_long = lock(&self.questions).speaks_too_long(steady);
+        if too_long {
+            self.prompt_ends();
+        }
+        let wants = lock(&self.questions).wants_to_look(self.parts.clock.now());
+        let looked = wants.then(|| self.parts.app.last_input());
+        let now = self.parts.clock.now();
+        let asked = lock(&self.questions).watch(looked, now);
+        if let Some(question) = asked {
+            lock(&self.news).push(News::StillThere(question));
+        }
+    }
+
+    /// Nobody can answer any more from now on. It took a key to lock the PC.
+    fn last_look(&self) {
+        if lock(&self.questions).still_there.wants_a_last_look() {
+            let last_input = self.parts.app.last_input();
+            let now = self.parts.clock.now();
+            lock(&self.questions).still_there.last_look(last_input, now);
+        }
+    }
+
+    /// Opens or closes the microphone if [`StillThere`] says something new.
+    fn follow(&self) -> Result<(), Error> {
+        let changed = lock(&self.questions).still_there.take_changed();
+        if changed {
+            self.close_for_question()?;
+        }
+        Ok(())
     }
 
     // ---- Questions ----
@@ -456,6 +603,7 @@ impl Engine {
     /// [`Answer::EveryoneSaidYes`] opens it again, whatever else happens. It
     /// may be pressed at any time, also again while the check waits.
     pub fn someone_is_here(&self) -> Result<(), Error> {
+        self.user_is_here();
         lock(&self.questions).someone_is_here(self.parts.clock.now().time);
         self.close_for_question()
     }
@@ -470,9 +618,10 @@ impl Engine {
     /// the call is over, or another guest came. Then nothing happens.
     ///
     /// [`Answer::PauseForThisCall`] also takes a yes back while the call goes
-    /// on. A pause of the user's own stays, whatever the answer.
+    /// on. A pause of the user's own stays, whatever the answer. Every answer
+    /// says as well that somebody is there.
     pub fn answer(&self, question: QuestionId, answer: Answer) -> Result<bool, Error> {
-        let now = self.parts.clock.now().time;
+        let now = self.parts.clock.now();
         if !lock(&self.questions).answer(question, answer, now) {
             return Ok(false);
         }
@@ -519,13 +668,17 @@ impl Engine {
         applied
     }
 
-    /// The question that keeps it from listening. The guest goes first.
+    /// The question that keeps it from listening. The guest goes first, and
+    /// last the one that nobody answered.
     fn waits_for(&self) -> Option<Away> {
         let questions = lock(&self.questions);
         if questions.guest_waits() {
             Some(Away::Guest)
+        } else if questions.call_waits() {
+            Some(Away::Call)
         } else {
-            questions.call_waits().then_some(Away::Call)
+            let gone = questions.still_there.is_gone();
+            gone.then_some(Away::NobodyAnswered)
         }
     }
 
@@ -533,22 +686,32 @@ impl Engine {
     fn away(&self, switch: &Switch) -> Option<Away> {
         match self.waits_for() {
             Some(Away::Guest) => Some(Away::Guest),
-            call => switch.away.or(call),
+            other => switch.away.or(other),
         }
     }
 
     // ---- What the PC does ----
 
-    /// Windows says the PC is about to sleep.
+    /// Windows says the PC is about to sleep. A question whether anybody is
+    /// there is over with that: nobody was.
     pub fn sleep(&self) -> Result<(), Error> {
+        self.last_look();
+        let now = self.parts.clock.now();
+        lock(&self.questions).still_there.sleep(now);
         let slept = self.command(|ears| ears.sleep());
-        self.with_core(|_| ());
+        let settled = self.with_core(|core| core.settle_questions());
+        log_error("An answer can't be written down yet", settled);
         still_open(slept)
     }
 
-    /// The PC woke.
+    /// The PC woke. It does so by itself as well: when nobody used it for
+    /// long, the microphone stays closed until somebody does.
     pub fn wake(&self) -> Result<(), Error> {
-        still_open(self.command(|ears| ears.wake()))
+        lock(&self.questions).still_there.wake();
+        self.watch();
+        let followed = self.follow();
+        still_open(self.command(|ears| ears.wake()))?;
+        followed
     }
 
     /// Another microphone was chosen, or Windows has a new default one: an
@@ -597,6 +760,7 @@ impl Engine {
     /// Makes the listener do what the switch says.
     fn apply(&self, switch: &mut Switch) -> Result<(), Error> {
         lock(&self.questions).set_on(switch.is_on());
+        self.watch();
         let (wants, done) = loop {
             let away = self.away(switch);
             let wants = switch.wants(away);
@@ -614,7 +778,8 @@ impl Engine {
             let mut may = true;
             let done = self.command(|ears| match wants {
                 Told::Start => {
-                    may = lock(&self.questions).may_open();
+                    let now = self.parts.clock.now().time;
+                    may = lock(&self.questions).may_open(now);
                     if may {
                         ears.start()
                     } else {
@@ -625,6 +790,10 @@ impl Engine {
             });
             // A question came up this very moment: it wants something else.
             if may {
+                if wants == Told::Start && matches!(switch.told, Some(Told::Stop(_))) {
+                    let now = self.parts.clock.now().time;
+                    lock(&self.questions).still_there.came_back(now);
+                }
                 switch.told = done.is_ok().then_some(wants);
                 break (wants, done);
             }
@@ -692,8 +861,15 @@ impl Engine {
     pub fn dictation_started(&self, session: &str, at: Time) {
         self.stop.announced.fetch_add(1, Ordering::SeqCst);
         self.parts.speech.step_aside();
+        let now = self.parts.clock.now();
+        let at = at.min(now.time);
+        {
+            // The microphone follows with the next `work`: this can't wait.
+            let mut questions = lock(&self.questions);
+            questions.still_there.dictation_began(session, now);
+            questions.prompt_ends(at);
+        }
         self.cut();
-        let at = at.min(self.parts.clock.now().time);
         let begun = self.with_core(|core| core.begin_dictation(session, at));
         self.stop.announced.fetch_sub(1, Ordering::SeqCst);
         log_error("A dictation's phrases can't be held", begun);
@@ -702,6 +878,7 @@ impl Engine {
 
     /// The recording is over; it is being transcribed and saved.
     pub fn dictation_stopped(&self, session: &str, at: Time) {
+        self.dictation_is_over(session);
         self.cut();
         let ended = self.with_core(|core| core.end_dictation(session, at));
         log_error("The end of a dictation can't be stored", ended);
@@ -720,7 +897,15 @@ impl Engine {
         self.settle(session, Dictated::Gone);
     }
 
+    fn dictation_is_over(&self, session: &str) {
+        let mut questions = lock(&self.questions);
+        questions.still_there.dictation_is_over(session);
+    }
+
     fn settle(&self, session: &str, became: Dictated) {
+        if !matches!(became, Dictated::Underway) {
+            self.dictation_is_over(session);
+        }
         if self.with_core(|core| core.is_recording(session)) {
             self.cut();
         }
@@ -753,12 +938,16 @@ impl Engine {
 
     // ---- All the time ----
 
-    /// What is due: stores what was heard, looks after the listening thread
-    /// and the calls, ends pauses, erases and tidies up. Call it a few times a
-    /// second.
+    /// What is due: stores what was heard, looks after the listening thread,
+    /// the calls and whether anybody is there, ends pauses, erases and tidies
+    /// up. Call it a few times a second.
     pub fn work(&self) {
         let now = self.parts.clock.now();
         let call_over = lock(&self.questions).tick(now.steady);
+        self.watch();
+        if !self.stop.closing.load(Ordering::SeqCst) {
+            log_error("Listening can't do what it should", self.follow());
+        }
         {
             let mut switch = lock(&self.switch);
             if call_over {
@@ -815,8 +1004,11 @@ impl Engine {
             switch.mode = Mode::On;
             self.save_mode(switch);
         }
-        let wants = switch.wants(self.away(switch));
-        if health != Err(ServiceError::Stuck) && switch.told != Some(wants) {
+        let away = self.away(switch);
+        // A call ends that nobody answered for, and nobody is there either:
+        // it rests as before, for another reason.
+        let changed = switch.told != Some(switch.wants(away)) || lock(&self.shown).away != away;
+        if health != Err(ServiceError::Stuck) && changed {
             log_error("Listening can't do what it should", self.apply(switch));
         }
     }
@@ -825,6 +1017,7 @@ impl Engine {
     pub(crate) fn close(&self) {
         self.stop.closing.store(true, Ordering::SeqCst);
         self.parts.speech.step_aside();
+        self.last_look();
         // Nothing starts another listener from here on.
         let _switch = lock(&self.switch);
         if let Some(ears) = lock(&self.ears).take() {
@@ -835,11 +1028,16 @@ impl Engine {
             drop(ears);
             self.closed();
         }
-        // Closing is no answer. What can't be erased now is erased first
-        // thing at the next start.
-        lock(&self.questions).give_up_held();
+        // Closing is no answer. What can't be erased or written now is done
+        // first thing at the next start.
+        {
+            let now = self.parts.clock.now();
+            let mut questions = lock(&self.questions);
+            questions.give_up_held();
+            questions.still_there.leave(now);
+        }
         let settled = self.with_core(|core| core.settle_questions());
-        log_error("What a call left can't be erased yet", settled);
+        log_error("A question can't be settled yet", settled);
     }
 }
 

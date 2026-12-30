@@ -193,7 +193,7 @@ impl Conversation {
     }
 }
 
-/// A stretch that is not talk.
+/// A stretch that is not talk, or a [`StretchKind::Unconfirmed`] one over it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stretch {
     pub id: StretchId,

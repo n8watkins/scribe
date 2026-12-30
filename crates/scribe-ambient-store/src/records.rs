@@ -17,6 +17,11 @@ stored_as_text!(
         Away = "away",
         /// The PC itself was playing sound.
         Playback = "playback",
+        /// "Not at the PC": Scribe asked whether anybody was still there, and
+        /// nobody answered. The only kind that lies over talk. It has no
+        /// reason, and what leaves the PC by itself must not have what was
+        /// said in it.
+        Unconfirmed = "unconfirmed",
     }
 );
 

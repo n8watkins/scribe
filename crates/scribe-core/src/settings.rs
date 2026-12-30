@@ -284,6 +284,10 @@ pub struct AppSettings {
     /// yet, and it does nothing by itself: see `ambient::is_set_up`.
     #[serde(default)]
     pub listening_set_up: bool,
+    /// All-day listening asks whether anybody is still there when nobody uses
+    /// the PC. Off, it rests only while the PC is locked. No page has it yet.
+    #[serde(default = "default_listening_asks_when_away")]
+    pub listening_asks_when_away: bool,
     pub hotkeys: HotkeySettings,
 }
 
@@ -337,6 +341,11 @@ fn default_recording_ceiling_ms() -> u32 {
 pub const RECORDING_CEILING_RANGE_MS: std::ops::RangeInclusive<u32> = 60_000..=3_600_000;
 
 fn default_silence_auto_stop_enabled() -> bool {
+    true
+}
+
+/// The one that records less, also in a file from before there was a choice.
+fn default_listening_asks_when_away() -> bool {
     true
 }
 
@@ -970,6 +979,7 @@ impl Default for AppSettings {
             window_size_logical: false,
             model_suggestion_dismissed: false,
             listening_set_up: false,
+            listening_asks_when_away: default_listening_asks_when_away(),
             hotkeys: HotkeySettings::default(),
         }
     }

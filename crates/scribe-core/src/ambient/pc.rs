@@ -5,6 +5,8 @@
 //! - **Sleep** is done right there: Windows gives a program about two seconds
 //!   and then sleeps, ready or not. Closing the microphone needs nothing that
 //!   an order, a dictation or the database could be holding.
+//! - **The screen** too, which holds nobody up. It pauses nothing by itself:
+//!   the engine asks whether anybody is still there.
 //! - Everything else is for "ambient-pc". It brings the engine to how the PC
 //!   is *now*, however much happened since it last looked. It is not
 //!   "ambient-orders", so that locking never waits for what the user asked
@@ -17,7 +19,7 @@ use std::{
     mem,
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crossbeam_channel::unbounded;
@@ -47,6 +49,10 @@ pub(crate) type Tell = Arc<dyn Fn(PcEvent) + Send + Sync>;
 pub(crate) trait Pc: Send + Sync {
     fn is_locked(&self) -> bool;
 
+    /// How long ago a key was pressed or the mouse moved. `None` when nobody
+    /// can say.
+    fn last_input(&self) -> Option<Duration>;
+
     /// Tells what happens until the answer is dropped, and first whether the
     /// PC is locked. It lets go of `tell` then.
     fn watch(&self, tell: Tell) -> Result<Box<dyn Send>, String>;
@@ -60,6 +66,10 @@ pub(crate) struct ThisPc;
 impl Pc for ThisPc {
     fn is_locked(&self) -> bool {
         false
+    }
+
+    fn last_input(&self) -> Option<Duration> {
+        None
     }
 
     fn watch(&self, _: Tell) -> Result<Box<dyn Send>, String> {
@@ -90,8 +100,7 @@ impl State {
             PcEvent::Sleeps => self.woke = false,
             PcEvent::Woke => self.woke = true,
             PcEvent::NewDefaultMicrophone => self.new_microphone = true,
-            // Pauses nothing by itself. The question whether anybody is there
-            // (docs/ROADMAP.md, "Pausing when you're away") starts here.
+            // The engine is told of it at once.
             PcEvent::ScreenOff | PcEvent::ScreenOn => {}
         }
     }
@@ -132,12 +141,16 @@ pub(super) fn follow(
     let tell = Arc::new(move |event| {
         log::info!("All-day listening is told of the PC: {event:?}");
         lock(&state).note(event);
-        if event == PcEvent::Sleeps {
-            let from = Instant::now();
-            match engine.sleep() {
-                Ok(()) => log::info!("Ready for sleep after {} ms", from.elapsed().as_millis()),
-                Err(error) => log::error!("The PC sleeps, and {error}"),
+        match event {
+            PcEvent::Sleeps => {
+                let from = Instant::now();
+                match engine.sleep() {
+                    Ok(()) => log::info!("Ready for sleep after {} ms", from.elapsed().as_millis()),
+                    Err(error) => log::error!("The PC sleeps, and {error}"),
+                }
             }
+            PcEvent::ScreenOff | PcEvent::ScreenOn => engine.screen(event == PcEvent::ScreenOff),
+            _ => {}
         }
         let _ = changed.send(());
     });
