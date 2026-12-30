@@ -25,6 +25,12 @@
 #                    0.99.0, while the scribe-mcp.exe of each is open as
 #                    Claude or Codex keeps it; both go on answering, and an
 #                    uninstall ends and removes them all;
+#   held files       another program holds Scribe.exe open as a virus scanner
+#                    does. For a few seconds: 0.99.0-rc.1 still installs
+#                    0.99.0-rc.2. For longer than the setup waits: the setup
+#                    fails, every file and the Installed apps entry stay
+#                    0.99.0-rc.1's, and it is started again. The same when a
+#                    file is taken while the setup writes the new version;
 #   going back       the switches off, the beta uninstalled, the newest
 #                    published release installed, which stays, with the data
 #                    kept. Always the newest one, Tauri or native: this checks
@@ -34,7 +40,7 @@
 #
 # Keep this file ASCII.
 param(
-  [Parameter(Mandatory)] [ValidateSet("refused", "beta to beta", "beta to final", "repair", "assistant", "going back")] [string] $Scenario,
+  [Parameter(Mandatory)] [ValidateSet("refused", "beta to beta", "beta to final", "repair", "assistant", "held files", "going back")] [string] $Scenario,
   [Parameter(Mandatory)] [string] $OldSetup, # the newest published release's own setup
   [Parameter(Mandatory)] [string] $OldVersion,
   # The rest is where the workflow's earlier steps put it.
@@ -262,6 +268,127 @@ function Test-Assistant {
   $summary.Add("| assistant | two updates and an uninstall with scribe-mcp.exe open |")
 }
 
+# ---- Another program holds Scribe's files ---------------------------------------------
+# Holds a file as a virus scanner does: others may read it, nobody may write,
+# rename or delete it. It is opened through this machine's own file share, so
+# Windows itself holds it: the setup ends an ordinary program that has
+# Scribe.exe open, and no scanner lets it do that.
+function Open-Hold([string] $path) {
+  [IO.File]::Open("\\localhost\$($path.Substring(0, 1))`$$($path.Substring(2))", "Open", "Read", "Read")
+}
+
+# Every file in the install folder with its hash.
+function Program-Print {
+  @(Get-ChildItem -LiteralPath $stable.Folder -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($stable.Folder.Length + 1)) $(Hash-Of $_.FullName)" })
+}
+
+# Nothing of a failed update is left: every file is as in $before, and
+# Installed apps still has $version.
+function Check-Kept([string] $name, [string[]] $before, [string] $version) {
+  $changed = @(Compare-Object $before @(Program-Print) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
+  Check "$name`: every file is still $version's, and no other is there" ($changed.Count -eq 0) "($($changed -join ' | '))"
+  $entries = Installed-Entries
+  Check "$name`: Installed apps still has $version" ($entries.Count -eq 1 -and $entries[0].DisplayVersion -eq $version) "($($entries.DisplayVersion -join ', '))"
+}
+
+# The setup run by itself, silently, over what is there.
+function Check-Setup([string] $name, [string] $setup, [int] $code) {
+  $since = Get-Date
+  $result = Invoke-Limited $setup "/S /UPDATE" -folders $stable.Folder
+  Write-Host "        the setup took $([math]::Round(((Get-Date) - $since).TotalSeconds, 1)) s"
+  Check "$name`: the setup's exit code is $code" ($result.ExitCode -eq $code) $result.Detail
+}
+
+function Check-NoneAside([string] $name) {
+  $aside = @(Get-ChildItem -LiteralPath $stable.Folder -Recurse -File -Filter "*.scribe-old" | ForEach-Object Name)
+  Check "$name`: no old file is left beside the new ones" ($aside.Count -eq 0) "($($aside -join ', '))"
+}
+
+function Test-HeldFiles {
+  Write-Host "Scenario: another program holds Scribe's files during an update"
+  $settings = @{ betaUpdates = $true; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true; selectedModelId = "base.en" }
+
+  # Let go of while the setup waits.
+  Install-Rc1 $settings
+  $before = Program-Print
+  $offset = Log-Length $stable.Log
+  $hold = Open-Hold $stable.Exe
+  try {
+    $process = Start-App $stable.Exe "$base/nextbeta"
+    $exited = $process.WaitForExit(180000)
+    Check "held for a moment: 0.99.0-rc.1 exits with 0" ($exited -and $process.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
+    Start-Sleep -Seconds 8
+    Check "held for a moment: 8 s later the setup still waits" ((Installers).Count -gt 0)
+    Check-Kept "held for a moment, while the setup waits" $before "0.99.0-rc.1"
+  } finally { $hold.Dispose() }
+  Check-Updated "held for a moment" "0.99.0-rc.2" $offset
+  Check-Mcp "held for a moment" "0.99.0-rc.2"
+  Check-NoneAside "held for a moment"
+
+  # Held for longer than the setup waits: Scribe is what it was, runs again
+  # and says so.
+  Install-Rc1 $settings
+  $before = Program-Print
+  $offset = Log-Length $stable.Log
+  $hold = Open-Hold $stable.Exe
+  try {
+    $process = Start-App $stable.Exe "$base/nextbeta"
+    $exited = $process.WaitForExit(180000)
+    $since = Get-Date
+    Check "held for long: 0.99.0-rc.1 exits with 0" ($exited -and $process.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
+    $line = Wait-Line $stable.Log $offset 'Update install \(native\) of 0\.99\.0-rc\.2 did not finish; this copy is still 0\.99\.0-rc\.1' 120
+    $seconds = [int]((Get-Date) - $since).TotalSeconds
+    $summary.Add("| held for long | ``$line`` after $seconds s |")
+    Check "held for long: 0.99.0-rc.1 is started again and says the update did not finish" ($null -ne $line)
+    Check "held for long: that was after about 30 s" ($seconds -ge 28 -and $seconds -le 75) "($seconds s)"
+    Check "held for long: it does not install that version by itself again" ($null -ne (Wait-Line $stable.Log $offset 'not installing 0\.99\.0-rc\.2 automatically again: .* it can be installed from General' 60))
+    Check "held for long: the user is told that version is there to install" ((Read-Log $stable.Log $offset) -match '(?s)did not finish; this copy is still.*Showed the "Scribe update available" notification')
+    $running = Scribe-Processes
+    Check "held for long: one Scribe runs, from the same folder" ($running.Count -eq 1 -and $running[0].ExecutablePath -ieq $stable.Exe) "($($running.ExecutablePath -join ', '))"
+    $installers = Installers
+    Check "held for long: the setup has ended" ($installers.Count -eq 0) "($($installers.Path -join ', '))"
+    Check-Kept "held for long" $before "0.99.0-rc.1"
+    Stop-Scribe
+    Check-Setup "held for long, the setup by itself" $SetupRc2 2
+    Check-Kept "held for long, the setup by itself" $before "0.99.0-rc.1"
+  } finally { $hold.Dispose() }
+  Check-Setup "let go of" $SetupRc2 0
+  Check "let go of: Installed apps has 0.99.0-rc.2" ((Installed-Entries).DisplayVersion -eq "0.99.0-rc.2") "(is $((Installed-Entries).DisplayVersion -join ', '))"
+  Check "let go of: Scribe.exe is not 0.99.0-rc.1's" (@(Program-Print | Where-Object { $_ -like "Scribe.exe *" -and $_ -notin $before }).Count -eq 1)
+  Check-Mcp "let go of" "0.99.0-rc.2"
+  Check-NoneAside "let go of"
+
+  # Taken between the setup's look at the files and its writing: the moment a
+  # speech library's old file is out of the way, this test puts one of its own
+  # there and holds it. By then a part of the new version is written.
+  $before = Program-Print
+  $taken = Join-Path $stable.Folder "bin\windows\ggml-vulkan.dll"
+  $job = Start-ThreadJob -ArgumentList $taken -ScriptBlock {
+    param($file)
+    $deadline = [datetime]::UtcNow.AddSeconds(60)
+    while ([datetime]::UtcNow -lt $deadline) {
+      if (-not [IO.File]::Exists($file)) {
+        try {
+          $stream = [IO.File]::Open($file, "CreateNew", "Write", "Read")
+          Start-Sleep -Seconds 12
+          $stream.Dispose()
+          return "taken"
+        } catch { }
+      }
+      [Threading.Thread]::Sleep(2)
+    }
+    "never free"
+  }
+  Check-Setup "taken in between" $Setup99 2
+  $outcome = "$(Receive-Job $job -Wait -AutoRemoveJob)"
+  Check "taken in between: the test did take the file" ($outcome -eq "taken") "($outcome)"
+  Check-Kept "taken in between" $before "0.99.0-rc.2"
+  Check-Setup "after that" $Setup99 0
+  Check "after that: Installed apps has 0.99.0" ((Installed-Entries).DisplayVersion -eq "0.99.0") "(is $((Installed-Entries).DisplayVersion -join ', '))"
+  Check-Mcp "after that" "0.99.0"
+  Check-NoneAside "after that"
+}
+
 # ---- Going back by hand ------------------------------------------------------------------
 # docs/BETA.md, "Going back to the release": the published release reads the
 # real feeds here, as a user's copy does.
@@ -313,6 +440,7 @@ try {
     "beta to final" { Test-BetaToFinal }
     "repair" { Test-Repair }
     "assistant" { Test-Assistant }
+    "held files" { Test-HeldFiles }
     "going back" { Test-GoingBack }
   }
 } finally {
