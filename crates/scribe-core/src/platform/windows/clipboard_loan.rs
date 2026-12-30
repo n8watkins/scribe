@@ -739,6 +739,47 @@ mod tests {
         loan.keys_next();
         crate::output::set_private_clipboard_text("newer").unwrap();
         assert_eq!(loan.wait_for_file_read(timeout), LoanOutcome::Replaced);
+
+        // What the user had copied waits for a program that is slow to let go
+        // of the clipboard. Here, because tests that run at once share it.
+        crate::output::set_private_clipboard_text("the user's own").unwrap();
+        let own = super::super::try_save_clipboard_snapshot().unwrap();
+        crate::output::set_private_clipboard_text("lent").unwrap();
+        let (held, wait_held) = mpsc::channel();
+        let holder = thread::spawn(move || {
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!("Slow program"),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap();
+            assert!(open_clipboard_with_retry(window));
+            held.send(()).unwrap();
+            thread::sleep(Duration::from_millis(600));
+            unsafe { CloseClipboard() }.unwrap();
+            unsafe { DestroyWindow(window) }.unwrap();
+        });
+        wait_held.recv().unwrap();
+        let sequence = super::super::clipboard_sequence_number();
+        let restored = super::super::restore_clipboard_if_unchanged(&own, sequence);
+        holder.join().unwrap();
+        assert!(restored.unwrap());
+        let text = Content::text("the user's own").bytes;
+        assert!(read()
+            .unwrap()
+            .iter()
+            .any(|(format, bytes)| *format == CF_UNICODETEXT && bytes.starts_with(&text)));
     }
 
     #[test]

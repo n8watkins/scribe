@@ -1452,21 +1452,29 @@ fn restore_result(
         },
         // The paste already succeeded; only the restore failed. Report the
         // partial success honestly rather than erroring the whole operation.
-        Err(error) => OutputResult {
-            transcript_id: transcript.id.clone(),
-            action: OutputAction::Paste,
-            status: OutputStatus::ClipboardRestoreFailed,
-            output_mode,
-            paste_method: Some(PasteMethod::ClipboardPaste),
-            // Restore failed, so the transcript is still sitting on the
-            // clipboard.
-            copied: true,
-            pasted: true,
-            clipboard_restored: Some(false),
-            clipboard_preservation: ClipboardPreservation::RestoreFailed,
-            clipboard_restore_error: Some(error.message),
-            message: "Pasted transcript, but couldn't restore your previous clipboard.".to_string(),
-        },
+        Err(error) => {
+            log::warn!(
+                "Could not put the clipboard back after the paste ({}): {}",
+                error.code,
+                error.message
+            );
+            OutputResult {
+                transcript_id: transcript.id.clone(),
+                action: OutputAction::Paste,
+                status: OutputStatus::ClipboardRestoreFailed,
+                output_mode,
+                paste_method: Some(PasteMethod::ClipboardPaste),
+                // Restore failed, so the transcript is still sitting on the
+                // clipboard.
+                copied: true,
+                pasted: true,
+                clipboard_restored: Some(false),
+                clipboard_preservation: ClipboardPreservation::RestoreFailed,
+                clipboard_restore_error: Some(error.message),
+                message: "Pasted transcript, but couldn't restore your previous clipboard."
+                    .to_string(),
+            }
+        }
     }
 }
 
