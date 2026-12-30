@@ -109,7 +109,7 @@ if ($Mode -eq "repeat") {
     $seen | ForEach-Object { Write-Host "    open: $_" }
     Start-Sleep -Milliseconds 300
     Rm-Events $since | ForEach-Object { Write-Host "    event: $_" }
-    if ($new.Code -ne 0) { $bad++ }
+    if ($new.Code -ne 0) { $bad++; Get-Content "$env:TEMP\scribe-setup-failed.txt" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    note: $_" } }
   }
   Write-Host "$bad of $Rounds ended with another exit code than 0"
   Add-Content $env:GITHUB_STEP_SUMMARY "$bad of $Rounds ended with another exit code than 0"

@@ -442,6 +442,15 @@ jobs:
           -EarlierMsi "${{ steps.earlier.outputs.msi }}"
           -EarlierMcp "${{ steps.earlier.outputs.mcp }}"
 
+      # TEMPORARY, removed before review (.github/scripts/early-exit-probe.ps1).
+      - name: The setup that ended early, many times
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: pwsh
+        run: |
+          ./.github/scripts/early-exit-probe.ps1 -Mode forced -OldSetup "${{ steps.old.outputs.tauri_setup }}" -Setups "${{ steps.bundle.outputs.setup }}"
+          ./.github/scripts/early-exit-probe.ps1 -Mode repeat -OldSetup "${{ steps.old.outputs.tauri_setup }}" -Setups "${{ steps.bundle.outputs.setup }}" -Rounds 80
+
       - name: Collect logs
         if: ${{ !cancelled() }}
         shell: pwsh
