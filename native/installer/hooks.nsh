@@ -228,11 +228,11 @@ Var SCRIBE_NATIVE_WAITED ; milliseconds waited so far
 ; so the voice detector and any engine a later build adds are covered too. The
 ; shared step misses them all when the folder's path has a space (see
 ; SCRIBE_NATIVE_MCP_STOP); this one does not, so that file can stay as the
-; Tauri build has it.
+; Tauri build has it. No pause after it: a program that is still ending can be
+; renamed, and a file that cannot be is waited for.
 !macro SCRIBE_NATIVE_STOP_ENGINES
   nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [Environment]::GetCommandLineArgs()[-1]; $$names = ${SCRIBE_NATIVE_ENGINE_EXES}; Get-CimInstance Win32_Process | Where-Object { $$names -contains $$_.Name -and $$_.ExecutablePath -and [IO.Path]::GetFullPath($$_.ExecutablePath) -ieq [IO.Path]::GetFullPath((Join-Path $$dir $$_.Name)) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } #" "$INSTDIR\bin\windows"`
   Pop $0
-  Sleep 300
 !macroend
 
 ; One try at having no old file in the way, waiting included. Leaves
