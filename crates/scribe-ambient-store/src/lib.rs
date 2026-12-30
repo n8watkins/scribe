@@ -8,13 +8,14 @@
 //!
 //! What a caller must do on its own:
 //!
-//! * Call [`AmbientStore::recover`] once after opening, before anything else.
+//! * Call [`AmbientStore::recover`] once after opening, when the phrases that
+//!   never got a row were added (the order is at the top of recover.rs).
 //! * Time the 10 seconds a deletion can be undone, then call
 //!   [`AmbientStore::erase`].
 //! * Call [`AmbientStore::finish_erasing`] every few minutes: another program
 //!   may have held a file, or another connection the log. It costs nothing
 //!   when nothing is left.
-//! * Name audio files with [`audio_path`], so that a crash cannot leave one
+//! * Name audio files as [`audio_path`] does, so that a crash cannot leave one
 //!   nobody can place.
 //!
 //! **Erasing.** SQLite's `secure_delete` clears a deleted row but not the
@@ -47,7 +48,7 @@ pub use erase::{Deletion, Erased, HistoryCopy, Keep, KeepFor, What};
 pub use phrases::{Added, Arrival, Behind, NewDictation, NewPhrase, Outcome};
 pub use read::{Conversation, Dictation, Found, NoteText, Phrase, Search, Stretch, Timeline};
 pub use records::{Disclosure, Draft, Reason, StretchKind};
-pub use recover::{audio_path, Recovered, Rescued, StrayAudio};
+pub use recover::{audio_path, Recovered};
 pub use talk::TitleBy;
 
 /// The database's file name in the store's folder.

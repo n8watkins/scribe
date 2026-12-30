@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{
     erase, ms, stored_as_text, talk, AmbientStore, DeletionId, DictationId, DraftId, Error, Item,
-    Moment, Result, Stretch, StretchId,
+    Moment, Result, Stretch, StretchId, LONGEST_PHRASE,
 };
 
 stored_as_text!(
@@ -90,6 +90,80 @@ impl AmbientStore {
             }
             Ok(())
         })
+    }
+
+    /// Notes a stretch that is over, in one write. A stretch of this kind
+    /// that began at the same moment is the same one, told again after a
+    /// crash; it ends at the later of the two ends. Returns when it ended.
+    pub fn add_stretch(
+        &mut self,
+        kind: StretchKind,
+        reason: Option<Reason>,
+        from: Moment,
+        to: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>> {
+        let (started_at, offset) = talk::columns(from);
+        self.write(|conn| {
+            let known: Option<(i64, Option<i64>)> = conn
+                .query_row(
+                    "SELECT id, ended_at FROM spans WHERE kind = ?1 AND started_at = ?2 LIMIT 1",
+                    params![kind, started_at],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let known_end = known.and_then(|(_, end)| end).unwrap_or(started_at);
+            let ended_at = ms(to).max(known_end);
+            match known {
+                Some((id, _)) => conn.execute(
+                    "UPDATE spans SET ended_at = ?2 WHERE id = ?1",
+                    [id, ended_at],
+                )?,
+                None => conn.execute(
+                    "INSERT INTO spans (kind, reason, started_at, ended_at, utc_offset)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![kind, reason, started_at, ended_at, offset],
+                )?,
+            };
+            Ok(DateTime::from_timestamp_millis(ended_at).unwrap_or(to))
+        })
+    }
+
+    /// Remembers something for the caller, over a crash and a power cut:
+    /// whether listening is on, say. Never words that were said, for nothing
+    /// here erases them. `None` forgets it.
+    pub fn remember(&mut self, name: &str, value: Option<&str>) -> Result<()> {
+        self.write(|conn| {
+            match value {
+                Some(value) => conn
+                    .prepare_cached(
+                        "INSERT OR REPLACE INTO remembered (name, value) VALUES (?1, ?2)",
+                    )?
+                    .execute([name, value])?,
+                None => conn
+                    .prepare_cached("DELETE FROM remembered WHERE name = ?1")?
+                    .execute([name])?,
+            };
+            Ok(())
+        })
+    }
+
+    pub fn recall(&self, name: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT value FROM remembered WHERE name = ?1")?
+            .query_row([name], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// When the last phrase that is stored ended, whatever became of it.
+    pub fn last_end(&self) -> Result<Option<DateTime<Utc>>> {
+        let end: Option<i64> = self.conn.query_row(
+            "SELECT max(ended_at) FROM segments
+             WHERE started_at >= (SELECT max(started_at) FROM segments) - ?1",
+            [LONGEST_PHRASE.num_milliseconds()],
+            |row| row.get(0),
+        )?;
+        Ok(end.and_then(DateTime::from_timestamp_millis))
     }
 
     /// The stretches that have not ended: after a crash, the app ends them or

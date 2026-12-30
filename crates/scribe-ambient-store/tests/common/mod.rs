@@ -48,7 +48,7 @@ impl Room {
 
     /// Writes an audio file as the recorder does.
     pub fn record(&self, started_at: Moment, uuid: Uuid) -> String {
-        let path = audio_path(started_at, uuid, "opus");
+        let path = audio_path(started_at, uuid);
         let file = self.path(&path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, b"sound").unwrap();

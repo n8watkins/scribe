@@ -626,3 +626,60 @@ fn stretches_without_talk_have_a_reason() {
     let after = room.store.read(utc("09:20"), utc("09:25")).unwrap();
     assert!(after.stretches.is_empty());
 }
+
+#[test]
+fn a_faint_phrase_said_during_a_dictation_is_a_faint_one_when_released() {
+    let mut room = Room::new();
+    let faint = room.hear("09:01", Arrival::HeldFaint);
+    assert_eq!(room.get(faint).state, State::Held);
+    assert_eq!(room.store.held().unwrap()[0].id, faint);
+    room.store.release(&[faint]).unwrap();
+    assert_eq!(room.get(faint).state, State::NoText);
+    assert_eq!(room.store.next_pending().unwrap(), None);
+}
+
+#[test]
+fn only_the_phrases_named_are_held() {
+    let mut room = Room::new();
+    let one = room.say("09:00", "one");
+    let two = room.say("09:01", "two");
+    let covered = room.hear("09:02", Arrival::Held);
+    room.dictate("h1", "09:02", "09:03", "a letter", &[covered]);
+    room.store.hold(&[two, covered]).unwrap();
+    assert_eq!(room.texts(), ["one"]);
+    assert_eq!(room.get(covered).state, State::Covered);
+    assert_eq!(room.store.held().unwrap().len(), 1);
+    room.store.release(&[two]).unwrap();
+    assert_eq!(room.texts(), ["one", "two"]);
+    assert_eq!(room.get(one).conversation, room.get(two).conversation);
+}
+
+#[test]
+fn a_phrase_that_arrives_late_joins_its_dictation() {
+    let mut room = Room::new();
+    let first = room.hear("09:01", Arrival::Held);
+    let id = room.dictate("h1", "09:00", "09:03", "a letter", &[first]);
+    room.store
+        .edit(Item::Dictation(id), "a letter home")
+        .unwrap();
+    let late = room.hear("09:02", Arrival::Held);
+    room.store.cover_more(id, &[late]).unwrap();
+    let day = room.day();
+    assert_eq!(day.dictations[0].audio.len(), 2);
+    assert_eq!(day.dictations[0].text, "a letter home");
+    assert!(day.phrases.is_empty());
+
+    // Also when the dictation is being deleted: they go, or come back, as one.
+    let deletion = room.delete(&[Item::Dictation(id)]);
+    let later = room.hear("09:02:30", Arrival::Held);
+    room.store.cover_more(id, &[later]).unwrap();
+    assert!(room.day().dictations.is_empty());
+    assert!(room.store.undo(deletion.id).unwrap());
+    assert_eq!(room.day().dictations[0].audio.len(), 3);
+    let deletion = room.delete(&[Item::Dictation(id)]);
+    let _ = room.store.erase(deletion.id).unwrap();
+    assert!(matches!(
+        room.store.cover_more(id, &[late]),
+        Err(Error::NotFound)
+    ));
+}

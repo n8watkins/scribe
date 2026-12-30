@@ -19,6 +19,9 @@ pub enum Arrival {
     Held,
     /// Too faint to be worth transcribing: it stays as audio.
     Faint,
+    /// Both: when it is released it is a faint one again, and never waits for
+    /// a text.
+    HeldFaint,
 }
 
 /// A phrase whose audio is on disk.
@@ -186,44 +189,33 @@ impl AmbientStore {
     pub fn hold_since(&mut self, at: DateTime<Utc>) -> Result<Vec<PhraseId>> {
         self.write(|conn| {
             let mut statement = conn.prepare(
-                "SELECT id, conversation_id FROM segments
+                "SELECT id FROM segments
                  WHERE started_at > ?1 AND ended_at > ?2 AND deletion_id IS NULL
                    AND state NOT IN ('held', 'covered') ORDER BY started_at, id",
             )?;
             let since = statement
                 .query_map(
                     [ms(at) - LONGEST_PHRASE.num_milliseconds() - 1, ms(at)],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+                    |row| Ok(PhraseId(row.get(0)?)),
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut conversations = Vec::new();
-            for (id, conversation) in &since {
-                conn.prepare_cached(
-                    "UPDATE segments SET held_from = state, state = 'held', conversation_id = NULL
-                     WHERE id = ?1",
-                )?
-                .execute([id])?;
-                conversations.extend(*conversation);
-            }
-            conversations.sort_unstable();
-            conversations.dedup();
-            for conversation in conversations {
-                talk::refresh(conn, conversation)?;
-            }
-            Ok(since.into_iter().map(|(id, _)| PhraseId(id)).collect())
+            hold(conn, &since)?;
+            Ok(since)
         })
     }
 
+    /// Holds these phrases, for a caller that knows which were said during a
+    /// dictation. Ones that are held or covered already stay as they are.
+    pub fn hold(&mut self, phrases: &[PhraseId]) -> Result<()> {
+        self.write(|conn| hold(conn, phrases))
+    }
+
     /// The phrases that wait for a dictation or a call prompt to end, oldest
-    /// first. After a crash the app decides what becomes of them.
+    /// first. After a crash the app decides what becomes of them. Those of a
+    /// deletion that can still be undone are among them, so that they are
+    /// settled like the rest should it be undone.
     pub fn held(&self) -> Result<Vec<Phrase>> {
-        self.snapshot(|conn| {
-            Phrase::list(
-                conn,
-                "state = 'held' AND deletion_id IS NULL ORDER BY started_at, id",
-                [],
-            )
-        })
+        self.snapshot(|conn| Phrase::list(conn, "state = 'held' ORDER BY started_at, id", []))
     }
 
     /// Makes held phrases normal talk: the dictation was cancelled, or
@@ -282,6 +274,22 @@ impl AmbientStore {
                 Ok(Added::Deleted)
             }
         }
+    }
+
+    /// Adds held phrases to a dictation that is stored already: they arrived
+    /// late. Its text stays as it is.
+    pub fn cover_more(&mut self, dictation: DictationId, phrases: &[PhraseId]) -> Result<()> {
+        self.write(|conn| {
+            let hidden_by: Option<Option<i64>> = conn
+                .query_row(
+                    "SELECT deletion_id FROM spans WHERE id = ?1 AND kind = 'dictation'",
+                    [dictation.0],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let hidden_by = hidden_by.ok_or(Error::NotFound)?;
+            cover_phrases(conn, dictation, hidden_by, phrases)
+        })
     }
 
     /// Replaces the text of a phrase or a dictation's copy. The first
@@ -379,13 +387,15 @@ fn add(conn: &Connection, phrase: &NewPhrase) -> Result<Added<PhraseId>> {
     };
     let state = match phrase.arrives {
         Arrival::Pending => State::Pending,
-        Arrival::Held => State::Held,
+        Arrival::Held | Arrival::HeldFaint => State::Held,
         Arrival::Faint => State::NoText,
     };
+    let held_from = (phrase.arrives == Arrival::HeldFaint).then_some(State::NoText);
     conn.prepare_cached(
         "INSERT INTO segments
-           (uuid, source, started_at, ended_at, utc_offset, state, audio_path, deletion_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+           (uuid, source, started_at, ended_at, utc_offset, state, audio_path, deletion_id,
+            held_from)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?
     .execute(params![
         uuid,
@@ -395,7 +405,8 @@ fn add(conn: &Connection, phrase: &NewPhrase) -> Result<Added<PhraseId>> {
         offset,
         state,
         phrase.audio,
-        hidden_by
+        hidden_by,
+        held_from
     ])?;
     let id = conn.last_insert_rowid();
     if hidden_by.is_none() {
@@ -469,6 +480,17 @@ fn cover(conn: &Connection, dictation: &NewDictation, phrases: &[PhraseId]) -> R
         };
         words::set(conn, item, started_at, &words)?;
     }
+    let id = DictationId(id);
+    cover_phrases(conn, id, hidden_by.map(|deletion| deletion.0), phrases)?;
+    Ok(Covered::Kept(id))
+}
+
+fn cover_phrases(
+    conn: &Connection,
+    dictation: DictationId,
+    hidden_by: Option<i64>,
+    phrases: &[PhraseId],
+) -> Result<()> {
     for phrase in phrases {
         // One deletion for all of it, so it goes, or comes back, as one.
         conn.prepare_cached(
@@ -476,9 +498,37 @@ fn cover(conn: &Connection, dictation: &NewDictation, phrases: &[PhraseId]) -> R
                deletion_id = coalesce(?3, deletion_id)
              WHERE id = ?1 AND state = 'held'",
         )?
-        .execute(params![phrase.0, id, hidden_by.map(|deletion| deletion.0)])?;
+        .execute(params![phrase.0, dictation.0, hidden_by])?;
     }
-    Ok(Covered::Kept(DictationId(id)))
+    Ok(())
+}
+
+fn hold(conn: &Connection, phrases: &[PhraseId]) -> Result<()> {
+    let mut conversations = Vec::new();
+    for phrase in phrases {
+        let conversation: Option<Option<i64>> = conn
+            .prepare_cached(
+                "SELECT conversation_id FROM segments
+                 WHERE id = ?1 AND state NOT IN ('held', 'covered')",
+            )?
+            .query_row([phrase.0], |row| row.get(0))
+            .optional()?;
+        let Some(conversation) = conversation else {
+            continue;
+        };
+        conn.prepare_cached(
+            "UPDATE segments SET held_from = state, state = 'held', conversation_id = NULL
+             WHERE id = ?1",
+        )?
+        .execute([phrase.0])?;
+        conversations.extend(conversation);
+    }
+    conversations.sort_unstable();
+    conversations.dedup();
+    for conversation in conversations {
+        talk::refresh(conn, conversation)?;
+    }
+    Ok(())
 }
 
 struct Editable {

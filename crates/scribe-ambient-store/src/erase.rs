@@ -616,12 +616,22 @@ impl AmbientStore {
     /// made from it. Audio that is too old goes alone, but never while its
     /// text is still to be made.
     pub fn keep(&mut self, keep: Keep, now: DateTime<Utc>) -> Result<Erased> {
+        loop {
+            if let Some(erased) = self.keep_step(keep, now)? {
+                return Ok(erased);
+            }
+        }
+    }
+
+    /// One week of [`Self::keep`], the oldest: after months, all of it at
+    /// once would hold up listening for many seconds. `None` when there may
+    /// be more to do.
+    pub fn keep_step(&mut self, keep: Keep, now: DateTime<Utc>) -> Result<Option<Erased>> {
         if let KeepFor::Days(days) = keep.text {
             let before = ms(now - TimeDelta::days(days.max(1).into()));
-            // A week at a time: after months, one write for all of it would
-            // hold up listening for many seconds.
-            while let Some(deletion) = self.write(|conn| doom_oldest_week(conn, before))? {
+            if let Some(deletion) = self.write(|conn| doom_oldest_week(conn, before))? {
                 let _ = self.erase(deletion)?;
+                return Ok(None);
             }
         }
         if let KeepFor::Days(days) = keep.audio {
@@ -657,7 +667,34 @@ impl AmbientStore {
                 })?;
             }
         }
-        self.finish_erasing()
+        self.finish_erasing().map(Some)
+    }
+
+    /// Erases the audio of these phrases where there is text instead: the
+    /// drive is nearly full. The others keep theirs, whatever the voice
+    /// detector or the speech engine made of them.
+    pub fn drop_audio(&mut self, phrases: &[PhraseId]) -> Result<()> {
+        self.write(|conn| {
+            for phrase in phrases {
+                let path: Option<String> = conn
+                    .prepare_cached(
+                        "SELECT audio_path FROM segments s WHERE id = ?1 AND audio_path IS NOT NULL
+                           AND (state = 'done' OR state = 'covered' AND EXISTS
+                             (SELECT 1 FROM spans d WHERE d.id = s.dictation
+                                AND d.worded AND d.saved_as <> 'audio'))",
+                    )?
+                    .query_row([phrase.0], |row| row.get(0))
+                    .optional()?;
+                if let Some(path) = path {
+                    doom_file(conn, &path, None)?;
+                    conn.prepare_cached("UPDATE segments SET audio_path = NULL WHERE id = ?1")?
+                        .execute([phrase.0])?;
+                }
+            }
+            Ok(())
+        })?;
+        let _ = self.finish_erasing()?;
+        Ok(())
     }
 
     /// The deletions that a stop left unfinished.

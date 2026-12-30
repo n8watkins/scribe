@@ -1,65 +1,57 @@
-//! After a stop of any kind: finish what was being erased, and take in audio
-//! that never got a row.
+//! After a stop of any kind: finish what was being erased, and settle what
+//! the database and the audio folder say differently.
+//!
+//! Taking in phrases that never got a row is the audio crate's part
+//! (`scribe_ambient_audio::recover`), since only it can finish a file. A
+//! start does the two in this order:
+//!
+//! 1. The audio crate finds the phrases for which [`AmbientStore::knows`]
+//!    says no. That is yes for deleted ones, so it never opens those.
+//! 2. [`AmbientStore::add_phrase`] for each. One from deleted minutes is
+//!    erased there.
+//! 3. [`AmbientStore::recover`].
 
 use std::path::Path;
 
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
-use rusqlite::OptionalExtension;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use uuid::Uuid;
 
 use crate::{
-    erase, erase::Fate, ms, Added, AmbientStore, Arrival, Erased, Error, Moment, NewPhrase, Phrase,
-    PhraseId, Result, Source, State, AUDIO_FOLDER,
+    erase, erase::Fate, ms, AmbientStore, Erased, Error, Moment, Phrase, PhraseId, Result,
+    AUDIO_FOLDER,
 };
 
-/// `20261228T140210123-0800`: the wall clock's time where it was said, and
-/// its offset from UTC. No sign Windows forbids in a file name.
-const FILE_TIME: &str = "%Y%m%dT%H%M%S%3f%z";
-const FILE_TIME_LENGTH: usize = 23;
+/// `20261228T220210123Z`: UTC, so that names sort in the order things were
+/// said, also when the clocks go back.
+const FILE_TIME: &str = "%Y%m%dT%H%M%S%3fZ";
+const FILE_TIME_LENGTH: usize = 19;
+
+/// Day folders that are looked through, from the newest. The audio crate
+/// looks for unknown phrases in as many.
+const DAYS_BACK: usize = 3;
 
 /// The path of a phrase's audio file, relative to the store's folder:
-/// `audio/2026-12-28/20261228T140210123-0800-<uuid>.opus`. The name says when
-/// it began and which phrase it is, so a file is never a riddle after a
-/// crash. While a file is being written it may end differently, `.part` for
-/// one.
-pub fn audio_path(started_at: Moment, uuid: Uuid, extension: &str) -> String {
+/// `audio/2026-12-28/20261228T220210123Z-<uuid>.opus`. The folder is the
+/// local day it began on. The audio crate gives its files the same name.
+pub fn audio_path(started_at: Moment, uuid: Uuid) -> String {
     format!(
-        "{AUDIO_FOLDER}/{}/{}-{uuid}.{extension}",
+        "{AUDIO_FOLDER}/{}/{}-{uuid}.opus",
         started_at.format("%Y-%m-%d"),
-        started_at.format(FILE_TIME)
+        started_at.to_utc().format(FILE_TIME)
     )
-}
-
-/// An audio file that no phrase has.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StrayAudio {
-    /// Relative to the store's folder.
-    pub path: String,
-    pub started_at: Moment,
-    pub uuid: Uuid,
-}
-
-/// What the caller made of a stray file.
-#[derive(Debug, Clone)]
-pub struct Rescued {
-    pub ended_at: DateTime<Utc>,
-    pub source: Source,
-    /// Where the audio is now, when repairing it gave it another name.
-    pub audio: String,
 }
 
 /// What [`AmbientStore::recover`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recovered {
-    /// Phrases taken in from their files. They wait for their text.
-    pub taken_in: Vec<PhraseId>,
-    /// Files of deleted phrases, which are erased now.
+    /// Files of deleted phrases that were still there.
     pub deleted: usize,
-    /// Files the caller could make nothing of. They are left where they are.
-    pub unreadable: Vec<String>,
     /// Phrases whose audio was gone before they had text, and are now
     /// `failed`.
     pub lost: usize,
+    /// Phrases that were given up like that at an earlier start, and whose
+    /// audio is back. They wait for their text again.
+    pub back: usize,
     /// Phrases held for a dictation or a call. The app covers, releases or
     /// deletes them: it knows what became of the dictation.
     pub held: Vec<PhraseId>,
@@ -83,166 +75,137 @@ pub(crate) fn check_path(path: &str) -> Result<()> {
     }
 }
 
-fn parse(folder: &str, file: &str) -> Option<StrayAudio> {
-    NaiveDate::parse_from_str(folder, "%Y-%m-%d").ok()?;
-    let (name, _) = file.split_once('.')?;
+/// When the phrase of a file began, and which it is. `None` for a file that
+/// is not one of ours.
+fn parse(file: &str) -> Option<(DateTime<Utc>, Uuid)> {
+    let name = file.strip_suffix(".opus")?;
     let (time, uuid) = (name.get(..FILE_TIME_LENGTH)?, name.get(FILE_TIME_LENGTH..)?);
     let started_at = parse_time(time)?;
-    if ms(started_at) < 0 {
-        return None;
-    }
-    Some(StrayAudio {
-        path: format!("{AUDIO_FOLDER}/{folder}/{file}"),
-        started_at,
-        uuid: Uuid::try_parse(uuid.strip_prefix('-')?).ok()?,
-    })
+    let uuid = Uuid::try_parse(uuid.strip_prefix('-')?).ok()?;
+    (ms(started_at) >= 0).then_some((started_at, uuid))
 }
 
 /// By hand: chrono reads `%S%3f` without a separator as one number.
-fn parse_time(text: &str) -> Option<Moment> {
-    let (wall, offset) = (text.get(..18)?, text.get(18..)?);
-    let millis: u32 = wall.get(15..)?.parse().ok()?;
-    let wall = NaiveDateTime::parse_from_str(wall.get(..15)?, "%Y%m%dT%H%M%S").ok()?
-        + chrono::TimeDelta::milliseconds(millis.into());
-    let hours: i32 = offset.get(1..3)?.parse().ok()?;
-    let minutes: i32 = offset.get(3..5)?.parse().ok()?;
-    let seconds = (hours * 60 + minutes) * 60;
-    let zone = match offset.get(..1)? {
-        "+" => FixedOffset::east_opt(seconds),
-        "-" => FixedOffset::west_opt(seconds),
-        _ => None,
-    }?;
-    wall.and_local_timezone(zone).single()
+fn parse_time(text: &str) -> Option<DateTime<Utc>> {
+    let text = text.strip_suffix('Z')?;
+    let millis: u32 = text.get(15..)?.parse().ok()?;
+    let time = NaiveDateTime::parse_from_str(text.get(..15)?, "%Y%m%dT%H%M%S").ok()?;
+    Some(time.and_utc() + chrono::TimeDelta::milliseconds(millis.into()))
 }
 
 impl AmbientStore {
-    /// Call once after opening, before anything is added.
+    /// Whether this phrase was ever stored, also when it is deleted by now.
+    /// Its file is then none to take in.
+    pub fn knows(&self, uuid: Uuid) -> Result<bool> {
+        let uuid = uuid.to_string();
+        // What the Keep setting removed is in no list of deleted phrases,
+        // but its file may still be held by another program.
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT 1 FROM segments WHERE uuid = ?1
+                 UNION ALL SELECT 1 FROM deleted_items WHERE item = ?1
+                 UNION ALL SELECT 1 FROM doomed_files WHERE instr(path, ?1) > 0",
+            )?
+            .exists([uuid])?)
+    }
+
+    /// Call once after opening, when the phrases a crash left behind were
+    /// added (see the top of recover.rs) and before listening starts.
     ///
     /// Deletions that could still be undone are erased: quitting early
-    /// finishes the job. Then the folders of `since` and later, or all of
-    /// them, are looked through for audio that no phrase has. What was
-    /// deleted is erased, and `rescue` is asked about the rest: it repairs
-    /// the file if it must and says when the phrase ended, or `None` when it
-    /// cannot. Nothing may be writing audio meanwhile.
-    pub fn recover(
-        &mut self,
-        since: Option<NaiveDate>,
-        mut rescue: impl FnMut(&StrayAudio) -> Option<Rescued>,
-    ) -> Result<Recovered> {
+    /// finishes the job. So is audio from deleted minutes, whether it can be
+    /// read or not. A phrase that waits for its text and has no audio is
+    /// given up, until its audio is back: the folder may only have been out
+    /// of reach.
+    pub fn recover(&mut self) -> Result<Recovered> {
         for deletion in self.unfinished_deletions()? {
             let _ = self.erase(deletion)?;
         }
-        let _ = self.finish_erasing()?;
-
-        // First: a phrase may have its audio under another name.
-        let strays = self.strays(since)?;
-        let mut recovered = Recovered {
-            lost: self.give_up_lost_audio()?,
-            ..Recovered::default()
-        };
-        for stray in strays {
-            if self.is_deleted(&stray)? {
-                self.write(|conn| erase::doom_file(conn, &stray.path, None))?;
-                recovered.deleted += 1;
-                continue;
-            }
-            let Some(rescued) = rescue(&stray) else {
-                recovered.unreadable.push(stray.path);
-                continue;
-            };
-            let phrase = NewPhrase {
-                uuid: stray.uuid,
-                source: rescued.source,
-                started_at: stray.started_at,
-                ended_at: rescued.ended_at,
-                arrives: Arrival::Pending,
-                audio: Some(rescued.audio),
-            };
-            match self.add_phrase(&phrase) {
-                Ok(Added::Kept(id)) => recovered.taken_in.push(id),
-                Ok(Added::Deleted) => recovered.deleted += 1,
-                Err(Error::BadTimes | Error::BadAudioPath(_)) => {
-                    recovered.unreadable.push(stray.path);
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        let deleted = self.doom_deleted_audio()?;
+        let back = self.take_back_audio()?;
+        let lost = self.give_up_lost_audio()?;
         let erased: Erased = self.finish_erasing()?;
-        recovered.erased = erased.finished;
-        recovered.held = self.held()?.into_iter().map(|phrase| phrase.id).collect();
-        Ok(recovered)
+        Ok(Recovered {
+            deleted,
+            lost,
+            back,
+            held: self.held()?.into_iter().map(|phrase| phrase.id).collect(),
+            erased: erased.finished,
+        })
     }
 
-    fn is_deleted(&self, stray: &StrayAudio) -> Result<bool> {
-        let at = ms(stray.started_at);
-        // The end is not known yet; `add_phrase` looks at all of it.
-        let fate = erase::fate(&self.conn, &stray.uuid.to_string(), at, at + 1)?;
-        Ok(!matches!(fate, Fate::Free))
-    }
-
-    /// Audio files without a phrase, oldest folder first. A second file of a
-    /// phrase that has one is erased with the rest: nothing would ever
-    /// delete it. But a phrase that failed for want of its audio
-    /// ([`Self::give_up_lost_audio`]) gets the file back and waits for its
-    /// text again: the folder may only have been out of reach.
-    fn strays(&mut self, since: Option<NaiveDate>) -> Result<Vec<StrayAudio>> {
+    /// Lists the files of deleted phrases for erasing: from a backup that was
+    /// put back, or damaged ones, which nobody could take in.
+    fn doom_deleted_audio(&mut self) -> Result<usize> {
         let root = self.folder.join(AUDIO_FOLDER);
-        let mut folders: Vec<String> = names(&root, true)?
-            .into_iter()
-            .filter(|name| {
-                NaiveDate::parse_from_str(name, "%Y-%m-%d")
-                    .is_ok_and(|day| since.is_none_or(|since| day >= since))
-            })
-            .collect();
+        let mut folders = names(&root, true)?;
+        folders.retain(|name| NaiveDate::parse_from_str(name, "%Y-%m-%d").is_ok());
         folders.sort_unstable();
-        let (mut strays, mut seconds, mut adopted) = (Vec::new(), Vec::new(), Vec::new());
-        for folder in folders {
-            let mut files = names(&root.join(&folder), false)?;
-            files.sort_unstable();
-            for file in files {
-                let Some(stray) = parse(&folder, &file) else {
+        let mut deleted = Vec::new();
+        for folder in folders.iter().rev().take(DAYS_BACK) {
+            for file in names(&root.join(folder), false)? {
+                let Some((started_at, uuid)) = parse(&file) else {
                     continue;
                 };
-                let known: Option<(Option<String>, State)> = self
+                let uuid = uuid.to_string();
+                let stored = self
                     .conn
-                    .prepare_cached("SELECT audio_path, state FROM segments WHERE uuid = ?1")?
-                    .query_row([stray.uuid.to_string()], |row| {
-                        Ok((row.get(0)?, row.get(1)?))
-                    })
-                    .optional()?;
-                let doomed = self
-                    .conn
-                    .prepare_cached("SELECT 1 FROM doomed_files WHERE path = ?1")?
-                    .exists([&stray.path])?;
-                match known {
-                    _ if doomed => {}
-                    None => strays.push(stray),
-                    Some((Some(path), _)) if path == stray.path => {}
-                    Some((Some(path), _)) if !self.folder.join(&path).exists() => {
-                        adopted.push(stray);
-                    }
-                    Some((None, State::Failed)) => adopted.push(stray),
-                    Some(_) => seconds.push(stray),
+                    .prepare_cached("SELECT 1 FROM segments WHERE uuid = ?1")?
+                    .exists([&uuid])?;
+                // The end is not known here. What reaches into deleted
+                // minutes from before them is found when it is added.
+                let at = ms(started_at);
+                if !stored && !matches!(erase::fate(&self.conn, &uuid, at, at + 1)?, Fate::Free) {
+                    deleted.push(format!("{AUDIO_FOLDER}/{folder}/{file}"));
                 }
             }
         }
-        if !seconds.is_empty() || !adopted.is_empty() {
+        if !deleted.is_empty() {
             self.write(|conn| {
-                for stray in &seconds {
-                    erase::doom_file(conn, &stray.path, None)?;
-                }
-                for stray in &adopted {
-                    conn.execute(
-                        "UPDATE segments SET audio_path = ?2,
-                           state = iif(state = 'failed' AND audio_path IS NULL, 'pending', state)
-                         WHERE uuid = ?1",
-                        [&stray.uuid.to_string(), &stray.path],
-                    )?;
+                deleted
+                    .iter()
+                    .try_for_each(|path| erase::doom_file(conn, path, None))
+            })?;
+        }
+        Ok(deleted.len())
+    }
+
+    /// The other way round of [`Self::give_up_lost_audio`].
+    fn take_back_audio(&mut self) -> Result<usize> {
+        let failed = self.snapshot(|conn| {
+            Phrase::list(
+                conn,
+                "state = 'failed' AND audio_path IS NULL AND deletion_id IS NULL",
+                [],
+            )
+        })?;
+        let mut back = Vec::new();
+        for phrase in failed {
+            let Ok(uuid) = Uuid::try_parse(&phrase.uuid) else {
+                continue;
+            };
+            let path = audio_path(phrase.started_at, uuid);
+            let doomed = self
+                .conn
+                .prepare_cached("SELECT 1 FROM doomed_files WHERE path = ?1")?
+                .exists([&path])?;
+            if !doomed && self.folder.join(&path).exists() {
+                back.push((phrase.id, path));
+            }
+        }
+        if !back.is_empty() {
+            self.write(|conn| {
+                for (id, path) in &back {
+                    conn.prepare_cached(
+                        "UPDATE segments SET state = 'pending', audio_path = ?2 WHERE id = ?1",
+                    )?
+                    .execute(rusqlite::params![id.0, path])?;
                 }
                 Ok(())
             })?;
         }
-        Ok(strays)
+        Ok(back.len())
     }
 
     /// A phrase that waits for its text and has no audio will never get one.
@@ -305,21 +268,15 @@ mod tests {
             "2026-06-01T00:00:00+00:00",
         ] {
             let at: Moment = text.parse().unwrap();
-            let path = audio_path(at, uuid, "opus");
+            let path = audio_path(at, uuid);
             check_path(&path).unwrap();
-            let parts: Vec<&str> = path.split('/').collect();
-            let stray = parse(parts[1], parts[2]).unwrap();
-            assert_eq!((stray.started_at, stray.uuid), (at, uuid));
-            assert_eq!(stray.started_at.offset(), at.offset());
-            assert_eq!(stray.path, path);
+            let (folder, file) = path["audio/".len()..].split_once('/').unwrap();
+            assert_eq!(folder, &text[..10]);
+            assert_eq!(parse(file), Some((at.to_utc(), uuid)));
         }
         assert_eq!(
-            audio_path(
-                "2026-12-28T14:02:10.123-08:00".parse().unwrap(),
-                uuid,
-                "opus"
-            ),
-            "audio/2026-12-28/20261228T140210123-0800-00000000-0000-0000-0000-000000000007.opus"
+            audio_path("2026-12-28T14:02:10.123-08:00".parse().unwrap(), uuid),
+            "audio/2026-12-28/20261228T220210123Z-00000000-0000-0000-0000-000000000007.opus"
         );
     }
 
@@ -342,8 +299,14 @@ mod tests {
                 "{bad}"
             );
         }
-        assert!(parse("2026-12-28", "notes.txt").is_none());
-        assert!(parse("2026-12-28", "20261228T140210123-0800-é.opus").is_none());
-        assert!(parse("2026-12-28", "éééééééééééééééééééé.opus").is_none());
+        for bad in [
+            "notes.txt",
+            "20261228T140210123Z-é.opus",
+            "éééééééééééééééééééé.opus",
+            // The wall clock's time with its offset, from an early build.
+            "20261228T140210123-0800-00000000-0000-0000-0000-000000000007.opus",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
     }
 }

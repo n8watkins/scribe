@@ -112,7 +112,7 @@ impl World {
         };
         let mut text = words(rng, letters, count);
         let uuid = Uuid::from_u128(rng.u128(..));
-        let audio = audio_path(at, uuid, "opus");
+        let audio = audio_path(at, uuid);
         let file = self.folder.path().join(&audio);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, &text).unwrap();
@@ -409,9 +409,7 @@ fn a_crash_at_any_step_of_a_deletion_brings_nothing_back() {
     for (step, crash) in &crashes {
         println!("crash at: {step}");
         let mut store = AmbientStore::open(crash.path()).unwrap();
-        let recovered = store
-            .recover(None, |stray| panic!("{} came back", stray.path))
-            .unwrap();
+        let recovered = store.recover().unwrap();
         assert!(recovered.erased, "{step}");
         world.check(&store, crash.path());
     }

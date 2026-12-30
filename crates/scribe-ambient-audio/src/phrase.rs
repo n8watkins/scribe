@@ -277,7 +277,8 @@ const DAYS_BACK: usize = 3;
 /// Finds the phrases the caller doesn't know: unfinished ones, which it
 /// finishes, and ones that were finished but not stored in time. Call it
 /// before listening starts. `known` must say no to a phrase that was never
-/// reported as an event.
+/// reported as an event, and yes to one that was deleted since: neither its
+/// sound nor its file is touched here.
 ///
 /// The detector goes over them again, since its scores were lost too.
 pub fn recover(
@@ -316,11 +317,15 @@ pub fn recover(
         // files: this one, and the next, which begins inside it.
         let mut longest = u64::MAX;
         let here = extent(&file).ok().filter(|here| !here.finished);
-        if let (Some(here), Some((next_id, next))) = (here, found.get(at + 1)) {
-            if let Ok(next) = extent(&folder.join(next)) {
+        if let (Some(here), Some((next_id, next_path))) = (here, found.get(at + 1)) {
+            if let Ok(next) = extent(&folder.join(next_path)) {
                 let next_first = micros_to_samples(next.start.0 - here.start.0);
                 if next.length > 0 && next_first < here.length {
-                    if next_first + next.length <= here.length && !known(*next_id) {
+                    // Before this file is finished: after that nothing would
+                    // tell that the two have the same sound. This one has it
+                    // on disk, whatever happens now.
+                    let whole = next_first + next.length <= here.length;
+                    if whole && !known(*next_id) && remove(&folder.join(next_path)) {
                         redundant.insert(at + 1);
                     } else {
                         longest = next_first;
@@ -349,22 +354,24 @@ pub fn recover(
                 });
             }
             // Nothing in it.
-            Ok(None) => remove(&file),
+            Ok(None) => {
+                remove(&file);
+            }
             // One bad file must not keep the rest from being found.
             Err(error) => log::error!("The phrase {path} can't be recovered: {error}"),
         }
     }
-    for at in redundant {
-        remove(&folder.join(&found[at].1));
-    }
     Ok(phrases)
 }
 
-/// A file another program holds is found again at the next start.
-fn remove(file: &Path) {
-    if let Err(error) = fs::remove_file(file) {
+/// Whether the file is gone. One another program holds is found again at the
+/// next start.
+fn remove(file: &Path) -> bool {
+    let removed = fs::remove_file(file);
+    if let Err(error) = &removed {
         log::warn!("{} can't be removed yet: {error}", file.display());
     }
+    removed.is_ok()
 }
 
 /// The names in a folder, in order; none when there is no such folder.
