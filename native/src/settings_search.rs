@@ -70,6 +70,32 @@ pub const INDEX: &[Entry] = &[
         "History",
         "history transcripts search notes archive combine",
     ),
+    t(
+        "Stats",
+        Stats,
+        "Words by day",
+        "statistics usage activity heat map calendar streak words per day time saved wpm year",
+    ),
+    e(
+        "Where you paste",
+        Stats,
+        "statistics apps programs most used",
+    ),
+    e(
+        "When you talk",
+        Stats,
+        "statistics hours time of day busiest",
+    ),
+    e(
+        "Words Scribe fixes for you",
+        Stats,
+        "statistics replacements corrections count times",
+    ),
+    e(
+        "Your records",
+        Stats,
+        "statistics most longest fastest best day",
+    ),
     e(
         "Transcribe a file",
         TranscribeFile,
@@ -497,6 +523,7 @@ mod tests {
         match page {
             Home => &["ui/pages/home.slint"],
             History => &["ui/pages/history.slint"],
+            Stats => &["ui/pages/stats.slint"],
             TranscribeFile => &["ui/pages/transcribe.slint"],
             Dictation => &["ui/pages/dictation_page.slint"],
             Words => &["ui/pages/words.slint"],

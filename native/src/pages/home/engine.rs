@@ -19,6 +19,7 @@ use scribe_core::{
     speech_engine::EngineStatus,
     stats::BasicStats,
     transcript::Transcript,
+    usage_stats::DictatedDays,
 };
 
 /// `DashboardData` without the recent transcripts (Home never shows them).
@@ -28,6 +29,11 @@ pub struct Dashboard {
     pub settings: AppSettings,
     pub last: Option<Transcript>,
     pub stats: BasicStats,
+    /// The words of each day, for the map of the last six months; `None`
+    /// when they could not be read, which is no reason to show nothing else.
+    pub days: Option<DictatedDays>,
+    /// The day it is.
+    pub today: chrono::NaiveDate,
 }
 
 /// A microphone as Home needs it (`MicrophoneInfo`).
@@ -89,6 +95,8 @@ pub enum Fix {
     GpuOn,
     /// Live transcription "Turn on": `incrementalTranscriptionEnabled`.
     LiveOn,
+    /// Usage stats "Turn on": `keepUsageStats`.
+    StatsOn,
 }
 
 impl Fix {
@@ -98,6 +106,7 @@ impl Fix {
             Fix::Microphone(id) => ("selectedMicId", id.clone().into()),
             Fix::GpuOn => ("gpuAcceleration", "auto".into()),
             Fix::LiveOn => ("incrementalTranscriptionEnabled", true.into()),
+            Fix::StatsOn => ("keepUsageStats", true.into()),
         }
     }
 
@@ -107,6 +116,7 @@ impl Fix {
             Fix::Microphone(id) => settings.selected_mic_id = Some(id.clone()),
             Fix::GpuOn => settings.gpu_acceleration = GpuAcceleration::Auto,
             Fix::LiveOn => settings.incremental_transcription_enabled = true,
+            Fix::StatsOn => settings.keep_usage_stats = true,
         }
     }
 
@@ -119,6 +129,7 @@ impl Fix {
                 settings.incremental_transcription_enabled =
                     before.incremental_transcription_enabled;
             }
+            Fix::StatsOn => settings.keep_usage_stats = before.keep_usage_stats,
         }
     }
 
@@ -133,6 +144,7 @@ impl Fix {
                 after.incremental_transcription_enabled
                     != settings.incremental_transcription_enabled
             }
+            Fix::StatsOn => after.keep_usage_stats != settings.keep_usage_stats,
         }
     }
 
@@ -214,11 +226,16 @@ impl HomeEngine for CoreHome {
         let settings = state.db()?.get_settings()?;
         let last = state.last_transcript()?;
         let stats = state.db()?.get_basic_stats()?;
+        let days = scribe_core::usage_stats::read_days(&self.0)
+            .inspect_err(|error| log::warn!("Home could not read the days: {}", error.code))
+            .ok();
         Ok(Dashboard {
             status,
             settings,
             last,
             stats,
+            days,
+            today: chrono::Local::now().date_naive(),
         })
     }
 

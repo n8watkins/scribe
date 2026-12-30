@@ -51,7 +51,7 @@ $work = Join-Path $env:RUNNER_TEMP ("scribe-native-home-" + [guid]::NewGuid().To
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
-$PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+$PAGES = @("Home", "History", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 $LOG_NAME = "home.log"
 $report = [ordered]@{
@@ -72,8 +72,9 @@ $HM_STATS = @("Words today: 412", "Dictations today: 9", "Speaking speed: 148 wp
 $HM_HOTKEYS = @("Hold to talk: Ctrl + Win", "Toggle dictation: ~ (tilde)", "In Toggle dictation, while you talk: Q saves a note, A pastes the audio. Press again for text.",
   "Paste last transcript: Ctrl + Alt + V", "Open Scribe: Ctrl + Alt + F", "Discard recording: Ctrl + Alt + X", "Transform selection: Ctrl + Alt + R")
 # Today's Tab order through the page: the cards, the cells (a cell's fix
-# after it, when it has one), the transcript's buttons, All hotkeys.
-$HM_TAB_ORDER = $HM_CARDS + $HM_CELLS + $HM_BUTTONS + @("All hotkeys")
+# after it, when it has one), the transcript's buttons, the last six months'
+# All stats and map, All hotkeys.
+$HM_TAB_ORDER = $HM_CARDS + $HM_CELLS + $HM_BUTTONS + @("All stats", "Words by day", "All hotkeys")
 $HM_BANNER = "Download a model to start dictating"
 $HM_PLACEHOLDER = "Your last dictation shows up here, ready to paste again."
 $HM_SAVE_REFUSED = "The settings could not be saved."
@@ -169,9 +170,9 @@ function Run-Proofs {
     Home-Tree $h "home-default"
     Shot-Client $h "home-default" | ForEach-Object { $_.Dispose() }
     $missing = @()
-    foreach ($n in ($HM_CARDS + $HM_CELLS + $HM_BUTTONS + @("All hotkeys"))) { if (-not (Btn $h $n)) { $missing += "button $n" } }
+    foreach ($n in ($HM_CARDS + $HM_CELLS + $HM_BUTTONS + @("All stats", "All hotkeys"))) { if (-not (Btn $h $n)) { $missing += "button $n" } }
     foreach ($n in ($HM_STATS + $HM_HOTKEYS)) { if (-not (Has-Text $h $n)) { $missing += "text $n" } }
-    foreach ($n in @("Last transcript", "Hotkeys", "Dictation setup", "Your stats")) { if (-not (Find-El $h $n "Group")) { $missing += "group $n" } }
+    foreach ($n in @("Last transcript", "Your last 6 months", "Hotkeys", "Dictation setup", "Your stats")) { if (-not (Find-El $h $n "Group")) { $missing += "group $n" } }
     $text = $false; foreach ($e in (Find-All $h "Text")) { try { if (Is-Private $e.Current.Name) { $text = $true } } catch {} }
     $reads = @("dashboard", "models", "microphones", "engine-status", "hotkeys", "replacements") | Where-Object { (Call-Count $_) -lt 1 }
     Check-All "page" "The cards, cells, stats, transcript card and hotkey rows with today's names and the fixture's values" ([ordered]@{
@@ -218,7 +219,7 @@ function Run-Proofs {
     }) "" "K"
   }
 
-  Try-Check "H" "open-pages" "A card and a cell open their pages by mouse and by keyboard (Enter and Space); All hotkeys by keyboard" {
+  Try-Check "H" "open-pages" "A card and a cell open their pages by mouse and by keyboard (Enter and Space); All hotkeys and All stats by keyboard" {
     $rows = [ordered]@{}
     Home-Scene $h "default"
     Click-El (Btn $h "Microphone: Realtek(R) Audio"); Mouse-Away
@@ -235,13 +236,17 @@ function Run-Proofs {
     Home-Scene $h "default"
     $f5 = Tab-To $h "All hotkeys"; Press Enter
     $p5 = Within-Page $h "Hotkeys"
+    Home-Scene $h "default"
+    $f6 = Tab-To $h "All stats"; Press Enter
+    $p6 = Within-Page $h "Stats"
     Open-Page $h "Home"
-    Check-All "open-pages" "A card and a cell open their pages by mouse and by keyboard (Enter and Space); All hotkeys by keyboard" ([ordered]@{
+    Check-All "open-pages" "A card and a cell open their pages by mouse and by keyboard (Enter and Space); All hotkeys and All stats by keyboard" ([ordered]@{
       "a click on the Microphone card opened Microphone" = $p1
       "a click on the Replacements cell opened Words" = $p2
       "Enter on the Status card, reached by Tab, opened Dictation" = $p3
       "Space on the Live transcription cell, reached by Tab, opened Microphone" = $p4
       "Enter on All hotkeys, reached by Tab, opened Hotkeys" = $p5
+      "Enter on All stats, reached by Tab, opened Stats" = $p6
     })
   }
 
@@ -296,6 +301,28 @@ function Run-Proofs {
       "the focus is still on Turn on Live transcription" = @(($kept.name -eq "Turn on Live transcription"), (Short $kept))
       "Enter saved the setting (the engine heard set incrementalTranscriptionEnabled)" = $saved
       "the cell then says Live transcription: On" = $on
+    })
+  }
+
+  Try-Check "H" "six-months" "The map of the last six months says its days to the arrow keys; turned off, Turn on by keyboard saves the setting and brings it back" {
+    Home-Scene $h "default"
+    [void](Tab-To $h "Words by day")
+    $today = (Focused).value
+    Press Up; Start-Sleep -Milliseconds 300
+    $yesterday = (Focused).value
+    Shot-Client $h "home-day" | ForEach-Object { $_.Dispose() }
+    Request "home stats-off"
+    $off = Wait-Shown $h { param($w) [bool](Has-Text $w "Usage stats are off.") } "the line that says they are off"
+    $n = Call-Count "set keepUsageStats"
+    $f1 = Tab-To $h "Turn on"; Press Enter
+    $saved = Heard "set keepUsageStats" ($n + 1)
+    $back = Wait-Shown $h { param($w) [bool](Btn $w "All stats") } "the map again"
+    Check-All "six-months" "The map of the last six months says its days to the arrow keys; turned off, Turn on by keyboard saves the setting and brings it back" ([ordered]@{
+      "it stands on today" = @(($today -like "Tue, Dec 29: *"), $today)
+      "Up goes a day back" = @(($yesterday -like "Mon, Dec 28: *"), $yesterday)
+      "turned off, the card says so" = $off
+      "Enter on Turn on (reached by Tab) saved the setting" = @($saved, ($f1 -join " > "))
+      "and the map is back" = $back
     })
   }
 

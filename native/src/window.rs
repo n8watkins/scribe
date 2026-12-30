@@ -99,6 +99,11 @@ use crate::pages::{
         engine::{CoreModels, ModelsEngine},
         fixtures::FixtureModels,
     },
+    stats::{
+        StatsController, WeakStats,
+        engine::{CoreStats, StatsEngine},
+        fixtures::FixtureStats,
+    },
     transcribe::{
         FileDrag, TranscribeController,
         engine::{CoreTranscribe, TranscribeEngine},
@@ -156,7 +161,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// Your data page `your-data <request>`
 /// (`pages::your_data::show::proof_request` lists them); for the
 /// Assistants page `assistants <request>`
-/// (`pages::assistants::show::proof_request` lists them); for the
+/// (`pages::assistants::show::proof_request` lists them); for the Stats
+/// page `stats <request>` (`pages::stats::show::proof_request` lists
+/// them); for the
 /// Transcribe a file page `transcribe <request>`
 /// (`pages::transcribe::show::proof_request` lists them); `focus-report`
 /// (the window's own focus and page, [`FOCUS_REPORT_FILE`]); for the
@@ -260,6 +267,9 @@ pub const YOUR_DATA_CALLS_FILE: &str = "your-data-calls.txt";
 /// Where a proof run's Assistants engine ([`FixtureAssistants`]) writes
 /// each command it hears (never a key).
 pub const ASSISTANTS_CALLS_FILE: &str = "assistants-calls.txt";
+/// Where a proof run's Stats engine ([`FixtureStats`]) writes each command
+/// it hears.
+pub const STATS_CALLS_FILE: &str = "stats-calls.txt";
 /// Where a proof run's Transcribe a file engine ([`FixtureTranscribe`])
 /// writes each command it hears.
 pub const TRANSCRIBE_CALLS_FILE: &str = "transcribe-calls.txt";
@@ -430,6 +440,7 @@ fn icon(name: &str) -> IconName {
         "sparkles" => IconName::Sparkles,
         "cloud" => IconName::Cloud,
         "plug" => IconName::Plug,
+        "chart" => IconName::Chart,
         "shield-check" => IconName::ShieldCheck,
         "palette" => IconName::Palette,
         "sliders" => IconName::Sliders,
@@ -662,6 +673,11 @@ struct Inner {
     assistants_source: RefCell<Option<Arc<dyn AssistantsEngine>>>,
     assistants_fixture: RefCell<Option<Arc<FixtureAssistants>>>,
     assistants_zone: Cell<Zone>,
+    /// The same four for the Stats page (`pages::stats`).
+    stats: RefCell<Option<StatsController>>,
+    stats_events: Arc<Mutex<Option<WeakStats>>>,
+    stats_source: RefCell<Option<Arc<dyn StatsEngine>>>,
+    stats_fixture: RefCell<Option<Arc<FixtureStats>>>,
     /// The same for the Microphone page (`pages::microphone`), and a proof
     /// run's fixture engine, which its requests drive.
     microphone: RefCell<Option<MicrophoneController>>,
@@ -797,6 +813,10 @@ impl MainWindow {
             assistants_source: RefCell::new(None),
             assistants_fixture: RefCell::new(None),
             assistants_zone: Cell::new(Zone::Local),
+            stats: RefCell::new(None),
+            stats_events: Arc::default(),
+            stats_source: RefCell::new(None),
+            stats_fixture: RefCell::new(None),
             microphone: RefCell::new(None),
             microphone_events: Arc::default(),
             microphone_source: RefCell::new(None),
@@ -943,6 +963,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakAssistants::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // So does Stats.
+        let stats = inner.stats_events.clone();
+        state.on_event(move |event| {
+            let open = stats
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakStats::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -1357,6 +1389,17 @@ impl MainWindow {
         self.inner.assistants.borrow().clone()
     }
 
+    /// The Stats page runs on `engine` from its next opening on (a test's),
+    /// instead of the real engine.
+    pub fn use_stats(&self, engine: Arc<dyn StatsEngine>) {
+        *self.inner.stats_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Stats page's controller while the page is open.
+    pub fn stats(&self) -> Option<StatsController> {
+        self.inner.stats.borrow().clone()
+    }
+
     /// The Developer page runs on `engine` from its next opening on (a
     /// test's), instead of the real engine.
     pub fn use_developer(&self, engine: Arc<dyn DeveloperEngine>) {
@@ -1474,6 +1517,10 @@ impl Inner {
         if let Some(assistants) = self.assistants.borrow().as_ref() {
             assistants.refresh();
         }
+        // It may be another day than the one the page was read on.
+        if let Some(stats) = self.stats.borrow().as_ref() {
+            stats.refresh();
+        }
     }
 
     /// The window came to the front: "Launch at startup" follows a change
@@ -1508,6 +1555,7 @@ impl Inner {
         self.sync_hotkeys(ui);
         self.sync_your_data(ui);
         self.sync_assistants(ui);
+        self.sync_stats(ui);
         self.sync_microphone(ui);
         self.sync_developer(ui);
         self.sync_local_ai(ui);
@@ -1970,6 +2018,69 @@ impl Inner {
         )
     }
 
+    /// The same for Stats.
+    fn sync_stats(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Stats;
+        let open = self.stats.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.stats_engine() else {
+                log::warn!("The Stats page has no engine yet");
+                return;
+            };
+            let controller = StatsController::new(engine);
+            pages::stats::show::bind(ui, &controller);
+            *self
+                .stats_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.stats.borrow_mut() = Some(controller.clone());
+            controller.refresh();
+        } else if !wanted && open {
+            self.drop_stats();
+        }
+    }
+
+    /// Stats closes: the window keeps nothing of what the page showed.
+    fn drop_stats(&self) {
+        self.stats.borrow_mut().take();
+        *self
+            .stats_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        if let Ok(window) = self.window.try_borrow()
+            && let Some(ui) = window.as_ref()
+        {
+            pages::stats::show::clear(ui);
+        }
+    }
+
+    /// What the Stats page runs on: a test's engine, a proof run's fixture
+    /// (invented numbers), or the real engine once it runs.
+    fn stats_engine(&self) -> Option<Arc<dyn StatsEngine>> {
+        if let Some(engine) = self.stats_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.stats_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreStats(self.core()?)))
+    }
+
+    /// A proof run's Stats fixture, made on first use.
+    fn stats_fixture(&self) -> Option<Arc<FixtureStats>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.stats_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    Arc::new(FixtureStats::new(Some(
+                        requests.with_file_name(STATS_CALLS_FILE),
+                    )))
+                })
+                .clone(),
+        )
+    }
+
     /// The same for Local AI.
     fn sync_local_ai(&self, ui: &ScribeWindow) {
         let wanted = self.page.get() == Page::LocalAi;
@@ -2047,6 +2158,7 @@ impl Inner {
         self.drop_hotkeys();
         self.drop_your_data();
         self.drop_assistants();
+        self.drop_stats();
         self.drop_local_ai();
         self.transcribe_shown.set(false);
         self.drop_microphone();
@@ -3562,6 +3674,15 @@ impl Inner {
                         );
                     }
                     None => log::warn!("Proof run: no Assistants fixture"),
+                },
+                // The same for the Stats page
+                // (`pages::stats::show::proof_request`).
+                ("stats", words) => match self.stats_fixture() {
+                    Some(fixture) => {
+                        let page = self.stats.borrow().clone();
+                        pages::stats::show::proof_request(&fixture, page.as_ref(), words);
+                    }
+                    None => log::warn!("Proof run: no Stats fixture"),
                 },
                 // The Developer page's fixture: its next load refused or
                 // leaving binds unregistered, and, from the page's next

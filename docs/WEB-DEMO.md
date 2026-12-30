@@ -42,7 +42,7 @@ The shell itself changed only in ways that leave the Windows app as it was:
 
 ## Pages
 
-In the demo: Home, History, Dictation, Words, Models & language, Hotkeys, Appearance and General.
+In the demo: Home, History, Stats, Dictation, Words, Models & language, Hotkeys, Appearance and General.
 
 Left out of the sidebar and the settings search:
 
@@ -57,7 +57,7 @@ Left out of the sidebar and the settings search:
 | About | Its release notes, update check and diagnostics come from the network and the PC. |
 | Developer | A developer-only page. |
 
-Controls on the pages in the demo act on the sample engines and show their sample state: a model "download" is the fixture's, never a real one; History offers no Play, since the demo keeps no recordings; a note's summary is written by the demo, not by a model; the title bar's close, move and minimize do nothing; Appearance's window size presets do not resize the canvas; the pill's Copy shows "Copied" without touching the clipboard.
+Controls on the pages in the demo act on the sample engines and show their sample state: a model "download" is the fixture's, never a real one; History offers no Play, since the demo keeps no recordings; a note's summary is written by the demo, not by a model; the Stats page and Home's map show an invented year that ends on the history's day; the title bar's close, move and minimize do nothing; Appearance's window size presets do not resize the canvas; the pill's Copy shows "Copied" without touching the clipboard.
 
 ## Build and run
 

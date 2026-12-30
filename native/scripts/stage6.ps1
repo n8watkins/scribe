@@ -78,7 +78,7 @@ $work = Join-Path $env:RUNNER_TEMP ("scribe-native-stage6-" + [guid]::NewGuid().
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
-$PAGES = @("Home", "History", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+$PAGES = @("Home", "History", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 $LOG_NAME = "stage6.log"
 $report = [ordered]@{
@@ -100,8 +100,11 @@ $report = [ordered]@{
 # `proof` is the page's name in the workflow's NATIVE_PAGES, which -Pages
 # takes.
 $STAGE6_PAGES = @(
-  @{ page = "Home"; proof = "home"; stops = 13; dialog = ""; before = "" }
+  @{ page = "Home"; proof = "home"; stops = 15; dialog = ""; before = "" }
   @{ page = "History"; proof = "history"; stops = 107; dialog = "Clear all"; before = "" }
+  # Stats, with a year of numbers: the map of the days is its one stop (the
+  # arrow keys move inside it); the range stands in the top bar.
+  @{ page = "Stats"; proof = "stats"; stops = 1; dialog = ""; before = "" }
   @{ page = "Transcribe a file"; proof = "transcribe"; stops = 2; dialog = ""; before = "" }
   @{ page = "Dictation"; proof = "dictation_page"; stops = 4; dialog = ""; before = "" }
   @{ page = "Words"; proof = "words"; stops = 21; dialog = "Format"; before = "" }
@@ -136,7 +139,7 @@ $STAGE6_ASKED = @($STAGE6_PAGES_ARG -split "," | ForEach-Object { $_.Trim() } | 
 $STAGE6_UNKNOWN = @($STAGE6_ASKED | Where-Object { $s6N = $_; -not ($STAGE6_PAGES | Where-Object { $_.proof -eq $s6N }) })
 $STAGE6_RUN = if ($STAGE6_ASKED.Count) { @($STAGE6_PAGES | Where-Object { $STAGE6_ASKED -contains $_.proof }) } else { $STAGE6_PAGES }
 # The page whose High Contrast round every run does: History has the most
-# kinds of controls of the 15 (buttons, check boxes, a drop-down, fields, list
+# kinds of controls of the 16 (buttons, check boxes, a drop-down, fields, list
 # rows and tabs, by tree-history.txt of run 51000657532; the next has three),
 # the most Tab stops, and a dialog. A run for other pages only (-Pages) does
 # the first of those instead, as the page the change touched.

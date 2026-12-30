@@ -385,11 +385,8 @@ fn the_count_of_a_replacement_goes_with_it() {
     let core = &test.core;
     let keys = || -> Vec<String> {
         let db = core.backend().db().unwrap();
-        let totals = db.daily_totals().unwrap().into_iter();
-        totals
-            .filter(|total| total.kind == Kind::Replacement)
-            .map(|total| total.name)
-            .collect()
+        let totals = db.daily_totals(&[Kind::Replacement]).unwrap();
+        totals.into_iter().map(|total| total.name).collect()
     };
     let mut both = [replacement_key("lamb"), replacement_key("nate")];
     both.sort();
@@ -468,6 +465,21 @@ fn neither_a_report_nor_the_log_tells_of_it() {
 /// A year with every day full. The times are printed; the limit only catches
 /// a read that became slow in kind.
 #[test]
+fn home_reads_the_days_alone_and_nothing_when_it_is_off() {
+    let test = dictated("one two three", &[], false);
+    let core = &test.core;
+    let days = read_days(core).unwrap();
+    assert!(days.on);
+    let kinds: Vec<Kind> = days.totals.iter().map(|total| total.kind).collect();
+    assert!(kinds.contains(&Kind::Words) && kinds.contains(&Kind::Dictations));
+    assert!(!kinds.contains(&Kind::Hour) && !kinds.contains(&Kind::Model));
+
+    turn(core, false);
+    assert_eq!(read_days(core).unwrap(), DictatedDays::default());
+    core.shutdown();
+}
+
+#[test]
 fn a_year_is_read_quickly() {
     let test = TestCore::new();
     let core = &test.core;
@@ -498,6 +510,11 @@ fn a_year_is_read_quickly() {
     assert_eq!(stats.totals.len(), rows);
     println!("a year of usage stats: {rows} rows in {took:?}");
     assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+
+    let started = std::time::Instant::now();
+    let days = read_days(core).unwrap();
+    println!("a year of days for Home: {:?}", started.elapsed());
+    assert_eq!(days.totals.len(), 3 * 365);
 
     let started = std::time::Instant::now();
     let one = entry("one two three", "2026-12-28T12:00:00Z");

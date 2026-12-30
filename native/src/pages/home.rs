@@ -554,7 +554,12 @@ impl HomeController {
             if let Err(error) = &answer {
                 log::warn!("Could not save {}: {}", save.fix.describe(), error.code);
             }
+            let turned_on = save.fix == Fix::StatsOn && answer.is_ok();
             page.change(|m| m.saved(save, answer));
+            // The days there are, those in the history included.
+            if turned_on && let Some(page) = page.upgrade() {
+                page.refresh();
+            }
         });
     }
 

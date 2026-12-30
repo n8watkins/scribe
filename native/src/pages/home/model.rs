@@ -9,6 +9,9 @@
 //!
 //! Dictated text lives here only to be shown: nothing in this module logs.
 
+use std::sync::Arc;
+
+use chrono::NaiveDate;
 use scribe_core::{
     app_state::AppStatus,
     error::CommandError,
@@ -19,6 +22,7 @@ use scribe_core::{
     speech_engine::{EngineStatus, LoadState, memory_label},
     stats::BasicStats,
     transcript::Transcript,
+    usage_stats::DictatedDays,
 };
 
 use super::engine::{Dashboard, Fix, Gpu, HotkeyHealth, Microphone, Model, Replacements};
@@ -27,6 +31,7 @@ use crate::pages::history::model::{
     Zone, format_count, format_date_time, format_duration, format_number,
 };
 use crate::pages::hotkeys::model::{audio_pastes, label as hotkey_label};
+use crate::pages::stats::model::{self as stats, HeatMap};
 
 /// `HINT_CHAR_LIMIT` (`app/src/lib/promptBudget.ts`): the custom words
 /// Whisper sees in full.
@@ -329,6 +334,30 @@ pub enum Busy {
     Clear,
 }
 
+/// "Your last 6 months": worked out once per read of the dashboard and
+/// shared, as the page's model is copied for every word of a dictation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HalfYear {
+    pub map: HeatMap,
+    /// "6-day streak", or what there is to say without one.
+    pub note: String,
+}
+
+impl HalfYear {
+    fn of(dictated: &DictatedDays, today: NaiveDate) -> Self {
+        let days = stats::days(&dictated.totals);
+        let note = if days.is_empty() {
+            "Fills in as you dictate".into()
+        } else {
+            stats::streak_text(&days, today)
+        };
+        Self {
+            map: stats::heat_map(&days, today, stats::HOME_WEEKS, NaiveDate::MIN),
+            note,
+        }
+    }
+}
+
 /// Everything the page knows. Each part arrives on its own, as today's
 /// window gathers it from several commands and events.
 #[derive(Clone, Debug, Default)]
@@ -339,6 +368,8 @@ pub struct HomeModel {
     pub settings: AppSettings,
     pub last: Option<Transcript>,
     pub stats: BasicStats,
+    /// The last six months; `None` when they could not be read.
+    pub half_year: Option<Arc<HalfYear>>,
     /// `None` while loading.
     pub microphones: Option<Vec<Microphone>>,
     pub models: Option<Vec<Model>>,
@@ -400,6 +431,9 @@ impl HomeModel {
         }
         self.last = dashboard.last;
         self.stats = dashboard.stats;
+        self.half_year = dashboard
+            .days
+            .map(|days| Arc::new(HalfYear::of(&days, dashboard.today)));
     }
 
     /// The engine's state moved (`scribe:app-state`).

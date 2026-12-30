@@ -41,6 +41,8 @@ const NAMES = [
   "wand-2",
   // Assistants.
   "plug",
+  // Stats.
+  "chart-no-axes-column",
 ];
 
 mkdirSync(out, { recursive: true });

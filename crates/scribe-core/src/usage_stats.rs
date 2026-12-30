@@ -147,6 +147,15 @@ pub struct UsageStats {
     pub hotkeys: HotkeyUses,
 }
 
+/// What a map of the days needs: the words, the dictations and the time
+/// spoken, and nothing while the switch is off.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DictatedDays {
+    pub on: bool,
+    /// Oldest first.
+    pub totals: Vec<DayTotal>,
+}
+
 /// Amounts being added up, before they are stored.
 #[derive(Debug, Default)]
 struct Totals(BTreeMap<(NaiveDate, Kind, String), u64>);
@@ -442,6 +451,20 @@ pub fn read(core: &Core) -> Result<UsageStats, CommandError> {
     db.usage_stats()
 }
 
+/// [`DictatedDays`], for Home, which reads them again after each dictation.
+/// Blocks; call it off the main thread.
+pub fn read_days(core: &Core) -> Result<DictatedDays, CommandError> {
+    let db = core.backend().db()?;
+    if !db.get_settings()?.keep_usage_stats {
+        return Ok(DictatedDays::default());
+    }
+    db.fill_usage_from_history(&Local)?;
+    let totals = db
+        .daily_totals(&[Kind::Words, Kind::Dictations, Kind::SpokenMs])
+        .map_err(CommandError::database)?;
+    Ok(DictatedDays { on: true, totals })
+}
+
 /// Adds the days before Scribe counted from what History still has, once. It
 /// tells nothing of the apps and the replacements of those days, and a
 /// dictation that went out as audio counts as text. Blocks; call it off the
@@ -551,20 +574,29 @@ impl Database {
         Ok(UsageStats {
             on: self.get_settings()?.keep_usage_stats,
             since: self.usage_stats_since()?,
-            totals: self.daily_totals().map_err(CommandError::database)?,
+            totals: self
+                .daily_totals(&Kind::ALL)
+                .map_err(CommandError::database)?,
             app_names: app_names.into_iter().collect(),
             hotkeys: self.hotkey_uses(NaiveDate::MIN)?,
         })
     }
 
-    fn daily_totals(&self) -> rusqlite::Result<Vec<DayTotal>> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT day, kind, name, amount FROM daily_totals ORDER BY day, kind, name")?;
+    /// The totals of these `kinds`; what a newer version may have stored of
+    /// another is not this one's to show.
+    fn daily_totals(&self, kinds: &[Kind]) -> rusqlite::Result<Vec<DayTotal>> {
+        let kinds: Vec<String> = kinds
+            .iter()
+            .map(|kind| format!("'{}'", kind.stored()))
+            .collect();
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT day, kind, name, amount FROM daily_totals WHERE kind IN ({})
+             ORDER BY day, kind, name",
+            kinds.join(", ")
+        ))?;
         let rows = statement.query_map([], |row| {
             let (day, kind): (String, String) = (row.get(0)?, row.get(1)?);
             let amount: i64 = row.get(3)?;
-            // One a newer version stored is not this one's to show.
             let read = day.parse().ok().zip(Kind::read(&kind));
             Ok(read
                 .map(|(day, kind)| (day, kind, amount))

@@ -22,6 +22,8 @@
 //! `compact-downloading`, `compact-no-microphone` and `compact-warnings` are
 //! those scenes at 960 x 660, where a card has the least room for its words
 //! (and, with the warning's two lines, the Hotkeys card for its rows).
+//! `stats-off` (usage stats turned off: one line in the map's place) and
+//! `wide` (1600 x 1000, the map at its largest).
 //!
 //! `default-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `default` scene at 125 percent (1120 x 760 logical px) and 150 percent
@@ -61,7 +63,7 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes, the fixture scene each starts from, and the window size.
-const SCENES: [(&str, &str, (u32, u32)); 18] = [
+const SCENES: [(&str, &str, (u32, u32)); 20] = [
     ("default", "default", (1120, 760)),
     ("no-model", "no-model", (1120, 760)),
     ("first-run", "first-run", (1120, 760)),
@@ -80,6 +82,8 @@ const SCENES: [(&str, &str, (u32, u32)); 18] = [
     ("compact-no-microphone", "no-microphone", (960, 660)),
     ("compact-warnings", "warnings", (960, 660)),
     ("narrow", "default", (860, 660)),
+    ("stats-off", "stats-off", (1120, 760)),
+    ("wide", "default", (1600, 1000)),
 ];
 
 struct Headless {

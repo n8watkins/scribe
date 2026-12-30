@@ -20,6 +20,7 @@ pub mod local_ai;
 pub mod microphone;
 pub mod models;
 pub mod settings_sync;
+pub mod stats;
 pub mod transcribe;
 pub mod words;
 pub mod your_data;
@@ -46,5 +47,6 @@ pub fn kind(page: Page) -> PageKind {
         Page::Microphone => PageKind::Microphone,
         Page::Developer => PageKind::Developer,
         Page::LocalAi => PageKind::LocalAi,
+        Page::Stats => PageKind::Stats,
     }
 }

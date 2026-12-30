@@ -44,6 +44,7 @@ use crate::pages::{
     hotkeys::fixtures::FixtureHotkeys,
     models::engine::ModelsSettings,
     models::fixtures::FixtureModels,
+    stats::fixtures::FixtureStats,
     words::fixtures::FixtureWords,
 };
 use crate::pill::PillSettings;
@@ -73,6 +74,7 @@ const SESSION: &str = "demo-session";
 pub struct Engines {
     pub home: Arc<FixtureHome>,
     pub history: Arc<DemoHistory>,
+    pub stats: Arc<FixtureStats>,
     pub words: Arc<FixtureWords>,
     pub models: Arc<FixtureModels>,
     pub hotkeys: Arc<FixtureHotkeys>,
@@ -92,6 +94,7 @@ impl Engines {
         Self {
             home: Arc::new(FixtureHome::new(None)),
             history: Arc::new(DemoHistory(Arc::new(FixtureHistory::new(0, None)))),
+            stats: Arc::new(FixtureStats::new(None)),
             words: Arc::new(FixtureWords::new(None)),
             models: Arc::new(FixtureModels::new(None).with_emit(emit)),
             hotkeys: Arc::new(FixtureHotkeys::new(None)),
@@ -120,12 +123,17 @@ impl Engines {
         self.hotkeys.set_local_ai(settings.notes_analysis_enabled);
         let history = data::history(HISTORY_SIZE);
         self.history.set_transcripts(history.clone());
+        let stats = data::stats(&history);
+        let usage = data::usage(&stats);
+        self.stats.edit(|read| *read = usage.clone());
         self.home.edit(|state| {
             state.settings = settings;
             state.replacements.rows = data::replacements().len();
             state.replacements.skipped = 0;
             state.last = data::last(&history);
-            state.stats = data::stats(&history);
+            state.stats = stats;
+            state.today = usage.today;
+            state.days = Some(data::usage_days(&usage));
         });
     }
 }
@@ -602,6 +610,9 @@ impl Demo {
                 state.stats.words_today += words;
                 state.stats.dictations_today += 1;
                 state.stats.total_words_transcribed += u64::from(words);
+                let usage = data::usage(&state.stats);
+                state.days = Some(data::usage_days(&usage));
+                e.stats.edit(|read| *read = usage);
             });
         });
         self.on_event(&CoreEvent::PartialTranscript(PartialTranscriptEvent {

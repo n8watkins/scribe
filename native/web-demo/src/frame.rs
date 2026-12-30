@@ -28,6 +28,7 @@ use crate::pages::{
     home::HomeController,
     hotkeys::HotkeysController,
     models::ModelsController,
+    stats::StatsController,
     words::{WordsController, WordsWorker},
 };
 use crate::sample::Engines;
@@ -43,9 +44,10 @@ use crate::ui::{
 /// sign-in), Assistants (other programs on the PC), Your data (the user's
 /// files and folders), About (the release notes and diagnostics come from
 /// the network and the PC), Developer.
-pub const SHOWN: [Page; 8] = [
+pub const SHOWN: [Page; 9] = [
     Page::Home,
     Page::History,
+    Page::Stats,
     Page::Dictation,
     Page::Words,
     Page::ModelsLanguage,
@@ -59,6 +61,7 @@ enum Open {
     None,
     Home(HomeController),
     History(HistoryController),
+    Stats(StatsController),
     Dictation(DictationController),
     Words(WordsController),
     Models(ModelsController),
@@ -220,6 +223,7 @@ impl Frame {
             (&*self.open.borrow(), page),
             (Open::Home(_), Page::Home)
                 | (Open::History(_), Page::History)
+                | (Open::Stats(_), Page::Stats)
                 | (Open::Dictation(_), Page::Dictation)
                 | (Open::Words(_), Page::Words)
                 | (Open::Models(_), Page::ModelsLanguage)
@@ -273,6 +277,14 @@ impl Frame {
                 controller.set_tab(self.history_tab.get());
                 Open::History(controller)
             }
+            Page::Stats => {
+                // No wait after an event, as Home.
+                let controller =
+                    StatsController::settling(e.stats.clone(), std::time::Duration::ZERO);
+                crate::pages::stats::show::bind(ui, &controller);
+                controller.refresh();
+                Open::Stats(controller)
+            }
             Page::Dictation => {
                 let controller = DictationController::new(e.dictation.clone());
                 crate::pages::dictation_page::show::bind(ui, &controller);
@@ -319,6 +331,7 @@ impl Frame {
         let open = std::mem::replace(&mut *self.open.borrow_mut(), Open::None);
         match open {
             Open::Home(_) => crate::pages::home::show::unbind(),
+            Open::Stats(_) => crate::pages::stats::show::clear(&self.ui),
             Open::Models(_) => crate::pages::models::show::unbind(&self.ui),
             Open::Words(words) => words.close(),
             _ => {}
@@ -334,6 +347,7 @@ impl Frame {
             Open::None => return,
             Open::Home(c) => Hear::Home(c.clone()),
             Open::History(c) => Hear::History(c.clone()),
+            Open::Stats(c) => Hear::Stats(c.clone()),
             Open::Dictation(c) => Hear::Dictation(c.clone()),
             Open::Words(c) => Hear::Words(c.clone()),
             Open::Models(c) => Hear::Models(c.clone()),
@@ -344,6 +358,7 @@ impl Frame {
         match open {
             Hear::Home(c) => c.on_event(event),
             Hear::History(c) => c.on_event(event),
+            Hear::Stats(c) => c.on_event(event),
             Hear::Dictation(c) => c.on_event(event),
             Hear::Words(c) => c.on_event(event),
             Hear::Models(c) => c.on_event(event),
@@ -428,6 +443,7 @@ impl Frame {
 enum Hear {
     Home(HomeController),
     History(HistoryController),
+    Stats(StatsController),
     Dictation(DictationController),
     Words(WordsController),
     Models(ModelsController),
@@ -542,6 +558,7 @@ fn kind(page: Page) -> PageKind {
         Page::Microphone => PageKind::Microphone,
         Page::Developer => PageKind::Developer,
         Page::LocalAi => PageKind::LocalAi,
+        Page::Stats => PageKind::Stats,
     }
 }
 
@@ -558,6 +575,7 @@ fn icon(name: &str) -> IconName {
         "sparkles" => IconName::Sparkles,
         "cloud" => IconName::Cloud,
         "plug" => IconName::Plug,
+        "chart" => IconName::Chart,
         "shield-check" => IconName::ShieldCheck,
         "palette" => IconName::Palette,
         "sliders" => IconName::Sliders,
