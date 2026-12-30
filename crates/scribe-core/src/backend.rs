@@ -67,6 +67,9 @@ pub struct Backend {
     next_dictation: crate::next_dictation::NextDictation,
     /// Which dictations go out as voice instead of text.
     send_voice: crate::send_voice::SendVoice,
+    /// What all-day listening is told of the recordings; nothing, unless it
+    /// is open.
+    reports: crate::ambient::reports::Reports,
     /// The latest dictation when saving it to the database failed. It was
     /// still pasted; this keeps it reachable for Paste last until the next
     /// successful save.
@@ -141,6 +144,7 @@ impl BackendState {
             paste_target: Mutex::new(None),
             next_dictation: Default::default(),
             send_voice: Default::default(),
+            reports: Default::default(),
             unsaved_last_transcript: Mutex::new(None),
         }))
     }
@@ -153,6 +157,10 @@ impl Backend {
 
     pub(crate) fn send_voice(&self) -> &crate::send_voice::SendVoice {
         &self.send_voice
+    }
+
+    pub(crate) fn reports(&self) -> &crate::ambient::reports::Reports {
+        &self.reports
     }
 
     /// Records where the dictation that is stopping should paste. `None`

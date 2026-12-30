@@ -143,6 +143,7 @@ Var SCRIBE_NATIVE_STEP   ; what the setup is doing, for the note a failure leave
   !insertmacro ${DO} "bin\windows\ggml-vulkan.dll"
   !insertmacro ${DO} "models\ggml-silero-v5.1.2.bin"
   !insertmacro ${DO} "models\README.md"
+  !insertmacro ${DO} "THIRD-PARTY-NOTICES.txt"
 !macroend
 
 !macro SCRIBE_NATIVE_DELETE_ASIDE FILE

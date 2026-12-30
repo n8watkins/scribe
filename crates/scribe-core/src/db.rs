@@ -1435,6 +1435,28 @@ impl Database {
             .map_err(CommandError::database)
     }
 
+    /// The entry whose recording began at this moment, as [`Transcript`]
+    /// writes it. All-day listening looks for a dictation it knew of before a
+    /// crash.
+    pub(crate) fn get_transcript_begun_at(
+        &self,
+        started_at: &str,
+    ) -> Result<Option<Transcript>, CommandError> {
+        let id = self
+            .conn
+            .query_row(
+                "SELECT id FROM transcripts WHERE started_at = ?1",
+                [started_at],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(CommandError::database)?;
+        match id {
+            Some(id) => self.get_transcript_by_id(&id),
+            None => Ok(None),
+        }
+    }
+
     pub fn update_transcript(&self, id: &str, text: &str) -> Result<Transcript, CommandError> {
         let text = text.trim();
         if text.is_empty() {

@@ -13,6 +13,7 @@
 use std::sync::{Arc, OnceLock, Weak};
 
 use crate::{
+    ambient::Listening,
     assistants::Connections,
     backend::BackendState,
     dictation_worker::DictationWorker,
@@ -54,6 +55,8 @@ struct Inner {
     /// The assistants' way in. Not one of the parts: its pipe opens when the
     /// user adds the first assistant, which can be long after the start.
     assistants: Connections,
+    /// All-day listening. Empty until the user has set it up.
+    listening: Listening,
 }
 
 impl Core {
@@ -71,6 +74,7 @@ impl Core {
             parts,
             updates: Updater::default(),
             assistants: Connections::default(),
+            listening: Listening::default(),
         }))
     }
 
@@ -144,6 +148,12 @@ impl Core {
         &self.0.assistants
     }
 
+    /// All-day listening. The shell starts it (`Listening::start`);
+    /// [`Core::shutdown`] closes it.
+    pub fn listening(&self) -> &Listening {
+        &self.0.listening
+    }
+
     /// replacements.txt.
     pub fn replacements(&self) -> &Arc<ReplacementStore> {
         &self.0.parts.replacements
@@ -156,7 +166,8 @@ impl Core {
     /// In order: the status file says Scribe is idle (so a reader is not
     /// stranded on Recording), the assistants' connections end, the
     /// dictation-state server closes its streams and removes its discovery
-    /// file, and the speech engine process stops.
+    /// file, the speech engine process stops, and all-day listening closes
+    /// (last: a phrase it is transcribing ends with the speech engine).
     /// A "Nothing heard" recording kept for this run only (History or audio
     /// saving is off) is removed too. A recording still being made is
     /// discarded first, as a cancel does but quietly (no stop cue, no event
@@ -197,6 +208,7 @@ impl Core {
                 .map(|s| s as &dyn Stop),
             &self.0.parts.warm_transcriber,
         );
+        self.0.listening.close(self);
     }
 }
 

@@ -280,6 +280,10 @@ pub struct AppSettings {
     /// Models page was answered (switched or kept the current model).
     #[serde(default)]
     pub model_suggestion_dismissed: bool,
+    /// The user went through the setup of all-day listening. No page sets it
+    /// yet, and it does nothing by itself: see `ambient::is_set_up`.
+    #[serde(default)]
+    pub listening_set_up: bool,
     pub hotkeys: HotkeySettings,
 }
 
@@ -912,6 +916,7 @@ impl Default for AppSettings {
             window_height: None,
             window_size_logical: false,
             model_suggestion_dismissed: false,
+            listening_set_up: false,
             hotkeys: HotkeySettings::default(),
         }
     }

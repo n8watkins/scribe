@@ -1,0 +1,324 @@
+//! All-day listening inside Scribe: opens its engine (`scribe-ambient`), tells
+//! it of every dictation, and closes it.
+//!
+//! **Nothing exists until the user has set it up** ([`is_set_up`]): no
+//! engine, no folder, no thread, no microphone. Its pages don't exist yet, so
+//! nobody can set it up, and a released build does not look at the setting.
+//!
+//! **What a shell does:** [`Listening::start`] once at its start, and nothing
+//! else. `Core::shutdown` closes it, a settings change reaches it by itself
+//! ([`Listening::follow`]), and dictation reports to it
+//! ([`reports::Reports`]). Only the native shell calls `start`: in the old
+//! app nothing here ever runs.
+//!
+//! **Threads.** Two besides the engine's own:
+//! - "ambient-dictations" opens the engine, tells it of the dictations in the
+//!   order they happened, and closes it. It may be held up for seconds, which
+//!   nobody waits for.
+//! - "ambient-orders" does what the user asks ([`Listening::order`]), so that
+//!   the key never waits for a dictation, and the window for neither.
+
+mod app;
+pub(crate) mod reports;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
+    thread,
+    time::Duration,
+};
+
+use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
+use scribe_ambient::{
+    audio::{RealDisk, Rules, SystemClock},
+    on_a_thread, Dictated, Engine, Parts, Running, Status,
+};
+
+pub(crate) use self::app::Devices;
+use self::{app::Scribe, reports::Report};
+use crate::{backend::BackendState, core::Core, host::Host, paths::Paths, settings::AppSettings};
+
+/// Set to true by the pull request that brings the Timeline and Listening
+/// pages. Until then the setting alone does nothing, however it got there: a
+/// setup nobody went through must never open a microphone. The tests of this
+/// crate go through one.
+const PAGES_EXIST: bool = cfg!(test);
+
+/// How long `Core::shutdown` waits for listening to close. The shell gives
+/// the whole shutdown five seconds; what is not finished by then is put right
+/// at the next start, as after a crash.
+const CLOSING: Duration = Duration::from_secs(3);
+
+/// Whether the user completed the setup of all-day listening.
+pub fn is_set_up(settings: &AppSettings) -> bool {
+    PAGES_EXIST && settings.listening_set_up
+}
+
+/// The folder all-day listening keeps to itself, with its database and audio.
+/// It is made when the engine opens for the first time.
+pub fn folder(paths: &Paths) -> PathBuf {
+    paths.cache_dir().join("ambient")
+}
+
+type Order = Box<dyn FnOnce(&Engine) + Send>;
+
+/// All-day listening of one running Scribe, part of its [`Core`].
+#[derive(Default)]
+pub struct Listening(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    /// What it hears and transcribes with. Set by the shell's `start`; without
+    /// it a settings change opens nothing.
+    devices: Option<Devices>,
+    open: Option<Open>,
+}
+
+struct Open {
+    /// The engine, once it is open.
+    engine: Arc<Mutex<Option<Arc<Running>>>>,
+    orders: Sender<Order>,
+    set_up: Arc<AtomicBool>,
+    /// The microphone chosen in Settings, to notice another choice.
+    microphone: Option<String>,
+    /// Closed when all of it has ended.
+    ended: Receiver<()>,
+}
+
+impl Listening {
+    /// Opens the engine if the user has set it up, now or when they do.
+    /// Returns at once. For the shell, when everything else runs.
+    pub fn start(&self, core: &Core) {
+        self.start_with(core, Devices::of_this_pc(core));
+    }
+
+    pub(crate) fn start_with(&self, core: &Core, devices: Devices) {
+        lock(&self.0).devices = Some(devices);
+        match core.backend().db().and_then(|db| db.get_settings()) {
+            Ok(settings) => self.follow(core, &settings),
+            Err(error) => log::error!(
+                "All-day listening can't read the settings: {}",
+                error.message
+            ),
+        }
+    }
+
+    /// The settings are these now. Opens the engine once setup is complete,
+    /// and takes another microphone.
+    pub(crate) fn follow(&self, core: &Core, settings: &AppSettings) {
+        let set_up = is_set_up(settings);
+        let mut state = lock(&self.0);
+        let Some(devices) = state.devices.clone() else {
+            return;
+        };
+        match &mut state.open {
+            None if set_up => {
+                state.open = open(core, devices, settings.selected_mic_id.clone());
+            }
+            None => {}
+            Some(open) => {
+                open.set_up.store(set_up, Ordering::SeqCst);
+                if open.microphone != settings.selected_mic_id {
+                    open.microphone = settings.selected_mic_id.clone();
+                    let _ = open.orders.send(Box::new(|engine| {
+                        if let Err(error) = engine.device_changed() {
+                            log::error!("All-day listening can't change its microphone: {error}");
+                        }
+                    }));
+                }
+            }
+        }
+    }
+
+    /// The key: listening on or off. Returns at once.
+    pub fn toggle(&self) {
+        self.order(|engine| match engine.toggle() {
+            Ok(turned) => log::info!("The key of all-day listening: {turned:?}"),
+            Err(error) => log::error!("The key of all-day listening failed: {error}"),
+        });
+    }
+
+    /// Has the engine do something that may take a while, after what was
+    /// asked before. Returns at once; nothing happens when there is no engine.
+    pub fn order(&self, what: impl FnOnce(&Engine) + Send + 'static) {
+        if let Some(open) = &lock(&self.0).open {
+            let _ = open.orders.send(Box::new(what));
+        }
+    }
+
+    /// What to show, or `None` when there is no engine. Never waits, so the
+    /// window's thread may ask.
+    pub fn status(&self) -> Option<Status> {
+        self.engine().map(|engine| engine.status())
+    }
+
+    /// The engine, for the pages. Let go of it soon: closing Scribe waits for
+    /// that.
+    pub fn engine(&self) -> Option<Arc<Running>> {
+        let engine = Arc::clone(&lock(&self.0).open.as_ref()?.engine);
+        let engine = lock(&engine).clone();
+        engine
+    }
+
+    /// Scribe closes. What was reported before still arrives; the microphone
+    /// and the threads are gone when this returns, or it took too long.
+    pub(crate) fn close(&self, core: &Core) {
+        let open = {
+            let mut state = lock(&self.0);
+            state.devices = None;
+            state.open.take()
+        };
+        core.backend().reports().disconnect();
+        let Some(open) = open else {
+            return;
+        };
+        core.warm_transcriber().end_background();
+        drop(open.orders);
+        if open.ended.recv_timeout(CLOSING) == Err(RecvTimeoutError::Timeout) {
+            log::error!("All-day listening did not close in time");
+        }
+    }
+}
+
+fn open(core: &Core, devices: Devices, microphone: Option<String>) -> Option<Open> {
+    let (orders, todo) = unbounded();
+    let (end, ended) = unbounded::<()>();
+    let place = Arc::new(Mutex::new(None));
+    let set_up = Arc::new(AtomicBool::new(true));
+    let work = Work {
+        host: core.host().clone(),
+        backend: core.backend().clone(),
+        devices,
+        folder: folder(core.paths()),
+        set_up: Arc::clone(&set_up),
+        // From here on every dictation is written down for it.
+        reports: core.backend().reports().connect(),
+        orders: todo,
+        engine: Arc::clone(&place),
+    };
+    let started = thread::Builder::new()
+        .name("ambient-dictations".into())
+        .spawn(move || {
+            work.run();
+            drop(end);
+        });
+    if let Err(error) = started {
+        log::error!("All-day listening can't start its thread: {error}");
+        core.backend().reports().disconnect();
+        return None;
+    }
+    Some(Open {
+        engine: place,
+        orders,
+        set_up,
+        microphone,
+        ended,
+    })
+}
+
+/// What the "ambient-dictations" thread works with. No [`Core`]: that would
+/// keep itself alive.
+struct Work {
+    host: Arc<dyn Host>,
+    backend: BackendState,
+    devices: Devices,
+    folder: PathBuf,
+    set_up: Arc<AtomicBool>,
+    reports: Receiver<Report>,
+    orders: Receiver<Order>,
+    engine: Arc<Mutex<Option<Arc<Running>>>>,
+}
+
+impl Work {
+    fn run(self) {
+        let (engine, app) = match self.open() {
+            Ok(open) => open,
+            Err(error) => {
+                log::error!("All-day listening can't open: {error}");
+                self.backend.reports().disconnect();
+                app::notify(
+                    self.host.as_ref(),
+                    "All-day listening couldn't start",
+                    "Dictation works as usual. Restart Scribe to try again.",
+                );
+                return;
+            }
+        };
+        *lock(&self.engine) = Some(Arc::clone(&engine));
+        let orders = {
+            let (engine, orders) = (Arc::clone(&engine), self.orders);
+            thread::Builder::new()
+                .name("ambient-orders".into())
+                .spawn(move || orders.iter().for_each(|order| order(&engine)))
+        };
+        for report in self.reports {
+            tell(&engine, &app, report);
+        }
+        // Scribe closes: the orders end with their sender, and the engine
+        // with its last handle.
+        match orders {
+            Ok(orders) => {
+                if orders.join().is_err() {
+                    log::error!("An order to all-day listening panicked");
+                }
+            }
+            Err(error) => log::error!("All-day listening can't take orders: {error}"),
+        }
+        *lock(&self.engine) = None;
+        let mut engine = engine;
+        loop {
+            match Arc::try_unwrap(engine) {
+                Ok(last) => return drop(last),
+                Err(shared) => engine = shared,
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open(&self) -> Result<(Arc<Running>, Arc<Scribe>), String> {
+        let voice_detector = (self.devices.load_voice_detector)()?;
+        // Of a phrase that was being transcribed in a crash.
+        let _ = fs::remove_file(self.folder.join(app::PHRASE_FILE));
+        let app = Arc::new(Scribe {
+            host: Arc::clone(&self.host),
+            backend: self.backend.clone(),
+            set_up: Arc::clone(&self.set_up),
+            microphone: Arc::clone(&self.devices.microphone),
+            voice_detector,
+        });
+        let drive = self.folder.clone();
+        let parts = Parts {
+            folder: self.folder.clone(),
+            app: Arc::clone(&app) as _,
+            speech: Arc::clone(&self.devices.speech),
+            disk: Arc::new(RealDisk::new(move || crate::storage::free_space(&drive))),
+            clock: Arc::new(SystemClock::default()),
+            rules: Rules::default(),
+        };
+        let engine = Running::start(parts, on_a_thread()).map_err(|error| error.to_string())?;
+        Ok((Arc::new(engine), app))
+    }
+}
+
+fn tell(engine: &Engine, app: &Scribe, report: Report) {
+    match report {
+        Report::Began { session, at } => engine.dictation_started(&session, at),
+        Report::Ended { session, at } => engine.dictation_stopped(&session, at),
+        Report::Settled { session } => match scribe_ambient::App::dictation(app, &session) {
+            Dictated::Saved(dictation) => engine.dictation_saved(&session, dictation),
+            Dictated::Gone => engine.dictation_gone(&session),
+            // History can't be read just now: the engine asks again.
+            Dictated::Underway => {}
+        },
+    }
+}
+
+fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

@@ -173,6 +173,16 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   - "Off because Split on pause is off" under its pause.
   - Home's setup row flags Live transcription Off with Turn on.
 
+### All-day listening is set up (`listeningSetUp`)
+
+- Connects to: the all-day listening engine (`crates/scribe-core/src/ambient/`), which the native app opens at start when this is on.
+- Off by default, and no page or hotkey can turn it on yet.
+  Until its pages exist the engine stays closed whatever is stored: no folder, database, thread, microphone or hotkey comes from it.
+- Implications:
+  - Listening uses the model that is loaded for dictation. It never loads another one, and it never keeps one loaded longer than "Unload the model after" says.
+  - It uses the microphone chosen for dictation (`selectedMicId`), through a stream of its own.
+- The old Tauri app never opens it.
+
 ## Dictation output
 
 ### After dictation (`outputMode`) and Insert method (`pasteMethod`)

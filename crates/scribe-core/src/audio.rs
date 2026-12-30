@@ -459,6 +459,13 @@ impl AudioService {
         );
     }
 
+    /// Tests: the thread that records dies, as in a bug or on a broken disk.
+    #[cfg(test)]
+    pub(crate) fn kill_worker(&mut self) {
+        let session = self.active.as_mut().expect("a recording");
+        session.worker = thread::spawn(|| panic!("the recording worker died (test)"));
+    }
+
     fn set_last_test_clip(&mut self, path: PathBuf) {
         self.last_test_clip = Some(path);
     }
@@ -646,6 +653,11 @@ impl AudioService {
             stopped_early: None,
         };
         self.active = Some(session);
+        if !is_test_clip {
+            core.backend()
+                .reports()
+                .began(&info.session_id, info.started_at);
+        }
 
         log::info!(
             "Recording started: session {} ({} Hz, test clip: {}, watched for a mute switch: {}, limits: {:?})",
@@ -715,12 +727,35 @@ fn stop_audio(
     let Some(session) = state.audio()?.take_for_stop(session_id) else {
         return Ok(None);
     };
-    let mut result = finish_session(session, reason, state.next_dictation())?;
+    let session_id = session.info.session_id.clone();
+    let finished = finish_session(session, reason, state.next_dictation());
+    report_ended(state, &session_id, &finished);
+    let mut result = finished?;
     // Q and A may have made it something else while it recorded.
     if let Some(is_note) = state.send_voice().is_note(&result.session_id) {
         result.is_note = is_note;
     }
     Ok(Some(result))
+}
+
+/// Tells all-day listening how a recording ended. Every one that began comes
+/// by here, also those no event is sent for.
+fn report_ended(
+    state: &BackendState,
+    session_id: &str,
+    finished: &Result<RecordingResult, CommandError>,
+) {
+    use RecordingResultStatus::{Completed, TimedOut};
+
+    let reports = state.reports();
+    let ended = finished
+        .as_ref()
+        .map_or_else(|_| Utc::now(), |r| r.stopped_at);
+    reports.ended(session_id, ended);
+    // The others are transcribed, which says what became of them.
+    if !matches!(finished, Ok(result) if matches!(result.status, Completed | TimedOut)) {
+        reports.gone(session_id);
+    }
 }
 
 /// Ends a recording taken out of the audio service: the grace for the
@@ -2848,6 +2883,39 @@ fn select_input_device(
     let (index, fell_back) =
         choose_input_index(&infos, selected_mic_id).ok_or_else(no_microphone)?;
     Ok((candidates.remove(index), fell_back))
+}
+
+/// The microphone a dictation would record from now, for all-day listening's
+/// own stream, and its mute switch.
+pub(crate) fn listening_microphone(
+    selected_mic_id: Option<&str>,
+) -> Result<(Device, MuteSwitch), CommandError> {
+    let (candidate, _) = select_input_device(selected_mic_id)?;
+    let mute = MuteSwitch {
+        info: candidate.info,
+        shares_its_name: candidate.shares_its_name,
+    };
+    Ok((candidate.device, mute))
+}
+
+pub(crate) struct MuteSwitch {
+    info: MicrophoneInfo,
+    shares_its_name: bool,
+}
+
+impl MuteSwitch {
+    /// Whether Windows keeps the microphone silent, by its mute switch or by
+    /// a privacy setting. `None` when it can't be told.
+    pub(crate) fn is_muted(&self) -> Option<bool> {
+        use mic_check::MicStateSource;
+
+        let system = mic_check::SystemMicState;
+        if let Ok(Some(_)) = system.privacy_block() {
+            return Some(true);
+        }
+        let endpoint = capture_endpoint(&self.info, self.shares_its_name);
+        system.endpoint_muted(endpoint).ok().flatten()
+    }
 }
 
 /// There is no input device at all. Its code is [`MicOff::Missing`]'s, so a

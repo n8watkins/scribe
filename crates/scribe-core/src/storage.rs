@@ -216,7 +216,7 @@ fn each_file(folder: &Path, mut found: impl FnMut(PathBuf, u64)) {
 
 /// What this user may still write on the drive `folder` is on.
 #[cfg(windows)]
-fn free_space(folder: &Path) -> Option<u64> {
+pub(crate) fn free_space(folder: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDiskFreeSpaceExW};
 
@@ -230,7 +230,7 @@ fn free_space(folder: &Path) -> Option<u64> {
 /// What this user may still write on the drive `folder` is on.
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast, clippy::useless_conversion)] // Their widths differ between systems.
-fn free_space(folder: &Path) -> Option<u64> {
+pub(crate) fn free_space(folder: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
 
     let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;

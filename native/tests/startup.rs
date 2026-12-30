@@ -10,6 +10,7 @@ use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},
     events::CoreEvent,
     host::{Flavor, Host},
+    settings::AppSettings,
 };
 use scribe_native::{
     data_folder::Folders,
@@ -120,6 +121,18 @@ fn the_engine_starts_and_stops_under_the_native_host() {
     assert!(!host.hotkeys_enabled());
     assert_eq!(host.launch_at_login(), Ok(false));
     assert_eq!(host.exit_code(), None, "nothing asked the shell to exit");
+
+    // All-day listening has no pages yet, so nothing opens it in a built
+    // Scribe, whatever is stored.
+    let set_up = AppSettings {
+        listening_set_up: true,
+        ..settings
+    };
+    core.backend().db().unwrap().save_settings(&set_up).unwrap();
+    core.listening().start(&core);
+    core.listening().toggle();
+    assert!(core.listening().status().is_none());
+    assert!(!root.join("cache/ambient").exists());
 
     // The shell's exit path: the engine stops in time, and takes its
     // discovery file with it.

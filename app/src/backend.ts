@@ -213,6 +213,8 @@ export type AppSettings = {
   windowSizeLogical: boolean;
   /** The one-time Small English suggestion was answered. */
   modelSuggestionDismissed: boolean;
+  /** All-day listening was set up. Only the native app has it. */
+  listeningSetUp: boolean;
 };
 
 export type Transcript = {

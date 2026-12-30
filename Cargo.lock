@@ -4306,6 +4306,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rubato",
  "rusqlite",
+ "scribe-ambient",
  "scribe-assistant-wire",
  "serde",
  "serde_json",

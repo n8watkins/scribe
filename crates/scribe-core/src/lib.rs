@@ -8,6 +8,7 @@
 //! what happens through the events the host receives.
 
 pub mod ai_address;
+pub mod ambient;
 pub mod app_state;
 pub mod assistants;
 pub mod audio;

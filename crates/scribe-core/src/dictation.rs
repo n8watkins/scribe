@@ -104,6 +104,11 @@ fn transcribe_recording_at(
     let incremental = core.backend().incremental().take(&recording.session_id);
 
     let result = transcribe_recording_checked(core, &recording, incremental, stops);
+    // For all-day listening, which holds back what it heard meanwhile.
+    match &result {
+        Ok(Some(done)) => core.backend().reports().saved(&recording, &done.transcript),
+        Ok(None) | Err(_) => core.backend().reports().gone(&recording.session_id),
+    }
     // The dictation is done with its model. If another one was chosen
     // meanwhile, load it now, so the next dictation starts warm.
     crate::session_model::global().release(&recording.session_id);
@@ -401,6 +406,12 @@ fn pasted(outcome: &Result<Option<OutputResult>, CommandError>) -> bool {
         if result.pasted && result.action != crate::output::OutputAction::PasteAudio)
 }
 
+/// Whether the recording itself was pasted, in place of its text.
+fn pasted_as_audio(outcome: &Result<Option<OutputResult>, CommandError>) -> bool {
+    matches!(outcome, Ok(Some(result))
+        if result.pasted && result.action == crate::output::OutputAction::PasteAudio)
+}
+
 /// Best-effort: keeps only the newest `keep` WAVs in `dir`, deleting older ones
 /// by modified time. Silent on any error.
 fn prune_failed_recordings(dir: &Path, keep: usize) {
@@ -613,6 +624,9 @@ fn transcribe_recording_inner(
             log_stop_to_paste(&recording.session_id, stops);
         }
         delivered = pasted(&outcome);
+        if pasted_as_audio(&outcome) {
+            state.reports().pasted_audio(&recording.session_id);
+        }
         settle_output(&transcript, outcome);
     }
     // Before the save announces the dictation, which has the windows read it.
@@ -1323,7 +1337,7 @@ pub fn transcribe_nothing_heard(core: &Core) -> Result<Option<DictationResult>, 
 
 /// [`transcribe_nothing_heard`] with the copy's session id (tests give
 /// the speech model's text for it).
-fn transcribe_nothing_heard_as(
+pub(crate) fn transcribe_nothing_heard_as(
     core: &Core,
     session_id: String,
 ) -> Result<Option<DictationResult>, CommandError> {
@@ -2348,6 +2362,8 @@ mod engine_tests {
         let mut voice = output(false, true, Completed);
         voice.as_mut().unwrap().as_mut().unwrap().action = crate::output::OutputAction::PasteAudio;
         assert!(!pasted(&voice), "its words are only in Scribe");
+        assert!(pasted_as_audio(&voice));
+        assert!(!pasted_as_audio(&output(false, true, Completed)));
         assert!(!pasted(&output(true, false, Completed)));
         assert!(!pasted(&output(true, false, PasteSkipped)));
         assert!(!pasted(&Ok(None)));

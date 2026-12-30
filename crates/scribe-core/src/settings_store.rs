@@ -220,6 +220,7 @@ fn apply_settings_change(
         core.note_sync().switched();
     }
     core.note_sync().finish_stopped(&settings);
+    core.listening().follow(core, &settings);
     Ok(settings)
 }
 
