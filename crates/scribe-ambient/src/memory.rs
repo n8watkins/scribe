@@ -5,12 +5,15 @@
 use std::time::Duration;
 
 use scribe_ambient_audio::Time;
-use scribe_ambient_store::{AmbientStore, Reason, Result};
+use scribe_ambient_store::{AmbientStore, GuestChoice, Reason, Result};
+
+use crate::questions::Held;
 
 const MODE: &str = "mode";
 const HEARD_UNTIL: &str = "heard_until";
 const GAP: &str = "gap";
 const DICTATIONS: &str = "dictations";
+const HELD_FOR_CALLS: &str = "held_for_calls";
 
 /// What the user wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +58,10 @@ pub(crate) struct Memory {
     pub heard_until: Option<Time>,
     pub gap: Option<OpenGap>,
     pub sessions: Vec<Session>,
+    /// Stretches held for a call prompt nobody answered, with their ends.
+    pub held: Vec<(Time, Option<Time>)>,
+    /// The last thing pressed in the guest check. It has a table of its own.
+    pub guest: Option<(GuestChoice, Time)>,
 }
 
 impl Memory {
@@ -62,7 +69,11 @@ impl Memory {
         let mode = store.recall(MODE)?;
         let gap = store.recall(GAP)?;
         let sessions = store.recall(DICTATIONS)?.unwrap_or_default();
+        let held = store.recall(HELD_FOR_CALLS)?.unwrap_or_default();
+        let guest = store.last_guest_check()?;
         Ok(Self {
+            held: held.lines().filter_map(read_held).collect(),
+            guest: guest.map(|(choice, at)| (choice, Time(at.timestamp_micros()))),
             mode: mode.map_or(Mode::Off, |text| read_mode(&text)),
             heard_until: store.recall(HEARD_UNTIL)?.and_then(|text| time(&text)),
             gap: gap.and_then(|text| read_gap(&text)),
@@ -157,6 +168,25 @@ fn read_session(line: &str, now: Duration) -> Option<Session> {
     })
 }
 
+pub(crate) fn save_held(store: &mut AmbientStore, held: &[Held]) -> Result<()> {
+    let lines: Vec<String> = held
+        .iter()
+        .map(|held| {
+            let until = held
+                .until
+                .map_or("-".to_string(), |until| until.0.to_string());
+            format!("{} {until}", held.since.0)
+        })
+        .collect();
+    let text = (!lines.is_empty()).then(|| lines.join("\n"));
+    store.remember(HELD_FOR_CALLS, text.as_deref())
+}
+
+fn read_held(line: &str) -> Option<(Time, Option<Time>)> {
+    let (since, until) = line.split_once(' ')?;
+    Some((time(since)?, time(until)))
+}
+
 fn time(text: &str) -> Option<Time> {
     text.parse().ok().map(Time)
 }
@@ -215,5 +245,8 @@ mod tests {
         assert_eq!(read_mode("paused soon"), Mode::Paused { until: None });
         assert_eq!(read_gap("bored 1 2"), None);
         assert_eq!(read_session("1 2", Duration::ZERO), None);
+        assert_eq!(read_held("5 -"), Some((Time(5), None)));
+        assert_eq!(read_held("5 9"), Some((Time(5), Some(Time(9)))));
+        assert_eq!(read_held("soon -"), None);
     }
 }

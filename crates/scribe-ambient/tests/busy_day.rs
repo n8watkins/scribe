@@ -1,17 +1,24 @@
 //! Busy days made up at random: talk, dictations one after another, cancels,
 //! deletes, pauses, a microphone that is unplugged, restarts, and crashes at
-//! any moment. Afterwards every word that was said is in exactly one place,
-//! and every moment was heard or has a reason. The seeds are fixed.
+//! any moment; and on some days guests and calls in between. Afterwards every
+//! word that was said is in exactly one place, and every moment was heard or
+//! has a reason. The seeds are fixed.
 
 mod common;
 
-use std::{collections::HashMap, ops::RangeInclusive, sync::Mutex, thread, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::RangeInclusive,
+    sync::Mutex,
+    thread,
+    time::Duration,
+};
 
 use common::{moment, span, Dice, Word, World};
 use scribe_ambient::{
     audio::Time,
     store::{DeletionId, Item, Timeline},
-    Dictated,
+    Answer, Dictated, Turned,
 };
 
 /// What the day did to a word, by the middle of it.
@@ -32,6 +39,8 @@ struct Dictation {
     to: Option<Time>,
     /// The last minutes were deleted while it went on.
     cut_into: bool,
+    /// A call nobody agreed to began while it went on.
+    refused: bool,
 }
 
 /// A deletion that may be undone, and what its words were before.
@@ -53,6 +62,14 @@ struct Day {
     undoable: Vec<Undoable>,
     crashes: usize,
     deletes: usize,
+    /// Guests and calls come too, by dice of their own.
+    company: Option<Dice>,
+    /// Said since an app opened the microphone, and nobody agreed to it.
+    refused: HashSet<String>,
+    /// Said so close to that, or in the same dictation, that it may be gone
+    /// as well.
+    beside: HashSet<String>,
+    calls: usize,
 }
 
 impl Day {
@@ -69,7 +86,121 @@ impl Day {
             undoable: Vec::new(),
             crashes: 0,
             deletes: 0,
+            company: None,
+            refused: HashSet::new(),
+            beside: HashSet::new(),
+            calls: 0,
         }
+    }
+
+    // ---- Guests and calls ----
+
+    /// Now and then somebody comes, or an app opens the microphone. It is
+    /// over when this returns.
+    fn company(&mut self) {
+        let Some(dice) = &mut self.company else {
+            return;
+        };
+        match dice.below(24) {
+            0 => self.guest(),
+            1 | 2 => self.call(),
+            _ => {}
+        }
+    }
+
+    fn roll(&mut self, sides: usize) -> usize {
+        self.company.as_mut().unwrap().below(sides)
+    }
+
+    fn guest(&mut self) {
+        self.world.engine().someone_is_here().unwrap();
+        for _ in 0..self.roll(4) {
+            match self.roll(6) {
+                0 => self.restart(true),
+                1 => self.start_or_stop(),
+                2 => self.settle(),
+                _ => self.talk(),
+            }
+            assert!(self.world.room().open.is_none(), "it heard a guest");
+        }
+        if self.world.engine().question().is_none() {
+            let asked = self.world.engine().toggle().unwrap();
+            assert_eq!(asked, Turned::GuestCheck);
+        }
+        self.answer(Answer::EveryoneSaidYes);
+    }
+
+    fn start_or_stop(&mut self) {
+        match self.recording() {
+            Some(at) => self.stop(at),
+            None => self.start(),
+        }
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        let asked = self.world.engine().question().unwrap().id;
+        assert!(self.world.engine().answer(asked, answer).unwrap());
+    }
+
+    fn call(&mut self) {
+        let heard = self.world.is_listening();
+        let since = self.world.now();
+        self.world.app_opens("Talk");
+        // Until Scribe is told of it.
+        let (word, quiet) = (self.roll(20) as f64 / 10.0, self.roll(10) as f64 / 10.0);
+        if self.roll(3) > 0 {
+            self.world.say(0.3 + word);
+        }
+        self.world.quiet(quiet);
+        self.world.tell_users();
+        let told = self.world.now();
+        if self.roll(3) == 0 {
+            self.start_or_stop();
+        }
+        self.world.quiet(3.5);
+        self.talk();
+        let mut yes = false;
+        match self.roll(8) {
+            0 => self.restart(true),
+            1 => self.restart(false),
+            2 => {
+                self.world.engine().someone_is_here().unwrap();
+                self.answer(Answer::EveryoneSaidYes);
+            }
+            3 if heard => {
+                self.world.engine().toggle().unwrap();
+            }
+            4 if heard => self.answer(Answer::PauseForThisCall),
+            5 => {}
+            _ if heard => {
+                self.answer(Answer::KeepListening);
+                yes = true;
+            }
+            _ => {}
+        }
+        if heard && !yes {
+            self.refused
+                .extend(self.words(|at| at >= since && at < told));
+            // A phrase and a dictation go as a whole.
+            let before = Time(since.0 - 30_000_000);
+            self.beside
+                .extend(self.words(|at| at >= before && at < since));
+            let over = |from: Time, to: Time| from < told && to > since;
+            let mut whole: Vec<_> = self.saved.clone();
+            for one in &mut self.dictations {
+                let to = one.to.unwrap_or(Time(i64::MAX));
+                one.refused = over(one.from, to);
+                whole.push((one.from, to));
+            }
+            for (from, to) in whole.into_iter().filter(|(from, to)| over(*from, *to)) {
+                self.beside.extend(self.words(|at| at >= from && at < to));
+            }
+        }
+        self.calls += usize::from(heard);
+        self.talk();
+        self.world.app_closes("Talk");
+        self.world.tell_users();
+        self.world.quiet(4.0);
     }
 
     fn seconds(&mut self, from: f64, to: f64) -> f64 {
@@ -146,6 +277,7 @@ impl Day {
             from,
             to: None,
             cut_into: false,
+            refused: false,
         });
     }
 
@@ -153,6 +285,10 @@ impl Day {
         let to = self.world.now();
         self.dictations[at].to = Some(to);
         let session = self.dictations[at].session.clone();
+        if self.dictations[at].refused {
+            let from = self.dictations[at].from;
+            self.beside.extend(self.words(|at| at >= from && at < to));
+        }
         if self.dictations[at].cut_into {
             let from = self.dictations[at].from;
             for word in self.words(|at| at >= from && at < to) {
@@ -385,6 +521,14 @@ impl Day {
             let gap = in_a_gap(word.middle(), 60_000);
             let middle = word.middle();
             let in_saved = self.saved.iter().any(|(a, b)| middle >= *a && middle < *b);
+            if self.refused.contains(&word.word) {
+                assert_eq!(talk + dictated, 0, "nobody agreed to it: {place}");
+                tally.refused += 1;
+                continue;
+            }
+            if self.beside.contains(&word.word) {
+                continue;
+            }
             match self.fates.get(&word.word).copied().unwrap_or(Fate::Said) {
                 Fate::Deleted => {
                     assert_eq!(talk + dictated, 0, "deleted and back: {place}");
@@ -426,6 +570,7 @@ impl Day {
             tally.files >= talk + dictated,
             "seed {seed}: a file is missing"
         );
+        tally.calls = self.calls;
         tally.crashes = self.crashes;
         tally.deletes = self.deletes;
         tally.dictations = timeline.dictations.len();
@@ -443,12 +588,16 @@ struct Tally {
     crashes: usize,
     deletes: usize,
     dictations: usize,
+    calls: usize,
+    refused: usize,
 }
 
-fn a_day(seed: u64) -> Tally {
+fn a_day(seed: u64, company: bool) -> Tally {
     let mut day = Day::new(seed);
+    day.company = company.then_some(Dice(seed ^ 0x9e37));
     for _ in 0..200 {
         day.step();
+        day.company();
     }
     day.finish();
     let tally = day.check(seed);
@@ -462,7 +611,7 @@ fn a_day(seed: u64) -> Tally {
 }
 
 /// Four days at a time.
-fn days(seeds: RangeInclusive<u64>) -> Tally {
+fn days(seeds: RangeInclusive<u64>, company: bool) -> Tally {
     let next = Mutex::new(seeds);
     let all = Mutex::new(Tally::default());
     thread::scope(|scope| {
@@ -471,7 +620,7 @@ fn days(seeds: RangeInclusive<u64>) -> Tally {
                 let Some(seed) = next.lock().unwrap().next() else {
                     break;
                 };
-                let day = a_day(seed);
+                let day = a_day(seed, company);
                 let mut all = all.lock().unwrap();
                 all.shown += day.shown;
                 all.unheard += day.unheard;
@@ -480,6 +629,8 @@ fn days(seeds: RangeInclusive<u64>) -> Tally {
                 all.crashes += day.crashes;
                 all.deletes += day.deletes;
                 all.dictations += day.dictations;
+                all.calls += day.calls;
+                all.refused += day.refused;
             });
         }
     });
@@ -488,16 +639,24 @@ fn days(seeds: RangeInclusive<u64>) -> Tally {
 
 #[test]
 fn every_word_of_a_busy_day_ends_up_once() {
-    let all = days(1..=8);
+    let all = days(1..=8, false);
     println!("{all:?}");
     // The days were busy enough to mean something.
     assert!(all.shown > 400 && all.deleted > 50 && all.unheard > 25);
     assert!(all.crashes > 20 && all.deletes > 30 && all.dictations > 50);
 }
 
+#[test]
+fn a_busy_day_with_guests_and_calls_keeps_what_was_agreed_to() {
+    let all = days(1..=8, true);
+    println!("{all:?}");
+    assert!(all.shown > 400 && all.calls > 50 && all.refused > 15);
+}
+
 /// By hand, after a change to how phrases find their dictation.
 #[test]
 #[ignore = "takes minutes"]
 fn every_word_of_many_busy_days_ends_up_once() {
-    println!("{:?}", days(1_000..=1_299));
+    println!("{:?}", days(1_000..=1_299, false));
+    println!("{:?}", days(1_000..=1_299, true));
 }

@@ -10,16 +10,22 @@
 //! **What the app calls:** [`Running::start`] once; [`Engine::toggle`] for the
 //! key; the four `dictation_...` calls; [`Engine::set_away`],
 //! [`Engine::sleep`], [`Engine::wake`] and [`Engine::device_changed`] when
-//! Windows says so; and what `timeline.rs` has for the page.
+//! Windows says so; [`Engine::microphone_users`] when another app opens the
+//! microphone or lets it go; [`Engine::someone_is_here`] and
+//! [`Engine::answer`] for what the user clicks; and what `timeline.rs` has for
+//! the page.
+//!
+//! **Two questions** keep it from listening until they are answered:
+//! [`Engine::question`] says which is asked. `questions.rs` has the rules.
 //!
 //! **Threads.** Nearly every call may block: the listening thread answers
 //! within ten seconds or not at all, and erasing a phrase holds the database
 //! for up to five. So no call belongs on the thread that draws the window,
-//! except [`Engine::status`] and [`Engine::space`]. The dictation calls belong
-//! on one thread of their own, in the order things happened; the background
-//! text stops at the very beginning of [`Engine::dictation_started`], before
-//! anything that waits. The listening thread itself never waits for the
-//! database: what it tells is put in line.
+//! except [`Engine::status`], [`Engine::question`] and [`Engine::space`]. The
+//! dictation calls belong on one thread of their own, in the order things
+//! happened; the background text stops at the very beginning of
+//! [`Engine::dictation_started`], before anything that waits. The listening
+//! thread itself never waits for the database: what it tells is put in line.
 //!
 //! **Every spoken phrase ends up once:** as talk, in a dictation, or deleted.
 //! `core.rs` says how that is decided. **Every moment is heard or has a
@@ -34,6 +40,7 @@ mod core;
 mod ears;
 mod engine;
 mod memory;
+mod questions;
 mod running;
 mod text;
 mod timeline;
@@ -41,6 +48,7 @@ mod timeline;
 pub use app::{App, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop};
 pub use ears::{on_a_thread, Ears, Hire, OnEvent};
 pub use engine::{Away, Engine, Error, Parts, Problem, Status, Turned};
+pub use questions::{About, Answer, MicrophoneUser, Question, QuestionId};
 pub use running::Running;
 pub use timeline::{Day, DeleteToo, Matching, Open};
 

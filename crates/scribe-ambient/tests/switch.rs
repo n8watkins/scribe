@@ -102,7 +102,7 @@ fn a_pause_that_ends_the_moment_scribe_starts_is_kept() {
         world.open();
         world.engine().toggle().unwrap();
         if away {
-            world.engine().set_away(Some(Away::Call)).unwrap();
+            world.engine().set_away(Some(Away::Locked)).unwrap();
             world.quiet(3.0);
             world.engine().set_away(None).unwrap();
         }
@@ -130,11 +130,8 @@ fn listening_goes_on_after_a_restart() {
 fn it_can_be_turned_off_for_good() {
     let mut world = World::listening();
     world.say(1.0);
-    // Even while the guest check waits.
-    *world.app.may.lock().unwrap() = MayListen::GuestCheck;
     world.engine().turn_off().unwrap();
     assert!(world.room().open.is_none());
-    *world.app.may.lock().unwrap() = MayListen::Yes;
     world.close();
     world.open();
     world.quiet(3.0);
@@ -171,53 +168,19 @@ fn off_for_a_while_comes_back_by_itself() {
 }
 
 #[test]
-fn it_never_starts_before_setup_or_while_the_guest_check_waits() {
-    for (may, turned) in [
-        (MayListen::SetupFirst, Turned::SetupFirst),
-        (MayListen::GuestCheck, Turned::GuestCheck),
-    ] {
-        let mut world = World::new();
-        *world.app.may.lock().unwrap() = may;
-        assert_eq!(world.engine().toggle().unwrap(), turned);
-        assert_eq!(world.engine().turn_on().unwrap(), turned);
-        world.say(3.0);
-        assert!(world.room().tries.is_empty());
-        assert_eq!(world.engine().status(), Status::Off);
-        // The answer alone does not turn it on either.
-        *world.app.may.lock().unwrap() = MayListen::Yes;
-        world.say(3.0);
-        assert!(world.room().tries.is_empty());
-        assert_eq!(world.engine().toggle().unwrap(), Turned::On);
-    }
-}
-
-#[test]
-fn a_guest_stops_it_until_everyone_said_yes() {
-    let mut world = World::listening();
+fn it_never_starts_before_setup() {
+    let mut world = World::new();
+    *world.app.may.lock().unwrap() = MayListen::SetupFirst;
+    assert_eq!(world.engine().toggle().unwrap(), Turned::SetupFirst);
+    assert_eq!(world.engine().turn_on().unwrap(), Turned::SetupFirst);
     world.say(3.0);
-    *world.app.may.lock().unwrap() = MayListen::GuestCheck;
-    world.quiet(2.0);
-    assert!(world.room().open.is_none());
-    assert_eq!(world.engine().status(), Status::Away(Away::Guest));
-    // The key brings the question back and answers nothing.
-    assert_eq!(world.engine().toggle().unwrap(), Turned::GuestCheck);
-    world.say(5.0);
-    assert!(world.room().open.is_none());
-    // Not after a restart either.
-    world.crash();
-    let tries = world.room().tries.len();
-    world.open();
-    world.say(5.0);
-    assert_eq!(world.room().tries.len(), tries);
+    assert!(world.room().tries.is_empty());
+    assert_eq!(world.engine().status(), Status::Off);
+    // That it is done alone does not turn it on either.
     *world.app.may.lock().unwrap() = MayListen::Yes;
-    world.quiet(2.0);
-    assert_eq!(world.engine().status(), Status::Listening);
-    world.catch_up();
-    assert_eq!(world.talk(), ["word1"]);
-    let whys: Vec<_> = world.stretches().into_iter().map(|(why, _)| why).collect();
-    assert!(whys
-        .iter()
-        .all(|why| why == "guest" || why == "not_running"));
+    world.say(3.0);
+    assert!(world.room().tries.is_empty());
+    assert_eq!(world.engine().toggle().unwrap(), Turned::On);
 }
 
 #[test]
@@ -226,7 +189,6 @@ fn being_away_has_its_reason() {
     world.quiet(1.0);
     for (away, name) in [
         (Away::Locked, "locked"),
-        (Away::Call, "call"),
         (Away::NobodyAnswered, "nobody_answered"),
     ] {
         world.engine().set_away(Some(away)).unwrap();

@@ -108,8 +108,6 @@ pub enum MayListen {
     Yes,
     /// Setup was never completed.
     SetupFirst,
-    /// Someone is here, and not everyone has said yes yet.
-    GuestCheck,
 }
 
 /// What became of a dictation.

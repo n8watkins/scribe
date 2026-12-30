@@ -19,8 +19,8 @@ use scribe_ambient::{
         AmbientStore, Item, Keep, KeepFor, Moment, NewDictation, Phrase as Stored, SavedAs,
         Timeline,
     },
-    App, Away, Dictated, Ears, Engine, Hire, MayListen, News, NoText, OnEvent, Parts, Phrase, Said,
-    Speech, Stop,
+    App, Away, Dictated, Ears, Engine, Hire, MayListen, MicrophoneUser, News, NoText, OnEvent,
+    Parts, Phrase, Said, Speech, Stop,
 };
 
 #[path = "../../../scribe-ambient-audio/tests/common/mod.rs"]
@@ -219,6 +219,8 @@ pub struct World {
     pub busy: bool,
     /// Why the next start of Scribe must not listen.
     pub away: Option<Away>,
+    /// The other apps that have the microphone.
+    pub users: Vec<MicrophoneUser>,
     tenths: u64,
     count: usize,
 }
@@ -252,6 +254,7 @@ impl World {
             deaf: Vec::new(),
             busy: true,
             away: None,
+            users: Vec::new(),
             tenths: 0,
             count: 0,
         };
@@ -275,6 +278,7 @@ impl World {
             clock: Arc::clone(&self.clock) as _,
             rules: Rules::default(),
             away: self.away,
+            microphone_users: self.users.clone(),
         }
     }
 
@@ -413,6 +417,25 @@ impl World {
         if let Some(sink) = open {
             sink.failed(InputError("the device is gone".into()));
         }
+    }
+
+    // ---- Other apps ----
+
+    /// An app has opened the microphone; the engine does not know yet.
+    pub fn app_opens(&mut self, app: &str) {
+        self.users.push(MicrophoneUser {
+            app: app.into(),
+            name: app.into(),
+            since: self.now(),
+        });
+    }
+
+    pub fn app_closes(&mut self, app: &str) {
+        self.users.retain(|user| user.app != app);
+    }
+
+    pub fn tell_users(&self) {
+        self.engine().microphone_users(&self.users).unwrap();
     }
 
     // ---- Text ----
