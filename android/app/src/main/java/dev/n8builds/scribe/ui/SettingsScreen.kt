@@ -102,7 +102,8 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions) {
         }
 
         Section("Keep the sound of notes for")
-        Explain("The text of a note is kept for good. Its sound now takes ${megabytes(state.soundBytes)}.")
+        val taken = if (state.soundBytes < 1_000_000) "" else " Its sound now takes ${megabytes(state.soundBytes)}."
+        Explain("The text of a note is kept for good.$taken")
         Group(Modifier.selectableGroup()) {
             for (days in SOUND_AGES) Choice(age(days), days == state.soundDays) { actions.keepSound(days) }
         }

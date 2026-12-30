@@ -36,6 +36,7 @@ class RecordWidgetTest {
         // Nothing may be cut off, or half of a word would be all there is to read.
         val label = view.findViewById<TextView>(R.id.widget_label)
         assertEquals("The label is cut off", 0, label.layout.getEllipsisCount(0))
+        view.findViewById<TextView>(R.id.widget_hint)?.layout?.let { assertEquals("The hint needs a second line", 1, it.lineCount) }
         for (id in listOf(R.id.widget_label, R.id.widget_time)) {
             val part = view.findViewById<View>(id)
             if (part.visibility == View.VISIBLE) assertTrue("It does not fit", part.bottom <= (part.parent as View).height)
