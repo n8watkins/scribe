@@ -319,15 +319,26 @@ function Test-HeldFiles {
   Write-Host "Scenario: another program holds Scribe's files during an update"
   $settings = @{ betaUpdates = $true; autoUpdateCheckEnabled = $true; autoInstallUpdates = $true; selectedModelId = "base.en" }
 
-  # Open in Windows itself and in an ordinary program, both of which let it be
-  # renamed: the update goes on at once, and the program is left alone. (The
-  # setup used to end here with exit code 2, or close the program.)
+  # Open in an ordinary program, which lets it be renamed: the program is left
+  # alone. (The setup used to close it.)
   Install-Rc1 $settings
-  $offset = Log-Length $stable.Log
   $reader = Start-Process "powershell.exe" -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command", "`$f = [IO.File]::Open('$($stable.Exe)', 'Open', 'Read', 'ReadWrite, Delete'); Set-Content '$env:RUNNER_TEMP\reader.txt' ready; Start-Sleep 600"
   $reading = [datetime]::UtcNow.AddSeconds(60)
   while (-not (Test-Path "$env:RUNNER_TEMP\reader.txt") -and [datetime]::UtcNow -lt $reading) { Start-Sleep -Milliseconds 200 }
-  Check "open but free: the other program has Scribe.exe open" (Test-Path "$env:RUNNER_TEMP\reader.txt")
+  Check "open in a program: it has Scribe.exe open" (Test-Path "$env:RUNNER_TEMP\reader.txt")
+  try {
+    Check-Setup "open in a program" $SetupRc2 0
+    Check "open in a program: it still runs" (-not $reader.HasExited)
+    Check-Mcp "open in a program" "0.99.0-rc.2"
+  } finally {
+    if (-not $reader.HasExited) { $reader.Kill() }
+  }
+  Check-NoneAside "open in a program"
+
+  # Open in Windows itself, which no setup can close: the update goes on at
+  # once. (The setup used to end here with exit code 2.)
+  Install-Rc1 $settings
+  $offset = Log-Length $stable.Log
   $hold = Open-Hold $stable.Exe "ReadWrite, Delete"
   try {
     $process = Start-App $stable.Exe "$base/nextbeta"
@@ -335,11 +346,7 @@ function Test-HeldFiles {
     Check "open but free: 0.99.0-rc.1 exits with 0" ($exited -and $process.ExitCode -eq 0) "(exited: $exited, code: $(if ($exited) { $process.ExitCode }))"
     Check-Updated "open but free" "0.99.0-rc.2" $offset
     Check-Mcp "open but free" "0.99.0-rc.2"
-    Check "open but free: the other program still runs" (-not $reader.HasExited) "(the setup's note: $(Setup-Note))"
-  } finally {
-    $hold.Dispose()
-    if (-not $reader.HasExited) { $reader.Kill() }
-  }
+  } finally { $hold.Dispose() }
   Check-NoneAside "open but free"
 
   # Let go of while the setup waits.
