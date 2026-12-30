@@ -39,7 +39,7 @@ It tries, and falls back when Windows says no, because some updated Windows 10 P
 **The fallback** is everything the PC plays on its default output ([loopback recording](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording)).
 That includes music, other apps and notification sounds, so it is more than the question may have promised:
 
-- `CallSound::captures` says which of the two is running, and the recording's screen has to show it.
+- `CallSound` tells its caller which of the two it got (`Captures::App` or `Captures::Everything`), and the recording's screen has to show it.
 - Once a call was captured as one app, it never widens to everything halfway.
   If the app's sound can't be opened again, that is a gap.
 - When the call app isn't running any more, Scribe doesn't fall back either.
@@ -104,7 +104,7 @@ calls/<call id>/them/audio/<day>/<start>-<phrase id>.opus
    The question that exists today (`crates/scribe-ambient/src/questions.rs`) gets a third answer, **Record this call**.
 2. Room listening has closed the microphone by then, as it does for every call.
 3. On the yes, the engine writes the call to the database, then makes a `Call` and starts it.
-   `Call::new` takes an `Agreed`, which holds when the yes was given, so no code can start one by accident.
+   `Sides::new` takes an `Agreed`, which holds when the yes was given, so no code can start one by accident.
 4. What was said before the yes is not recorded and can't be brought back.
 5. The recording runs until one of these:
    - You press Stop.
@@ -128,7 +128,7 @@ Rules for leaving matter most in a browser: without them the next video you watc
 | The call app closes | Them ends with "the call app has closed". The engine ends the call |
 | Less than 1 GB is free | Both sides stop with the reason, and what was recorded stays |
 | A file can't be written | That side has a gap and is tried again. The other side goes on |
-| Scribe crashes | At the next start `Call::recover` finishes the open files of both sides. At most about a second is lost. Recording doesn't start again without a new yes |
+| Scribe crashes | At the next start `recover_call` finishes the open files of both sides. At most about a second is lost. Recording doesn't start again without a new yes |
 | One driver hangs | Each side has its own thread, so the other side goes on |
 
 `Reason::NoMicrophone` on the Them side means that the call's sound could not be captured.
@@ -136,7 +136,38 @@ The pages must word it that way.
 
 ## Speakers instead of a headset
 
-ECHO
+With speakers, the microphone hears the other people too, so their words land on both sides.
+Scribe does **not** remove that copy, and the answer stays what the roadmap says: wear a headset, and the question recommends it.
+
+A cheap way to drop the copy was tried and did not hold up, so it was not built.
+The idea was to drop a phrase from Me when it is nothing but what Them played a moment before.
+For each phrase it finds the delay between the two sides, works out the best filter from Them to Me, and looks at the 200 ms it explains worst.
+If even those are explained, nobody at the PC spoke.
+
+It ran on made-up rooms: a speech from this repo as the other side, echoes of 0.15 to 0.4 seconds, 20 to 250 ms of delay, noise, clocks up to 0.003 percent apart, and both sides through the same Opus files.
+There were 60 phrases of each sort, and in some of them a person at the PC says one word over the other side.
+
+| Room | Copies dropped when no word may be lost | Words lost when 90 percent of the copies are dropped, for a word as loud as the copy | The same for a word at half its level |
+| --- | --- | --- | --- |
+| Plain | 5 percent | 7 percent | 18 percent |
+| Speaker that distorts | 5 percent | 10 percent | 20 percent |
+| Microphone with automatic level | 7 percent | 85 percent | 87 percent |
+| Microphone with noise suppression | 7 percent | 73 percent | 82 percent |
+
+So it either drops almost nothing or loses words you said.
+Losing your words is worse than seeing theirs twice.
+Even in the best room (no difference between the clocks, a very short echo) it dropped only 40 percent when no word may be lost.
+
+What did hold up is noticing that speakers are on.
+The match between the two sides was at least 22 for every copy and at most 5.2 for a person speaking with a headset on, in all four rooms.
+A later part could use that to say "Your microphone hears the call. A headset keeps the two sides apart."
+It is not built.
+
+Two other ways were not tried:
+
+- Comparing the texts: words on Me that Them said at the same moment.
+  It needs the speech engine, and it is the one to try next.
+- The echo cancellation some Windows PCs offer for microphones.
 
 ## What the later parts must do
 
@@ -153,7 +184,7 @@ ECHO
   Whatever assumes that phrases follow each other has to look at one side at a time.
 - Deleting a call erases both sides and the folder.
   Deleting a stretch of time covers both sides.
-- At a start, a call without an end is one that Scribe crashed in: `Call::recover`, then store its phrases, then end the call.
+- At a start, a call without an end is one that Scribe crashed in: `recover_call`, then store its phrases, then end the call.
 
 ### Engine (`scribe-ambient`, `scribe-core`)
 
@@ -175,10 +206,29 @@ ECHO
 
 ## Tests
 
-No test here needs a sound device, except one.
-`tests/call_sound_windows.rs` plays a tone in a second program and captures it.
-It runs only on GitHub's Windows machines, never on a PC someone uses, and says so when it is skipped.
+No test here needs a sound device, except those in `tests/call_sound_windows.rs`.
+One captures a program that plays nothing.
+The other plays a tone in a second program and captures it, with the pause in the tone.
+They run only on GitHub's Windows machines, never on a PC someone uses, and say so when they are skipped.
+
+In December 2026 those machines have no output device.
+Capturing one app opens there all the same, and the first test passes with it.
+The tone test is skipped, so **nobody has heard this capture real sound yet**.
+Neither has the fallback run anywhere.
+Before a user can reach this, a person has to record a real call on a real PC: with a headset, in a browser, with the headset plugged in halfway, and with the app closed at the end.
 
 ## Measured
 
-MEASURED
+From `tests/call.rs`, a simulated call of three hours with a knock on both sides every minute:
+
+| | Largest error |
+| --- | --- |
+| Me against the real time | 2.1 ms |
+| Them against the real time | 5.9 ms |
+| Me against Them | 5.8 ms |
+| Me against Them with the correction taken out | 5,561 ms |
+
+The test allows 50 ms.
+Within one phrase the samples are counted, not corrected, so the end of the longest one (25 seconds) can be another 12.5 ms off on each side with devices as bad as these.
+Real devices are usually much better.
+These are made-up devices: how far apart a real microphone and Windows' own capture begin was not measured.
