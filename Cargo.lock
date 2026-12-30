@@ -4246,6 +4246,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "scribe-ambient-store"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "fastrand",
+ "rusqlite",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "scribe-assistant-wire"
 version = "0.1.0"
 dependencies = [
