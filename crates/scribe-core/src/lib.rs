@@ -19,7 +19,6 @@ pub mod core;
 pub mod data_hygiene;
 pub mod day_file;
 pub mod db;
-pub mod device_notes;
 pub mod diagnostics;
 pub mod dictation;
 pub mod dictation_state;
