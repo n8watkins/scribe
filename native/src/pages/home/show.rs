@@ -288,9 +288,10 @@ fn shown(controller: &HomeController) -> bool {
 }
 
 /// The window stopped showing the page: no controller draws until the next
-/// [`bind`].
+/// [`bind`], and nothing of the page is kept.
 pub fn unbind() {
     SHOWN.with(|shown| shown.borrow_mut().take());
+    DRAWN.with(|drawn| drawn.borrow_mut().take());
 }
 
 /// Wires the open page to `controller`: what it shows follows the model

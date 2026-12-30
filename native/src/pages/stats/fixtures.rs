@@ -124,8 +124,9 @@ type Sums = BTreeMap<(NaiveDate, Kind, String), u64>;
 
 /// Dictations on the days from `first` to today: most weekdays, about half
 /// of the weekends, more as time goes on, and each of the last six days
-/// after one without.
-fn sums(first: NaiveDate) -> Sums {
+/// after one without. Only the kinds in `wanted`: the engine reads no others
+/// for Home either, and the memory proofs measure what the fixture holds.
+fn sums(first: NaiveDate, wanted: fn(Kind) -> bool) -> Sums {
     let mut sums = Sums::new();
     let mut dice = Dice(7);
     let all = (today() - first).num_days().max(1) as f64;
@@ -141,7 +142,9 @@ fn sums(first: NaiveDate) -> Sums {
         let speed = 138.0 + dice.next() * 22.0;
         let mut longest = 0;
         let mut add = |kind: Kind, name: &str, amount: u64| {
-            *sums.entry((day, kind, name.to_string())).or_default() += amount;
+            if wanted(kind) {
+                *sums.entry((day, kind, name.to_string())).or_default() += amount;
+            }
         };
         for _ in 0..count {
             let words = 12 + (dice.next() * dice.next() * 190.0) as u64;
@@ -184,9 +187,9 @@ fn a_year_ago() -> NaiveDate {
 
 /// The year's words, dictations and time a day, for Home's map.
 pub fn year_of_days() -> Vec<DayTotal> {
-    let mut totals = totals(sums(a_year_ago()));
-    totals.retain(|t| matches!(t.kind, Kind::Words | Kind::Dictations | Kind::SpokenMs));
-    totals
+    totals(sums(a_year_ago(), |kind| {
+        matches!(kind, Kind::Words | Kind::Dictations | Kind::SpokenMs)
+    }))
 }
 
 fn names<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> HashMap<String, String> {
@@ -201,7 +204,11 @@ pub fn read(scene: Scene) -> Read {
         _ => a_year_ago(),
     };
     let empty = matches!(scene, Scene::New | Scene::OffEmpty);
-    let mut sums = if empty { Sums::new() } else { sums(first) };
+    let mut sums = if empty {
+        Sums::new()
+    } else {
+        sums(first, |_| true)
+    };
     let mut since = first;
     if scene == Scene::Before {
         since = today() - Duration::days(5);

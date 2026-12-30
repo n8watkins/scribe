@@ -30,7 +30,7 @@ Pages build from these pieces only; a page that needs something new asks for it 
 | `date.slint` | `DateFilter` |
 | `color.slint` | `ColorField` |
 | `status.slint` | `Badge`, `StatusDot`, `Kbd`, `ProgressBar`, `Meter`, `InlineNotice` |
-| `layout.slint` | `Card`, `SectionHeading`, `SettingRow`, `SettingBlock`, `ListRow`, `Disclosure`, `FlowText` |
+| `layout.slint` | `Card`, `CardFace`, `SectionHeading`, `SettingRow`, `SettingBlock`, `ListRow`, `Disclosure`, `FlowText` |
 | `nav.slint` | `SidebarItem`, `SidebarGroupLabel`, `Tabs`, `ThemeCard` |
 | `dialog.slint` | `ModalScrim`, `Dialog` |
 | `scroll.slint` | `ScrollArea` |

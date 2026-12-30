@@ -13,7 +13,7 @@
 // three over two and the cards two to a row. Lower than its content, the
 // page scrolls.
 import {
-    Theme, IconName, Icon, Label, SpokenLabel, Card, SectionHeading, Segmented, SegmentOption,
+    Theme, IconName, Icon, Label, SpokenLabel, CardFace, SectionHeading, Segmented, SegmentOption,
     Button, ButtonKind, InlineNotice, NoticeKind, ScrollArea,
 } from "../kit/kit.slint";
 import { HeatMap, HeatLegend, HeatDay, HeatLabel, StatsColors } from "stats/heat_map.slint";
@@ -92,16 +92,15 @@ export component StatsRange inherits Segmented {
     changed-to(index) => { StatsData.choose(index); }
 }
 
-// The face of every card here: the kit's `Card`, its content placed by the
+// The face of every card here: the kit's `CardFace`, its content placed by the
 // page.
 component Face inherits Rectangle {
     in property <string> name;
     accessible-role: groupbox;
     accessible-label: root.name;
-    Card {
+    CardFace {
         width: 100%;
         height: 100%;
-        accessible-role: none;
     }
 }
 
@@ -109,10 +108,9 @@ component Tile inherits Rectangle {
     in property <StatsTile> tile;
     accessible-role: AccessibleRole.text;
     accessible-label: root.tile.label + ": " + root.tile.value + (root.tile.unit != "" ? " " + root.tile.unit : "");
-    Card {
+    CardFace {
         width: 100%;
         height: 100%;
-        accessible-role: none;
     }
     Label {
         x: 13px;
@@ -413,10 +411,9 @@ component Nothing inherits Rectangle {
     height: 30px + 24px + 10px + 18px + 6px + words.preferred-height + (root.can-turn-on ? 14px + turn-on.height : 0px) + 30px;
     accessible-role: groupbox;
     accessible-label: root.title;
-    Card {
+    CardFace {
         width: 100%;
         height: 100%;
-        accessible-role: none;
     }
     Icon {
         x: (root.width - self.width) / 2;

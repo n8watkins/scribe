@@ -10,7 +10,7 @@ use scribe_core::events::CoreEvent;
 use scribe_core::usage_stats::{DayTotal, Kind};
 
 use super::StatsController;
-use super::fixtures::{FixtureStats, Scene, read, today};
+use super::fixtures::{FixtureStats, Scene, read, today, year_of_days};
 use super::model::{
     Day, Days, HOME_WEEKS, Numbers, Range, Read, View, YEAR_WEEKS, days, heat_map, streak_text,
     view,
@@ -482,4 +482,15 @@ fn a_closed_page_drops_nothing_it_was_asked() {
         std::thread::sleep(Time::from_millis(20));
     }
     panic!("{:?}", engine.calls());
+}
+
+/// Home's map in the fixtures is the Stats page's year, and holds no more
+/// than the engine reads for it.
+#[test]
+fn homes_fixture_days_are_the_pages_year() {
+    let days = year_of_days();
+    let mut year = read(Scene::Year).stats.totals;
+    year.retain(|t| matches!(t.kind, Kind::Words | Kind::Dictations | Kind::SpokenMs));
+    assert_eq!(days, year);
+    assert_eq!(days.capacity(), days.len());
 }
