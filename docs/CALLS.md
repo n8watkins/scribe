@@ -160,7 +160,8 @@ Even in the best room (no difference between the clocks, a very short echo) it d
 
 What did hold up is noticing that speakers are on.
 The match between the two sides was at least 22 for every copy and at most 5.2 for a person speaking with a headset on, in all four rooms.
-A later part could use that to say "Your microphone hears the call. A headset keeps the two sides apart."
+That needs clocks that are nearly the same: with up to 0.02 percent between them and longer echoes, some copies matched at only 6, too close to a person speaking.
+A later part could use it, over several phrases, to say "Your microphone hears the call. A headset keeps the two sides apart."
 It is not built.
 
 Two other ways were not tried:
