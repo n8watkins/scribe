@@ -10,8 +10,8 @@
 //!
 //! Scenes, 1120 x 760 unless said: `day` (every conversation closed), `open`
 //! (one open, two phrases ticked), `off`, `quiet`; the header `paused`,
-//! `away`, `problem`, `behind`, `turned-off`, and with their questions `call`
-//! and `guest`; `long` (every kind of phrase and gap, a text of several lines, a
+//! `away`, `problem`, `behind`, `turned-off`, and with their questions `call`,
+//! `guest` and `still-here` (over talk nobody confirmed); `long` (every kind of phrase and gap, a text of several lines, a
 //! long title), `search`, `search-none`, `refused` (the error line),
 //! `deleted` (the notice with Undo); the menus `pause-menu`, `row-menu` and
 //! `ticked-menu`; the dialogs `edit`, `title`, `last`, `last-heard` and
@@ -58,7 +58,7 @@ const WINDOW: (u32, u32) = (1120, 760);
 const COMPACT: (u32, u32) = (960, 660);
 
 /// Each picture: its name, what is on the Timeline and the window's size.
-const SCENES: [(&str, Scene, (u32, u32)); 26] = [
+const SCENES: [(&str, Scene, (u32, u32)); 27] = [
     ("day", Scene::Day, WINDOW),
     ("open", Scene::Day, WINDOW),
     ("off", Scene::Off, WINDOW),
@@ -70,6 +70,7 @@ const SCENES: [(&str, Scene, (u32, u32)); 26] = [
     ("turned-off", Scene::Day, WINDOW),
     ("call", Scene::Day, WINDOW),
     ("guest", Scene::Day, WINDOW),
+    ("still-here", Scene::Day, WINDOW),
     ("long", Scene::Long, WINDOW),
     ("search", Scene::Day, WINDOW),
     ("search-none", Scene::Day, WINDOW),
@@ -396,6 +397,7 @@ fn open_scene(
         "turned-off" => Some("off"),
         "call" => Some("call"),
         "guest" => Some("guest"),
+        "still-here" => Some("still-here"),
         _ => None,
     };
     if let Some(state) = state {
@@ -477,6 +479,11 @@ fn bring_to(
             page.toggle_open("c4");
             page.tick("p4001");
             page.tick("p4002");
+        }
+        "still-here" => {
+            engine.nobody_confirmed();
+            page.refresh();
+            page.toggle_open("c4");
         }
         "long" => page.toggle_open("c2"),
         "search" => page.search("the"),

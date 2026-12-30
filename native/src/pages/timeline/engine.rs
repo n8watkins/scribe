@@ -15,7 +15,7 @@ pub use scribe_core::ambient::pages::store::{
     HistoryCopy, Item, Moment, NoteText, Phrase, PhraseId, Reason, SavedAs, Source,
     State as PhraseState, Stretch, StretchId, StretchKind, Timeline, TitleBy,
 };
-pub use scribe_core::ambient::pages::{About, Answer, Away, Day, Open, Problem, Status};
+pub use scribe_core::ambient::pages::{About, Answer, Away, Day, Open, Problem, Status, Stay};
 use scribe_core::{
     ambient::pages::{self, Error, Running, Turned, audio::Sound, store},
     core::Core,
@@ -47,13 +47,6 @@ pub struct Now {
     pub key: String,
 }
 
-/// "Don't ask if I'm still here", for how long.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stay {
-    Hours(u8),
-    UntilLocked,
-}
-
 pub trait TimelineEngine: Send + Sync + 'static {
     fn time(&self) -> DateTime<Utc>;
     fn now(&self) -> Now;
@@ -70,6 +63,7 @@ pub trait TimelineEngine: Send + Sync + 'static {
     fn guest(&self) -> Result<(), CommandError>;
     /// Answers `asked`, unless something else is asked by now.
     fn answer(&self, asked: &Asked, answer: Answer) -> Result<(), CommandError>;
+    /// "Don't ask if I'm still here", for how long.
     fn stay(&self, stay: Stay) -> Result<(), CommandError>;
 
     // What was said.
@@ -176,6 +170,8 @@ impl TimelineEngine for CoreTimeline {
 
     fn now(&self) -> Now {
         let listening = self.0.listening();
+        let settings = self.0.backend().db().and_then(|db| db.get_settings()).ok();
+        let settings = settings.as_ref();
         Now {
             status: listening.status(),
             question: listening.question().map(|question| Asked {
@@ -186,16 +182,9 @@ impl TimelineEngine for CoreTimeline {
                 .engine()
                 .and_then(|engine| engine.behind().ok().flatten())
                 .map_or(0, |behind| behind.by.num_minutes()),
-            // The place for the setting: true when it is on, once the engine
-            // asks that (`TimelineEngine::stay`).
-            asks_when_away: false,
-            key: self
-                .0
-                .backend()
-                .db()
-                .and_then(|db| db.get_settings())
-                .ok()
-                .and_then(|settings| settings.hotkeys.toggle_listening)
+            asks_when_away: settings.is_some_and(|s| s.listening_asks_when_away),
+            key: settings
+                .and_then(|s| s.hotkeys.toggle_listening.clone())
                 .unwrap_or_default(),
         }
     }
@@ -267,13 +256,8 @@ impl TimelineEngine for CoreTimeline {
         }
     }
 
-    /// The place for it: nothing offers it while `Now::asks_when_away` is
-    /// false.
-    fn stay(&self, _stay: Stay) -> Result<(), CommandError> {
-        Err(CommandError::new(
-            "timeline_stay",
-            "Scribe doesn't ask if you're still here yet.",
-        ))
+    fn stay(&self, stay: Stay) -> Result<(), CommandError> {
+        self.engine()?.stay(Some(stay)).map_err(failed)
     }
 
     fn delete(&self, items: &[Item]) -> Result<Option<Deletion>, CommandError> {

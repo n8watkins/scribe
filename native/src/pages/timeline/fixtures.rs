@@ -71,6 +71,10 @@ pub fn now_named(name: &str) -> Option<Now> {
             (Status::Away(Away::Call), Some(About::Call { app }))
         }
         "guest" => (Status::Away(Away::Guest), Some(About::Guest)),
+        "still-here" => (
+            Status::Listening,
+            Some(About::StillThere { by_voice: true }),
+        ),
         "no-microphone" => (
             Status::Problem(Problem::NotHearing(Silence::NoMicrophone)),
             None,
@@ -495,6 +499,18 @@ impl FixtureTimeline {
         state.now = now;
     }
 
+    /// Nobody said they were at the PC from 2:14 PM until it was locked at
+    /// 2:31 PM, and there was talk.
+    pub fn nobody_confirmed(&self) {
+        lock(&self.state).timeline.stretches.push(Stretch {
+            id: StretchId(90),
+            kind: StretchKind::Unconfirmed,
+            reason: None,
+            started_at: at(28, 14, 14, 0),
+            ended_at: Some(at(28, 14, 31, 0)),
+        });
+    }
+
     /// Whether Scribe asks "Are you still here?".
     pub fn set_asks_when_away(&self, on: bool) {
         lock(&self.state).now.asks_when_away = on;
@@ -735,14 +751,18 @@ impl TimelineEngine for FixtureTimeline {
             Answer::KeepListening => self.listen("answer keep-listening", "listening"),
             Answer::StayPaused => self.listen("answer stay-paused", "paused"),
             Answer::PauseForThisCall => self.listen("answer pause-for-this-call", "call-paused"),
+            Answer::StillHere => self.listen("answer still-here", "listening"),
+            Answer::Stay(stay) => self.stay(stay),
         }
     }
 
     fn stay(&self, stay: Stay) -> Result<(), CommandError> {
-        self.record(match stay {
-            Stay::Hours(hours) => format!("stay {hours}"),
-            Stay::UntilLocked => "stay until-locked".into(),
-        })
+        let call = match stay {
+            Stay::OneHour => "stay one-hour",
+            Stay::TwoHours => "stay two-hours",
+            Stay::UntilLocked => "stay until-locked",
+        };
+        self.record(call.into())
     }
 
     fn delete(&self, items: &[Item]) -> Result<Option<Deletion>, CommandError> {

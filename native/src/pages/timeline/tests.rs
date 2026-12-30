@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, TimeDelta};
 
-use super::engine::{Reason, SavedAs, Stay, Timeline};
+use super::engine::{About, Item, Reason, SavedAs, Stay, Timeline, TimelineEngine};
 use super::fixtures::{
     FixtureTimeline, Scene, at, conversation, dictation, gap, now_named, phrase,
 };
@@ -286,6 +286,12 @@ fn a_question_is_answered_with_its_own_answers() {
             "answer everyone-said-yes",
             "answer stay-paused",
         ),
+        (
+            "still-here",
+            "Are you still here?",
+            "answer still-here",
+            "pause",
+        ),
     ] {
         for (answer, call) in [(true, yes), (false, no)] {
             open.engine.set_now(now_named(name).unwrap());
@@ -298,6 +304,66 @@ fn a_question_is_answered_with_its_own_answers() {
             assert_eq!(open.page.model().question(), None);
         }
     }
+}
+
+/// The microphone is open while it asks that, so the header says so.
+#[test]
+fn are_you_still_here_is_asked_while_it_listens() {
+    let open = open(Scene::Day);
+    let mut now = now_named("still-here").unwrap();
+    for (by_voice, words) in [
+        (
+            true,
+            "Say \"keep listening\", or touch the mouse or keyboard. \
+             Scribe pauses at 3:07 PM if nobody answers.",
+        ),
+        (
+            false,
+            "Touch the mouse or keyboard. Scribe pauses at 3:07 PM if nobody answers.",
+        ),
+    ] {
+        now.question.as_mut().unwrap().about = About::StillThere { by_voice };
+        open.engine.set_now(now.clone());
+        open.page.refresh();
+        open.page.wait_idle();
+        let model = open.page.model();
+        assert_eq!(model.question().unwrap().words, words);
+        let header = model.header();
+        assert_eq!(header.mark, Mark::Listening);
+        assert_eq!(header.text, "Listening since 2:50 PM");
+        assert_eq!(header.main, Main::Pause);
+    }
+}
+
+/// "Not at the PC" lies over talk: it is no gap, and what was said stays.
+#[test]
+fn talk_nobody_confirmed_is_marked_and_no_gap() {
+    let open = open(Scene::Day);
+    let before = open.rows();
+    open.engine.nobody_confirmed();
+    open.page.refresh();
+    open.page.wait_idle();
+    let after = open.rows();
+    assert_eq!(lines(&after), lines(&before));
+    let marked: Vec<&str> = after
+        .iter()
+        .filter(|row| !row.badge.is_empty())
+        .map(|row| row.id.as_str())
+        .collect();
+    assert_eq!(marked, ["c4"]);
+    assert_eq!(open.row("c4").badge, "Not at the PC");
+    assert_eq!(open.page.model().header().text, "Listening since 2:50 PM");
+    // The phrases from 2:14 on, and not the ones before.
+    open.page.toggle_open("c4");
+    assert_eq!(open.row("p4002").badge, "");
+    assert_eq!(open.row("p4003").badge, "Not at the PC");
+    // It hides no other mark.
+    open.engine
+        .set_private(&[Item::Phrase(PhraseId(4003))], true)
+        .unwrap();
+    open.page.refresh();
+    open.page.wait_idle();
+    assert_eq!(open.row("p4003").badge, "Private, not at the PC");
 }
 
 #[test]

@@ -7,7 +7,7 @@
 
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 pub use scribe_ambient::{
-    audio, store, About, Answer, Away, Day, Error, Open, Problem, Running, Status, Turned,
+    audio, store, About, Answer, Away, Day, Error, Open, Problem, Running, Status, Stay, Turned,
 };
 
 use super::folder;

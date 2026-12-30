@@ -173,6 +173,30 @@ fn gap_mark(reason: Option<Reason>) -> Mark {
     }
 }
 
+/// Whether nothing was heard in it. "Not at the PC" lies over talk, and what
+/// the PC plays is no reason not to listen.
+fn is_gap(stretch: &Stretch) -> bool {
+    match stretch.kind {
+        StretchKind::Gap | StretchKind::Away => true,
+        StretchKind::Playback | StretchKind::Unconfirmed => false,
+    }
+}
+
+/// What a phrase or a conversation is marked with, "" for nothing. That
+/// nobody said they were at the PC hides neither of the others.
+fn badge(private: bool, edited: bool, unconfirmed: bool) -> String {
+    let own = match (private, edited) {
+        (true, _) => "Private",
+        (false, true) => "Edited",
+        (false, false) => "",
+    };
+    match (own, unconfirmed) {
+        (own, false) => own.into(),
+        ("", true) => "Not at the PC".into(),
+        (own, true) => format!("{own}, not at the PC"),
+    }
+}
+
 // ---- the header --------------------------------------------------------------
 
 /// The mark before a status or a gap. One for each thing it can mean: that
@@ -217,7 +241,11 @@ pub struct QuestionView {
     pub yes: &'static str,
 }
 
-pub fn question(asked: &Asked) -> QuestionView {
+/// Listening goes on for this long while it asks whether anybody is still
+/// there (`scribe_ambient::About::StillThere`).
+const ANSWER_WITHIN: TimeDelta = TimeDelta::minutes(2);
+
+pub fn question(asked: &Asked, zone: Zone) -> QuestionView {
     match &asked.about {
         About::Guest => QuestionView {
             title: "Is everyone all right with recording?".into(),
@@ -232,6 +260,20 @@ pub fn question(asked: &Asked) -> QuestionView {
             words: "Scribe doesn't listen until you answer.".into(),
             no: "Pause for this call",
             yes: "Yes, keep listening",
+        },
+        About::StillThere { by_voice } => QuestionView {
+            title: "Are you still here?".into(),
+            words: format!(
+                "{} the mouse or keyboard. Scribe pauses at {} if nobody answers.",
+                if *by_voice {
+                    "Say \"keep listening\", or touch"
+                } else {
+                    "Touch"
+                },
+                clock(of_time(asked.since, zone) + ANSWER_WITHIN)
+            ),
+            no: "Pause now",
+            yes: "Keep listening",
         },
     }
 }
@@ -289,8 +331,8 @@ pub struct Row {
     pub time: String,
     pub text: String,
     pub duration: String,
-    /// "Private", "Edited".
-    pub badge: &'static str,
+    /// "Private", "Edited", "Not at the PC".
+    pub badge: String,
     pub mark: Mark,
     pub tag: Tag,
     /// Open (a conversation) or ticked (a phrase).
@@ -745,7 +787,7 @@ impl TimelineModel {
         match now.status? {
             Status::Listening => stretches
                 .iter()
-                .filter(|stretch| stretch.kind != StretchKind::Playback)
+                .filter(|stretch| is_gap(stretch))
                 .filter_map(|stretch| stretch.ended_at)
                 .max(),
             _ => open.map(|open| local(open.since, zone)),
@@ -766,11 +808,16 @@ impl TimelineModel {
             };
         };
         let header = |mark, text: String, main| Header { mark, text, main };
-        if let Some(asked) = &self.now.question {
-            let why = match &asked.about {
+        let waits = self.now.question.as_ref().and_then(|asked| {
+            Some(match &asked.about {
                 About::Guest => "paused for a guest".into(),
                 About::Call { app } => format!("{app} is using the microphone"),
-            };
+                // The microphone is open while it asks, and the header says
+                // what the microphone does.
+                About::StillThere { .. } => return None,
+            })
+        });
+        if let Some(why) = waits {
             return header(
                 Mark::Answer,
                 format!("Needs your answer: {why}"),
@@ -830,7 +877,8 @@ impl TimelineModel {
     }
 
     pub fn question(&self) -> Option<QuestionView> {
-        self.now.question.as_ref().map(question)
+        let asked = self.now.question.as_ref()?;
+        Some(question(asked, self.zone))
     }
 
     /// "Text is 4 min behind", or "" while it keeps up.
@@ -865,6 +913,15 @@ impl TimelineModel {
     }
 
     // ---- the list ----
+
+    /// Said while nobody confirmed being at the PC.
+    fn is_unconfirmed(&self, phrase: &Phrase) -> bool {
+        self.timeline.stretches.iter().any(|stretch| {
+            stretch.kind == StretchKind::Unconfirmed
+                && stretch.started_at < phrase.ended_at
+                && stretch.ended_at.is_none_or(|to| to > phrase.started_at)
+        })
+    }
 
     fn entries(&self) -> Vec<(DateTime<Utc>, Entry<'_>)> {
         let mut inside: HashMap<i64, Vec<Line<'_>>> = HashMap::new();
@@ -904,7 +961,7 @@ impl TimelineModel {
             .timeline
             .stretches
             .iter()
-            .filter(|stretch| stretch.kind != StretchKind::Playback)
+            .filter(|stretch| is_gap(stretch))
             .map(|stretch| (stretch.started_at, stretch.ended_at, stretch.reason));
         let open = self
             .open
@@ -962,7 +1019,15 @@ impl TimelineModel {
             },
             text: self.title(conversation, lines),
             duration: length(conversation.started_at, conversation.ended_at),
-            badge: if conversation.private { "Private" } else { "" },
+            // For some of it is enough: open, each phrase says so itself.
+            badge: badge(
+                conversation.private,
+                false,
+                lines.iter().any(|line| match line {
+                    Line::Phrase(phrase) => self.is_unconfirmed(phrase),
+                    Line::Dictation(_) => false,
+                }),
+            ),
             on: shown.is_some(),
             has_sound: lines.iter().any(|line| match line {
                 Line::Phrase(phrase) => phrase.audio.is_some(),
@@ -1025,11 +1090,7 @@ impl TimelineModel {
                         phrase.started_at.second()
                     ),
                     text,
-                    badge: match (phrase.private, phrase.edited) {
-                        (true, _) => "Private",
-                        (false, true) => "Edited",
-                        (false, false) => "",
-                    },
+                    badge: badge(phrase.private, phrase.edited, self.is_unconfirmed(phrase)),
                     on: self.ticked.contains(&phrase.id.0),
                     faint,
                     has_sound: phrase.audio.is_some(),
@@ -1052,7 +1113,7 @@ impl TimelineModel {
                     } else {
                         dictation.text.clone()
                     },
-                    badge: if dictation.private { "Private" } else { "" },
+                    badge: badge(dictation.private, false, false),
                     tag: Tag::of(dictation.saved_as),
                     faint: no_words,
                     has_sound: !dictation.audio.is_empty(),
@@ -1101,7 +1162,7 @@ impl TimelineModel {
             last: true,
             time: format!("{day}, {}", clock(found.started_at)),
             text: found.text.clone(),
-            badge: if found.private { "Private" } else { "" },
+            badge: badge(found.private, false, false),
             ..Row::default()
         }
     }
@@ -1192,8 +1253,8 @@ impl TimelineModel {
                             rule: true,
                             danger: false,
                         },
-                        MenuItem::new(Choice::Stay(Stay::Hours(1)), "For 1 hour"),
-                        MenuItem::new(Choice::Stay(Stay::Hours(2)), "For 2 hours"),
+                        MenuItem::new(Choice::Stay(Stay::OneHour), "For 1 hour"),
+                        MenuItem::new(Choice::Stay(Stay::TwoHours), "For 2 hours"),
                         MenuItem::new(Choice::Stay(Stay::UntilLocked), "Until I lock the PC"),
                     ]);
                 }

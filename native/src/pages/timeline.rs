@@ -576,6 +576,12 @@ impl TimelineController {
             (About::Guest, false) => Answer::StayPaused,
             (About::Call { .. }, true) => Answer::KeepListening,
             (About::Call { .. }, false) => Answer::PauseForThisCall,
+            (About::StillThere { .. }, true) => Answer::StillHere,
+            // "Pause now". The click alone has answered it: somebody is here.
+            (About::StillThere { .. }, false) => {
+                self.pause();
+                return;
+            }
         };
         self.control(move |engine| engine.answer(&asked, answer));
     }
