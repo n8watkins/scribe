@@ -516,6 +516,12 @@ fn the_days_of_a_shade_are_one_shape() {
     }
     assert_eq!(squares_drawn, map.cells.len());
 
+    // Halfway between two pixels, a hair to either side, is the same pixel.
+    for pitch in [10.499_999, 10.5, 10.500_001] {
+        let path = squares("01", 1, pitch, 8.0, 1.0);
+        assert!(path.starts_with("M1.6 10h"), "{path}");
+    }
+
     // The second week's Tuesday, 10 wide with corners of 2.
     let path = squares("000000000100", 1, 10.4, 10.0, 2.0);
     assert!(path.starts_with("M12.5 21h6a2 2 0 0 1 2 2v6"), "{path}");

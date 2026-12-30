@@ -101,11 +101,13 @@ export component HeatMap {
     property <length> above: 16px;
     property <length> pitch: max(4px, min((root.width - root.left) / (root.weeks - 0.185), (root.at-most - root.above) / 6.815));
     // A square's side, whole pixels of the screen, so all are alike; the
-    // squares stand on whole pixels too.
+    // squares stand on whole pixels too. The 0.01 (in `squares` as well)
+    // keeps a place halfway between two pixels from being one here and the
+    // other there.
     property <float> dot: max(0.5, Theme.device-scale);
     property <length> side: max(1px, floor(root.pitch * 0.815 / 1px * root.dot) * 1px / root.dot);
     pure function at(n: int) -> length {
-        return round(n * root.pitch / 1px * root.dot) * 1px / root.dot;
+        return round(n * root.pitch / 1px * root.dot - 0.01) * 1px / root.dot;
     }
     // A rectangle is drawn on whole pixels wherever it stands; a path is not.
     pure function on-pixel(place: length) -> length {

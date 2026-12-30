@@ -168,7 +168,7 @@ impl HeatMap {
 /// `side` wide, `pitch` apart, each on whole pixels of a screen with `dot`
 /// pixels to the unit (`at` in `ui/pages/stats/heat_map.slint`).
 pub fn squares(shades: &str, shade: u8, pitch: f32, side: f32, dot: f32) -> String {
-    let at = |n: usize| (n as f32 * pitch * dot).round() / dot;
+    let at = |n: usize| (n as f32 * pitch * dot - 0.01).round() / dot;
     let r = side * 0.2;
     let line = side - 2.0 * r;
     let square = format!(
