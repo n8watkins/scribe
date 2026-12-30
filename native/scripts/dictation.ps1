@@ -10,6 +10,14 @@
 #      waveform and the live text while recording, "Transcribed" with the
 #      words and Copy after it, gone once the confirmation is over; a click
 #      stops a dictation, Copy copies, a drag moves it and saves the spot.
+#   L  all-day listening's marks, with made-up states: nothing listens on a
+#      runner, and no shipped build shows any of this yet (scribe-core's
+#      PAGES_EXIST), so the test-only `e2e-audio` build is told what to show
+#      (`--show-listening=paused`). The on-screen mark takes no focus, says
+#      "Recording room" for ten seconds, takes a click and a drag, goes while
+#      a full-screen app is in front and is back in its place on the next
+#      start; the tray icon has a mark, its tooltip the words and its menu
+#      the lines for each state; and all of it goes when it is not set up.
 #   D  the dictation itself: the default speech model (Whisper Small, from
 #      SCRIBE_MODEL_DIR) transcribes a WAV clip that stands in for the
 #      microphone (the test-only `e2e-audio` build) and the words are pasted
@@ -55,6 +63,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $dataDir = Join-Path $work "data"
 $started = Get-Date
 $PILL_TITLE = "Scribe Pill"
+$MARK_TITLE = "Scribe Listening"
 # The flavor's name, which starts the tray icon's tooltip.
 $script:appName = "Scribe Dev"
 # What the clip says (app/e2e/windows/run.py, JFK_WORDS).
@@ -349,6 +358,20 @@ function Dump-Pill([string]$name) {
 
 function Watch-Foreground([IntPtr]$expected) { [Fg]::Start($expected) }
 function Stop-Watch { @([Fg]::Stop()) }
+
+# ---- the mark of all-day listening -----------------------------------------------
+function Mark { [W]::Find([uint32]$script:proc.Id, $MARK_TITLE) }
+function Mark-Shown { $h = Mark; $h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h) }
+function Mark-Rect { $r = New-Object W+RECT; [void][W]::GetWindowRect((Mark), [ref]$r); [ordered]@{ x = $r.L; y = $r.T; w = $r.R - $r.L; h = $r.B - $r.T } }
+function Mark-Names { @(foreach ($e in (All-Els (Mark))) { try { $e.Current.Name } catch {} }) }
+# The mark and a little of what is around it.
+function Shot-Mark([string]$name) {
+  $r = Mark-Rect
+  $bmp = [Px]::Grab($r.x - 12, $r.y - 12, $r.w + 24, $r.h + 24)
+  $bmp.Save((Join-Path $out "$name.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+}
+# Has the shell show a made-up state (`made_up_listening` in src/proof.rs).
+function Show-Listening([string]$word) { Second-Launch @("--show-listening=$word") }
 
 # ---- the tray --------------------------------------------------------------------
 $WM_USER_TRAYICON = 6002   # tray-icon's callback message (platform_impl/windows)
@@ -789,6 +812,138 @@ try {
     Check "M" "after" "Memory at idle again after three dictations, the pill made and hidden" (Verdict ($m.pillMade -and $null -ne $m.privateWorkingSetMb)) "private working set $($m.privateWorkingSetMb) MB, private bytes $($m.privateBytesMb) MB; pill made: $($m.pillMade); the speech engine apart: $(($m.speechProcesses | ForEach-Object { "$($_.name) $($_.privateWorkingSetMb) MB" }) -join ', ')"
   }
 
+  # ---- L: all-day listening's marks ------------------------------------------------
+  [void](Target-Front)
+  Try-Check "L" "opens" "The on-screen mark shows once listening is set up, says Recording room for ten seconds, and never takes the focus" {
+    $none = (Mark) -eq [IntPtr]::Zero
+    Watch-Foreground $form
+    Show-Listening "listening"
+    Wait-Until "the mark" { Mark-Shown } 15 | Out-Null
+    $t0 = Get-Date
+    Start-Sleep -Milliseconds 500
+    $wide = Mark-Rect
+    $names = Mark-Names
+    Shot-Mark "listening-mark-recording-room"
+    $ex = [W]::GetWindowLongPtr((Mark), -20).ToInt64()
+    $flags = [ordered]@{ toolWindow = (($ex -band 0x80) -ne 0); noActivate = (($ex -band 0x08000000) -ne 0); topmost = (($ex -band 0x8) -ne 0); appWindow = (($ex -band 0x40000) -ne 0) }
+    Wait-Until "the words to go" { (Mark-Rect).w -eq 32 } 20 | Out-Null
+    $after = ((Get-Date) - $t0).TotalSeconds
+    $small = Mark-Rect
+    $seen = Stop-Watch
+    # The words grow to the left: the mark's right edge stays.
+    $edge = ($wide.x + $wide.w) -eq ($small.x + $small.w)
+    $says = @($names | Where-Object { $_ -like "Listening since*" }).Count -gt 0
+    $ok = $none -and $wide.w -gt 90 -and $wide.h -eq 32 -and $small.h -eq 32 -and $edge -and $after -gt 8 -and $after -lt 12.5 -and $flags.toolWindow -and $flags.noActivate -and $flags.topmost -and -not $flags.appWindow -and $seen.Count -eq 0 -and $says
+    Check "L" "opens" "The on-screen mark shows once listening is set up, says Recording room for ten seconds, and never takes the focus" (Verdict $ok) ("no window before: {0}; {1}x{2} at {3},{4}, then {5}x{6} at {7},{8} after {9:n1} s; right edge kept: {10}; extended style 0x{11:x8}; it says to a screen reader: {12}; other windows seen in front: {13}" -f $none, $wide.w, $wide.h, $wide.x, $wide.y, $small.w, $small.h, $small.x, $small.y, $after, $edge, $ex, (($names | Where-Object { $_ }) -join ' / '), $seen.Count)
+  }
+  Try-Check "L" "click" "A click on the mark does what the state offers, and the focus stays" {
+    [void](Target-Front)
+    Show-Listening "paused"
+    Wait-Until "the paused mark" { (Mark-Names) -contains "Paused: Discord is using the microphone" } 10 | Out-Null
+    $r = Mark-Rect
+    $said = "The listening mark was clicked: Resume"
+    $before = Count-In (Shell-Log) $said
+    Click-At ($r.x + 16) ($r.y + 16)
+    Wait-Until "the click in the log" { (Count-In (Shell-Log) $said) -gt $before } 10 | Out-Null
+    $fgNow = [W]::GetForegroundWindow()
+    Check "L" "click" "A click on the mark does what the state offers, and the focus stays" (Verdict ($fgNow -eq $form)) "the log says '$said'; foreground still the stand-in app: $($fgNow -eq $form)"
+  }
+  Try-Check "L" "drag" "A drag moves the mark without clicking it, and the spot is saved" {
+    $r0 = Mark-Rect
+    $clicks = Count-In (Shell-Log) "The listening mark was clicked"
+    $sx = $r0.x + 16; $sy = $r0.y + 16
+    [K]::MouseTo($sx, $sy); Start-Sleep -Milliseconds 150
+    [K]::MouseButton($true); Start-Sleep -Milliseconds 80
+    for ($i = 1; $i -le 12; $i++) { [K]::MouseTo($sx - 10 * $i, $sy - 5 * $i); Start-Sleep -Milliseconds 40 }
+    Start-Sleep -Milliseconds 150
+    [K]::MouseButton($false); Start-Sleep -Milliseconds 300
+    $r1 = Mark-Rect
+    $saved = Wait-Until "the position saved" { if ((Shell-Log).Contains("Saved the listening mark's position $($r1.x),$($r1.y)")) { $true } } 10
+    $noClick = (Count-In (Shell-Log) "The listening mark was clicked") -eq $clicks
+    $fgNow = [W]::GetForegroundWindow()
+    $moved = ($r1.x -eq $r0.x - 120) -and ($r1.y -eq $r0.y - 60)
+    Check "L" "drag" "A drag moves the mark without clicking it, and the spot is saved" (Verdict ($moved -and $noClick -and $fgNow -eq $form)) "from $($r0.x),$($r0.y) to $($r1.x),$($r1.y) (moved by 120,60: $moved); no click: $noClick; saved: $saved; foreground still the stand-in app: $($fgNow -eq $form)"
+    $script:markAt = $r1
+  }
+  Try-Check "L" "full-screen" "The mark goes while a full-screen app is in front, and comes back" {
+    $file = Join-Path $work "full-screen.ps1"
+    Set-Content $file -Encoding utf8 @(
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$f = New-Object Windows.Forms.Form',
+      '$f.Text = "Scribe-full-screen-app"; $f.FormBorderStyle = "None"; $f.StartPosition = "Manual"',
+      '$f.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $f.BackColor = "DarkGreen"',
+      '[void]$f.ShowDialog()')
+    $game = Start-Process powershell -PassThru -ArgumentList @("-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", $file)
+    try {
+      $w = Wait-Until "the full-screen app" { $h = [W]::Find([uint32]$game.Id, "Scribe-full-screen-app"); if ($h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h)) { $h } } 60
+      Start-Sleep -Milliseconds 500
+      if ([W]::GetForegroundWindow() -ne $w) { Click-At 300 300 }
+      Wait-Until "the full-screen app in front" { [W]::GetForegroundWindow() -eq $w } 10 | Out-Null
+      Wait-Until "the mark to go" { -not (Mark-Shown) } 10 | Out-Null
+      # A new state brings nothing over the game.
+      Show-Listening "listening"
+      Start-Sleep -Seconds 2
+      $stays = -not (Mark-Shown)
+      Shot-Screen "full-screen-app"
+    } finally { if (-not $game.HasExited) { $game.Kill(); [void]$game.WaitForExit(5000) } }
+    [void](Target-Front)
+    Wait-Until "the mark to come back" { Mark-Shown } 10 | Out-Null
+    Check "L" "full-screen" "The mark goes while a full-screen app is in front, and comes back" (Verdict $stays) "hidden with the app in front, also after a new state: $stays; shown again once the stand-in app was in front (picture: screen-full-screen-app.png)"
+  }
+  Try-Check "L" "states" "Each state has its own mark on the screen and on the tray icon, and its words in the tooltip" {
+    $ok = $true; $evidence = @()
+    $states = [ordered]@{ Paused = "Paused: Discord is using the microphone"; Away = "Away: PC locked since 9:00 AM"; Answer = "Needs your answer: Discord is using the microphone"; Problem = "Not listening: no microphone works"; Listening = "Listening since 9:00 AM" }
+    foreach ($word in $states.Keys) {
+      $drawn = "with the mark $word"
+      $had = Count-In (Shell-Log) $drawn
+      Show-Listening $word.ToLowerInvariant()
+      Wait-Until "the tray icon $drawn" { (Count-In (Shell-Log) $drawn) -gt $had } 10 | Out-Null
+      Start-Sleep -Milliseconds 600
+      $name = $word.ToLowerInvariant()
+      Shot-Mark "listening-mark-$name"
+      $named = (Mark-Names) -contains $states[$word]
+      $b = Tray-Button
+      $tip = $b -and $b.name.Contains($states[$word])
+      if ($b) {
+        $bmp = [Px]::Grab($b.x, $b.y, $b.w, $b.h)
+        $bmp.Save((Join-Path $out "tray-icon-$name.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+      }
+      Close-Overflow
+      if (-not ($named -and $tip)) { $ok = $false }
+      $evidence += "${name}: the mark says it: $named, the tooltip: '$($b.name -replace "`r?`n", ' / ')'"
+    }
+    Check "L" "states" "Each state has its own mark on the screen and on the tray icon, and its words in the tooltip" (Verdict $ok) "$($evidence -join '; ') (pictures: listening-mark-*.png, tray-icon-*.png)"
+  }
+  Try-Check "L" "menu" "The tray menu starts with the state and listening's own lines, and dictation's eight items stay as they are" {
+    Show-Listening "paused"
+    Wait-Until "the paused mark" { (Mark-Names) -contains "Paused: Discord is using the microphone" } 10 | Out-Null
+    $menu = Open-TrayMenu
+    Start-Sleep -Milliseconds 400
+    $items = Menu-Items $menu
+    $names = @($items | ForEach-Object { $_.name })
+    $want = @("Paused: Discord is using the microphone", "Resume Listening", "More Listening", "Delete the last 10 minutes...", "Open Timeline") + $TRAY_ITEMS
+    # The menu with its submenu open, as a hand resting on the line opens it.
+    $more = $items | Where-Object { $_.name -eq "More Listening" } | Select-Object -First 1
+    if ($more) { [K]::MouseTo($more.x + 20, $more.y + [int]($more.h / 2)); Start-Sleep -Milliseconds 1200 }
+    Shot-Screen "tray-menu-listening"
+    # Esc closes the submenu first.
+    Close-Menu; Close-Menu; Close-Overflow
+    Check "L" "menu" "The tray menu starts with the state and listening's own lines, and dictation's eight items stay as they are" (Verdict (($names -join "|") -eq ($want -join "|"))) "the menu says: $($names -join ', ') (picture: screen-tray-menu-listening.png)"
+  }
+  Try-Check "L" "gone" "Without listening set up the mark, the tray icon's mark and the menu's lines are gone" {
+    Show-Listening "none"
+    Wait-Until "the mark to go" { -not (Mark-Shown) } 10 | Out-Null
+    $menu = Open-TrayMenu
+    Start-Sleep -Milliseconds 400
+    $names = @(Menu-Items $menu | ForEach-Object { $_.name })
+    Close-Menu; Close-Overflow
+    $b = Tray-Button; Close-Overflow
+    $plain = $b -and -not $b.name.Contains("Paused")
+    $drawn = [regex]::Matches((Shell-Log), "Drew the tray icon for [^\r\n]*")
+    $last = $drawn[$drawn.Count - 1].Value
+    Check "L" "gone" "Without listening set up the mark, the tray icon's mark and the menu's lines are gone" (Verdict ((($names -join "|") -eq ($TRAY_ITEMS -join "|")) -and $plain -and -not $last.Contains("with the mark"))) "the mark is hidden; the menu says: $($names -join ', '); the tooltip: '$($b.name -replace "`r?`n", ' / ')'; the last icon drawn: '$last'"
+  }
+
   # ---- T: the menu's dictation and window items ----------------------------------
   $before = Count-In (Shell-Log) $CLIP_FINISHED
   Try-Check "T" "start-stop" "Start Dictation and Stop Dictation from the tray menu" {
@@ -917,8 +1072,17 @@ try {
     Wait-Until "the dictation to end" { $s = Status; $s -eq "Idle" -or $s -eq "Ready" } 120 | Out-Null
     $ok = ($r.x -eq $script:draggedTo.x) -and $said.Contains("its saved position")
     Check "P" "saved" "The next start puts the pill where it was dragged" (Verdict $ok) "dragged to $($script:draggedTo.x),$($script:draggedTo.y); shown at $($r.x),$($r.y) (the text layout's height differs, so the top edge may too); the log says it used the saved position: $($said.Contains('its saved position'))"
-    Invoke-TrayItem "Quit"
-    [void]$script:proc.WaitForExit(30000)
+  }
+  Try-Check "L" "saved" "The next start puts the mark where it was dragged" {
+    if (-not $script:markAt) { Check "L" "saved" "The next start puts the mark where it was dragged" "not-run" "the drag check did not finish"; return }
+    if ($script:proc.HasExited) { Start-Shell @("--minimized") }
+    Show-Listening "paused"
+    Wait-Until "the mark" { Mark-Shown } 15 | Out-Null
+    $r = Mark-Rect
+    Check "L" "saved" "The next start puts the mark where it was dragged" (Verdict ($r.x -eq $script:markAt.x -and $r.y -eq $script:markAt.y -and $r.w -eq 32)) "dragged to $($script:markAt.x),$($script:markAt.y); shown at $($r.x),$($r.y) ($($r.w)x$($r.h))"
+  }
+  if (-not $script:proc.HasExited) {
+    try { Invoke-TrayItem "Quit"; [void]$script:proc.WaitForExit(30000) } catch { Note "the second run was not quit from its menu: $($_.Exception.Message)" }
   }
   Copy-Logs "second-run"
 }

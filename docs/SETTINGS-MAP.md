@@ -188,8 +188,18 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   - Another app that has the microphone closes it too, until everyone agreed or the app is done (`ambient/calls.rs`, `platform/windows/mic_users.rs`).
     What was heard since the app opened it is erased unless everyone agreed.
     Scribe's own dictation is never such an app.
-  - "Someone's here" closes it until everyone said yes, also over a restart.
+  - "Pause for a guest" closes it until everyone said yes, also over a restart.
 - The old Tauri app never opens it.
+
+### Show the listening mark (`showListeningMark`), its place (`listeningMarkX`, `listeningMarkY`)
+
+- Connects to: the mark on the screen (`native/src/mark_window.rs`).
+- Not there yet: the switch has no page until the settings page of all-day listening exists, and nothing shows the mark while `PAGES_EXIST` is off.
+- Off or unavailable: without listening set up there is no mark, whatever this says.
+  Off hides only the mark on the screen; the tray icon's own mark and words stay.
+- Implications:
+  - The place is where the user dragged the mark, in physical pixels; without one it is left of the pill's own first place.
+  - A monitor that is gone loses nothing: the mark goes back to its saved place once the monitor is there again.
 
 ### All-day listening and Delete the last 10 minutes (`hotkeys.toggleListening`, `hotkeys.deleteLastMinutes`)
 
