@@ -20,5 +20,9 @@
     <string name="widget_record">Record a note</string>
     <string name="widget_stop">Stop and save</string>
     <string name="widget_allow">Allow the microphone</string>
+    <string name="widget_record_short">Record</string>
+    <string name="widget_stop_short">Stop</string>
+    <string name="widget_set_up">Set up</string>
+    <string name="widget_allow_hint">Scribe needs the microphone.</string>
     <string name="widget_hint">Tap, speak, tap again.</string>
 </resources>

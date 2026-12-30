@@ -305,9 +305,10 @@ private fun Buttons(entry: Entry, actions: NoteActions, onDelete: () -> Unit) {
 
 @Composable
 private fun Action(icon: Int, name: String, onClick: () -> Unit) {
-    FilledTonalButton(onClick, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
+    // Narrow enough for the four of them to fit beside each other on a phone.
+    FilledTonalButton(onClick, contentPadding = PaddingValues(start = 12.dp, end = 14.dp)) {
         Glyph(icon, size = 18.dp)
-        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+        Spacer(Modifier.width(6.dp))
         Text(name)
     }
 }

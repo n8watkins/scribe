@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- For one row of the home screen: the whole widget is the button. -->
+<!-- For one row of the home screen: the whole widget is the button. The launcher rounds the view with the id background. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_button_small"
     android:clipToOutline="true"
-    android:theme="@style/Theme.Scribe.Widget">
+    android:theme="@style/Theme.Scribe.Widget"
+    tools:ignore="UselessParent"
+    tools:targetApi="31">
 
     <LinearLayout
         android:id="@+id/widget_button"
@@ -36,7 +39,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="@string/widget_record"
+                android:text="@string/widget_record_short"
                 android:textColor="@color/widget_on_accent"
                 android:textSize="14sp"
                 android:textStyle="bold" />

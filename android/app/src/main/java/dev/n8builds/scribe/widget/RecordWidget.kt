@@ -30,7 +30,15 @@ class RecordWidget : AppWidgetProvider() {
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
         refresh(context)
 
-    enum class Look { READY, RECORDING, NEEDS_PERMISSION }
+    /**
+     * [short] is for one row of the home screen, where the whole [label] has no room, and [spoken] for a screen reader.
+     * The [hint] is above the button of the large one, where the bars are while it records.
+     */
+    enum class Look(val label: Int, val short: Int, val spoken: Int, val hint: Int) {
+        READY(R.string.widget_record, R.string.widget_record_short, R.string.widget_record, R.string.widget_hint),
+        RECORDING(R.string.widget_stop, R.string.widget_stop_short, R.string.widget_stop, R.string.widget_hint),
+        NEEDS_PERMISSION(R.string.widget_set_up, R.string.widget_set_up, R.string.widget_allow, R.string.widget_allow_hint),
+    }
 
     companion object {
         fun refresh(context: Context) {
@@ -62,20 +70,15 @@ class RecordWidget : AppWidgetProvider() {
         internal fun views(context: Context, layout: Int, look: Look, startedAt: Long) =
             RemoteViews(context.packageName, layout).apply {
                 val recording = look == Look.RECORDING
-                val label = context.getString(
-                    when (look) {
-                        Look.READY -> R.string.widget_record
-                        Look.RECORDING -> R.string.widget_stop
-                        Look.NEEDS_PERMISSION -> R.string.widget_allow
-                    },
-                )
-                setTextViewText(R.id.widget_label, label)
-                setContentDescription(R.id.widget_button, label)
+                val large = layout == R.layout.widget_large
+                setTextViewText(R.id.widget_label, context.getString(if (large) look.label else look.short))
+                setContentDescription(R.id.widget_button, context.getString(look.spoken))
                 setImageViewResource(R.id.widget_icon, if (recording) R.drawable.ic_square else R.drawable.ic_mic)
                 setViewVisibility(R.id.widget_time, if (recording) View.VISIBLE else View.GONE)
                 setChronometer(R.id.widget_time, startedAt, null, recording)
-                if (layout == R.layout.widget_large) {
+                if (large) {
                     setViewVisibility(R.id.widget_bars, if (recording) View.VISIBLE else View.GONE)
+                    setTextViewText(R.id.widget_hint, context.getString(look.hint))
                     setViewVisibility(R.id.widget_hint, if (recording) View.GONE else View.VISIBLE)
                     setOnClickPendingIntent(R.id.widget_head, openApp(context))
                 }

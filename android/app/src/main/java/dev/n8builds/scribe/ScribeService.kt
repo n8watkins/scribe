@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -210,6 +211,7 @@ class ScribeService : Service() {
     }
 
     /** Android 15 and later: the `dataSync` hours of the day are used up. */
+    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "Android's time for work in the background is used up")
         cancelWork()

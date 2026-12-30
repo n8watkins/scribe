@@ -18,7 +18,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -27,7 +26,6 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -136,36 +134,34 @@ class MainActivity : ComponentActivity() {
         // Here and not in the list's screen, so that it is still where it was after a note was opened.
         val list = rememberLazyListState()
         BackHandler(place.parent != null) { main.back() }
-        Surface(Modifier.fillMaxSize()) {
-            Box {
-                when (place) {
-                    Place.Notes -> {
-                        val state by main.notes.collectAsStateWithLifecycle()
-                        NotesScreen(state, notesActions, list)
-                    }
-                    is Place.Note -> {
-                        val state by main.note.collectAsStateWithLifecycle()
-                        state?.let { NoteScreen(it, noteActions) }
-                    }
-                    Place.Settings -> {
-                        val state by main.settings.collectAsStateWithLifecycle()
-                        SettingsScreen(state, settingsActions)
-                    }
-                    Place.SpeedTest -> {
-                        val state by speedTest.state.collectAsStateWithLifecycle()
-                        SpeedTestScreen(state, speedTestActions, main::back)
-                    }
-                    Place.About -> AboutScreen(BuildConfig.VERSION_NAME, main::back)
+        Box {
+            when (place) {
+                Place.Notes -> {
+                    val state by main.notes.collectAsStateWithLifecycle()
+                    NotesScreen(state, notesActions, list)
                 }
-                SnackbarHost(
-                    snackbar,
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        // Above the record button.
-                        .padding(bottom = if (place == Place.Notes) 92.dp else 8.dp),
-                )
+                is Place.Note -> {
+                    val state by main.note.collectAsStateWithLifecycle()
+                    state?.let { NoteScreen(it, noteActions) }
+                }
+                Place.Settings -> {
+                    val state by main.settings.collectAsStateWithLifecycle()
+                    SettingsScreen(state, settingsActions)
+                }
+                Place.SpeedTest -> {
+                    val state by speedTest.state.collectAsStateWithLifecycle()
+                    SpeedTestScreen(state, speedTestActions, main::back)
+                }
+                Place.About -> AboutScreen(BuildConfig.VERSION_NAME, main::back)
             }
+            SnackbarHost(
+                snackbar,
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    // Above the record button.
+                    .padding(bottom = if (place == Place.Notes) 92.dp else 8.dp),
+            )
         }
         LaunchedEffect(notice) {
             when (val now = notice) {

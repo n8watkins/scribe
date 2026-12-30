@@ -2,13 +2,16 @@ package dev.n8builds.scribe.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -93,7 +96,10 @@ private val ScribeType = Typography().run {
 
 @Composable
 fun ScribeTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    MaterialTheme(if (dark) Midnight else Pewter, shapes = ScribeShapes, typography = ScribeType, content = content)
+    MaterialTheme(if (dark) Midnight else Pewter, shapes = ScribeShapes, typography = ScribeType) {
+        // It also gives all text its color.
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content)
+    }
 }
 
 /** The thin line around the PC app's cards. */

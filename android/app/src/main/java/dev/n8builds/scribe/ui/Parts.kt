@@ -39,8 +39,8 @@ import dev.n8builds.scribe.models.SpeechModel
 val WIDEST = 640.dp
 
 @Composable
-fun Glyph(@DrawableRes icon: Int, name: String? = null, size: Dp = 20.dp, modifier: Modifier = Modifier) {
-    Icon(painterResource(icon), name, modifier.size(size))
+fun Glyph(@DrawableRes icon: Int, name: String? = null, size: Dp = 20.dp) {
+    Icon(painterResource(icon), name, Modifier.size(size))
 }
 
 /** The line at the top of every screen, below the phone's own. */
@@ -105,6 +105,8 @@ fun DownloadProgress(model: SpeechModel, bytes: Long, modifier: Modifier = Modif
 fun Question(title: String, text: String, yes: String, no: String = "Cancel", onYes: () -> Unit, onNo: () -> Unit, onDismiss: () -> Unit = onNo) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        // Never from one edge of the phone to the other.
+        modifier = Modifier.padding(horizontal = 16.dp),
         title = { Text(title) },
         text = { Text(text) },
         confirmButton = { TextButton(onYes) { Text(yes) } },
