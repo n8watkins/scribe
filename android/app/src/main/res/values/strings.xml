@@ -1,8 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Scribe</string>
+
     <string name="recording_channel">Recording</string>
     <string name="recording_title">Scribe is recording</string>
     <string name="recording_text">The sound stays on this phone.</string>
-    <string name="recording_stop">Stop</string>
+    <string name="recording_stop">Stop and save</string>
+    <string name="recording_not_allowed">Android did not allow the recording. Open Scribe and try again.</string>
+    <string name="recording_not_saved">The recording could not be saved. Is the phone full?</string>
+    <string name="no_microphone_permission">Scribe needs the microphone permission to record.</string>
+
+    <string name="work_channel">Writing notes and downloads</string>
+    <string name="writing_title">Writing your note down</string>
+    <string name="downloading_title">Downloading %1$s</string>
+    <string name="stop">Stop</string>
+
+    <string name="widget_name">Record a note</string>
+    <string name="widget_about">One tap records, the next one saves. Scribe stays closed.</string>
+    <string name="widget_record">Record a note</string>
+    <string name="widget_stop">Stop and save</string>
+    <string name="widget_allow">Allow the microphone</string>
+    <string name="widget_hint">Tap, speak, tap again.</string>
 </resources>

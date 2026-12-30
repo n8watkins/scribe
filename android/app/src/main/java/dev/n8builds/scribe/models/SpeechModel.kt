@@ -1,5 +1,11 @@
 package dev.n8builds.scribe.models
 
+/**
+ * The model that writes notes until the owner picks another one in Settings: the id of one of [SPEECH_MODELS].
+ * The speed test on his phone decides whether it stays this one. Nothing else has to change with it.
+ */
+const val DEFAULT_MODEL = "parakeet-v3-int8"
+
 enum class Role { ENCODER, DECODER, JOINER, WEIGHTS, TOKENS }
 
 /** One file of a model, with the exact size and SHA-256 it must have to be used. */

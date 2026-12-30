@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Midnight, Scribe's dark theme (native/ui/kit/theme.slint). -->
+<resources>
+    <color name="window">#070B14</color>
+    <color name="widget_background">#0D1320</color>
+    <color name="widget_border">#2E94A3B8</color>
+    <color name="widget_text">#F8FAFC</color>
+    <color name="widget_muted">#94A3B8</color>
+    <color name="widget_accent">#22D3EE</color>
+    <color name="widget_bars">#38BDF8</color>
+    <color name="widget_on_accent">#06111F</color>
+</resources>
