@@ -27,6 +27,8 @@
 //!   disabled for the rest of the session; a model/language change re-enables
 //!   it.
 
+mod background;
+
 use std::{
     fs,
     net::TcpListener,
@@ -327,6 +329,8 @@ struct Shared {
     /// Whether a background load first runs the GPU probe
     /// ([`PROBE_GPU_BEFORE_LOAD`]; tests turn it on everywhere).
     probe_gpu_before_load: bool,
+    /// Text for all-day listening, which makes room for everything else.
+    background: background::Background,
 }
 
 /// Only Windows runs the GPU probe (the bundled whisper-cli loads a model to
@@ -437,6 +441,7 @@ impl WarmTranscriber {
                 shutting_down: AtomicBool::new(false),
                 processes: Mutex::new(Vec::new()),
                 probe_gpu_before_load,
+                background: background::Background::default(),
             }),
         };
         transcriber.start_watchdog(watchdog_interval);
@@ -615,7 +620,7 @@ impl WarmTranscriber {
     /// switch is on, loaded again afterwards.
     pub fn run_exclusive<T>(&self, work: impl FnOnce() -> T) -> T {
         let result = {
-            let mut inner = lock(&self.inner);
+            let mut inner = self.engine();
             self.unload_locked(&mut inner);
             work()
         };
@@ -657,6 +662,12 @@ impl WarmTranscriber {
         Some(work())
     }
 
+    /// The engine, for a dictation or a file: a phrase of all-day listening
+    /// makes room.
+    fn engine(&self) -> MutexGuard<'_, Inner> {
+        self.shared.background.go_first(&self.inner)
+    }
+
     fn unload_locked(&self, inner: &mut Inner) {
         if inner.slot.unload() {
             self.shared.after_unload();
@@ -695,7 +706,7 @@ impl WarmTranscriber {
         // losing the dictation. WS5.
         // After quitting began (it may have just stopped the server under a
         // request), no whisper-cli run starts: it would load the model again.
-        let mut inner = lock(&self.inner);
+        let mut inner = self.engine();
         if self.shared.quitting() {
             return Err(quitting_error());
         }
@@ -752,7 +763,7 @@ impl WarmTranscriber {
             Some(cpu) => EngineConfig::for_request(&cpu),
             None => first.clone(),
         };
-        let mut inner = lock(&self.inner);
+        let mut inner = self.engine();
         let started = Instant::now();
         let mut last_error = String::new();
         for (attempt, config) in [first, retry].iter().enumerate() {
@@ -857,7 +868,7 @@ impl WarmTranscriber {
         }
 
         let desired = EngineConfig::for_request(request);
-        let mut inner = lock(&self.inner);
+        let mut inner = self.engine();
 
         // A model (or language) change resets the failure policy.
         if inner.last_config.as_ref() != Some(&desired) {
@@ -1403,14 +1414,24 @@ fn load(
 /// The engine configuration the current settings ask for, or None when no
 /// downloaded model is selected.
 fn desired_config(shared: &Shared, settings: &AppSettings) -> Option<EngineConfig> {
+    selected_request(shared, settings).map(|request| EngineConfig::for_request(&request))
+}
+
+/// A request without audio, as the current settings ask for it, or None when
+/// no downloaded model is selected.
+fn selected_request(shared: &Shared, settings: &AppSettings) -> Option<WhisperRequest> {
     let host = shared.host.as_deref()?;
     let state = shared.backend.as_ref()?;
     let (model_id, model_path) = {
         let db = state.db().ok()?;
         crate::model_manager::selected_model_path(host, &db).ok()?
     };
-    let request = WhisperRequest::for_settings(&model_id, model_path, PathBuf::new(), settings);
-    Some(EngineConfig::for_request(&request))
+    Some(WhisperRequest::for_settings(
+        &model_id,
+        model_path,
+        PathBuf::new(),
+        settings,
+    ))
 }
 
 fn current_settings(shared: &Shared) -> Option<AppSettings> {

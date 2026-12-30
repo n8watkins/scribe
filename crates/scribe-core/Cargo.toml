@@ -46,6 +46,10 @@ hound = "3.5"
 # PulseAudio and PipeWire through their ALSA plugins), Core Audio on macOS.
 cpal = "0.15"
 rubato = "0.15"
+# All-day listening (src/ambient): it records, keeps and orders what is said
+# in the room, apart from dictation. It brings libopus (BSD-3-Clause), whose
+# license ships in app/src-tauri/resources/THIRD-PARTY-NOTICES.txt.
+scribe-ambient = { path = "../scribe-ambient" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "multipart"] }
 # Runs a model download so that Cancel ends it at once, whatever the server
 # does (src/model_manager.rs). Already in the tree: reqwest runs on it.

@@ -380,6 +380,9 @@ pub fn start_with(host: Arc<NativeHost>, options: StartOptions) -> Result<Core, 
     let copy = name_of_this_copy(&host);
     core.assistants().start(&core, &copy);
     host.state().set_assistant_copy(copy);
+    // All-day listening. Does nothing until its setup was completed, which no
+    // page offers yet.
+    core.listening().start(&core);
 
     log::info!("Scribe setup complete (native shell)");
     Ok(core)

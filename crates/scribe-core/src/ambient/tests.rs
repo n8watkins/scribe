@@ -1,0 +1,590 @@
+//! All-day listening in a whole engine: the real recording paths, database
+//! and threads. Only the microphones, the voice detector and the speech
+//! engine are made up.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::AtomicUsize,
+    time::Instant,
+};
+
+use chrono::{DateTime, Utc};
+use scribe_ambient::{
+    audio::{Input, InputError, OpenInput, Scorer, Sink, Time, WINDOW},
+    store::{AmbientStore, SavedAs, Timeline},
+    App, NoText, Phrase, Said, Speech, Stop, Turned,
+};
+
+use super::{app::Scribe, *};
+use crate::{
+    app_state::AppStatus,
+    core::test_core::TestCore,
+    dictation_worker::{submit, Intent},
+    note_sync::NoteSyncWorker,
+};
+
+const RATE: usize = 16_000;
+
+/// A room with a microphone of its own for listening.
+#[derive(Default)]
+struct Room {
+    open: Mutex<Option<Sink>>,
+    /// How often the microphone was opened, a detector was loaded and a
+    /// phrase was transcribed.
+    opened: AtomicUsize,
+    loaded: AtomicUsize,
+    transcribed: AtomicUsize,
+}
+
+struct RoomMicrophone(Arc<Room>);
+
+struct Closer(Arc<Room>);
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        *lock(&self.0.open) = None;
+    }
+}
+
+impl Input for RoomMicrophone {
+    fn open(&mut self, sink: Sink) -> Result<OpenInput, InputError> {
+        self.0.opened.fetch_add(1, Ordering::SeqCst);
+        *lock(&self.0.open) = Some(sink);
+        Ok(OpenInput {
+            rate: RATE as u32,
+            stream: Box::new(Closer(Arc::clone(&self.0))),
+        })
+    }
+
+    fn muted(&self) -> Option<bool> {
+        Some(false)
+    }
+}
+
+/// Loud is a voice.
+struct ByLoudness;
+
+impl Scorer for ByLoudness {
+    fn score(&mut self, window: &[f32; WINDOW]) -> f32 {
+        let loud = window.iter().any(|sample| sample.abs() > 0.05);
+        if loud {
+            0.9
+        } else {
+            0.05
+        }
+    }
+
+    fn reset(&mut self) {}
+}
+
+struct RoomSpeech(Arc<Room>);
+
+impl Speech for RoomSpeech {
+    fn transcribe(&self, _: &Phrase<'_>, stop: &Stop) -> Result<Said, NoText> {
+        if stop.asked() {
+            return Err(NoText::NotNow);
+        }
+        self.0.transcribed.fetch_add(1, Ordering::SeqCst);
+        Ok(Said::Text("said in the room".into()))
+    }
+
+    fn step_aside(&self) {}
+}
+
+impl Room {
+    fn devices(self: &Arc<Self>) -> Devices {
+        let (microphone, detector) = (Arc::clone(self), Arc::clone(self));
+        Devices {
+            microphone: Arc::new(move || Box::new(RoomMicrophone(Arc::clone(&microphone)))),
+            load_voice_detector: Arc::new(move || {
+                detector.loaded.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(|| Box::new(ByLoudness)))
+            }),
+            speech: Arc::new(RoomSpeech(Arc::clone(self))),
+        }
+    }
+
+    /// Sound in the room, as long as it takes.
+    fn sounds(&self, loud: bool, seconds: f64) {
+        let level = if loud { 0.3 } else { 0.001 };
+        for piece in 0..(seconds * 100.0) as usize {
+            let sound = (0..RATE / 100)
+                .map(|at| if (at + piece) % 2 == 0 { level } else { -level })
+                .collect();
+            let sink = lock(&self.open).clone();
+            if let Some(sink) = sink {
+                sink.sound(sound, Duration::ZERO);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+struct Bench {
+    test: TestCore,
+    room: Arc<Room>,
+}
+
+impl Bench {
+    /// Dictation records from a clip, and pastes nothing.
+    fn new() -> Self {
+        let test = TestCore::with_real_dictation();
+        let backend = test.core.backend();
+        let clip = test.dir.path().join("microphone.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE as u32,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&clip, spec).unwrap();
+        for at in 0..RATE * 30 {
+            let tone = (at as f32 * 220.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.3;
+            writer.write_sample((tone * 32_767.0) as i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        backend.audio().unwrap().test_clip = Some(clip);
+        let model = crate::models::catalog_model(crate::models::DEFAULT_MODEL_ID).unwrap();
+        let models = crate::model_manager::models_dir(test.core.host().as_ref());
+        fs::create_dir_all(&models).unwrap();
+        fs::write(models.join(model.filename), b"not a model").unwrap();
+        *backend.test_voice_detector.lock().unwrap() = Some(Ok(Duration::from_secs(1)));
+        let bench = Self {
+            test,
+            room: Arc::default(),
+        };
+        bench.change_settings(|settings| {
+            settings.output_mode = crate::settings::OutputMode::SaveOnly;
+            settings.incremental_transcription_enabled = false;
+        });
+        bench
+    }
+
+    fn core(&self) -> &Core {
+        &self.test.core
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&mut AppSettings)) {
+        let db = self.core().backend().db().unwrap();
+        let mut settings = db.get_settings().unwrap();
+        change(&mut settings);
+        db.save_settings(&settings).unwrap();
+    }
+
+    fn folder(&self) -> PathBuf {
+        super::folder(self.core().paths())
+    }
+
+    fn status(&self) -> AppStatus {
+        self.core().backend().app_state().unwrap().status().clone()
+    }
+
+    /// Starts a dictation and gives its session.
+    fn start(&self, intent: Intent) -> String {
+        submit(self.core(), intent);
+        until("it records", || self.status() == AppStatus::Recording);
+        let audio = self.core().backend().audio().unwrap();
+        audio.active_session_id().unwrap().to_string()
+    }
+
+    fn end(&self, intent: Intent) {
+        submit(self.core(), intent);
+        until("it is done", || {
+            !matches!(
+                self.status(),
+                AppStatus::Recording | AppStatus::Stopping | AppStatus::Transcribing
+            ) && !self.core().dictation_worker().has_work()
+        });
+    }
+
+    /// A dictation of `text`, meanwhile doing something.
+    fn dictate(&self, intent: Intent, text: &str, meanwhile: impl FnOnce(&str)) -> String {
+        let session = self.start(intent);
+        self.core()
+            .backend()
+            .incremental()
+            .insert_finished(&session, text);
+        thread::sleep(Duration::from_millis(500));
+        meanwhile(&session);
+        self.end(Intent::Toggle);
+        session
+    }
+
+    fn listen(&self) {
+        self.change_settings(|settings| settings.listening_set_up = true);
+        let listening = self.core().listening();
+        listening.start_with(self.core(), self.room.devices());
+        until("the engine is open", || listening.status().is_some());
+    }
+
+    fn timeline(&self) -> Timeline {
+        read(&self.folder())
+    }
+
+    /// The text of the newest dictation in History.
+    fn last_text(&self) -> String {
+        let db = self.core().backend().db().unwrap();
+        db.get_last_transcript().unwrap().unwrap().text
+    }
+}
+
+fn read(folder: &Path) -> Timeline {
+    let store = AmbientStore::open(folder).unwrap();
+    let tomorrow = Utc::now() + chrono::Duration::days(1);
+    store.read(DateTime::UNIX_EPOCH, tomorrow).unwrap()
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let patience = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < patience, "never: {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Everybody, today: a start, a dictation, a changed microphone, the key and a
+/// quit leave no trace of listening. In a process of its own, so that every
+/// thread there is belongs to it.
+#[test]
+fn without_the_setup_nothing_of_it_exists() {
+    const ALONE: &str = "SCRIBE_TEST_LISTENING_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "ambient::tests::without_the_setup_nothing_of_it_exists";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    }
+    let bench = Bench::new();
+    let core = bench.core();
+    let nothing = |when: &str| {
+        assert!(!bench.folder().exists(), "{when}: a folder");
+        assert!(lock(&core.listening().0).open.is_none(), "{when}: open");
+        assert!(core.listening().status().is_none(), "{when}: a status");
+        assert!(!core.backend().reports().listened_to(), "{when}: reports");
+        for count in [&bench.room.opened, &bench.room.loaded] {
+            assert_eq!(count.load(Ordering::SeqCst), 0, "{when}: devices");
+        }
+        #[cfg(target_os = "linux")]
+        for task in fs::read_dir("/proc/self/task").unwrap().flatten() {
+            let name = fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+            // The test's own thread has the test's name.
+            let own = name.trim_end().starts_with("ambient::");
+            assert!(own || !name.contains("ambient"), "{when}: thread {name}");
+        }
+    };
+    core.listening().start_with(core, bench.room.devices());
+    nothing("after the start");
+    bench.dictate(Intent::Toggle, "Turn left at the light.", |_| {
+        nothing("while dictating");
+    });
+    assert_eq!(bench.last_text(), "Turn left at the light.");
+    let patch = serde_json::json!({ "selectedMicId": "another" });
+    crate::settings_store::patch_settings_now(core, patch.as_object().unwrap()).unwrap();
+    core.listening().toggle();
+    nothing("after a dictation, a setting and the key");
+    core.shutdown();
+    nothing("after the quit");
+}
+
+/// Every way a recording can end is reported, in order, with what became of
+/// it.
+#[test]
+fn every_ending_is_reported_in_order() {
+    let bench = Bench::new();
+    let core = bench.core();
+    let backend = core.backend();
+    let reports = backend.reports().connect();
+    let scribe = scribe(&bench);
+    // What the reports since the last call say, all of them of `session`.
+    let told = |session: &str| {
+        let mut last = Time(0);
+        let mut told = Vec::new();
+        for report in reports.try_iter() {
+            let (name, said) = match report {
+                Report::Began { session, at } => {
+                    last = at;
+                    (session, "began".to_string())
+                }
+                Report::Ended { session, at } => {
+                    assert!(at >= last, "it ended before it began");
+                    (session, "ended".to_string())
+                }
+                Report::Settled { session } => {
+                    let became = match scribe.dictation(&session) {
+                        Dictated::Underway => "underway".to_string(),
+                        Dictated::Gone => "gone".to_string(),
+                        Dictated::Saved(saved) => {
+                            assert!(saved.started_at.to_utc() <= saved.ended_at);
+                            format!("{:?}: {}", saved.saved_as, saved.text)
+                        }
+                    };
+                    (session, became)
+                }
+            };
+            assert_eq!(name.split('@').next(), Some(session));
+            told.push(said);
+        }
+        told
+    };
+
+    let session = bench.dictate(Intent::Toggle, "One.", |_| {});
+    assert_eq!(told(&session), ["began", "ended", "Text: One."]);
+    let session = bench.dictate(Intent::ToggleNote, "Two.", |_| {});
+    assert_eq!(told(&session), ["began", "ended", "Note: Two."]);
+    // The output step marks it; a test pastes nothing (`pasted_as_audio`).
+    let session = bench.dictate(Intent::Toggle, "Three.", |session| {
+        backend.reports().pasted_audio(session);
+    });
+    assert_eq!(told(&session), ["began", "ended", "Audio: Three."]);
+
+    let gone = ["began", "ended", "gone"];
+    let session = bench.start(Intent::Toggle);
+    thread::sleep(Duration::from_millis(400));
+    bench.end(Intent::Cancel);
+    assert_eq!(told(&session), gone, "cancelled");
+
+    bench.change_settings(|settings| settings.min_recording_ms = 5_000);
+    let session = bench.start(Intent::Toggle);
+    bench.end(Intent::Toggle);
+    assert_eq!(told(&session), gone, "too short");
+    bench.change_settings(|settings| settings.min_recording_ms = 300);
+
+    // No speech engine: the transcription fails.
+    let session = bench.start(Intent::Toggle);
+    thread::sleep(Duration::from_millis(500));
+    bench.end(Intent::Toggle);
+    assert_eq!(told(&session), gone, "failed");
+
+    // The thread that records dies, and no window is ever told of a stop.
+    let stops = || {
+        let events = bench.test.host.events();
+        let stops = events
+            .iter()
+            .filter(|event| event.name() == "audio://recording-stopped");
+        stops.count()
+    };
+    let before = stops();
+    let session = bench.start(Intent::Toggle);
+    backend.audio().unwrap().kill_worker();
+    bench.end(Intent::Toggle);
+    assert_eq!(told(&session), gone, "the worker died");
+    assert_eq!(stops(), before);
+
+    // Nothing heard, and "Transcribe anyway" later, under a session of its
+    // own that was never announced. The time is that of the recording.
+    *backend.test_voice_detector.lock().unwrap() = Some(Ok(Duration::ZERO));
+    let from = Utc::now();
+    let session = bench.dictate(Intent::Toggle, "Thank you.", |_| {});
+    let to = Utc::now();
+    assert_eq!(told(&session), gone, "nothing heard");
+    thread::sleep(Duration::from_millis(50));
+    let later = format!("{}later", crate::recording_file::COPY_PREFIX);
+    backend.incremental().insert_finished(&later, "Four.");
+    crate::dictation::transcribe_nothing_heard_as(core, later.clone()).unwrap();
+    assert_eq!(told(&later), ["Text: Four."]);
+    let Dictated::Saved(anyway) = scribe.dictation(&later) else {
+        panic!("it was saved");
+    };
+    assert!(anyway.started_at >= from && anyway.ended_at <= to);
+
+    // With History off there is no entry it could belong to.
+    *backend.test_voice_detector.lock().unwrap() = Some(Ok(Duration::from_secs(1)));
+    bench.change_settings(|settings| settings.history_enabled = false);
+    let session = bench.dictate(Intent::Toggle, "Five.", |_| {});
+    assert_eq!(told(&session), gone, "History is off");
+    bench.change_settings(|settings| settings.history_enabled = true);
+
+    // Testing the microphone is no dictation.
+    crate::audio::record_test_clip(core, Some(400)).unwrap();
+    assert!(reports.is_empty());
+
+    // Scribe quits in the middle.
+    let session = bench.start(Intent::Toggle);
+    core.shutdown();
+    assert_eq!(told(&session), gone, "discarded at the quit");
+}
+
+fn scribe(bench: &Bench) -> Scribe {
+    let devices = bench.room.devices();
+    Scribe {
+        host: bench.core().host().clone(),
+        backend: bench.core().backend().clone(),
+        set_up: Arc::new(AtomicBool::new(true)),
+        microphone: devices.microphone,
+        voice_detector: Box::new(|| Box::new(ByLoudness)),
+    }
+}
+
+/// After a crash nothing is left of the session but its name, and that finds
+/// the dictation, if it was saved.
+#[test]
+fn the_name_of_a_recording_finds_it_after_a_crash() {
+    let bench = Bench::new();
+    let backend = bench.core().backend();
+    let reports = backend.reports().connect();
+    let began = || {
+        let mut names = reports.try_iter().filter_map(|report| match report {
+            Report::Began { session, .. } => Some(session),
+            _ => None,
+        });
+        names.next().expect("it began")
+    };
+    bench.dictate(Intent::ToggleNote, "Before the crash.", |_| {});
+    let saved = began();
+    let _ = reports.try_iter().count();
+    bench.start(Intent::Toggle);
+    bench.end(Intent::Cancel);
+    let lost = began();
+
+    // Another run knows neither.
+    let _reports = backend.reports().connect();
+    let scribe = scribe(&bench);
+    let Dictated::Saved(found) = scribe.dictation(&saved) else {
+        panic!("it is in History");
+    };
+    assert_eq!(found.text, "Before the crash.");
+    assert_eq!(found.saved_as, SavedAs::Note);
+    assert!(matches!(scribe.dictation(&lost), Dictated::Gone));
+    assert!(matches!(scribe.dictation("without-a-time"), Dictated::Gone));
+    bench.core().shutdown();
+}
+
+/// Set up: it listens beside dictation, and what was said ends up once, as a
+/// dictation or as talk, also when Scribe quits in the middle of one.
+#[test]
+fn it_listens_beside_dictation_and_closes_with_scribe() {
+    let bench = Bench::new();
+    bench.listen();
+    let core = bench.core();
+    let listening = core.listening();
+    let (turned, answers) = unbounded();
+    listening.order(move |engine| turned.send(engine.toggle().unwrap()).unwrap());
+    let patience = Duration::from_secs(10);
+    assert_eq!(answers.recv_timeout(patience), Ok(Turned::On));
+    until("it listens", || {
+        bench.room.sounds(false, 0.05);
+        listening.status() == Some(Status::Listening)
+    });
+
+    // Talk, then a dictation of what the room hears too.
+    bench.room.sounds(true, 1.0);
+    bench.room.sounds(false, 1.5);
+    until("the text of the talk", || {
+        bench.room.sounds(false, 0.05);
+        bench.room.transcribed.load(Ordering::SeqCst) == 1
+    });
+    bench.dictate(Intent::Toggle, "Dictated.", |_| {
+        bench.room.sounds(true, 1.0);
+    });
+    until("the dictation is there", || {
+        bench.room.sounds(false, 0.05);
+        bench.timeline().dictations.len() == 1
+    });
+    let day = bench.timeline();
+    assert_eq!(day.dictations[0].text, "Dictated.");
+    let last = core.backend().db().unwrap().get_last_transcript().unwrap();
+    assert_eq!(day.dictations[0].history_id, last.unwrap().id);
+    assert_eq!(
+        day.phrases.len(),
+        1,
+        "what was dictated is not talk as well"
+    );
+
+    // One that is discarded is ordinary talk.
+    let said = bench.room.transcribed.load(Ordering::SeqCst);
+    bench.start(Intent::Toggle);
+    bench.room.sounds(true, 1.0);
+    bench.end(Intent::Cancel);
+    until("the talk of the discarded one", || {
+        bench.room.sounds(false, 0.05);
+        bench.room.transcribed.load(Ordering::SeqCst) > said
+    });
+    assert_eq!(bench.timeline().dictations.len(), 1);
+
+    // Another microphone, chosen in Settings.
+    let opened = bench.room.opened.load(Ordering::SeqCst);
+    let patch = serde_json::json!({ "selectedMicId": "another" });
+    crate::settings_store::patch_settings_now(core, patch.as_object().unwrap()).unwrap();
+    until("the microphone is opened again", || {
+        bench.room.sounds(false, 0.05);
+        bench.room.opened.load(Ordering::SeqCst) > opened
+    });
+
+    // Scribe quits while the user dictates.
+    bench.start(Intent::Toggle);
+    bench.room.sounds(true, 0.8);
+    let phrases = bench.timeline().phrases.len();
+    let quit = Instant::now();
+    core.shutdown();
+    assert!(
+        quit.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        quit.elapsed()
+    );
+    assert!(lock(&bench.room.open).is_none(), "the microphone is closed");
+    assert!(listening.status().is_none());
+
+    // The next start: nothing waits for a dictation that will never come.
+    let folder = bench.folder();
+    let Bench { test, room } = bench;
+    let TestCore { core, dir, .. } = test;
+    drop(core);
+    let test = TestCore::with_note_sync_in(dir, NoteSyncWorker::spawn);
+    let core = &test.core;
+    core.listening().start_with(core, room.devices());
+    until("the engine is open", || core.listening().status().is_some());
+    until("the last talk is there", || {
+        read(&folder).phrases.len() > phrases
+    });
+    assert_eq!(read(&folder).dictations.len(), 1);
+    let store = AmbientStore::open(&folder).unwrap();
+    assert!(store.held().unwrap().is_empty());
+    core.shutdown();
+}
+
+/// The setup can be completed while Scribe runs.
+#[test]
+fn completing_the_setup_opens_the_engine() {
+    let bench = Bench::new();
+    let core = bench.core();
+    core.listening().start_with(core, bench.room.devices());
+    assert!(!bench.folder().exists());
+    let patch = serde_json::json!({ "listeningSetUp": true });
+    crate::settings_store::patch_settings_now(core, patch.as_object().unwrap()).unwrap();
+    until("the engine is open", || core.listening().status().is_some());
+    assert_eq!(core.listening().status(), Some(Status::Off));
+    assert_eq!(bench.room.opened.load(Ordering::SeqCst), 0, "not turned on");
+    core.shutdown();
+}
+
+/// A broken engine says so once and costs dictation nothing.
+#[test]
+fn an_engine_that_does_not_open_leaves_dictation_alone() {
+    let bench = Bench::new();
+    let core = bench.core();
+    bench.change_settings(|settings| settings.listening_set_up = true);
+    let mut devices = bench.room.devices();
+    devices.load_voice_detector = Arc::new(|| Err("no model".into()));
+    core.listening().start_with(core, devices);
+    until("it gave up", || !core.backend().reports().listened_to());
+    core.listening().toggle();
+    bench.dictate(Intent::Toggle, "Still here.", |_| {});
+    assert_eq!(bench.last_text(), "Still here.");
+    assert!(!bench.folder().exists());
+    let calls = bench.test.host.calls();
+    let notices = calls.iter().filter(|call| {
+        matches!(call, crate::host::HostCall::Notify { title, .. }
+            if title == "All-day listening couldn't start")
+    });
+    assert_eq!(notices.count(), 1);
+    core.shutdown();
+}

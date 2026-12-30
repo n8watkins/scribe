@@ -1,0 +1,283 @@
+//! What the engine of all-day listening asks of Scribe ([`Scribe`]), and the
+//! speech engine it shares with dictation ([`DictationEngine`]).
+//!
+//! Nothing here may call the engine.
+
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use chrono::FixedOffset;
+use scribe_ambient::{
+    audio::{microphone::Microphone, Detector, Input, InputError, Reason, Scorer, Space},
+    store::{Keep, KeepFor, NewDictation, SavedAs},
+    App, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop,
+};
+
+use super::{lock, reports::Known};
+use crate::{
+    audio::{listening_microphone, MuteSwitch},
+    backend::BackendState,
+    core::Core,
+    host::Host,
+    transcript::{RecordingTimes, Transcript},
+    whisper_server::WarmTranscriber,
+};
+
+/// Where the Parakeet program is handed a phrase, in listening's folder.
+pub(super) const PHRASE_FILE: &str = "phrase.wav";
+
+/// The speech models write "Thank you" for near-silence. With less voice than
+/// this in a phrase, such words are theirs.
+const ENOUGH_VOICE: Duration = Duration::from_millis(500);
+
+pub(crate) type MakeMicrophone = Arc<dyn Fn() -> Box<dyn Input> + Send + Sync>;
+pub(crate) type MakeDetector = Box<dyn Fn() -> Box<dyn Scorer> + Send + Sync>;
+
+/// What it hears and transcribes with. The tests bring their own.
+#[derive(Clone)]
+pub(crate) struct Devices {
+    pub microphone: MakeMicrophone,
+    /// Reads the detector's model once, when the engine opens.
+    pub load_voice_detector: Arc<dyn Fn() -> Result<MakeDetector, String> + Send + Sync>,
+    pub speech: Arc<dyn Speech>,
+}
+
+impl Devices {
+    /// The microphone dictation uses, the voice detector Scribe ships, and
+    /// the speech model dictation has loaded.
+    pub fn of_this_pc(core: &Core) -> Self {
+        let backend = core.backend().clone();
+        let model = core
+            .paths()
+            .resource_dir()
+            .map(|folder| folder.join("models").join(crate::voice::VAD_MODEL));
+        Self {
+            microphone: Arc::new(move || Box::new(microphone(backend.clone()))),
+            load_voice_detector: Arc::new(move || {
+                let model = model.as_ref().ok_or("the app's resources are missing")?;
+                let detector = Detector::from_file(model)
+                    .map_err(|error| format!("the voice detector's model: {error}"))?;
+                Ok(Box::new(move || Box::new(detector.fresh())))
+            }),
+            speech: Arc::new(DictationEngine {
+                warm: core.warm_transcriber().clone(),
+                folder: super::folder(core.paths()),
+            }),
+        }
+    }
+}
+
+/// A stream of its own from the microphone a dictation would use at that
+/// moment. Windows mixes for both, so neither notices the other.
+fn microphone(backend: BackendState) -> Microphone {
+    let opened: Arc<Mutex<Option<MuteSwitch>>> = Arc::default();
+    let switch = Arc::clone(&opened);
+    Microphone::new(
+        move || {
+            let chosen = backend
+                .db()
+                .and_then(|db| db.get_settings())
+                .and_then(|settings| listening_microphone(settings.selected_mic_id.as_deref()));
+            let (device, mute) = chosen.map_err(|error| InputError(error.message))?;
+            *lock(&opened) = Some(mute);
+            Ok(device)
+        },
+        move || lock(&switch).as_ref()?.is_muted(),
+    )
+}
+
+pub(super) struct Scribe {
+    pub host: Arc<dyn Host>,
+    pub backend: BackendState,
+    pub set_up: Arc<AtomicBool>,
+    pub microphone: MakeMicrophone,
+    pub voice_detector: MakeDetector,
+}
+
+impl App for Scribe {
+    /// The guest check comes with its page.
+    fn may_listen(&self) -> MayListen {
+        match self.set_up.load(Ordering::SeqCst) {
+            true => MayListen::Yes,
+            false => MayListen::SetupFirst,
+        }
+    }
+
+    fn microphone(&self) -> Box<dyn Input> {
+        (self.microphone)()
+    }
+
+    fn voice_detector(&self) -> Box<dyn Scorer> {
+        (self.voice_detector)()
+    }
+
+    /// The Keep setting comes with its page.
+    fn keep(&self) -> Keep {
+        Keep {
+            text: KeepFor::Forever,
+            audio: KeepFor::Forever,
+        }
+    }
+
+    fn dictation(&self, session: &str) -> Dictated {
+        let known = self.backend.reports().known(session);
+        let found = match &known {
+            Known::Underway => return Dictated::Underway,
+            Known::Gone => return Dictated::Gone,
+            Known::Saved { transcript_id, .. } => self
+                .backend
+                .db()
+                .and_then(|db| db.get_transcript_by_id(transcript_id)),
+            Known::Before { started_at } => self
+                .backend
+                .db()
+                .and_then(|db| db.get_transcript_begun_at(started_at)),
+        };
+        match found {
+            Ok(Some(transcript)) => match known {
+                Known::Saved {
+                    times,
+                    pasted_audio,
+                    ..
+                } => saved(transcript, times, pasted_audio),
+                _ => match transcript.recording_times() {
+                    Some(times) => saved(transcript, times, false),
+                    None => Dictated::Gone,
+                },
+            },
+            // History is off, or the save failed: what was said is ordinary
+            // talk, which listening has the words of itself.
+            Ok(None) => Dictated::Gone,
+            Err(error) => {
+                log::warn!("Listening can't look into History: {}", error.message);
+                Dictated::Underway
+            }
+        }
+    }
+
+    fn tell(&self, news: News) {
+        if let Some((title, body)) = words_for(&news) {
+            log::warn!("All-day listening: {news:?}");
+            notify(self.host.as_ref(), title, body);
+        }
+    }
+}
+
+fn saved(transcript: Transcript, times: RecordingTimes, pasted_audio: bool) -> Dictated {
+    let offset = FixedOffset::east_opt(times.utc_offset_minutes.saturating_mul(60));
+    let offset = offset.unwrap_or(FixedOffset::east_opt(0).expect("UTC"));
+    Dictated::Saved(NewDictation {
+        history_id: transcript.id,
+        saved_as: match (transcript.is_note, pasted_audio) {
+            (true, _) => SavedAs::Note,
+            (false, true) => SavedAs::Audio,
+            (false, false) => SavedAs::Text,
+        },
+        started_at: times.started_at.with_timezone(&offset),
+        ended_at: times.stopped_at,
+        text: transcript.text,
+    })
+}
+
+pub(super) fn notify(host: &dyn Host, title: &str, body: &str) {
+    if let Err(error) = host.notify(title, body) {
+        log::warn!("Could not show the \"{title}\" notification: {error}");
+    }
+}
+
+/// The notification for a piece of news.
+fn words_for(news: &News) -> Option<(&'static str, &'static str)> {
+    use scribe_ambient::audio::ServiceError;
+    Some(match news {
+        News::NotHearing(reason) => (
+            "Scribe can't hear the room",
+            match reason {
+                Reason::NoMicrophone => {
+                    "All-day listening is on, but there is no microphone that works."
+                }
+                Reason::Muted => {
+                    "All-day listening is on, but your microphone is muted or blocked."
+                }
+                _ => "All-day listening is on, but no sound comes from your microphone.",
+            },
+        ),
+        News::Broken(ServiceError::Gone) => (
+            "All-day listening stopped",
+            "Something went wrong. Scribe starts it again within a minute.",
+        ),
+        News::Broken(ServiceError::Stuck) => (
+            "All-day listening doesn't answer",
+            "Your microphone may still be on. Restart Scribe to be sure it's off.",
+        ),
+        News::Space(Space::Low) => (
+            "Your drive is filling up",
+            "Less than 20 GB is free. All-day listening saves its audio there.",
+        ),
+        News::Space(Space::TextOnly) => (
+            "Your drive is almost full",
+            "All-day listening keeps only the text of what it hears until there is more room.",
+        ),
+        News::Space(Space::Full) => (
+            "All-day listening stopped",
+            "Your drive is full. Free up some space to go on.",
+        ),
+        News::Space(Space::Enough) => return None,
+    })
+}
+
+/// The speech model dictation uses, for phrases (`whisper_server/background.rs`).
+struct DictationEngine {
+    warm: WarmTranscriber,
+    folder: PathBuf,
+}
+
+impl Speech for DictationEngine {
+    fn transcribe(&self, phrase: &Phrase<'_>, stop: &Stop) -> Result<Said, NoText> {
+        if stop.asked() {
+            return Err(NoText::NotNow);
+        }
+        let file = self.folder.join(PHRASE_FILE);
+        let text = self.warm.transcribe_in_background(phrase.samples, &file)?;
+        Ok(said(text, phrase.voice))
+    }
+
+    /// Nothing to do: from the key on no phrase is started, and the one being
+    /// worked on may finish while the user talks. If the dictation needs the
+    /// engine before that, it takes it (`Background::go_first`).
+    fn step_aside(&self) {}
+}
+
+fn said(text: String, voice: Duration) -> Said {
+    if text.trim().is_empty() {
+        Said::Nothing
+    } else if voice < ENOUGH_VOICE && crate::voice::is_silence_phrase(&text, voice.is_zero()) {
+        Said::MadeUp(text)
+    } else {
+        Said::Text(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_for_silence_count_only_with_a_voice() {
+        let short = Duration::from_millis(300);
+        let made_up = |text: &str| Said::MadeUp(text.to_string());
+        let real = |text: &str| Said::Text(text.to_string());
+        assert_eq!(said(" ".into(), ENOUGH_VOICE), Said::Nothing);
+        assert_eq!(said("Thank you.".into(), short), made_up("Thank you."));
+        assert_eq!(said("Thank you.".into(), ENOUGH_VOICE), real("Thank you."));
+        // A short real word, unless there was no voice at all.
+        assert_eq!(said("Okay.".into(), short), real("Okay."));
+        assert_eq!(said("Okay.".into(), Duration::ZERO), made_up("Okay."));
+        assert_eq!(said("Come in.".into(), Duration::ZERO), real("Come in."));
+    }
+}

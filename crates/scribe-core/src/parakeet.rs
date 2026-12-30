@@ -177,6 +177,13 @@ impl ParakeetProcess {
     /// Transcribes one audio file (WAV, or anything whisper.cpp's reader
     /// takes: FLAC, MP3, OGG).
     pub fn transcribe(&mut self, wav_path: &Path) -> Result<ParakeetResult, String> {
+        self.send(wav_path)?;
+        parse_reply(&self.next_line(REQUEST_TIMEOUT)?)
+    }
+
+    /// Asks for the text of one audio file. The answer has to be taken
+    /// before anything else is asked ([`Self::reply_within`]).
+    pub(crate) fn send(&mut self, wav_path: &Path) -> Result<(), String> {
         let request = serde_json::json!({ "wav": wav_path.to_string_lossy() });
         let stdin = self
             .stdin
@@ -184,22 +191,17 @@ impl ParakeetProcess {
             .ok_or_else(|| "scribe-parakeet is not running.".to_string())?;
         writeln!(stdin, "{request}")
             .and_then(|_| stdin.flush())
-            .map_err(|error| format!("Could not send audio to scribe-parakeet. {}", error))?;
-        let reply: Reply =
-            serde_json::from_str(&self.next_line(REQUEST_TIMEOUT)?).map_err(unexpected_answer)?;
-        if !reply.ok {
-            return Err(reply
-                .error
-                .unwrap_or_else(|| "scribe-parakeet could not transcribe the audio.".to_string()));
+            .map_err(|error| format!("Could not send audio to scribe-parakeet. {}", error))
+    }
+
+    /// The answer to [`Self::send`], or `None` when it does not come in
+    /// `time`.
+    pub(crate) fn reply_within(&self, time: Duration) -> Option<Result<ParakeetResult, String>> {
+        match self.lines.recv_timeout(time) {
+            Ok(line) => Some(parse_reply(&line)),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err("scribe-parakeet stopped.".into())),
         }
-        Ok(ParakeetResult {
-            text: reply.text,
-            words: reply
-                .words
-                .into_iter()
-                .map(|word| TimedWord::new(word.w, word.s, word.e))
-                .collect(),
-        })
     }
 
     fn kill(&mut self) {
@@ -257,6 +259,23 @@ fn sidecar_args(config: &EngineConfig, threads: usize, parent_pid: u32) -> Vec<S
         args.push("--no-gpu".to_string());
     }
     args
+}
+
+fn parse_reply(line: &str) -> Result<ParakeetResult, String> {
+    let reply: Reply = serde_json::from_str(line).map_err(unexpected_answer)?;
+    if !reply.ok {
+        return Err(reply
+            .error
+            .unwrap_or_else(|| "scribe-parakeet could not transcribe the audio.".to_string()));
+    }
+    Ok(ParakeetResult {
+        text: reply.text,
+        words: reply
+            .words
+            .into_iter()
+            .map(|word| TimedWord::new(word.w, word.s, word.e))
+            .collect(),
+    })
 }
 
 /// The answer itself can hold dictated words, so it is not repeated.
