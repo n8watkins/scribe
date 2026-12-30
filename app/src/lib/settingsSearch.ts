@@ -61,6 +61,8 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { label: "Hold to talk", page: "Hotkeys", keywords: "push-to-talk hotkey shortcut ptt" },
   { label: "Toggle dictation", page: "Hotkeys", keywords: "start stop hands-free hotkey shortcut backquote tilde" },
   { label: "Paste last transcript", page: "Hotkeys", keywords: "paste again hotkey shortcut buffer" },
+  { label: "Paste last audio", page: "Hotkeys", keywords: "paste again recording wav sound file hotkey shortcut" },
+  { label: "Paste last note", page: "Hotkeys", keywords: "paste again notes hotkey shortcut" },
   { label: "Open Scribe", page: "Hotkeys", keywords: "show window dashboard hotkey shortcut" },
   { label: "Discard recording", page: "Hotkeys", keywords: "cancel abort hotkey shortcut escape" },
   { label: "Transform selection hotkey", page: "Hotkeys", target: "Transform selection", keywords: "rewrite ai shortcut" },

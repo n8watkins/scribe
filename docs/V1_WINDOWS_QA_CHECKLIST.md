@@ -31,6 +31,7 @@ Screenshots (dashboard, the floating pill while recording, any failure), app log
 - Another program that reads every clipboard change, at once or a moment later: a slow app still pastes the dictation, never the old clipboard.
 - Another program holding the clipboard: the text is typed, and the clipboard keeps what it had.
 - With Scribe's window closed, a failed copy and a failed Transform each raise a Windows notification.
+- Paste last audio and Paste last note on their shipped keys, after a note and after a dictation: the recording arrives as a file in an app that takes files, the text in Notepad and in a console window; after a restart (native shell) both still work, and a recording that was deleted goes out as its text.
 - Paste last and Transform on their shipped keys, held past the keyboard's repeat delay: no stray letters, and the selection is kept.
 - A stop from the pill: the text is pasted into the app the user is in, never into Scribe's own windows, even with a picture-in-picture video (or another always-on-top window) open.
 - Paste the last transcript, and discard a dictation (nothing pasted, saved or copied).

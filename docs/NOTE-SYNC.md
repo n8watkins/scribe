@@ -212,6 +212,12 @@ A note deleted by an older Scribe has no mark and stays on the other devices.
 **Kept on purpose:** "Clear all notes" and "Keep notes for" work on this PC only, as today.
 The repository and the other devices keep their copies.
 
+**A note made a dictation** (History, "Make this a dictation") is a deleted note to the other devices: dictations are never shared, so it is marked as a deleted one is, and its `removed` line is written.
+It stays on this PC, with its text and audio.
+Made a note again before that mark was sent, it is the same note and the mark goes.
+Afterwards its id can't come back anywhere, so it gets a new one and is a new note to the others.
+A dictation made a note is a new note like any other.
+
 **Restoring an export** can bring a deleted note back to this PC.
 Its `removed` line stays, so it lives on this PC only.
 The same goes for one that a restored data folder still has.

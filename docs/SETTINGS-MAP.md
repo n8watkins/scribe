@@ -185,6 +185,23 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   - On macOS and Wayland, pasting needs a permission; until it's granted the text is copied instead.
 - UI label: the permission row explains it, and Home's After dictation card names the method in use.
 
+### Paste last audio and Paste last note (`hotkeys.pasteLastAudio`, `hotkeys.pasteLastNote`)
+
+- Connects to: History, the recordings folder, the app in front and the clipboard.
+- Values: a shortcut, `""` for none, or missing (`null`) while Scribe has not decided yet.
+  - The first start that has them gives `Ctrl+Alt+A` and `Ctrl+Alt+Q` (Scribe Dev: with Shift), and so does Reset to defaults.
+  - One stays without a shortcut when another action has those keys, or when they type a character on one of the keyboard layouts installed then: Windows reads AltGr as Ctrl+Alt, so AltGr+Q ("@" on a German keyboard) would stop typing.
+    The other `Ctrl+Alt` defaults are not checked this way, and a layout added later is not either.
+  - It is decided once and saved, so a cleared shortcut stays cleared.
+  - macOS and Linux have both without a shortcut.
+- A key another program holds is shown on Hotkeys only, with no notice at the start.
+- Paste last audio pastes the recording of the last thing recorded, a dictation or a note, however it went out then.
+  It pastes the text instead, and says why, in a terminal, in an app that takes no files, and when no recording is kept: Save audio was off, or its "Keep for" time or the user deleted it.
+- Paste last note pastes the newest note taken on this PC, as text; a note an assistant saved or one from another device is not meant.
+- Paste last transcript (`Ctrl+Alt+V`) is as it was: the last dictation, never a note.
+- After a restart all three work from what is stored.
+- With Keep history off: the last dictation is still kept for Paste last transcript, with its recording while Save audio is on, and Paste last audio uses that; notes are saved either way, so Paste last note works as ever.
+
 ### Show floating pill (`showFloatingPill`), Pill style (`pillDisplayMode`), pill colors
 
 - Connects to: the pill window.
@@ -218,6 +235,17 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   While the stored value is `"history"`, the first change of a text time stores both audio times as they were shown, so the audio column never moves by itself.
   History says the time in force beside its title: "1.8 GB audio, kept 30 days".
 - In the Tauri app: no control.
+
+### A dictation made a note, and a note made a dictation (History)
+
+- The entry keeps its text, times, audio and summary, and from then on follows the other kind's settings.
+- "Keep for": the other row's two times count from when it was recorded, as ever.
+  Nothing is deleted by the change itself.
+  When a time that is shorter, or already over, would take the text or the audio, History says so and asks before.
+- GitHub backup: the entry's line leaves the files of its old kind and is written to those of the new one, if that kind is backed up; History says before when it would leave the backup.
+- Assistants: what each may read of dictations and of notes applies by the new kind at once.
+- Paste last note finds a dictation made a note; Paste last transcript keeps what it had.
+- Notes shared between devices: `docs/NOTE-SYNC.md`, "Changing and deleting".
 
 ## Local AI
 
