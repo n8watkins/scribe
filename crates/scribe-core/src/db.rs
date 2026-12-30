@@ -27,6 +27,7 @@ const NOTE_ANALYSIS_MIGRATION: &str = include_str!("../migrations/004_note_analy
 const RECORDING_TIMES_MIGRATION: &str = include_str!("../migrations/005_recording_times.sql");
 const ASSISTANTS_MIGRATION: &str = include_str!("../migrations/006_assistants.sql");
 const DEVICE_NOTES_MIGRATION: &str = include_str!("../migrations/007_device_notes.sql");
+const USAGE_STATS_MIGRATION: &str = include_str!("../migrations/008_usage_stats.sql");
 const SETTINGS_KEY: &str = "app_settings";
 /// Where a corrupt `app_settings` value is preserved before self-healing to
 /// defaults. Fixed (not timestamped) so it can never accumulate without bound.
@@ -37,7 +38,7 @@ const GITHUB_SYNC_ACTIVITY_KEY: &str = "github_sync_activity";
 /// The last backup that worked, in the same form.
 const GITHUB_LAST_SUCCESS_KEY: &str = "github_last_successful_sync";
 /// When hotkey uses began to be counted (RFC 3339), written by migration 5.
-const HOTKEY_USES_SINCE_KEY: &str = "hotkey_uses_since";
+pub(crate) const HOTKEY_USES_SINCE_KEY: &str = "hotkey_uses_since";
 /// How long a read or a write waits for another program that holds the
 /// database.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -355,21 +356,33 @@ impl Database {
     /// when another program holds the database: whoever needs it next here
     /// waits for this too, and a count is not worth that.
     pub fn count_hotkey_use(&self, day: NaiveDate, action: HotkeyUse) -> Result<(), CommandError> {
+        self.without_long_wait(|conn| {
+            conn.execute(
+                "INSERT INTO hotkey_uses (date, action, uses) VALUES (?1, ?2, 1)
+                 ON CONFLICT(date, action) DO UPDATE SET uses = uses + 1",
+                params![day.to_string(), enum_to_json_string(&action)],
+            )
+            .map_err(CommandError::database)
+        })?;
+        Ok(())
+    }
+
+    /// Runs `count`, which gives up soon when another program holds the
+    /// database.
+    pub(crate) fn without_long_wait<T>(
+        &self,
+        count: impl FnOnce(&Connection) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         // The caller has the database to itself, so no one else runs with
         // the short limit.
         self.conn
             .busy_timeout(COUNT_BUSY_TIMEOUT)
             .map_err(CommandError::database)?;
-        let counted = self.conn.execute(
-            "INSERT INTO hotkey_uses (date, action, uses) VALUES (?1, ?2, 1)
-             ON CONFLICT(date, action) DO UPDATE SET uses = uses + 1",
-            params![day.to_string(), enum_to_json_string(&action)],
-        );
+        let counted = count(&self.conn);
         self.conn
             .busy_timeout(BUSY_TIMEOUT)
             .map_err(CommandError::database)?;
-        counted.map_err(CommandError::database)?;
-        Ok(())
+        counted
     }
 
     /// How often each hotkey was used per day, from `from` on, oldest first.
@@ -1976,7 +1989,7 @@ impl Database {
         Ok(self.get_setting_value(SETTINGS_KEY)?.is_some())
     }
 
-    fn get_setting_value(&self, key: &str) -> Result<Option<String>, CommandError> {
+    pub(crate) fn get_setting_value(&self, key: &str) -> Result<Option<String>, CommandError> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
                 row.get(0)
@@ -2004,7 +2017,7 @@ impl Database {
 /// The schema version this build writes, stored in `PRAGMA user_version`.
 /// Versions 1 to 4 are the four files in `migrations/`; a later migration gets
 /// the next number and an entry in [`LATER_MIGRATIONS`].
-const SCHEMA_VERSION: i32 = 7;
+const SCHEMA_VERSION: i32 = 8;
 
 /// Migrations after the version-4 baseline, as `(version, sql)`. Each runs in
 /// its own transaction together with the `user_version` bump, so an
@@ -2013,6 +2026,7 @@ const LATER_MIGRATIONS: &[(i32, &str)] = &[
     (5, RECORDING_TIMES_MIGRATION),
     (6, ASSISTANTS_MIGRATION),
     (7, DEVICE_NOTES_MIGRATION),
+    (8, USAGE_STATS_MIGRATION),
 ];
 
 /// Brings the database up to [`SCHEMA_VERSION`].
@@ -2102,7 +2116,7 @@ fn upgrade_to(
     Ok(())
 }
 
-fn run_in_transaction(
+pub(crate) fn run_in_transaction(
     conn: &Connection,
     work: impl FnOnce(&Connection) -> rusqlite::Result<()>,
 ) -> Result<(), CommandError> {

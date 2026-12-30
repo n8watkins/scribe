@@ -28,6 +28,7 @@ use crate::{
     selection_transform::CapturedSelection,
     settings::{AppSettings, Language},
     transcript::{Transcript, TranscriptOrigin},
+    usage_stats::Finishing,
     voice::{Verdict, VoiceDetector},
     whisper::{WhisperRequest, WhisperTranscription},
 };
@@ -500,7 +501,8 @@ fn transcribe_recording_inner(
     // path is intentionally left untouched.) An empty replacements list returns
     // the text unchanged.
     let replacements = core.replacements().current().rows;
-    let final_text = crate::text_replace::apply(&whisper_result.text, &replacements);
+    let mut usage = Finishing::new(&settings);
+    let final_text = usage.replace(&whisper_result.text, &replacements);
 
     // Unsure whether anyone spoke (the voice detector and the loudness gate
     // disagree, or the detector couldn't run), and the model wrote only its
@@ -604,20 +606,24 @@ fn transcribe_recording_inner(
     let voice = crate::send_voice::take(core, &recording.session_id)
         .then_some(clip_source.map_or(output::Voice::NotKept, output::Voice::Recording));
     if output_follows {
+        usage.before_output(state);
         let outcome = output::handle_transcription_output(core, &transcript, &settings, voice);
+        usage.after_output(&outcome);
         if matches!(outcome, Ok(Some(_))) {
             log_stop_to_paste(&recording.session_id, stops);
         }
         delivered = pasted(&outcome);
         settle_output(&transcript, outcome);
     }
+    // Before the save announces the dictation, which has the windows read it.
+    let app = usage.count(core, &transcript);
     // The recording's marker stays until the caller's `cleanup.remove()`,
     // after the save: a kill before it gives a copy in the failed
     // recordings at the next start, never a note or salvage lost.
     #[cfg(test)]
     killed_at(state, KillAt::BeforeSave);
 
-    Ok(Some(save_and_announce(
+    let result = save_and_announce(
         state,
         host,
         || core.note_sync().notify(),
@@ -631,7 +637,9 @@ fn transcribe_recording_inner(
         (!delivered && !recording.forced).then_some(wav_path.as_path()),
         model_id,
         whisper_result.latency_ms,
-    )))
+    );
+    crate::usage_stats::name_app(state, app);
+    Ok(Some(result))
 }
 
 /// Logs how long the user waited for the text: from the stop key press (the
@@ -800,7 +808,9 @@ fn finish_selection_transform(
 ) -> Result<Option<DictationResult>, CommandError> {
     finish_selection_transform_in(Parts::of(core), settings, instruction, |text, captured| {
         core.backend().next_dictation().wait_while_held();
-        crate::selection_transform::apply_result(core, text, captured)
+        let output = crate::selection_transform::apply_result(core, text, captured)?;
+        crate::usage_stats::count_transform(core.backend(), settings);
+        Ok(output)
     })
 }
 
@@ -3025,6 +3035,23 @@ pub(crate) mod voice_wait_tests {
         let result = transcribe_recording(core, recording).unwrap();
         core.shutdown();
         result.expect("the dictation was saved").transcript.text
+    }
+
+    /// The engine after a whole dictation (a note when `note`) that was only
+    /// saved, of which the model wrote `text`, with `rules` in
+    /// replacements.txt.
+    pub(crate) fn dictated(
+        text: &str,
+        rules: &[crate::text_replace::TextReplacement],
+        note: bool,
+    ) -> TestCore {
+        let (test, recording) = recorded(text, false, note, |_, _| {});
+        let core = &test.core;
+        core.replacements().add(rules).unwrap();
+        *core.backend().test_voice_detector.lock().unwrap() = Some(Ok(Duration::from_secs(1)));
+        let result = transcribe_recording(core, recording).unwrap();
+        result.expect("the dictation was saved");
+        test
     }
 
     /// [`dictate_as`], with `prepare` given the settings to change and the

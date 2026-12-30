@@ -22,6 +22,7 @@ use crate::local_day::test_zones::{east, pacific, utc};
 use crate::sync_history::{GitHubSyncActivity, SyncOutcome, SyncSource};
 use crate::text_replace::TextReplacement;
 use crate::transcript::{Transcript, TranscriptOrigin};
+use crate::usage_stats::tests::{have_secrets, tells_secrets};
 
 const NOON: &str = "2026-12-28T12:00:00Z";
 
@@ -539,6 +540,23 @@ fn nor_on_a_day_of_23_hours() {
 #[test]
 fn nor_on_a_day_of_25_hours() {
     today_only_gives_the_same_bytes(pacific(), LONG_DAY, 25);
+}
+
+/// Not even one that may read everything is told: they are for the person
+/// alone.
+#[test]
+fn no_answer_tells_of_the_usage_stats() {
+    let scribe = Scribe::new(Level::Everything, Level::Everything);
+    scribe.has([entry_at("t1", utc(NOON), "the first words of today")]);
+    {
+        let db = scribe.core().backend().db().unwrap();
+        have_secrets(&db, utc(NOON).date_naive());
+    }
+    for (tool, arguments) in questions() {
+        let line = scribe.line(tool, arguments.clone());
+        assert!(!tells_secrets(&line), "{tool} {arguments}: {line}");
+    }
+    scribe.done();
 }
 
 #[test]

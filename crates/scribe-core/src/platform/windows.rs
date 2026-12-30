@@ -2,6 +2,7 @@
 //! identity and focus, SendInput keystrokes, and the raw clipboard.
 
 mod clipboard_loan;
+mod file_description;
 mod foreground;
 mod key_events;
 #[cfg(test)]
@@ -9,6 +10,7 @@ mod letter_keys_proof;
 mod mic_state;
 
 pub use self::clipboard_loan::{lend_clipboard_file, lend_clipboard_text, ClipboardLoan};
+pub use self::file_description::file_description;
 pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
 use super::{
