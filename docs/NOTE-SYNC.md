@@ -1,5 +1,10 @@
 # Notes on every device: the design
 
+**Superseded in part by [`HUB.md`](HUB.md).**
+The shared home for notes is now a hub in the user's own Cloudflare account, not a GitHub repository.
+So sections about devices that read and write each other's files on GitHub won't be built, and a note may be edited on any device, not only on the one that made it.
+What stays true here: the backup to GitHub as it is today, the ids that Scribe gives, and the rule that only an explicit removal deletes.
+
 This is a design, not a description of the app: nothing in it is built yet, and nothing in it was run.
 Notes spoken on a PC or a phone go to one private GitHub repository, and every device shows the notes of the others.
 It covers "Notes on every device" in [`ROADMAP.md`](ROADMAP.md): first the PC, later an Android app that reads and writes the same files.
