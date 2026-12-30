@@ -346,6 +346,10 @@ jobs:
           $setups = "$env:RUNNER_TEMP\updater-setups"
           Copy-Item "$bundle\target\release\bundle\nsis\Scribe_0.99.0_x64-setup.exe" "$main\before-setup.exe"
           ./.github/scripts/updater/setup-times.ps1 -From "$setups\Scribe_0.99.0-rc.1_x64-setup.exe" -Before "$main\before-setup.exe" -After "$setups\Scribe_0.99.0_x64-setup.exe"
+          foreach ($kind in "$main\before-setup.exe", "$setups\Scribe_0.99.0_x64-setup.exe") {
+            Write-Host "##### $kind"
+            ./.github/scripts/updater/held-probe.ps1 -OldSetup "$setups\Scribe_0.99.0-rc.1_x64-setup.exe" -NewSetup $kind
+          }
 
       - name: Collect logs
         if: always()

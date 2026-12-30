@@ -1,8 +1,9 @@
-# TEMPORARY, removed before this branch is reviewed: what the published native
-# setup does over the last Tauri release while something holds Scribe.exe open
-# with neither write nor delete sharing. "share" opens it through this
-# machine's own file share, so Windows itself holds the file; "process" is an
-# ordinary program that does.
+# TEMPORARY, removed before this branch is reviewed: what a silent update does
+# when something opens Scribe.exe (neither write nor delete sharing) in the
+# moment between the setup's last look at who has the file open and its writing
+# it, as a scanner can. To hit that moment on purpose, three programs hold the
+# file in turn, each taking it when the one before is ended: today's setup ends
+# the first two itself, in its two checks for a running app.
 #
 # Keep this file ASCII.
 param([Parameter(Mandatory)] [string] $OldSetup, [Parameter(Mandatory)] [string] $NewSetup)
@@ -12,33 +13,24 @@ if (-not $env:GITHUB_ACTIONS) { throw "CI only" }
 $folder = Join-Path $env:LOCALAPPDATA "Scribe"
 $exe = Join-Path $folder "Scribe.exe"
 
-Add-Type @"
-using System; using System.Collections.Generic; using System.Runtime.InteropServices;
-public static class Holders {
-  [StructLayout(LayoutKind.Sequential)] struct Unique { public int Id; public long Start; }
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Info {
-    public Unique Process;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string App;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
-    public int Type; public uint Status; public uint Session; [MarshalAs(UnmanagedType.Bool)] public bool Restartable;
-  }
-  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint session, int flags, System.Text.StringBuilder key);
-  [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint session);
-  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint session, uint files, string[] names, uint apps, IntPtr app, uint services, string[] service);
-  [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] Info[] list, ref uint reasons);
-  public static string Of(string file) {
-    uint session; RmStartSession(out session, 0, new System.Text.StringBuilder(64));
-    try {
-      int registered = RmRegisterResources(session, 1, new[] { file }, 0, IntPtr.Zero, 0, null);
-      uint needed, count = 32, reasons = 0; var list = new Info[32];
-      int result = RmGetList(session, out needed, ref count, list, ref reasons);
-      var text = new List<string>();
-      for (int i = 0; i < count; i++) text.Add(list[i].App + " pid " + list[i].Process.Id + " type " + list[i].Type);
-      return "register " + registered + ", list " + result + ", needed " + needed + ", reboot reasons " + reasons + ": " + string.Join("; ", text);
-    } finally { RmEndSession(session); }
+if (-not ("Next" -as [type])) {
+  Add-Type @"
+using System; using System.Diagnostics; using System.IO; using System.Threading;
+public static class Next {
+  public static FileStream Held;
+  // Takes the file as soon as the program with this id has ended.
+  public static void TakeAfter(int id, string file) {
+    var before = Process.GetProcessById(id); var handle = before.SafeHandle;
+    new Thread(() => {
+      before.WaitForExit();
+      for (int i = 0; i < 100000 && Held == null; i++) {
+        try { Held = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read); } catch (IOException) { }
+      }
+    }) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
   }
 }
 "@
+}
 
 function State {
   $entry = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq "Scribe" })
@@ -54,34 +46,53 @@ function Run([string] $file, [string] $arguments) {
   "$(Split-Path $file -Leaf) $arguments`: exit code $(if ($ended) { $process.ExitCode } else { 'none after 120 s' }), $([math]::Round(((Get-Date) - $process.StartTime).TotalSeconds, 1)) s"
 }
 
-foreach ($kind in "share", "process", "nothing") {
-  Write-Host "=== held by: $kind"
+$firstScript = Join-Path $env:RUNNER_TEMP "hold-first.ps1"
+$secondScript = Join-Path $env:RUNNER_TEMP "hold-second.ps1"
+$ready = Join-Path $env:RUNNER_TEMP "hold-ready"
+Set-Content $firstScript @'
+param([string] $Target, [string] $Ready)
+$held = [IO.File]::Open($Target, "Open", "Read", "Read")
+Set-Content "$Ready-1" "1"
+Start-Sleep 600
+'@
+Set-Content $secondScript @'
+param([string] $Target, [string] $Ready, [int] $After)
+$one = Get-Process -Id $After
+[void]$one.Handle
+Set-Content "$Ready-2" "1"
+$one.WaitForExit()
+$held = $null
+while (-not $held) { try { $held = [IO.File]::Open($Target, "Open", "Read", "Read") } catch { } }
+Start-Sleep 600
+'@
+
+foreach ($round in 1..3) {
+  Write-Host "=== round $round"
   Get-Process Scribe -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep -Seconds 2
-  if (Test-Path "$folder\uninstall.exe") { Write-Host (Run "$folder\uninstall.exe" "/S _?=$folder") }
+  if (Test-Path "$folder\uninstall.exe") { [void](Run "$folder\uninstall.exe" "/S _?=$folder") }
   Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue
-  Write-Host (Run $OldSetup "/S")
+  Write-Host "  $(Run $OldSetup '/S')"
   Write-Host "  before: $(State)"
-  $stream = $null; $holder = $null
+  $one = $null; $two = $null; [Next]::Held = $null
   try {
-    if ($kind -eq "share") {
-      $stream = [IO.File]::Open("\\localhost\$($exe.Substring(0, 1))`$$($exe.Substring(2))", "Open", "Read", "Read")
-    } elseif ($kind -eq "process") {
-      $script = Join-Path $env:RUNNER_TEMP "hold.ps1"
-      Set-Content $script "`$held = [IO.File]::Open('$exe', 'Open', 'Read', 'Read'); Start-Sleep 600"
-      $holder = Start-Process pwsh -ArgumentList "-NoProfile", "-File", $script -PassThru
-      Start-Sleep -Seconds 4
-    }
-    Write-Host "  Restart Manager: $([Holders]::Of($exe))"
-    $write = try { [IO.File]::Open($exe, "Open", "ReadWrite", "ReadWrite, Delete").Dispose(); "allowed" } catch { $_.Exception.InnerException.Message }
-    Write-Host "  opening it to write: $write"
+    Remove-Item "$ready-*" -ErrorAction SilentlyContinue
+    $one = Start-Process pwsh -ArgumentList "-NoProfile", "-File", $firstScript, "-Target", $exe, "-Ready", $ready -PassThru
+    [void]$one.Handle
+    $two = Start-Process pwsh -ArgumentList "-NoProfile", "-File", $secondScript, "-Target", $exe, "-Ready", $ready, "-After", $one.Id -PassThru
+    [void]$two.Handle
+    [Next]::TakeAfter($two.Id, $exe)
+    $since = Get-Date
+    while (-not ((Test-Path "$ready-1") -and (Test-Path "$ready-2")) -and ((Get-Date) - $since).TotalSeconds -lt 30) { Start-Sleep -Milliseconds 200 }
+    Write-Host "  held: $(Test-Path "$ready-1"), next one ready: $(Test-Path "$ready-2")"
     Write-Host "  $(Run $NewSetup '/S /UPDATE /R /ARGS --minimized')"
     Start-Sleep -Seconds 3
     Write-Host "  after: $(State)"
-    if ($holder) { Write-Host "  the holder $(if ($holder.HasExited) { "was ended, code $($holder.ExitCode)" } else { 'still runs' })" }
+    Write-Host "  ended by the setup: first $($one.HasExited), second $($two.HasExited); the third has the file: $($null -ne [Next]::Held)"
   } finally {
-    if ($stream) { $stream.Dispose() }
-    if ($holder -and -not $holder.HasExited) { $holder | Stop-Process -Force }
+    foreach ($holder in $one, $two) { if ($holder -and -not $holder.HasExited) { $holder | Stop-Process -Force } }
+    Start-Sleep -Seconds 1
+    if ([Next]::Held) { [Next]::Held.Dispose() }
   }
 }
 Get-Process Scribe -ErrorAction SilentlyContinue | Stop-Process -Force
