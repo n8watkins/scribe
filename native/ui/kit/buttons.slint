@@ -445,6 +445,9 @@ export component LinkButton {
 export component TextButton {
     in property <string> text;
     in property <bool> enabled <=> press.enabled;
+    // Said once on every row of a list: gray until the pointer or the focus
+    // is on it.
+    in property <bool> quiet;
     callback clicked <=> press.clicked;
     out property <bool> has-focus: press.has-focus;
     property <length> line: Theme.text-compact * Theme.line-height;
@@ -464,7 +467,7 @@ export component TextButton {
             text: root.text;
             font-size: Theme.text-compact;
             font-weight: Theme.weight-bold;
-            color: Theme.p.accent-bright;
+            color: !root.quiet || press.hovered || press.focus-visible ? Theme.p.accent-bright : Theme.p.text-muted;
         }
         Rectangle {
             visible: press.hovered;

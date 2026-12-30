@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use scribe_core::{events::CoreEvent, settings::AppSettings};
 use scribe_native::{
     nav::Page,
     pages::history::fixtures::{FixtureHistory, FixturePlayer},
@@ -174,6 +175,8 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(said.contains(", 2026, "), "{said}");
     assert!(said.contains("tomato seedlings"), "{said}");
     for control in [
+        "Make this a note",
+        "Make this a dictation",
         "Show file",
         "Play recording",
         "Copy audio",
@@ -297,13 +300,14 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(!menu(), "a click beside it closes it");
     assert_eq!(back.get_given(), opener);
     assert!(!back.get_returned_ring(), "closed with a click: no ring");
-    // After the button come the first row's check box, its text and Show
-    // file.
+    // After the button come the first row's check box, Make this a note, its
+    // text and Show file.
     press(&ui, Key::Tab);
     press(&ui, " ");
     let page = main.history().unwrap();
     assert_eq!(page.model().selected, ["fx00001"]);
     press(&ui, " ");
+    press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
@@ -329,6 +333,56 @@ fn the_history_page_works_on_the_fixture_engine() {
         assert!(!menu(), "a tab change closes it");
         assert!(with_role(&ui, says, AccessibleRole::Button).is_some());
     }
+
+    // ---- a dictation made a note, and back ----
+    let button = |label: &str| with_role(&ui, label, AccessibleRole::Button).unwrap();
+    let set_kinds = || {
+        let calls = engine.calls().into_iter();
+        let kinds = calls.filter(|c| c.starts_with("set-kind"));
+        kinds.collect::<Vec<_>>()
+    };
+    button("Make this a note").mock_single_click(left);
+    pump(&main);
+    // Nothing is lost by it: it is done at once.
+    assert!(!ui.get_dialog_open());
+    assert_eq!(set_kinds(), ["set-kind fx00001 note"]);
+    let first = ElementHandle::find_by_element_type_name(&ui, "HistoryItem").next();
+    let about = first.unwrap().accessible_description().unwrap();
+    assert!(about.starts_with("Note | 19 words"), "{about}");
+    // Notes go after a week now: that is asked about first.
+    let settings = AppSettings {
+        notes_retention_days: Some(7),
+        notes_analysis_enabled: true,
+        ..AppSettings::default()
+    };
+    button("Make this a dictation").mock_single_click(left);
+    pump(&main);
+    assert_eq!(set_kinds().last().unwrap(), "set-kind fx00001 dictation");
+    page.on_event(&CoreEvent::SettingsChanged(settings));
+    pump(&main);
+    button("Make this a note").mock_single_click(left);
+    pump(&main);
+    assert!(ui.get_dialog_open());
+    assert_eq!(ui.get_dialog().title, "Make this a note?");
+    let message = ui.get_dialog().message.to_string();
+    assert!(
+        message.starts_with("Your notes are deleted after 7 days, and this one is older"),
+        "{message}"
+    );
+    press(&ui, Key::Escape);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert_eq!(set_kinds().len(), 2, "Escape changes nothing");
+    button("Make this a note").mock_single_click(left);
+    pump(&main);
+    button("Make it a note").mock_single_click(left);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert_eq!(set_kinds().len(), 3);
+    // Back, as the checks below want it.
+    data.invoke_change_kind("fx00001".into());
+    pump(&main);
+    assert_eq!(set_kinds().last().unwrap(), "set-kind fx00001 dictation");
 
     // ---- Delete (n), the audio only ----
     let question = |title: &str| with_role(&ui, title, AccessibleRole::Groupbox).is_some();
@@ -721,13 +775,14 @@ fn the_history_page_works_on_the_fixture_engine() {
     );
 
     // The keyboard alone, from the second row's check box: the text is the
-    // next stop, the arrow keys go over its words, Shift takes several.
+    // stop after next, the arrow keys go over its words, Shift takes several.
     let text = text_corner(&ui, "Fix a word: The");
     let check = all(&ui, "Select transcript for combine")
         .into_iter()
         .find(|b| (b.absolute_position().y - text.y).abs() < 60.0)
         .expect("the second row's check box");
     check.mock_single_click(slint::platform::PointerEventButton::Left);
+    press(&ui, Key::Tab);
     press(&ui, Key::Tab);
     for _ in 0..5 {
         press(&ui, Key::RightArrow);

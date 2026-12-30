@@ -24,6 +24,9 @@ const hotkeyActionHints: Record<string, string> = {
   holdToTalk: "Hold to record, release to transcribe",
   toggleDictation: "Toggle dictation on and off",
   pasteLastTranscript: "Paste your last dictation again",
+  pasteLastAudio:
+    "Paste your last recording as an audio file, or its text in a terminal",
+  pasteLastNote: "Paste the last note you saved, as text",
   openDashboard: "Show this window",
   discardDictation: "Cancel the current recording without transcribing",
   transformSelection:
@@ -304,6 +307,10 @@ export function HotkeysView({
         return settings.hotkeys.toggleDictationTrigger;
       case "pasteLastTranscript":
         return settings.hotkeys.pasteLastTranscriptTrigger;
+      case "pasteLastAudio":
+        return settings.hotkeys.pasteLastAudioTrigger;
+      case "pasteLastNote":
+        return settings.hotkeys.pasteLastNoteTrigger;
       case "openDashboard":
         return settings.hotkeys.openDashboardTrigger;
       case "discardDictation":
@@ -378,9 +385,11 @@ export function HotkeysView({
               const rowError = rowErrors[binding.action] ?? binding.error;
               // A registered bind needs no status; only failures surface. We
               // treat "not registered" as a failure once a real status load has
-              // happened (before that we don't know, so don't flag it).
+              // happened (before that we don't know, so don't flag it). One
+              // with no shortcut has nothing to register.
               const failed =
                 Boolean(status) &&
+                binding.shortcut !== "" &&
                 !binding.registered &&
                 !binding.disabledReason;
               const bindLabel = hotkeyActionLabels[binding.action] ?? binding.action;
@@ -422,7 +431,7 @@ export function HotkeysView({
                     )}
                   </div>
                   <div className="hotkeys-row-controls">
-                    {binding.trigger ? (
+                    {binding.trigger && binding.shortcut ? (
                       <div
                         className="trigger-segments segmented-control"
                         role="group"

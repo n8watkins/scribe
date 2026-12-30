@@ -139,7 +139,7 @@ function Run-Proofs {
       if ($f.name -eq "Minimize" -or $f.type -eq "(none)") { [void]$stops.Add((Short $f)); break }
       [void]$stops.Add((Short $f))
       $r = [ordered]@{ x = $f.rect[0]; y = $f.rect[1]; w = $f.rect[2]; h = $f.rect[3] }
-      $inRow = $f.name -like "Fix a word: *" -or $f.name -in @("Select transcript for combine", "Show file", "See more", "Play recording", "Copy audio", "Copy to clipboard", "Open in external editor", "Insert into focused app", "Delete transcript")
+      $inRow = $f.name -like "Fix a word: *" -or $f.name -in @("Select transcript for combine", "Make this a note", "Make this a dictation", "Show file", "See more", "Play recording", "Copy audio", "Copy to clipboard", "Open in external editor", "Insert into focused app", "Delete transcript")
       if ($inRow -and -not (Inside $r $listBox)) { [void]$outOfView.Add("$(Short $f) at $($f.rect -join ',')") }
     }
     $want = @("Edit 'Search transcripts'", "Button 'Clear all'", "Button 'Settings'", "Edit 'Filter from date'", "Edit 'Filter to date'", "ComboBox 'Sort transcripts'", "Button 'Select all'", "Button '1.8 GB audio, kept 30 days'")
@@ -150,10 +150,12 @@ function Run-Proofs {
     $audios = @($stops | Where-Object { $_ -eq "Button 'Copy audio'" }).Count
     $files = @($stops | Where-Object { $_ -eq "Button 'Show file'" }).Count
     $mores = @($stops | Where-Object { $_ -eq "Button 'See more'" }).Count
+    $toNote = @($stops | Where-Object { $_ -eq "Button 'Make this a note'" }).Count
+    $toDictation = @($stops | Where-Object { $_ -eq "Button 'Make this a dictation'" }).Count
     $texts = @($stops | Where-Object { $_ -like "Button 'Fix a word: *" }).Count
-    $ok = ($first.type -eq "TabItem" -and $first.name -eq "Dictations") -and (($head -join "|") -eq ($want -join "|")) -and $boxes -eq 12 -and $texts -eq 12 -and $deletes -eq 12 -and $plays -eq 4 -and $audios -eq 4 -and $files -eq 4 -and $mores -eq 2 -and $outOfView.Count -eq 0 -and $stops[-1] -eq "Button 'Minimize'"
+    $ok = ($first.type -eq "TabItem" -and $first.name -eq "Dictations") -and (($head -join "|") -eq ($want -join "|")) -and $boxes -eq 12 -and $texts -eq 12 -and $deletes -eq 12 -and $plays -eq 4 -and $audios -eq 4 -and $files -eq 4 -and $mores -eq 2 -and $toNote -eq 9 -and $toDictation -eq 3 -and $outOfView.Count -eq 0 -and $stops[-1] -eq "Button 'Minimize'"
     $report.timings.tabStops = $stops.Count
-    Check "K" "tab-order" "Tab reaches every control in today's order, and each one is in view" (Verdict $ok) "Shift+Tab from the search reached $(Short $first); then $($stops.Count) Tabs: $($head -join ', '), ...; 12 rows gave $boxes check boxes, $texts texts, $plays Play, $audios Copy audio, $files Show file, $mores See more and $deletes Delete buttons; the last Tab left the page for $($stops[-1]); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' })"
+    Check "K" "tab-order" "Tab reaches every control in today's order, and each one is in view" (Verdict $ok) "Shift+Tab from the search reached $(Short $first); then $($stops.Count) Tabs: $($head -join ', '), ...; 12 rows gave $boxes check boxes, $toNote Make this a note, $toDictation Make this a dictation, $texts texts, $plays Play, $audios Copy audio, $files Show file, $mores See more and $deletes Delete buttons; the last Tab left the page for $($stops[-1]); out of view when focused: $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none' })"
     Set-Content (Join-Path $out "tab-stops.txt") $stops -Encoding utf8
   }
 
@@ -300,12 +302,28 @@ function Run-Proofs {
     Click-El (Btns $h "Copy audio")[0]; $audio = Heard "copy-audio fx00001"
     Click-El (Btns $h "Copy to clipboard")[0]; $copy = Heard "copy fx00001"
     Click-El (Btns $h "Open in external editor")[0]; $open = Heard "open fx00001"
-    # From the first row's check box: its text, Show file, Play, Copy audio,
-    # Copy, Open, Insert.
+    # From the first row's check box: Make this a note, its text, Show file,
+    # Play, Copy audio, Copy, Open, Insert.
     $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[0]
-    Click-El $box; Press "Tab" @() 7; $f = Focused; Press "Enter"; $paste = Heard "paste fx00001"
+    Click-El $box; Press "Tab" @() 8; $f = Focused; Press "Enter"; $paste = Heard "paste fx00001"
     Click-El $box
-    Check "H" "row-buttons" "Show file, Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($file -and $audio -and $copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Show file: $file; Copy audio: $audio; Copy to clipboard: $copy; Open in external editor: $open; seven Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
+    Check "H" "row-buttons" "Show file, Copy audio, Copy and Open by mouse, Insert by keyboard, reach the engine" (Verdict ($file -and $audio -and $copy -and $open -and $paste -and $f.name -eq "Insert into focused app")) "Show file: $file; Copy audio: $audio; Copy to clipboard: $copy; Open in external editor: $open; eight Tabs from the check box reached $(Short $f) and Enter inserted: $paste"
+  }
+
+  Try-Check "H" "kind" "A dictation is made a note by mouse and a note a dictation by keyboard, and the Notes tab follows" {
+    Fresh-History $h
+    Click-El (Btns $h "Make this a note")[0]
+    $noted = Heard "set-kind fx00001 note"
+    $note = [bool](Wait-Until "the first entry to be a note" { @(Btns $h "Make this a dictation").Count -ge 2 } 5)
+    $still = (Records $h) -eq "1-12 of 12 local records"
+    Shot-Client $h "history-kind" | ForEach-Object { $_.Dispose() }
+    Click-El (Find-El $h "Notes" "TabItem"); $four = Wait-Records $h "1-4 of 4 local records"
+    # From the first row's check box, the button is the next stop.
+    $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[0]
+    Click-El $box; Press "Tab"; $f = Focused; Press "Enter"
+    $back = Heard "set-kind fx00001 dictation"; $three = Wait-Records $h "1-3 of 3 local records"
+    Click-El (Find-El $h "Dictations" "TabItem"); [void](Wait-Records $h "1-12 of 12 local records")
+    Check "H" "kind" "A dictation is made a note by mouse and a note a dictation by keyboard, and the Notes tab follows" (Verdict ($noted -and $note -and $still -and $four -and $f.name -eq "Make this a dictation" -and $back -and $three)) "a click on the first Make this a note reached the engine: $noted, the row is a note: $note and stayed in its place: $still; Notes lists 4: $four; Tab from its check box reached $(Short $f) and Enter made it a dictation: $back, which left Notes: $three"
   }
 
   Try-Check "H" "playback" "Play plays the clip and goes back when it ends; Space plays and stops" {
@@ -477,7 +495,7 @@ function Run-Proofs {
   Try-Check "F" "fix-keyboard" "The keyboard alone chooses a word, fixes it and answers" {
     Fresh-History $h "words"
     $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[1]
-    Click-El $box; Press "Tab"; $first = Focused
+    Click-El $box; Press "Tab" @() 2; $first = Focused
     Press "Right" @() 5; Press "Right" @("Shift"); $chosen = Focused
     Press "Enter"; $said = (Describe (Fix-Field $h)).value; $f = Focused
     $seen = New-Object System.Collections.ArrayList
@@ -489,19 +507,19 @@ function Run-Proofs {
     Press "Escape"; $gone = Fix-Gone $h; $back = Focused
     $fixed = (Rows $h)[1].Current.Name -like "*goes to Fernhill on Monday*"
     $noRule = @(Calls | Where-Object { $_ -like "every-time *" }).Count
-    Check "F" "fix-keyboard" "The keyboard alone chooses a word, fixes it and answers" (Verdict ($first.name -eq "Fix a word: The" -and $chosen.name -eq "Fix these words: fern wick" -and $said -eq "fern wick" -and $f.type -eq "Edit" -and $round -and $onSafe.name -eq "Just this once" -and $gone -and $fixed -and $back.name -eq "Fix a word: Fernhill")) "Tab from the check box reached $(Short $first); Right five times and Shift+Right: $(Short $chosen); Enter opened the box on '$said' with the focus on $(Short $f); three Tabs went $($seen -join ', '); Fernhill and Enter fixed it: $fixed, and the question had the focus on $(Short $onSafe); Escape closed it: $gone (every-time calls so far: $noRule), and the focus went back to $(Short $back)"
+    Check "F" "fix-keyboard" "The keyboard alone chooses a word, fixes it and answers" (Verdict ($first.name -eq "Fix a word: The" -and $chosen.name -eq "Fix these words: fern wick" -and $said -eq "fern wick" -and $f.type -eq "Edit" -and $round -and $onSafe.name -eq "Just this once" -and $gone -and $fixed -and $back.name -eq "Fix a word: Fernhill")) "two Tabs from the check box reached $(Short $first); Right five times and Shift+Right: $(Short $chosen); Enter opened the box on '$said' with the focus on $(Short $f); three Tabs went $($seen -join ', '); Fernhill and Enter fixed it: $fixed, and the question had the focus on $(Short $onSafe); Escape closed it: $gone (every-time calls so far: $noRule), and the focus went back to $(Short $back)"
   }
 
   Try-Check "F" "fix-rule" "A rule's word says which rule wrote it, and can be put back; the second time turns the rule off" {
     Fresh-History $h "words"
     $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[0]
-    Click-El $box; Press "Tab"; Press "Right" @() 2; Press "Enter"
+    Click-El $box; Press "Tab" @() 2; Press "Right" @() 2; Press "Enter"
     [void](Fix-Field $h)
     $two = (Has-Text $h "Written by your rule: fern wick -> Fernwick") -and (Has-Text $h "Written by your rule: burn wick -> Fernwick")
     Shot-Client $h "history-fix-rules" | ForEach-Object { $_.Dispose() }
     Click-El (Btn $h "Put back burn wick"); $first = (Heard "put-back fx00001 rule2") -and (Fix-Gone $h) -and (Rows $h)[0].Current.Name -like "*Send the burn wick plans*"
     $box = @(Find-All $h "CheckBox" | Sort-Object { (Rect-Of $_).y })[1]
-    Click-El $box; Press "Tab"; Press "Right" @() 2; Press "Enter"
+    Click-El $box; Press "Tab" @() 2; Press "Right" @() 2; Press "Enter"
     [void](Fix-Field $h); Click-El (Btn $h "Put back lan turn")
     $off = [bool](Wait-Until "the rule turned off" { Find-El $h "You put this back twice, so the rule is off." "Text" } 5)
     Click-El (Btn $h "Turn it back on")

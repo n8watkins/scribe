@@ -48,7 +48,7 @@ const PIXEL_SHARE: f64 = 0.001;
 
 /// The states pictured: the window opened on History, then what the scene
 /// does to it.
-pub const SCENES: [&str; 12] = [
+pub const SCENES: [&str; 13] = [
     "empty",
     "filled",
     "search",
@@ -61,6 +61,8 @@ pub const SCENES: [&str; 12] = [
     "delete",
     "delete-several",
     "clear",
+    // The question before a dictation is made a note, with all it can say.
+    "kind",
     // The space button's menu, and one with the space not read yet.
     "space",
     "space-loading",
@@ -184,6 +186,18 @@ fn draw_all() -> Vec<(String, Picture)> {
             let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
             let count = if scene == "empty" { 0 } else { 12 };
             let engine = Arc::new(FixtureHistory::new(count, None));
+            if scene == "kind" {
+                // The entries are older than this on any day the test runs.
+                let settings = AppSettings {
+                    notes_retention_days: Some(7),
+                    notes_audio_retention_days: AudioRetention::Days(7),
+                    github_repo: "alice/dictations".into(),
+                    github_sync_enabled: false,
+                    github_sync_all_transcripts: true,
+                    ..AppSettings::default()
+                };
+                engine.set_settings((&settings).into());
+            }
             main.use_history(engine, Arc::new(FixturePlayer::new(None, true)));
             main.set_history_zone(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
             main.open_without_focus().unwrap();
@@ -242,6 +256,7 @@ fn draw_all() -> Vec<(String, Picture)> {
                     page.choose_removal(true);
                 }
                 "clear" => data.invoke_clear_all(),
+                "kind" => data.invoke_change_kind("fx00001".into()),
                 "space" | "space-loading" => data.set_space_open(true),
                 _ => {}
             }

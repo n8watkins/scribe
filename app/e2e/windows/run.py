@@ -4023,7 +4023,7 @@ class Run:
         missing = [
             f"{b['action']} {b['shortcut']}: {b.get('error')}"
             for b in status["bindings"]
-            if not b["registered"] and not b.get("disabledReason")
+            if b["shortcut"] and not b["registered"] and not b.get("disabledReason")
         ]
         check(not missing, f"After {command} these hotkeys are not registered: {missing}")
         return status

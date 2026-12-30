@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::settings::{OutputMode, PasteMethod};
+use crate::settings::{BackupKinds, OutputMode, PasteMethod, RetentionWindows};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +55,53 @@ pub struct Transcript {
     /// The name of the assistant that saved it, for `origin` "assistant".
     #[serde(default)]
     pub saved_by: Option<String>,
+}
+
+/// What would come of making a dictation a note, or a note a dictation
+/// (`data_hygiene::set_kind`), that the user is to know before. All empty when
+/// nothing would be lost by it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KindChange {
+    /// When the other kind's timer deletes the entry, if it would now stay
+    /// longer or for good. In the past when that is with the next dictation.
+    pub deleted: Option<DateTime<Utc>>,
+    /// The same for its audio alone, when that goes before the entry.
+    pub audio_deleted: Option<DateTime<Utc>>,
+    /// It is in the GitHub backup, which does not have the other kind.
+    pub leaves_backup: bool,
+}
+
+impl KindChange {
+    /// For `entry`, with these timers and this backup.
+    pub fn of(entry: &Transcript, keep: &RetentionWindows, backup: BackupKinds) -> Self {
+        let end = |days: Option<u16>| {
+            let days = chrono::Duration::days(days?.into());
+            entry.created_at.checked_add_signed(days)
+        };
+        // When the text goes, and the audio, which is never after it.
+        let ends = |note: bool| {
+            if note {
+                (end(keep.notes), end(keep.note_audio))
+            } else {
+                (end(keep.dictations), end(keep.dictation_audio))
+            }
+        };
+        let sooner = |then: Option<DateTime<Utc>>, now: Option<DateTime<Utc>>| {
+            then.filter(|then| now.is_none_or(|now| *then < now))
+        };
+        let (text_now, audio_now) = ends(entry.is_note);
+        let (text_then, audio_then) = ends(!entry.is_note);
+        Self {
+            deleted: sooner(text_then, text_now),
+            audio_deleted: sooner(audio_then, audio_now)
+                .filter(|_| entry.audio_path.is_some() && audio_then != text_then),
+            leaves_backup: backup.has(entry.is_note) && !backup.has(!entry.is_note),
+        }
+    }
+
+    pub fn is_nothing(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// When and where a recording was made, as its clock said.

@@ -11,6 +11,7 @@ use crate::assistants::suggestions::{self, Place};
 use crate::core::test_core::TestCore;
 use crate::data_hygiene;
 use crate::github_backup::fake_github::FakeGitHub;
+use crate::transcript::KindChange;
 
 const REPO: &str = "alice/notes";
 
@@ -665,7 +666,14 @@ fn an_entry_of_a_kind_that_is_not_backed_up_only_leaves() {
         let mut settings = db.get_settings().unwrap();
         settings.github_sync_all_transcripts = false;
         db.save_settings(&settings).unwrap();
-        assert!(data_hygiene::KindChange::of(&said, &settings).leaves_backup);
+        assert!(
+            KindChange::of(
+                &said,
+                &settings.retention_windows(),
+                settings.backup_kinds()
+            )
+            .leaves_backup
+        );
     }
     // As the worker of an app with that switch off would send it.
     backup.db().set_kind(&said.id, false).unwrap();

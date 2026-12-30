@@ -607,62 +607,6 @@ fn change_entry(
     Ok(updated)
 }
 
-/// What would come of making a dictation a note, or a note a dictation
-/// ([`set_kind`]), that the user is to know before. All empty when nothing
-/// would be lost by it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct KindChange {
-    /// When the other kind's timer deletes the entry, if it would now stay
-    /// longer or for good. In the past when that is with the next dictation.
-    pub deleted: Option<DateTime<Utc>>,
-    /// The same for its audio alone, when that goes before the entry.
-    pub audio_deleted: Option<DateTime<Utc>>,
-    /// It is in the GitHub backup, which does not have the other kind.
-    pub leaves_backup: bool,
-}
-
-impl KindChange {
-    /// For `entry`, with these settings.
-    pub fn of(entry: &crate::transcript::Transcript, settings: &AppSettings) -> Self {
-        let windows = settings.retention_windows();
-        let end = |days: Option<u16>| {
-            let days = chrono::Duration::days(days?.into());
-            entry.created_at.checked_add_signed(days)
-        };
-        // When the text goes, and the audio, which is never after it.
-        let ends = |note: bool| {
-            if note {
-                (end(windows.notes), end(windows.note_audio))
-            } else {
-                (end(windows.dictations), end(windows.dictation_audio))
-            }
-        };
-        let sooner = |then: Option<DateTime<Utc>>, now: Option<DateTime<Utc>>| {
-            then.filter(|then| now.is_none_or(|now| *then < now))
-        };
-        let (text_now, audio_now) = ends(entry.is_note);
-        let (text_then, audio_then) = ends(!entry.is_note);
-        let backed_up = |note: bool| {
-            let is_on = if note {
-                settings.github_sync_enabled
-            } else {
-                settings.github_sync_all_transcripts
-            };
-            is_on && !settings.github_repo.trim().is_empty()
-        };
-        Self {
-            deleted: sooner(text_then, text_now),
-            audio_deleted: sooner(audio_then, audio_now)
-                .filter(|_| entry.audio_path.is_some() && audio_then != text_then),
-            leaves_backup: backed_up(entry.is_note) && !backed_up(!entry.is_note),
-        }
-    }
-
-    pub fn is_nothing(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// Makes one entry a note, or a dictation, and answers it as it is then: with
 /// a new id when it needs one ([`crate::db::Database::set_kind`]). It moves to
 /// the other files of the GitHub backup.
@@ -1149,7 +1093,7 @@ mod tests {
     use super::*;
     use crate::db::Database;
     use crate::settings::AudioRetention;
-    use crate::transcript::Transcript;
+    use crate::transcript::{KindChange, Transcript};
 
     fn write(path: &Path, bytes: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1694,7 +1638,11 @@ mod tests {
                 is_note,
                 ..said.clone()
             };
-            KindChange::of(&entry, settings)
+            KindChange::of(
+                &entry,
+                &settings.retention_windows(),
+                settings.backup_kinds(),
+            )
         };
 
         // A note is kept longer: nothing to say. The other way it is.
@@ -1714,7 +1662,8 @@ mod tests {
             ..said.clone()
         };
         settings.notes_retention_days = None;
-        assert!(KindChange::of(&silent, &settings).is_nothing());
+        let windows = settings.retention_windows();
+        assert!(KindChange::of(&silent, &windows, settings.backup_kinds()).is_nothing());
 
         // The backup: connected, with this kind and without the other.
         settings.notes_audio_retention_days = AudioRetention::Days(7);

@@ -1017,6 +1017,23 @@ pub struct RetentionWindows {
     pub note_audio: Option<u16>,
 }
 
+/// What the GitHub backup has: nothing while it is not connected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BackupKinds {
+    pub dictations: bool,
+    pub notes: bool,
+}
+
+impl BackupKinds {
+    pub fn has(self, note: bool) -> bool {
+        if note {
+            self.notes
+        } else {
+            self.dictations
+        }
+    }
+}
+
 /// The shorter of two windows (`None` is forever).
 fn shorter(one: Option<u16>, other: Option<u16>) -> Option<u16> {
     match (one, other) {
@@ -1037,6 +1054,14 @@ impl AppSettings {
             notes,
             dictation_audio: shorter(self.history_audio_retention_days.window(history), history),
             note_audio: shorter(self.notes_audio_retention_days.window(history), notes),
+        }
+    }
+
+    pub fn backup_kinds(&self) -> BackupKinds {
+        let is_connected = !self.github_repo.trim().is_empty();
+        BackupKinds {
+            dictations: is_connected && self.github_sync_all_transcripts,
+            notes: is_connected && self.github_sync_enabled,
         }
     }
 

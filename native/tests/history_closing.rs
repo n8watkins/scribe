@@ -148,6 +148,10 @@ impl HistoryEngine for Slow {
     fn save_combined(&self, text: &str) -> Result<(), CommandError> {
         self.fixture.save_combined(text)
     }
+    fn set_kind(&self, id: &str, note: bool) -> Result<String, CommandError> {
+        self.deletes.pass();
+        self.fixture.set_kind(id, note)
+    }
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError> {
         self.analyzing.lock().unwrap().push(id.to_string());
         self.analysis.pass();

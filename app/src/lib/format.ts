@@ -334,6 +334,8 @@ export const HOTKEY_LABELS = {
   holdToTalk: "Hold to talk",
   toggleDictation: "Toggle dictation",
   pasteLastTranscript: "Paste last transcript",
+  pasteLastAudio: "Paste last audio",
+  pasteLastNote: "Paste last note",
   openDashboard: "Open Scribe",
   discardDictation: "Discard recording",
   transformSelection: "Transform selection",
@@ -345,7 +347,7 @@ export function hotkeyRows(settings: AppSettings) {
   return (Object.keys(HOTKEY_LABELS) as HotkeyAction[]).map((action) => ({
     action,
     label: HOTKEY_LABELS[action],
-    value: settings.hotkeys[action],
+    value: settings.hotkeys[action] ?? "",
   }));
 }
 
@@ -369,6 +371,10 @@ const hotkeyDisplayAliases: Record<string, string> = {
 };
 
 export function formatHotkey(value: string) {
+  if (!value) {
+    return "Not set";
+  }
+
   return value
     .split("+")
     .map((part) => hotkeyDisplayAliases[part] ?? part)
