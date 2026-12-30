@@ -33,7 +33,7 @@ The owner said "gate ok" on 2026-12-09 (`docs/NATIVE-PHASE3.md`, "The gates for 
 - **The old engine files go, by name only.**
   The installer does not own `$INSTDIR\bin`, whatever the spike's rule says (`docs/BUNDLE-BRIDGE.md`): the folder page and `/D=` take any folder (typing one does not add `\Scribe`), and `SCRIBE_ADOPT_OLD_INSTALL_DIR` can bring such a folder back, so Scribe can live in `D:\Apps` beside other tools that keep `D:\Apps\bin`.
   So `native/installer/hooks.nsh` names every file a Scribe build has shipped under `bin\windows` (the ten engine files, and `README.md`, the only one retired), and never deletes or stops anything by folder:
-  - PREINSTALL stops the app (the template's own check, run early) and every engine exe by its full path in `bin\windows`, then sets each old file aside under a second name (`Scribe.exe.scribe-old`).
+  - PREINSTALL stops the app (by process, not with the template's own check) and every engine exe by its full path in `bin\windows`, then sets each old file aside under a second name (`Scribe.exe.scribe-old`).
   - POSTINSTALL, once this build's files are written, deletes the files set aside and the retired ones (`README.md`).
   - A real uninstall deletes every listed file, then `bin\windows`, `bin` and the install folder, each only if that leaves it empty (`RMDir` without `/r`).
   - Each step does nothing when `$INSTDIR` is empty or a drive root.
