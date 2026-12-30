@@ -30,7 +30,7 @@ export async function buildPreview() {
   one = replace(one, '<script src="look.js"></script>', script(look));
   one = replace(one, '<script src="app.js" defer></script>\n', "");
   one = replace(one, '<script src="boot.js" defer></script>\n', "");
-  one = replace(one, "</body>", `${script(withPictures(app))}\n${script(`${scripts}\nstartHub(fakeHub());\n`, ' type="module"')}\n</body>`);
+  one = replace(one, "</body>", `${script(withPictures(app))}\n${script(`${scripts}\nstartHub(fakeHub(), fakeMicrophone, fakeSounds());\n`, ' type="module"')}\n</body>`);
   const left = /(?:src|href)="(?!data:|#)[^"]*"/.exec(one.replaceAll(/<script[\s\S]*?<\/script>/g, ""));
   if (left) throw new Error(`the page still asks for ${left[0]}`);
   return one;
