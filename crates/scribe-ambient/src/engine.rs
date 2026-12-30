@@ -258,7 +258,7 @@ impl Engine {
         let core = Core::new(
             writer,
             memory,
-            Arc::clone(&parts.clock),
+            &parts,
             Arc::clone(&stop),
             Arc::clone(&shown),
             Arc::clone(&news),
@@ -607,7 +607,7 @@ impl Engine {
                 self.look_after(&mut switch, now);
             }
         }
-        self.with_core(|core| core.tick(|| self.parts.app.keep()));
+        self.with_core(|core| core.tick());
         self.ask_about_dictations(false);
         self.tell();
     }

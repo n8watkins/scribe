@@ -140,6 +140,8 @@ impl Engine {
     }
 
     /// "Delete the last 10 minutes", with the sentence being said just now.
+    /// Always a deletion, maybe of no phrases: a file from that time that
+    /// turns up after a crash is erased too.
     pub fn delete_last(&self, length: Duration) -> Result<Option<Deletion>, Error> {
         self.cut();
         self.write(|core| core.delete_last(length))

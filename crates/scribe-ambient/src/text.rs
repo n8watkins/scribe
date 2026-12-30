@@ -56,7 +56,6 @@ impl Engine {
             }
         };
         let done = self.transcribe(&phrase);
-        let keep = self.parts.app.keep();
         let stored = self.with_core(|core| -> store::Result<bool> {
             let now = clock.now().steady;
             let outcome = match done {
@@ -86,8 +85,8 @@ impl Engine {
                 return Ok(true);
             }
             core.text.failed = 0;
-            if mine && core.drops_audio(keep) {
-                core.store.drop_audio(&[phrase.id])?;
+            if mine {
+                core.audio_may_go(&[phrase.id])?;
             }
             let retried = core.text.retried;
             if core.text.trouble && retried.is_none_or(|at| now.saturating_sub(at) >= RETRY) {

@@ -26,7 +26,7 @@ pub trait App: Send + Sync {
     /// phrases from a crash or before they are transcribed.
     fn voice_detector(&self) -> Box<dyn Scorer>;
 
-    /// The Keep setting.
+    /// The Keep setting. Asked often, with the database held.
     fn keep(&self) -> Keep;
 
     /// What became of a dictation the engine was told of. Asked at the start

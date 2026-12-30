@@ -533,3 +533,12 @@ pub fn moment(time: Time) -> Moment {
     let utc = chrono::DateTime::from_timestamp_micros(time.0).unwrap();
     utc.with_timezone(&chrono::FixedOffset::east_opt(OFFSET).unwrap())
 }
+
+impl World {
+    pub fn is_listening(&self) -> bool {
+        !matches!(
+            self.engine().status(),
+            scribe_ambient::Status::Paused { .. } | scribe_ambient::Status::Off
+        )
+    }
+}

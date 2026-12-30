@@ -96,8 +96,8 @@ fn the_last_ten_minutes_go_with_the_sentence_being_said() {
     // Nothing there.
     world.engine().toggle().unwrap();
     world.sleep(TEN_MINUTES);
-    let nothing = world.engine().delete_last(Duration::from_secs(60));
-    assert!(nothing.unwrap().is_none());
+    let deletion = world.engine().delete_last(Duration::from_secs(60));
+    assert_eq!(deletion.unwrap().unwrap().phrases, 0);
 }
 
 #[test]
@@ -249,6 +249,7 @@ fn on_a_drive_that_is_nearly_full_only_text_stays() {
     world.quiet(5.0);
     let from = world.start_dictation("one");
     world.say(2.0);
+    world.quiet(0.5);
     world.save_dictation("one", from, world.now());
     world.quiet(2.0);
     // What was there before stays: Keep decides about that.

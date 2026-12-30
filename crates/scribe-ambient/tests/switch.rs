@@ -88,6 +88,30 @@ fn paused_stays_paused_over_restarts_and_crashes() {
     assert_eq!(world.stretches(), [paused(30)]);
 }
 
+/// Found by a busy day: the new listener was deaf for no time at all.
+#[test]
+fn a_pause_that_ends_the_moment_scribe_starts_is_kept() {
+    for away in [false, true] {
+        let mut world = World::listening();
+        world.say(2.0);
+        world.engine().toggle().unwrap();
+        world.quiet(5.0);
+        world.crash();
+        world.quiet(5.0);
+        world.open();
+        world.engine().toggle().unwrap();
+        if away {
+            world.engine().set_away(Some(Away::Call)).unwrap();
+            world.quiet(3.0);
+            world.engine().set_away(None).unwrap();
+        }
+        world.quiet(1.0);
+        let stretches = world.stretches();
+        assert_eq!(stretches[0], paused(10));
+        assert_eq!(stretches.get(1).is_some(), away);
+    }
+}
+
 #[test]
 fn listening_goes_on_after_a_restart() {
     let mut world = World::listening();

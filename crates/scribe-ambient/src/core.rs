@@ -27,13 +27,13 @@ use scribe_ambient_audio::{
     self as audio, Clock, Event, Gap, Rules, Scorer, Space, State as Hearing, Time,
 };
 use scribe_ambient_store::{
-    self as store, Added, AmbientStore, Arrival, DeletionId, DictationId, Item, Keep, KeepFor,
-    Moment, NewDictation, NewPhrase, Reason, SavedAs, Source, StretchKind, LONGEST_PHRASE,
+    self as store, Added, AmbientStore, Arrival, DeletionId, DictationId, Item, KeepFor, Moment,
+    NewDictation, NewPhrase, PhraseId, Reason, Source, StretchKind, LONGEST_PHRASE,
 };
 
 use crate::{
-    app::{Dictated, News, Stop},
-    engine::{lock, Shown},
+    app::{App, Dictated, News, Stop},
+    engine::{lock, Parts, Shown},
     memory::{self, Memory, Mode, OpenGap, Session},
 };
 
@@ -52,6 +52,7 @@ const SAVING: Duration = Duration::from_secs(10 * 60);
 
 pub(crate) struct Core {
     pub store: AmbientStore,
+    pub app: Arc<dyn App>,
     pub clock: Arc<dyn Clock>,
     pub stop: Arc<Stop>,
     pub shown: Arc<Mutex<Shown>>,
@@ -62,6 +63,9 @@ pub(crate) struct Core {
     /// Everything before this was heard or is in a gap.
     heard_until: Option<Time>,
     gap: Option<OpenGap>,
+    /// Since when this listener hears nothing. The gap may be older: it goes
+    /// on over a restart.
+    deaf_since: Option<Time>,
     sessions: Vec<Session>,
     /// Whether listening is on and not kept from it by an away reason.
     wanted: bool,
@@ -104,15 +108,17 @@ impl Core {
     pub fn new(
         store: AmbientStore,
         memory: Memory,
-        clock: Arc<dyn Clock>,
+        parts: &Parts,
         stop: Arc<Stop>,
         shown: Arc<Mutex<Shown>>,
         news: Arc<Mutex<Vec<News>>>,
         inbox: Receiver<Event>,
     ) -> Self {
+        let clock = Arc::clone(&parts.clock);
         let now = clock.now().steady;
         Self {
             store,
+            app: Arc::clone(&parts.app),
             clock,
             stop,
             shown,
@@ -121,6 +127,7 @@ impl Core {
             waiting: VecDeque::new(),
             heard_until: memory.heard_until,
             gap: memory.gap,
+            deaf_since: None,
             sessions: memory.sessions,
             wanted: false,
             space: Space::Enough,
@@ -245,9 +252,11 @@ impl Core {
             }
             Event::Gap(gap) => self.gap_is_over(gap)?,
             Event::State(Hearing::NotHearing { reason, since }) => {
+                self.deaf_since = Some(since);
                 let reason = self.reason(reason);
                 let same = self.gap.is_some_and(|gap| gap.reason == reason);
                 if self.heard_until.is_some() && !same {
+                    self.end_open_gap(since)?;
                     let alive = self.clock.now().time;
                     self.set_gap(Some(OpenGap {
                         reason,
@@ -256,7 +265,11 @@ impl Core {
                     }))?;
                 }
             }
-            Event::State(Hearing::Listening) => self.set_gap(None)?,
+            Event::State(Hearing::Listening) => {
+                if let Some(since) = self.deaf_since {
+                    self.end_open_gap(since)?;
+                }
+            }
             // The gap it was in ends with the first sound.
             Event::State(Hearing::Starting) => {}
             Event::StillNotHearing(reason) => lock(&self.news).push(News::NotHearing(reason)),
@@ -288,6 +301,16 @@ impl Core {
         self.add_stretch(reason, since, gap.end)?;
         self.mark(gap.end)?;
         self.set_gap(None)
+    }
+
+    /// The listener tells no gap when it was deaf for no time at all. One
+    /// that is open from before its start ends all the same.
+    fn end_open_gap(&mut self, end: Time) -> store::Result<()> {
+        if let Some(gap) = self.gap {
+            self.add_stretch(gap.reason, gap.since, end)?;
+            self.set_gap(None)?;
+        }
+        Ok(())
     }
 
     fn reason(&self, reason: audio::Reason) -> Reason {
@@ -350,7 +373,7 @@ impl Core {
             audio: Some(phrase.path.clone()),
         })?;
         if let (Added::Kept(id), Some(Owner::Stored(dictation))) = (added, owner) {
-            self.store.cover_more(dictation, &[id])?;
+            self.join(dictation, id)?;
         }
         Ok(())
     }
@@ -458,14 +481,10 @@ impl Core {
         }
         self.store.hold(&said)?;
         let added = self.store.cover(dictation, &said)?;
-        let has_text = dictation.saved_as != SavedAs::Audio;
-        if matches!(added, Added::Kept(_))
-            && has_text
-            && level(self.space) >= level(Space::TextOnly)
-        {
-            self.store.drop_audio(&said)?;
+        match added {
+            Added::Kept(_) => self.audio_may_go(&said),
+            Added::Deleted => Ok(()),
         }
-        Ok(())
     }
 
     /// Every held phrase that no longer belongs to an unsettled dictation is
@@ -475,7 +494,7 @@ impl Core {
         for phrase in self.store.held()? {
             let (from, to) = span(&phrase);
             match self.owner(from, to, None)? {
-                Some(Owner::Stored(id)) => self.store.cover_more(id, &[phrase.id])?,
+                Some(Owner::Stored(id)) => self.join(id, phrase.id)?,
                 Some(_) => {}
                 None => talk.push(phrase.id),
             }
@@ -484,6 +503,22 @@ impl Core {
             return Ok(());
         }
         self.store.release(&talk)
+    }
+
+    /// A phrase that came too late for its dictation.
+    fn join(&mut self, dictation: DictationId, phrase: PhraseId) -> store::Result<()> {
+        self.store.cover_more(dictation, &[phrase])?;
+        self.audio_may_go(&[phrase])
+    }
+
+    /// Erases the audio of phrases that got text, if it is not to be kept.
+    /// The others keep theirs.
+    pub fn audio_may_go(&mut self, phrases: &[PhraseId]) -> store::Result<()> {
+        let full = level(self.space) >= level(Space::TextOnly);
+        if full || self.app.keep().audio == KeepFor::Days(0) {
+            self.store.drop_audio(phrases)?;
+        }
+        Ok(())
     }
 
     /// `this` is the dictation being settled, in milliseconds, and its place
@@ -579,14 +614,14 @@ impl Core {
     }
 
     /// What is due, one long thing at a time: the lock is free in between.
-    pub fn tick(&mut self, keep: impl FnOnce() -> Keep) {
+    pub fn tick(&mut self) {
         self.check_stop();
-        if let Err(error) = self.do_due(keep) {
+        if let Err(error) = self.do_due() {
             log::error!("All-day listening can't tidy up: {error}");
         }
     }
 
-    fn do_due(&mut self, keep: impl FnOnce() -> Keep) -> store::Result<()> {
+    fn do_due(&mut self) -> store::Result<()> {
         let now = self.clock.now();
         if now.steady >= self.alive_due {
             self.alive_due = now.steady + ALIVE;
@@ -606,7 +641,11 @@ impl Core {
             let _ = self.store.finish_erasing()?;
         } else if now.steady >= self.keep_due {
             self.keep_due = now.steady + KEEP_AGAIN;
-            if self.store.keep_step(keep(), utc(now.time))?.is_some() {
+            if self
+                .store
+                .keep_step(self.app.keep(), utc(now.time))?
+                .is_some()
+            {
                 self.keep_due = now.steady + KEEP;
             } else {
                 self.keep_due = now.steady;
@@ -642,13 +681,6 @@ impl Core {
         // A dictation may have been settled meanwhile.
         self.sort_held()?;
         Ok(undone)
-    }
-
-    // ---- Text ----
-
-    /// Whether audio goes once there is text.
-    pub fn drops_audio(&self, keep: Keep) -> bool {
-        level(self.space) >= level(Space::TextOnly) || keep.audio == KeepFor::Days(0)
     }
 
     pub fn open_gap(&self) -> Option<OpenGap> {
