@@ -10,8 +10,9 @@ name: Native updater
 # .github/scripts/updater/native.ps1: beta to beta with a speech model
 # loaded, beta to final, a beta that fails to start twice and is repaired by
 # the next one, a changed download refused, two updates in a row while an
-# assistant keeps scribe-mcp.exe open, and the steps docs/BETA.md gives for
-# going back to the published release.
+# assistant keeps scribe-mcp.exe open, an update while another program holds
+# Scribe's files (none of it is installed, or all of it), and the steps
+# docs/BETA.md gives for going back to the published release.
 #
 # It never publishes anything and never reads the real signing key. A draft
 # pull request waits: the job runs once it is marked ready for review. The
@@ -271,10 +272,37 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Signing $version failed" }
           }
 
+      # TEMPORARY, removed before review: 0.99.0 packaged once more with main's
+      # hooks, and an ordinary update timed with each.
+      - name: "Probe: how long an ordinary update takes, before and after"
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $main = "$env:RUNNER_TEMP\main"
+          New-Item -ItemType Directory -Force "$main\native\installer", "$main\app\src-tauri" | Out-Null
+          git fetch --no-tags --depth 1 origin main
+          foreach ($file in "native/installer/hooks.nsh", "app/src-tauri/installer-hooks.nsh") {
+            git show "FETCH_HEAD:$file" | Set-Content "$main\$file" -Encoding ascii
+            if ($LASTEXITCODE -ne 0) { throw "Could not read main's $file" }
+          }
+          $bundle = "$env:RUNNER_TEMP\native-bundle"
+          $config = Get-Content "$bundle\tauri.conf.json" -Raw | ConvertFrom-Json
+          $config.bundle.windows.nsis.installerHooks = "$main\native\installer\hooks.nsh"
+          $config | ConvertTo-Json -Depth 20 | Set-Content "$bundle\tauri.conf.json" -Encoding utf8
+          Push-Location $bundle
+          try {
+            node "$env:GITHUB_WORKSPACE/app/node_modules/@tauri-apps/cli/tauri.js" bundle --bundles nsis --no-sign
+            if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
+          } finally { Pop-Location }
+          $setups = "$env:RUNNER_TEMP\updater-setups"
+          Copy-Item "$bundle\target\release\bundle\nsis\Scribe_0.99.0_x64-setup.exe" "$main\before-setup.exe"
+          ./.github/scripts/updater/setup-times.ps1 -From "$setups\Scribe_0.99.0-rc.1_x64-setup.exe" -Before "$main\before-setup.exe" -After "$setups\Scribe_0.99.0_x64-setup.exe"
+
       # A step for each scenario. GitHub has lost its connection to the machine
       # in the middle of them (at least three times in December 2026), and then
       # the log is gone and only the state of the steps is left, which names
-      # the scenario. All six take about 3 minutes. The script ends itself when
+      # the scenario. All seven take about 6 minutes. The script ends itself when
       # nothing in it finishes for 7 minutes, and says what ran; the limit here
       # is a second one. One that fails does not keep the others from running.
       - name: "Scenario: a changed download is refused"

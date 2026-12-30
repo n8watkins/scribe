@@ -3,8 +3,9 @@
 #   app/src-tauri/resources/bin/windows ($needed) and the ones its smoke test
 #   checks in the installed copy;
 # - native/installer/stage.ps1, the files the native installer ships;
-# - native/installer/hooks.nsh, the engines its setup stops by full path and
-#   the files its uninstaller deletes by name (it never deletes by folder).
+# - native/installer/hooks.nsh, the engines its setup stops by full path, the
+#   files its uninstaller deletes by name (it never deletes by folder) and the
+#   files an update sets aside before it writes any (the models too).
 # scribe-mcp.exe, the program assistants start, is checked on its own below:
 # the names hooks.nsh and scribe-mcp.wxs give one that runs during an update.
 # Fails with the differences; run by .github/workflows/native-installer.yml.
@@ -41,6 +42,9 @@ $m = @(Only-Line $stage '(?s)\$engineFiles = @\((.*?)\)' 'stage.ps1 $engineFiles
 $lists["stage.ps1 `$engineFiles"] = Quoted $m[0].Groups[1].Value '"'
 $m = @(Only-Line $hooks '(?s)!macro SCRIBE_NATIVE_DELETE_ENGINE_FILES(.*?)!macroend' 'hooks.nsh SCRIBE_NATIVE_DELETE_ENGINE_FILES')
 $lists["hooks.nsh SCRIBE_NATIVE_DELETE_ENGINE_FILES"] = @([regex]::Matches($m[0].Groups[1].Value, 'bin\\windows\\([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+$m = @(Only-Line $hooks '(?s)!macro SCRIBE_NATIVE_EACH_FILE DO(.*?)!macroend' 'hooks.nsh SCRIBE_NATIVE_EACH_FILE')
+$eachFile = @(Quoted $m[0].Groups[1].Value '"')
+$lists["hooks.nsh SCRIBE_NATIVE_EACH_FILE"] = @($eachFile | Where-Object { $_ -like "bin\windows\*" } | ForEach-Object { $_.Substring(12) })
 
 $reference = @($lists["stage.ps1 `$engineFiles"] | Sort-Object)
 if ($reference.Count -lt 9) { throw "stage.ps1 names only $($reference.Count) engine files" }
@@ -56,6 +60,14 @@ $exes = @(Quoted $m[0].Groups[1].Value "'" | Sort-Object)
 $wantExes = @($reference | Where-Object { $_ -like "*.exe" })
 if (Compare-Object $wantExes $exes) {
   $failures.Add("hooks.nsh SCRIBE_NATIVE_ENGINE_EXES is $($exes -join ', '), not stage.ps1's engines $($wantExes -join ', ')")
+}
+
+# The other files an update sets aside first: the app and the models folder,
+# which stage.ps1 ships whole.
+$others = @($eachFile | Where-Object { $_ -notlike "bin\windows\*" } | Sort-Object)
+$wantOthers = @('$SCRIBE_NATIVE_EXE') + @(Get-ChildItem (Join-Path $Repo "app/src-tauri/resources/models") -File | ForEach-Object { "models\$($_.Name)" }) | Sort-Object
+if (Compare-Object $wantOthers $others) {
+  $failures.Add("hooks.nsh SCRIBE_NATIVE_EACH_FILE has $($others -join ', ') beside the engine files, not $($wantOthers -join ', ')")
 }
 
 # scribe-mcp.exe and its old names: every place in the setup's hooks and in
