@@ -7,16 +7,19 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use super::model::{Busy, Dot, HomeModel, Tone};
+use super::engine::Fix;
+use super::model::{Busy, Dot, HalfYear, HomeModel, Tone};
 use super::{HomeController, WeakHome};
 use crate::nav::Page;
+use crate::pages::stats::show::{heat_days, heat_labels};
 use crate::ui::{
-    HomeBusy, HomeCard, HomeCell, HomeData, HomeDot, HomeHotkey, HomeStat, HomeTarget, HomeTone,
-    ScribeWindow,
+    HeatDay, HeatLabel, HomeBusy, HomeCard, HomeCell, HomeData, HomeDot, HomeHeat, HomeHotkey,
+    HomeStat, HomeTarget, HomeTone, ScribeWindow,
 };
 
 pub fn target_of(page: Page) -> HomeTarget {
@@ -25,6 +28,7 @@ pub fn target_of(page: Page) -> HomeTarget {
         Page::ModelsLanguage => HomeTarget::Models,
         Page::Words => HomeTarget::Words,
         Page::Hotkeys => HomeTarget::Hotkeys,
+        Page::Stats => HomeTarget::Stats,
         _ => HomeTarget::Dictation,
     }
 }
@@ -36,6 +40,7 @@ pub fn page_of(target: HomeTarget) -> Page {
         HomeTarget::Models => Page::ModelsLanguage,
         HomeTarget::Words => Page::Words,
         HomeTarget::Hotkeys => Page::Hotkeys,
+        HomeTarget::Stats => Page::Stats,
     }
 }
 
@@ -191,6 +196,7 @@ pub fn show(ui: &ScribeWindow, model: &HomeModel) {
         |s| s.label.clone(),
         |m| data.set_stats(m),
     );
+    show_half_year(&data, model);
     data.set_live(model.dictating());
     data.set_live_text(model.live.as_deref().unwrap_or_default().into());
     data.set_has_last(model.last.is_some());
@@ -237,7 +243,35 @@ pub fn show(ui: &ScribeWindow, model: &HomeModel) {
     data.set_error(model.error.as_deref().unwrap_or_default().into());
 }
 
+/// The map of the last six months. It is worked out anew only with the
+/// dashboard, so the many changes in between (each word of a dictation) go
+/// past its 200 days.
+fn show_half_year(data: &HomeData, model: &HomeModel) {
+    data.set_heat(match &model.half_year {
+        None => HomeHeat::None,
+        Some(_) if !model.settings.keep_usage_stats => HomeHeat::Off,
+        Some(_) => HomeHeat::Map,
+    });
+    let Some(half_year) = &model.half_year else {
+        return;
+    };
+    let drawn = DRAWN.with(|drawn| drawn.borrow_mut().replace(half_year.clone()));
+    if drawn.is_some_and(|drawn| Arc::ptr_eq(&drawn, half_year)) {
+        return;
+    }
+    data.set_heat_weeks(half_year.map.weeks as i32);
+    sync_places(data.get_heat_days(), heat_days(&half_year.map), |m| {
+        data.set_heat_days(m);
+    });
+    sync_places(data.get_heat_months(), heat_labels(&half_year.map), |m| {
+        data.set_heat_months(m);
+    });
+    data.set_heat_note(half_year.note.as_str().into());
+}
+
 thread_local! {
+    /// The last six months the page's lists hold (interface thread only).
+    static DRAWN: RefCell<Option<Arc<HalfYear>>> = const { RefCell::new(None) };
     /// The controller the window shows now (interface thread only). A page
     /// that was closed can still answer (a held Insert, a queued save); it
     /// must not draw over the one that replaced it.
@@ -272,6 +306,9 @@ pub fn bind(ui: &ScribeWindow, controller: &HomeController, navigate: Rc<dyn Fn(
     data.set_stats(ModelRc::new(VecModel::<HomeStat>::default()));
     data.set_meta(ModelRc::new(VecModel::<SharedString>::default()));
     data.set_hotkeys(ModelRc::new(VecModel::<HomeHotkey>::default()));
+    data.set_heat_days(ModelRc::new(VecModel::<HeatDay>::default()));
+    data.set_heat_months(ModelRc::new(VecModel::<HeatLabel>::default()));
+    DRAWN.with(|drawn| drawn.borrow_mut().take());
     show(ui, &controller.model());
     let weak_ui = ui.as_weak();
     let weak = controller.downgrade();
@@ -318,6 +355,12 @@ pub fn bind(ui: &ScribeWindow, controller: &HomeController, navigate: Rc<dyn Fn(
     data.on_fix(move |key| {
         if let Some(c) = w.upgrade() {
             c.fix_cell(&key);
+        }
+    });
+    let w = controller.downgrade();
+    data.on_stats_on(move || {
+        if let Some(c) = w.upgrade() {
+            c.fix(Fix::StatsOn);
         }
     });
     let w = controller.downgrade();

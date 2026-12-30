@@ -17,14 +17,18 @@
 import {
     Theme, IconName, Icon, Label, WrapLabel, Pressable, FocusRing, Card, SectionHeading,
     Button, ButtonKind, IconButton, LinkButton, Badge, BadgeKind, StatusDot, DotKind, Kbd,
-    InlineNotice, NoticeKind, ScrollArea,
+    InlineNotice, NoticeKind, ScrollArea, TextButton,
 } from "../kit/kit.slint";
+import { HeatMap, HeatLegend, HeatDay, HeatLabel } from "stats/heat_map.slint";
 
 // Where a card or a cell leads (the shell's navigation).
-export enum HomeTarget { dictation, microphone, models, words, hotkeys }
+export enum HomeTarget { dictation, microphone, models, words, hotkeys, stats }
 export enum HomeDot { none, neutral, success, warning }
 export enum HomeTone { plain, warn, muted }
 export enum HomeBusy { none, paste, copy, clear }
+// The card of the last six months: not there (the days could not be read),
+// a line that says usage stats are off, or the map.
+export enum HomeHeat { none, off, map }
 
 // A status card (`StatusCard`).
 export struct HomeCard {
@@ -103,6 +107,13 @@ export global HomeData {
     // The note is a warning (a shortcut failed to register), drawn in red;
     // a copy that takes no global hotkeys says so in the muted color.
     in property <bool> hotkey-note-warns: true;
+    // The words of each day of the last six months.
+    in property <HomeHeat> heat;
+    in property <int> heat-weeks: 1;
+    in property <[HeatDay]> heat-days;
+    in property <[HeatLabel]> heat-months;
+    // "6-day streak", or what there is to say without one.
+    in property <string> heat-note;
     // Today's `saveError`, with Refresh.
     in property <string> error;
     callback open(HomeTarget);
@@ -111,6 +122,7 @@ export global HomeData {
     callback clear();
     callback keep-microphone();
     callback fix(string);
+    callback stats-on();
     callback retry();
 }
 
@@ -619,6 +631,77 @@ component LiveCard inherits Rectangle {
 
 // The Hotkeys card: its rows spread over the card's height, closer together
 // where the window leaves it less than `natural`.
+// "Your last 6 months": a square a day under the last transcript, and the
+// way to the Stats page. One line when usage stats are off.
+component HeatCard inherits Rectangle {
+    // The most height the page has for it.
+    in property <length> room;
+    property <bool> off: HomeData.heat == HomeHeat.off;
+    property <length> pad: 12px + Theme.hairline;
+    property <length> above: root.pad + 18px + 8px;
+    // The lowest the map is still worth showing at.
+    out property <length> least: root.off ? root.line : 150px;
+    property <length> line: 2 * root.pad + 18px;
+    out property <length> natural: root.off ? root.line : root.above + map.natural-height + root.pad;
+    accessible-role: groupbox;
+    accessible-label: root.off ? "Usage stats" : "Your last 6 months";
+    Face { }
+    title := SectionHeading {
+        visible: !root.off;
+        x: root.pad;
+        y: root.pad;
+        width: self.preferred-width;
+        title: "Your last 6 months";
+    }
+    Label {
+        x: root.off ? root.pad : title.x + title.width + 8px;
+        // On the title's baseline.
+        y: root.pad + Theme.css-baseline(13px, 13px * 1.25) - Theme.css-baseline(self.font-size, self.font-size * 1.25);
+        width: (root.off ? turn-on.x : legend.x) - 12px - self.x;
+        text: root.off ? "Usage stats are off." : HomeData.heat-note;
+        font-size: root.off ? 12px : 11.5px;
+        line-height: 1.25;
+        color: Theme.p.text-muted;
+    }
+    turn-on := TextButton {
+        visible: root.off;
+        enabled: root.off && !HomeData.saving;
+        x: root.width - root.pad - self.width;
+        y: root.pad + (13px * 1.25 - self.height) / 2;
+        width: self.preferred-width;
+        text: "Turn on";
+        clicked => { HomeData.stats-on(); }
+    }
+    legend := HeatLegend {
+        visible: !root.off;
+        x: all.x - 14px - self.width;
+        y: root.pad + (13px * 1.25 - self.height) / 2;
+    }
+    all := TextButton {
+        visible: !root.off;
+        enabled: !root.off;
+        x: root.width - root.pad - self.width;
+        y: root.pad + (13px * 1.25 - self.height) / 2;
+        width: self.preferred-width;
+        text: "All stats";
+        clicked => { HomeData.open(HomeTarget.stats); }
+    }
+    map := HeatMap {
+        visible: !root.off;
+        x: root.pad;
+        y: root.above;
+        width: root.width - 2 * root.pad;
+        height: self.natural-height;
+        // No higher than this: a very large window's room is the
+        // transcript's.
+        at-most: clamp(root.room - root.above - root.pad, 60px, 250px);
+        weeks: HomeData.heat-weeks;
+        days: HomeData.heat-days;
+        months: HomeData.heat-months;
+        label: "Words by day";
+    }
+}
+
 component HotkeysCard inherits Rectangle {
     in property <bool> compact;
     // The line under a row is no row of its own: it has only the height it
@@ -761,12 +844,18 @@ export component HomePage {
     // The transcript card's least: its heading, three lines of text and the
     // footer.
     property <length> last-min: 2 * (12px + Theme.hairline) + 15.225px + 2px + 16.875px + (root.compact ? 6px : 8px) + 82.4px + 8px + 28px;
-    property <length> left-h: root.narrow ? max(root.last-min, root.main-h - root.gap - keys.natural) : root.main-h;
+    // The map of the last six months stands under the transcript when the
+    // window has the height for both; one too low (the Compact size) keeps
+    // the transcript alone, as before, and the page does not scroll for it.
+    property <length> heat-room: root.main-h - root.gap - root.last-min - 2 * Theme.hairline;
+    property <bool> heat: !root.compact && HomeData.heat != HomeHeat.none && (root.narrow || root.heat-room >= heat-card.least);
+    property <length> heat-h: root.heat ? heat-card.natural + root.gap : 0px;
+    property <length> left-h: root.narrow ? max(root.last-min, root.main-h - root.gap - keys.natural - root.heat-h) : root.main-h - root.heat-h;
     property <length> tiles-y: root.top + root.notice-h + root.banner-h;
     property <length> strip-y: root.tiles-y + root.tiles-h;
     property <length> stats-y: root.strip-y + root.strip-h;
     property <length> main-y: root.stats-y + root.stats-h;
-    property <length> content: root.fixed + (root.narrow ? root.left-h + root.gap + keys.natural : root.main-h);
+    property <length> content: root.fixed + (root.narrow ? root.left-h + root.heat-h + root.gap + keys.natural : root.main-h);
 
     // Scrolls as General's page does: the box reaches the window's edges past
     // the frame's padding, the bar in the right padding's 10 px gutter.
@@ -946,10 +1035,18 @@ export component HomePage {
             height: root.left-h;
             compact: root.compact;
         }
+        heat-card := HeatCard {
+            visible: HomeData.ready && root.heat;
+            x: root.left;
+            y: root.main-y + root.left-h + root.gap;
+            width: root.narrow ? root.width : root.left-width;
+            height: self.natural;
+            room: root.narrow ? 1000px : root.heat-room;
+        }
         keys := HotkeysCard {
             visible: HomeData.ready;
             x: root.left + (root.narrow ? 0px : root.left-width + root.gap);
-            y: root.main-y + (root.narrow ? root.left-h + root.gap : 0px);
+            y: root.main-y + (root.narrow ? root.left-h + root.heat-h + root.gap : 0px);
             width: root.narrow ? root.width : root.right-width;
             height: root.narrow ? self.natural : root.main-h;
             compact: root.compact;

@@ -1,0 +1,605 @@
+// The Stats page: what was dictated over the last 7 or 30 days, the last
+// year or all of it, from the daily totals Scribe keeps on this PC ("Keep
+// usage stats" on Your data). The range is chosen in the window's top bar
+// (`StatsRange`, which the frame shows beside Start).
+//
+// The page draws what `StatsData` holds and says what the user did through
+// its callbacks; the shell's Rust code (`src/pages/stats/show.rs`) fills it,
+// and every number and every word made from one comes from there
+// (`src/pages/stats/model.rs`).
+//
+// Wide enough, everything stands as in the approved picture: five numbers,
+// the map, a row of three cards and a row of two. Narrower, the numbers go
+// three over two and the cards two to a row. Lower than its content, the
+// page scrolls.
+import {
+    Theme, IconName, Icon, Label, WrapLabel, Card, SectionHeading, Segmented, SegmentOption,
+    Button, ButtonKind, InlineNotice, NoticeKind, ScrollArea,
+} from "../kit/kit.slint";
+import { HeatMap, HeatLegend, HeatDay, HeatLabel, StatsColors } from "stats/heat_map.slint";
+
+export { HeatDay, HeatLabel }
+
+// What there is to show: nothing yet (the first read runs), stats turned
+// off with none left, none so far, or numbers.
+export enum StatsState { loading, off, new, numbers }
+
+// One of the five numbers: "148" big and "wpm" small.
+export struct StatsTile {
+    label: string,
+    value: string,
+    unit: string,
+}
+
+export struct StatsBar {
+    label: string,
+    // Its part of the longest one's.
+    length: float,
+    percent: string,
+    // Many small ones together, drawn gray.
+    rest: bool,
+}
+
+// A line of a list: a name and its value; `to` for "from to to".
+export struct StatsLine {
+    label: string,
+    to: string,
+    value: string,
+}
+
+export global StatsData {
+    in property <StatsState> state;
+    in property <[SegmentOption]> ranges;
+    in property <int> range;
+    in property <[StatsTile]> tiles;
+    in property <int> weeks: 1;
+    in property <[HeatDay]> days;
+    in property <[HeatLabel]> months;
+    in property <string> map-hint;
+    in property <[StatsBar]> apps;
+    in property <string> apps-empty;
+    in property <[StatsBar]> sent;
+    in property <[StatsLine]> counts;
+    // Each hour's part of the busiest one's, from midnight.
+    in property <[float]> hours;
+    in property <int> busiest: -1;
+    in property <string> busiest-text;
+    in property <[StatsLine]> fixes;
+    in property <string> fixes-empty;
+    // "from Dec 24" when the range has older days, whose apps and
+    // replacements are not known.
+    in property <string> from;
+    in property <[StatsLine]> records;
+    // The numbers are from before the stats were turned off.
+    in property <bool> off;
+    in property <bool> turning-on;
+    in property <string> error;
+    callback choose(int);
+    callback turn-on();
+    callback retry();
+}
+
+// 7 days, 30 days, Year, All: in the top bar.
+export component StatsRange inherits Segmented {
+    fit: true;
+    dense: true;
+    label: "Days to show";
+    options: StatsData.ranges;
+    current: StatsData.range;
+    // A choice the page did not take (or one made elsewhere) shows again.
+    property <int> chosen: StatsData.range;
+    changed chosen => { self.current = self.chosen; }
+    changed-to(index) => { StatsData.choose(index); }
+}
+
+// The face of every card here: the kit's `Card`, its content placed by the
+// page.
+component Face inherits Rectangle {
+    in property <string> name;
+    accessible-role: groupbox;
+    accessible-label: root.name;
+    Card {
+        width: 100%;
+        height: 100%;
+        accessible-role: none;
+    }
+}
+
+component Tile inherits Rectangle {
+    in property <StatsTile> tile;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.tile.label + ": " + root.tile.value + (root.tile.unit != "" ? " " + root.tile.unit : "");
+    Card {
+        width: 100%;
+        height: 100%;
+        accessible-role: none;
+    }
+    Label {
+        x: 13px;
+        y: 10px;
+        width: root.width - 26px;
+        text: root.tile.label;
+        font-size: 11.5px;
+        line-height: 1.4;
+        color: Theme.p.text-secondary;
+        accessible-role: none;
+    }
+    number := Label {
+        x: 13px;
+        y: 26.5px;
+        width: min(self.preferred-width, root.width - 26px);
+        text: root.tile.value;
+        font-size: 21px;
+        font-weight: Theme.weight-bold;
+        line-height: 1.35;
+        accessible-role: none;
+    }
+    if root.tile.unit != "": Label {
+        x: number.x + number.width + 5px;
+        // On the number's own baseline.
+        y: number.y + Theme.css-baseline(21px, 21px * 1.35) - Theme.css-baseline(12px, 12px * 1.35);
+        width: root.width - 13px - self.x;
+        text: root.tile.unit;
+        font-size: 12px;
+        font-weight: Theme.weight-bold;
+        line-height: 1.35;
+        color: Theme.p.text-muted;
+        accessible-role: none;
+    }
+}
+
+component BarRow inherits Rectangle {
+    in property <StatsBar> bar;
+    in property <length> names: 104px;
+    height: 25px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.bar.label + ": " + root.bar.percent;
+    Label {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: root.names;
+        text: root.bar.label;
+        font-size: Theme.text-small;
+        accessible-role: none;
+    }
+    Rectangle {
+        x: root.names + 9px;
+        y: (parent.height - self.height) / 2;
+        width: root.bar.length > 0 ? max(2px, (root.width - self.x - 34px - 9px) * root.bar.length) : 0px;
+        height: 9px;
+        border-top-right-radius: 4px;
+        border-bottom-right-radius: 4px;
+        background: root.bar.rest ? StatsColors.rest : StatsColors.bar;
+    }
+    Label {
+        x: root.width - 34px;
+        y: (parent.height - self.height) / 2;
+        width: 34px;
+        text: root.bar.percent;
+        font-size: Theme.text-small;
+        font-weight: Theme.weight-bold;
+        horizontal-alignment: right;
+        accessible-role: none;
+    }
+}
+
+component Line inherits Rectangle {
+    in property <StatsLine> line;
+    in property <bool> ruled: true;
+    in property <bool> muted;
+    height: 27px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.line.label + (root.line.to != "" ? " to " + root.line.to : "") + ": " + root.line.value;
+    if root.ruled: Rectangle {
+        y: 0;
+        height: Theme.hairline;
+        background: Theme.line(0.12);
+    }
+    property <length> room: root.width - value.width - 11px;
+    name := Label {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        // A replacement's two halves share the room there is.
+        width: min(self.preferred-width, root.line.to != "" ? max(root.room * 0.5, root.room - joint.width - target.preferred-width) : root.room);
+        text: root.line.label;
+        font-size: Theme.text-small;
+        color: root.muted ? Theme.p.text-muted : Theme.p.text;
+        accessible-role: none;
+    }
+    joint := Label {
+        visible: root.line.to != "";
+        x: name.width + 1px;
+        y: name.y;
+        width: self.preferred-width;
+        text: " to ";
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+        accessible-role: none;
+    }
+    target := Label {
+        visible: root.line.to != "";
+        x: joint.x + joint.width + 1px;
+        y: name.y;
+        width: max(0px, min(self.preferred-width, root.room - self.x));
+        text: root.line.to;
+        font-size: Theme.text-small;
+        accessible-role: none;
+    }
+    value := Label {
+        x: root.width - self.width;
+        y: name.y;
+        // A record's name is never cut short; a long value is.
+        width: min(self.preferred-width, root.line.to != "" ? root.width * 0.7 : root.width - name.preferred-width - 12px);
+        text: root.line.value;
+        font-size: Theme.text-small;
+        font-weight: Theme.weight-bold;
+        accessible-role: none;
+    }
+}
+
+// A card's title, with a quiet word after it.
+component Title inherits Rectangle {
+    in property <string> text;
+    in property <string> note;
+    height: 18px;
+    heading := SectionHeading {
+        x: 0;
+        y: 0;
+        width: self.preferred-width;
+        title: root.text;
+    }
+    Label {
+        x: heading.width + 8px;
+        // On the title's baseline.
+        y: Theme.css-baseline(13px, 13px * 1.25) - Theme.css-baseline(11.5px, 11.5px * 1.25);
+        width: max(0px, root.width - self.x);
+        text: root.note;
+        font-size: 11.5px;
+        line-height: 1.25;
+        color: Theme.p.text-muted;
+    }
+}
+
+component Apps inherits Face {
+    name: "Where you paste";
+    Title {
+        x: 13px;
+        y: 12px;
+        width: root.width - 26px;
+        text: "Where you paste";
+        note: StatsData.apps.length > 0 ? StatsData.from : "";
+    }
+    for bar[i] in StatsData.apps: BarRow {
+        x: 13px;
+        y: 36px + i * 25px;
+        width: root.width - 26px;
+        bar: bar;
+    }
+    if StatsData.apps.length == 0: WrapLabel {
+        x: 13px;
+        y: 38px;
+        width: root.width - 26px;
+        text: StatsData.apps-empty;
+        font-size: Theme.text-button;
+        color: Theme.p.text-muted;
+    }
+}
+
+component Sent inherits Face {
+    name: "What you send";
+    Title {
+        x: 13px;
+        y: 12px;
+        width: root.width - 26px;
+        text: "What you send";
+    }
+    for bar[i] in StatsData.sent: BarRow {
+        x: 13px;
+        y: 36px + i * 25px;
+        width: root.width - 26px;
+        names: 78px;
+        bar: bar;
+    }
+    Rectangle {
+        x: 13px;
+        y: 145px;
+        width: root.width - 26px;
+        height: Theme.hairline;
+        background: Theme.line(0.12);
+    }
+    for line[i] in StatsData.counts: Line {
+        x: 13px;
+        y: 153px + i * 24px;
+        width: root.width - 26px;
+        height: 24px;
+        ruled: false;
+        muted: true;
+        line: line;
+    }
+}
+
+component Hours inherits Face {
+    name: "When you talk";
+    accessible-description: StatsData.busiest-text;
+    property <length> inner: root.width - 26px;
+    property <length> pitch: (root.inner + 2.5px) / 24;
+    property <length> foot: root.height - 38px;
+    property <length> tall: root.foot - 56px;
+    Title {
+        x: 13px;
+        y: 12px;
+        width: root.inner;
+        text: "When you talk";
+    }
+    Label {
+        x: 13px;
+        y: 33px;
+        width: root.inner;
+        text: StatsData.busiest-text;
+        font-size: Theme.text-button;
+        color: Theme.p.text-muted;
+    }
+    for share[hour] in StatsData.hours: Rectangle {
+        x: 13px + hour * root.pitch;
+        y: root.foot - self.height;
+        width: root.pitch - 2.5px;
+        height: max(2px, root.tall * share);
+        border-top-left-radius: 3px;
+        border-top-right-radius: 3px;
+        background: hour == StatsData.busiest ? StatsColors.peak : share > 0 ? StatsColors.hour : StatsColors.day(0, false);
+    }
+    for name[i] in ["12 AM", "6 AM", "12 PM", "6 PM"]: Label {
+        x: 13px + i * 6 * root.pitch;
+        y: root.foot + 5px;
+        width: self.preferred-width;
+        text: name;
+        font-size: 10.5px;
+        color: Theme.p.text-muted;
+        accessible-role: none;
+    }
+}
+
+component Fixes inherits Face {
+    name: "Words Scribe fixes for you";
+    Title {
+        x: 13px;
+        y: 12px;
+        width: root.width - 26px;
+        text: "Words Scribe fixes for you";
+        note: StatsData.fixes.length > 0 ? StatsData.from : "";
+    }
+    for line[i] in StatsData.fixes: Line {
+        x: 13px;
+        y: 37px + i * 27px;
+        width: root.width - 26px;
+        line: line;
+    }
+    if StatsData.fixes.length == 0: WrapLabel {
+        x: 13px;
+        y: 38px;
+        width: root.width - 26px;
+        text: StatsData.fixes-empty;
+        font-size: Theme.text-button;
+        color: Theme.p.text-muted;
+    }
+}
+
+component Records inherits Face {
+    name: "Your records";
+    Title {
+        x: 13px;
+        y: 12px;
+        width: root.width - 26px;
+        text: "Your records";
+    }
+    for line[i] in StatsData.records: Line {
+        x: 13px;
+        y: 37px + i * 27px;
+        width: root.width - 26px;
+        line: line;
+    }
+}
+
+// Nothing to count yet, or nothing kept: the card in the numbers' place.
+component Nothing inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <bool> can-turn-on;
+    height: 30px + 24px + 10px + 18px + 6px + words.preferred-height + (root.can-turn-on ? 14px + turn-on.height : 0px) + 30px;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    Card {
+        width: 100%;
+        height: 100%;
+        accessible-role: none;
+    }
+    Icon {
+        x: (root.width - self.width) / 2;
+        y: 30px;
+        name: IconName.chart;
+        size: 24px;
+        colorize: Theme.p.text-muted;
+    }
+    Label {
+        x: 16px;
+        y: 64px;
+        width: root.width - 32px;
+        text: root.title;
+        font-weight: Theme.weight-strong;
+        horizontal-alignment: center;
+    }
+    words := WrapLabel {
+        x: (root.width - self.width) / 2;
+        y: 88px;
+        width: min(400px, root.width - 48px);
+        text: root.text;
+        font-size: Theme.text-button;
+        color: Theme.p.text-secondary;
+        horizontal-alignment: center;
+    }
+    turn-on := Button {
+        visible: root.can-turn-on;
+        x: (root.width - self.width) / 2;
+        y: words.y + words.preferred-height + 14px;
+        width: self.preferred-width;
+        text: StatsData.turning-on ? "Turning on..." : "Turn on";
+        kind: ButtonKind.primary;
+        enabled: root.can-turn-on && !StatsData.turning-on;
+        clicked => { StatsData.turn-on(); }
+    }
+}
+
+export component StatsPage {
+    // The Compact window (`@media (max-height: 660px)`).
+    in property <bool> compact;
+
+    property <length> gap: 8px;
+    property <bool> wide: root.width >= 860px;
+    property <bool> numbers: StatsData.state == StatsState.numbers;
+    // Five in a row, or three over two.
+    pure function tile-width(i: int) -> length {
+        return root.wide ? (root.width - 4 * root.gap) / 5 : i < 3 ? (root.width - 2 * root.gap) / 3 : root.half;
+    }
+    property <length> tile-height: 66px;
+    property <length> half: (root.width - root.gap) / 2;
+    property <length> third: (root.width - 2 * root.gap) * 0.3065;
+
+    property <length> error-h: StatsData.error != "" ? error.preferred-height + root.gap : 0px;
+    property <length> off-h: root.numbers && StatsData.off ? off.preferred-height + root.gap : 0px;
+    property <length> tiles-y: root.above + root.error-h + root.off-h;
+    property <length> map-y: root.tiles-y + (root.wide ? 1 : 2) * (root.tile-height + root.gap);
+    property <length> map-h: 38px + map.natural-height + 12px;
+    property <length> cards-y: root.map-y + root.map-h + root.gap;
+    property <length> cards-h: 216px;
+    property <length> lists-y: root.cards-y + root.cards-h + root.gap;
+    property <length> lists-h: 181px;
+    property <length> end: !root.numbers ? root.tiles-y + 220px
+        : root.wide ? root.lists-y + root.lists-h
+        : root.lists-y + root.cards-h + root.gap + root.lists-h;
+
+    // Scrolls as Home does: the box reaches the window's edges past the
+    // frame's padding, the bar in the right padding's 10 px gutter.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.end + root.below;
+        error := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: StatsData.error != "";
+            kind: NoticeKind.error;
+            text: StatsData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => { StatsData.retry(); }
+            }
+        }
+        off := InlineNotice {
+            x: root.left;
+            y: root.above + root.error-h;
+            width: root.width;
+            visible: root.numbers && StatsData.off;
+            kind: NoticeKind.empty;
+            text: "Usage stats are off. These are the days from before.";
+            Button {
+                text: StatsData.turning-on ? "Turning on..." : "Turn on";
+                kind: ButtonKind.compact;
+                enabled: !StatsData.turning-on;
+                clicked => { StatsData.turn-on(); }
+            }
+        }
+        if StatsData.state == StatsState.off: Nothing {
+            x: root.left;
+            y: root.tiles-y;
+            width: root.width;
+            title: "Usage stats are off";
+            text: "Turn them on to see how much you dictate, when and where. They stay on this PC and are never sent anywhere.";
+            can-turn-on: true;
+        }
+        if StatsData.state == StatsState.new: Nothing {
+            x: root.left;
+            y: root.tiles-y;
+            width: root.width;
+            title: "Your numbers start with your first dictation";
+            text: "Words, time saved, when you talk and the apps you paste into. They stay on this PC and are never sent anywhere.";
+        }
+        for tile[i] in root.numbers ? StatsData.tiles : []: Tile {
+            x: root.left + (root.wide || i < 3 ? i : i - 3) * (self.width + root.gap);
+            y: root.tiles-y + (root.wide || i < 3 ? 0px : root.tile-height + root.gap);
+            width: root.tile-width(i);
+            height: root.tile-height;
+            tile: tile;
+        }
+        Face {
+            visible: root.numbers;
+            x: root.left;
+            y: root.map-y;
+            width: root.width;
+            height: root.map-h;
+            name: "Words by day";
+        }
+        Title {
+            visible: root.numbers;
+            x: root.left + 13px;
+            y: root.map-y + 12px;
+            width: root.width - 26px - legend.width - 12px;
+            text: "Words by day";
+            note: StatsData.map-hint;
+        }
+        legend := HeatLegend {
+            visible: root.numbers;
+            x: root.left + root.width - 13px - self.width;
+            y: root.map-y + 13px;
+        }
+        map := HeatMap {
+            visible: root.numbers;
+            x: root.left + 13px;
+            y: root.map-y + 38px;
+            width: root.width - 26px;
+            height: self.natural-height;
+            // A very wide window: the cards below keep their place.
+            at-most: 240px;
+            weeks: StatsData.weeks;
+            days: root.numbers ? StatsData.days : [];
+            months: StatsData.months;
+            label: "Words by day";
+        }
+        if root.numbers: Apps {
+            x: root.left;
+            y: root.cards-y;
+            width: root.wide ? root.width - 2 * (root.third + root.gap) : root.half;
+            height: root.cards-h;
+        }
+        if root.numbers: Sent {
+            x: root.left + root.width - self.width - (root.wide ? root.third + root.gap : 0px);
+            y: root.cards-y;
+            width: root.wide ? root.third : root.half;
+            height: root.cards-h;
+        }
+        if root.numbers: Hours {
+            x: root.left + (root.wide ? root.width - self.width : 0px);
+            y: root.wide ? root.cards-y : root.lists-y;
+            width: root.wide ? root.third : root.half;
+            height: root.cards-h;
+        }
+        if root.numbers: Fixes {
+            x: root.left;
+            y: root.wide ? root.lists-y : root.lists-y + root.cards-h + root.gap;
+            width: root.wide ? root.half : root.width;
+            height: root.lists-h;
+        }
+        if root.numbers: Records {
+            x: root.left + root.half + root.gap;
+            y: root.lists-y;
+            width: root.half;
+            height: root.wide ? root.lists-h : root.cards-h;
+        }
+    }
+}

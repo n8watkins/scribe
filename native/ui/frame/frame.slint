@@ -14,7 +14,7 @@ import { Sidebar, NavGroup, NavEntry } from "sidebar.slint";
 import { SearchResults, SearchHit } from "search.slint";
 import { DialogHost, DialogSpec } from "dialogs.slint";
 import { FrameSlots, TopbarBanner, TopbarUpdate, UpdateOverlay } from "slots.slint";
-import { PageHost, PageOverlays, PageKind } from "../pages/host.slint";
+import { PageHost, PageOverlays, PageKind, StatsRange, StatsData, StatsState } from "../pages/host.slint";
 import { ToastStack } from "toasts.slint";
 
 export { NavGroup, NavEntry, SearchHit, DialogSpec, FrameSlots, PageKind }
@@ -247,6 +247,8 @@ export component ScribeWindow inherits Window {
                             spacing: 7px;
                             alignment: end;
                             TopbarUpdate { }
+                            // The days the Stats page counts, once it has any.
+                            if root.page-kind == PageKind.stats && StatsData.state == StatsState.numbers: StatsRange { }
                             if root.dictation != Dictation.recording: Button {
                                 text: root.dictation == Dictation.busy ? "Working..." : "Start";
                                 icon: IconName.mic;

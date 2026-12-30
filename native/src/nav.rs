@@ -1,5 +1,5 @@
 //! The main window's pages and the sidebar that lists them: four groups and
-//! fifteen pages, plus the opt-in Developer page just before About. Also
+//! sixteen pages, plus the opt-in Developer page just before About. Also
 //! the routes the engine asks for (the tray's "Open History", the hotkeys),
 //! mapped to pages. Plain data with no toolkit in it, tested on every
 //! system: every page is in the sidebar and has a route, but Developer,
@@ -12,6 +12,7 @@
 pub enum Page {
     Home,
     History,
+    Stats,
     TranscribeFile,
     Dictation,
     Words,
@@ -37,7 +38,10 @@ pub struct Group {
 
 /// The sidebar without the Developer page (`NAV_GROUPS`).
 const GROUPS: [(&str, &[Page]); 4] = [
-    ("Use", &[Page::Home, Page::History, Page::TranscribeFile]),
+    (
+        "Use",
+        &[Page::Home, Page::History, Page::Stats, Page::TranscribeFile],
+    ),
     (
         "Dictation setup",
         &[
@@ -60,9 +64,10 @@ const GROUPS: [(&str, &[Page]); 4] = [
 
 impl Page {
     /// Every page, Developer included, in the sidebar's order.
-    pub const ALL: [Page; 16] = [
+    pub const ALL: [Page; 17] = [
         Page::Home,
         Page::History,
+        Page::Stats,
         Page::TranscribeFile,
         Page::Dictation,
         Page::Words,
@@ -84,6 +89,7 @@ impl Page {
         match self {
             Page::Home => "Home",
             Page::History => "History",
+            Page::Stats => "Stats",
             Page::TranscribeFile => "Transcribe a file",
             Page::Dictation => "Dictation",
             Page::Words => "Words",
@@ -124,6 +130,7 @@ impl Page {
         match self {
             Page::Home => "gauge",
             Page::History => "history",
+            Page::Stats => "chart",
             Page::TranscribeFile => "file-audio",
             Page::Dictation => "mic",
             Page::Words => "book-open",
@@ -168,7 +175,8 @@ pub fn shown(page: Page, developer: bool) -> bool {
 /// holds what they meant. Any case, surrounding spaces ignored.
 pub fn route_to_page(route: &str) -> Option<Page> {
     let page = match route.trim().to_lowercase().as_str() {
-        "home" | "dashboard" | "stats" => Page::Home,
+        "home" | "dashboard" => Page::Home,
+        "stats" => Page::Stats,
         "history" | "notes" => Page::History,
         "transcribe" => Page::TranscribeFile,
         "dictation" | "settings" => Page::Dictation,
@@ -202,7 +210,7 @@ mod tests {
     const ROUTES: [(&str, Page); 25] = [
         ("home", Page::Home),
         ("dashboard", Page::Home),
-        ("stats", Page::Home),
+        ("stats", Page::Stats),
         ("history", Page::History),
         ("notes", Page::History),
         ("transcribe", Page::TranscribeFile),
@@ -285,7 +293,7 @@ mod tests {
         );
         assert_eq!(
             groups(true).iter().map(|g| g.pages.len()).sum::<usize>(),
-            16
+            17
         );
         assert!(
             !groups(false)
