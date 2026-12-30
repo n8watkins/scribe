@@ -42,6 +42,9 @@ pub fn settings() -> AppSettings {
     settings.notes_analysis_model = NOTES_MODEL.into();
     // As the Models page shows it: the speech model stays loaded.
     settings.keep_whisper_loaded = true;
+    // What a new installation gives them (`scribe_core::hotkeys::give_new_keys`).
+    settings.hotkeys.paste_last_audio = Some("Ctrl+Alt+A".into());
+    settings.hotkeys.paste_last_note = Some("Ctrl+Alt+Q".into());
     settings
 }
 
@@ -279,6 +282,9 @@ impl HistoryEngine for DemoHistory {
     }
     fn save_combined(&self, text: &str) -> Result<(), CommandError> {
         self.0.save_combined(text)
+    }
+    fn set_kind(&self, id: &str, note: bool) -> Result<(), CommandError> {
+        self.0.set_kind(id, note)
     }
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError> {
         self.0.analyze(id)?;

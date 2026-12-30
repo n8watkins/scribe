@@ -11,7 +11,7 @@ use scribe_core::{assistants::suggestions, data_hygiene, output, storage};
 use scribe_core::{
     core::Core,
     error::CommandError,
-    settings::{AppSettings, RetentionWindows},
+    settings::{AppSettings, BackupKinds, RetentionWindows},
     transcript::{Transcript, TranscriptSearchResult, TranscriptSort},
 };
 
@@ -30,13 +30,14 @@ pub struct SearchQuery {
     pub offset: u32,
 }
 
-/// The settings the page reads (`data.settings` in today's view, and how
-/// long the audio and the text are kept, which it lacks).
+/// The settings the page reads (`data.settings` in today's view, and what it
+/// lacks: how long the audio and the text are kept, and what is backed up).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistorySettings {
     pub history_enabled: bool,
     pub notes_analysis_enabled: bool,
     pub keep: RetentionWindows,
+    pub backup: BackupKinds,
 }
 
 impl From<&AppSettings> for HistorySettings {
@@ -45,6 +46,7 @@ impl From<&AppSettings> for HistorySettings {
             history_enabled: settings.history_enabled,
             notes_analysis_enabled: settings.notes_analysis_enabled,
             keep: settings.retention_windows(),
+            backup: settings.backup_kinds(),
         }
     }
 }
@@ -150,6 +152,8 @@ pub trait HistoryEngine: Send + Sync + 'static {
     fn combine(&self, ids: &[String]) -> Result<String, CommandError>;
     /// `save_combined_transcript`.
     fn save_combined(&self, text: &str) -> Result<(), CommandError>;
+    /// Makes a dictation a note, or a note a dictation. Not in the Tauri app.
+    fn set_kind(&self, id: &str, note: bool) -> Result<(), CommandError>;
     /// `analyze_note`: the transcript with its new analysis.
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError>;
     /// The combine preview's Copy (`navigator.clipboard.writeText` today):
@@ -267,6 +271,10 @@ impl HistoryEngine for CoreHistory {
 
     fn save_combined(&self, text: &str) -> Result<(), CommandError> {
         data_hygiene::save_combined_transcript(self.0.backend(), text).map(|_| ())
+    }
+
+    fn set_kind(&self, id: &str, note: bool) -> Result<(), CommandError> {
+        data_hygiene::set_kind(&self.0, id, note).map(|_| ())
     }
 
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError> {

@@ -455,15 +455,15 @@ enum Hear {
 /// What the pages ask of the window: a confirm dialog and another page.
 struct Shell;
 
-impl PageShell for Shell {
-    fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm) {
+impl Shell {
+    fn ask(confirm: Confirm, danger: bool, start_on_cancel: bool, then: OnConfirm) {
         let spec = DialogSpec {
             title: confirm.title.into(),
             message: confirm.message.into(),
             confirm: confirm.confirm.into(),
             cancel: "Cancel".into(),
             danger,
-            start_on_cancel: false,
+            start_on_cancel,
             busy: false,
             option: Default::default(),
         };
@@ -482,6 +482,16 @@ impl PageShell for Shell {
             );
             frame.dialog_waits.set(true);
         });
+    }
+}
+
+impl PageShell for Shell {
+    fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm) {
+        Self::ask(confirm, danger, false, then);
+    }
+
+    fn confirm_carefully(&self, confirm: Confirm, then: OnConfirm) {
+        Self::ask(confirm, false, true, then);
     }
 
     fn navigate(&self, page: Page) {

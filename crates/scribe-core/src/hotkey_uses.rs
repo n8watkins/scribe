@@ -27,6 +27,8 @@ pub enum HotkeyUse {
     /// Started a spoken instruction for the selected text.
     TransformSelection,
     PasteLastTranscript,
+    PasteLastAudio,
+    PasteLastNote,
     /// Dropped a recording.
     DiscardDictation,
     OpenDashboard,
@@ -41,6 +43,8 @@ impl HotkeyUse {
             Intent::ToggleNote => Some(Self::NoteDictation),
             Intent::ToggleTransform => Some(Self::TransformSelection),
             Intent::PasteLast => Some(Self::PasteLastTranscript),
+            Intent::PasteLastAudio => Some(Self::PasteLastAudio),
+            Intent::PasteLastNote => Some(Self::PasteLastNote),
             Intent::Cancel => Some(Self::DiscardDictation),
             Intent::Stop | Intent::StartFromTray => None,
         }

@@ -638,6 +638,15 @@ pub struct HotkeySettings {
     /// #[serde(default)] fills the shipped Ctrl+Alt+R.
     #[serde(default = "default_transform_selection")]
     pub transform_selection: String,
+    /// Pastes the audio of the last thing recorded. Empty: no shortcut, which
+    /// only this one and the next can be. `None`: Scribe has not given it one
+    /// yet ([`crate::hotkeys::give_new_keys`]), which differs from a shortcut
+    /// the user took away.
+    #[serde(default)]
+    pub paste_last_audio: Option<String>,
+    /// Pastes the last note, as text. Empty and `None` as above.
+    #[serde(default)]
+    pub paste_last_note: Option<String>,
     /// Which edge Toggle Dictation acts on. Release (default) keeps the
     /// hold-and-tap-Q note chord; Press fires immediately and disables it.
     #[serde(default = "default_toggle_trigger")]
@@ -654,6 +663,12 @@ pub struct HotkeySettings {
     /// Which edge Transform Selection acts on (default Press).
     #[serde(default)]
     pub transform_selection_trigger: TriggerEdge,
+    /// Which edge Paste Last Audio acts on (default Press).
+    #[serde(default)]
+    pub paste_last_audio_trigger: TriggerEdge,
+    /// Which edge Paste Last Note acts on (default Press).
+    #[serde(default)]
+    pub paste_last_note_trigger: TriggerEdge,
 }
 
 /// The dictation binds a new install starts with: (hold to talk, toggle,
@@ -712,11 +727,15 @@ impl Default for HotkeySettings {
             open_dashboard: "Ctrl+Alt+F".to_string(),
             discard_dictation: default_discard_dictation(),
             transform_selection: default_transform_selection(),
+            paste_last_audio: None,
+            paste_last_note: None,
             toggle_dictation_trigger,
             paste_last_transcript_trigger: TriggerEdge::Press,
             open_dashboard_trigger: TriggerEdge::Press,
             discard_dictation_trigger: TriggerEdge::Press,
             transform_selection_trigger: TriggerEdge::Press,
+            paste_last_audio_trigger: TriggerEdge::Press,
+            paste_last_note_trigger: TriggerEdge::Press,
         }
     }
 }
@@ -790,11 +809,15 @@ impl HotkeySettings {
             open_dashboard: "Ctrl+Alt+Shift+F".to_string(),
             discard_dictation: "Ctrl+Alt+Shift+X".to_string(),
             transform_selection: "Ctrl+Alt+Shift+R".to_string(),
+            paste_last_audio: None,
+            paste_last_note: None,
             toggle_dictation_trigger,
             paste_last_transcript_trigger: TriggerEdge::Press,
             open_dashboard_trigger: TriggerEdge::Press,
             discard_dictation_trigger: TriggerEdge::Press,
             transform_selection_trigger: TriggerEdge::Press,
+            paste_last_audio_trigger: TriggerEdge::Press,
+            paste_last_note_trigger: TriggerEdge::Press,
         }
     }
 }
@@ -1010,6 +1033,23 @@ pub struct RetentionWindows {
     pub note_audio: Option<u16>,
 }
 
+/// What the GitHub backup has: nothing while it is not connected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BackupKinds {
+    pub dictations: bool,
+    pub notes: bool,
+}
+
+impl BackupKinds {
+    pub fn has(self, note: bool) -> bool {
+        if note {
+            self.notes
+        } else {
+            self.dictations
+        }
+    }
+}
+
 /// The shorter of two windows (`None` is forever).
 fn shorter(one: Option<u16>, other: Option<u16>) -> Option<u16> {
     match (one, other) {
@@ -1030,6 +1070,14 @@ impl AppSettings {
             notes,
             dictation_audio: shorter(self.history_audio_retention_days.window(history), history),
             note_audio: shorter(self.notes_audio_retention_days.window(history), notes),
+        }
+    }
+
+    pub fn backup_kinds(&self) -> BackupKinds {
+        let is_connected = !self.github_repo.trim().is_empty();
+        BackupKinds {
+            dictations: is_connected && self.github_sync_all_transcripts,
+            notes: is_connected && self.github_sync_enabled,
         }
     }
 
@@ -2251,6 +2299,27 @@ mod tests {
 
         let current: PasteMethod = serde_json::from_str("\"clipboard_paste\"").unwrap();
         assert_eq!(current, PasteMethod::ClipboardPaste);
+    }
+
+    /// Settings from before Paste Last Audio and Paste Last Note have not
+    /// decided on their shortcuts; one that was taken away stays apart from it.
+    #[test]
+    fn the_new_paste_keys_are_undecided_until_scribe_gives_them() {
+        let mut stored = serde_json::to_value(HotkeySettings::default()).unwrap();
+        let fields = stored.as_object_mut().unwrap();
+        for name in ["pasteLastAudio", "pasteLastNote"] {
+            assert_eq!(fields.remove(name), Some(serde_json::Value::Null));
+            assert!(fields.remove(&format!("{name}Trigger")).is_some());
+        }
+        let mut hotkeys: HotkeySettings = serde_json::from_value(stored).unwrap();
+        assert_eq!(hotkeys, HotkeySettings::default());
+        assert_eq!(hotkeys.paste_last_note, None);
+        assert_eq!(hotkeys.paste_last_note_trigger, TriggerEdge::Press);
+
+        hotkeys.paste_last_note = Some(String::new());
+        let stored = serde_json::to_string(&hotkeys).unwrap();
+        let read: HotkeySettings = serde_json::from_str(&stored).unwrap();
+        assert_eq!(read.paste_last_note.as_deref(), Some(""));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! dialog taking the focus, a press on blank space, the window going to
 //! the back, another page, the window closing), a screen reader's press,
 //! the engine's refusals in today's words with the
-//! working shortcut kept, Reset to defaults, Refresh, Tab, Shift+Tab,
+//! working shortcut kept, a shortcut cleared and set again, Reset to defaults, Refresh, Tab, Shift+Tab,
 //! Enter and Space outside a recording, and Toggle dictation's line about Q
 //! and A following the settings. One test, so the testing backend is set up
 //! once.
@@ -153,12 +153,12 @@ fn the_hotkeys_page_works_on_the_fixture_engine() {
         .filter(|e| e.accessible_role() == Some(AccessibleRole::TabList))
         .count();
     assert_eq!(
-        triggers, 5,
+        triggers, 7,
         "every row but Hold to talk has Press and Release"
     );
 
     let binds = ElementHandle::find_by_element_type_name(&ui, "BindKey").count();
-    assert_eq!(binds, 6, "six rows, each with its key");
+    assert_eq!(binds, 8, "eight rows, each with its key");
     // Toggle's line follows the settings while the page is open: A does
     // nothing while recordings are not kept, so it is not named.
     let page = main.hotkeys().unwrap();
@@ -242,15 +242,17 @@ fn the_hotkeys_page_works_on_the_fixture_engine() {
 
     // ---- Tab order outside a recording, as today's: Paste's Press and
     // Release, then its button; Shift+Tab back ----
-    // From Paste's button: Tab reaches Open Scribe's choice, then its
-    // button; Enter there records Open Scribe.
-    press(&ui, Key::Tab);
-    press(&ui, Key::Tab);
+    // From Paste's button: Tab goes through Paste last audio and Paste last
+    // note, each with Clear, its choice and its button, then reaches Open
+    // Scribe's choice and its button; Enter there records Open Scribe.
+    for _ in 0..8 {
+        press(&ui, Key::Tab);
+    }
     press(&ui, Key::Return);
     pump(&main);
     assert!(
         recording(&ui, "Open Scribe"),
-        "Tab, Tab reached Open Scribe's button"
+        "Tab reached Open Scribe's button"
     );
     press(&ui, Key::Escape);
     pump(&main);
@@ -268,16 +270,64 @@ fn the_hotkeys_page_works_on_the_fixture_engine() {
         engine.stored_hotkeys().open_dashboard_trigger,
         scribe_core::settings::TriggerEdge::Release
     );
-    // Shift+Tab once more: Paste's button, before Open Scribe's choice.
+    // Shift+Tab once more: the button of the row above.
     shift_tab(&ui);
     press(&ui, " ");
     pump(&main);
     assert!(
-        recording(&ui, "Paste last transcript"),
-        "Shift+Tab reached Paste's button"
+        recording(&ui, "Paste last note"),
+        "Shift+Tab reached Paste last note's button"
     );
     press(&ui, Key::Escape);
     pump(&main);
+
+    // ---- Clear, by keyboard: the shortcut goes, and with it Clear and the
+    // choice; the keyboard stays on the row's button, where Enter records a
+    // new one ----
+    shift_tab(&ui);
+    shift_tab(&ui);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert_eq!(engine.stored_hotkeys().paste_last_note.as_deref(), Some(""));
+    assert_eq!(
+        bind_name(&ui, "Paste last note"),
+        "Paste last note: Not set. Click to set."
+    );
+    let clear = |ui: &Ui, row: &str| {
+        with_role(
+            ui,
+            &format!("Clear the shortcut of {row}"),
+            AccessibleRole::Button,
+        )
+    };
+    assert!(clear(&ui, "Paste last note").is_none(), "nothing to clear");
+    assert!(clear(&ui, "Paste last transcript").is_none());
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(
+        recording(&ui, "Paste last note"),
+        "the keyboard stayed in the row"
+    );
+    down(&ui, Key::Control);
+    down(&ui, Key::Alt);
+    press(&ui, "n");
+    up(&ui, Key::Alt);
+    up(&ui, Key::Control);
+    pump(&main);
+    assert_eq!(
+        engine.stored_hotkeys().paste_last_note.as_deref(),
+        Some("Ctrl+Alt+N")
+    );
+    // And by mouse.
+    clear(&ui, "Paste last audio")
+        .expect("Clear")
+        .mock_single_click(PointerEventButton::Left);
+    pump(&main);
+    assert_eq!(
+        engine.stored_hotkeys().paste_last_audio.as_deref(),
+        Some("")
+    );
+    assert!(clear(&ui, "Paste last audio").is_none());
 
     // ---- the tilde: recorded as today's Backquote ----
     bind(&ui, "Toggle dictation").mock_single_click(PointerEventButton::Left);

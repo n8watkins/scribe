@@ -31,7 +31,6 @@ impl StatsEngine for CoreStats {
             &db,
             state.model_downloads(),
         )?;
-        let paste_again = db.get_settings()?.hotkeys.paste_last_transcript;
         Ok(Read {
             today: chrono::Local::now().date_naive(),
             since: stats
@@ -45,7 +44,6 @@ impl StatsEngine for CoreStats {
                 })
                 .collect(),
             models: models.into_iter().map(|m| (m.id, m.name)).collect(),
-            paste_again: paste_again.replace("Backquote", "~"),
             stats,
         })
     }

@@ -15,6 +15,7 @@ use scribe_core::{
 
 use super::engine::{HistorySettings, SearchQuery};
 use super::fix::{FixBox, FixView};
+use super::kind;
 use super::space::{Removal, RemovalView, SeenEntries, SpaceRead, SpaceView};
 use super::words;
 
@@ -83,6 +84,13 @@ pub fn format_date_time(instant: DateTime<Utc>, zone: Zone) -> String {
         local.minute(),
         if pm { "PM" } else { "AM" }
     )
+}
+
+/// The day alone, as in [`format_date_time`]: "Dec 8, 2026".
+pub fn format_date(instant: DateTime<Utc>, zone: Zone) -> String {
+    let local = instant.with_timezone(&zone.offset_at(instant));
+    let month = MONTHS[local.month0() as usize];
+    format!("{month} {}, {}", local.day(), local.year())
 }
 
 /// `toLocaleString()` of a whole number in en-US: thousands separated.
@@ -504,6 +512,7 @@ impl HistoryModel {
             id: t.id.clone(),
             first: index == 0,
             date: format_date_time(t.created_at, self.zone),
+            kind_label: kind::label(t).into(),
             clamp_text: clamp_text(&t.text),
             paragraphs,
             text: t.text.clone(),
@@ -555,6 +564,8 @@ pub struct RowView {
     /// The list's first row: its tooltips open below (history.css).
     pub first: bool,
     pub date: String,
+    /// "Make this a note", or a dictation.
+    pub kind_label: String,
     pub clamp_text: String,
     /// The text's lines as `white-space: pre-wrap` keeps them (an empty
     /// one is a blank line), for the open row.

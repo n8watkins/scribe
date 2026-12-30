@@ -313,9 +313,6 @@ pub struct Read {
     pub rules: HashMap<String, (String, String)>,
     /// What to call a speech model, by its id.
     pub models: HashMap<String, String>,
-    /// The hotkey that pastes the last transcript ("Ctrl+Alt+V"); empty for
-    /// none.
-    pub paste_again: String,
 }
 
 /// A number and the small words after it.
@@ -533,24 +530,24 @@ fn sent(totals: &[DayTotal], from: NaiveDate) -> Vec<Bar> {
 }
 
 fn counts(read: &Read, from: NaiveDate) -> Vec<Row> {
-    let uses = |action: HotkeyUse| {
+    let uses = |actions: &[HotkeyUse]| {
         let days = read.stats.hotkeys.days.iter();
-        let days = days.filter(|day| day.action == action && day.date >= from);
+        let days = days.filter(|day| actions.contains(&day.action) && day.date >= from);
         format_number(days.map(|day| u64::from(day.uses)).sum())
-    };
-    let pasted_again = if read.paste_again.is_empty() {
-        "Pasted again".into()
-    } else {
-        format!("Pasted again with {}", read.paste_again)
     };
     vec![
         Row {
-            label: pasted_again,
-            value: uses(HotkeyUse::PasteLastTranscript),
+            // The last transcript, audio or note: three keys, one number.
+            label: "Pasted again".into(),
+            value: uses(&[
+                HotkeyUse::PasteLastTranscript,
+                HotkeyUse::PasteLastAudio,
+                HotkeyUse::PasteLastNote,
+            ]),
         },
         Row {
             label: "Canceled".into(),
-            value: uses(HotkeyUse::DiscardDictation),
+            value: uses(&[HotkeyUse::DiscardDictation]),
         },
     ]
 }

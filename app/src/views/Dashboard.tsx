@@ -40,6 +40,10 @@ const HOME_HOTKEYS = [
   "transformSelection",
 ];
 
+/** These came later and can have no shortcut: only the Hotkeys page says when
+ * another app holds theirs. */
+const HOTKEYS_PAGE_ONLY = ["pasteLastAudio", "pasteLastNote"];
+
 const AFTER_DICTATION_LABELS = {
   insert: "Insert at cursor",
   copy: "Copy only",
@@ -280,7 +284,12 @@ function useHotkeyHealth(
         setHealth({
           failed: new Set(
             status.bindings
-              .filter((binding) => !binding.registered && !binding.disabledReason)
+              .filter(
+                (binding) =>
+                  !binding.registered &&
+                  !binding.disabledReason &&
+                  !HOTKEYS_PAGE_ONLY.includes(binding.action),
+              )
               .map((binding) => binding.action),
           ),
           managedByDesktop: status.backend === "portal",

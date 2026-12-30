@@ -174,13 +174,14 @@ pub trait HomeEngine: Send + Sync + 'static {
     fn fix(&self, fix: &Fix) -> Result<AppSettings, CommandError>;
 }
 
-/// `useHotkeyHealth` over a `HotkeyStatus`.
+/// `useHotkeyHealth` over a `HotkeyStatus`. A key Scribe gives by itself is
+/// left out: only the Hotkeys page says that another app holds it.
 pub fn health_of(status: &scribe_core::hotkeys::HotkeyStatus) -> HotkeyHealth {
     HotkeyHealth {
         failed: status
             .bindings
             .iter()
-            .filter(|b| !b.registered && b.disabled_reason.is_none())
+            .filter(|b| !b.registered && b.disabled_reason.is_none() && !b.action.can_be_unset())
             .map(|b| b.action)
             .collect(),
         managed_by_desktop: status.backend == "portal",

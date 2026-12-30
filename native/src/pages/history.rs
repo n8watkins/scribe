@@ -4,6 +4,7 @@
 //!
 //! - `engine`: what the page asks of the engine, the trait and the real one.
 //! - `model`: what the page shows, decided as today's view decides it.
+//! - `kind`: a dictation made a note, and a note a dictation.
 //! - `words`, `fix`: a word clicked in an entry, and the box that fixes it.
 //! - `player`: clip playback.
 //! - `fixtures`: invented transcripts and a fixture engine and player for
@@ -31,6 +32,7 @@
 pub mod engine;
 pub mod fix;
 pub mod fixtures;
+pub mod kind;
 pub mod model;
 pub mod outstanding;
 pub mod player;
@@ -243,8 +245,8 @@ impl HistoryController {
         }
     }
 
-    /// Runs a delete the user confirmed, now, on a thread of its own that
-    /// holds the engine. Its answer goes to `then` on the page's thread, a
+    /// Runs a delete (or a change of kind) the user confirmed, now, on a
+    /// thread of its own that holds the engine. Its answer goes to `then` on the page's thread, a
     /// failure as what to show (`refused` says what did not happen); with
     /// the page closed, to the one open by then, or to the next
     /// ([`Outstanding::settled`]). `done` runs after either.
@@ -268,7 +270,7 @@ impl HistoryController {
                 Err(CommandError::new("internal_error", message))
             });
             let result = result.map_err(|error| {
-                log::warn!("A confirmed History delete failed ({})", error.code);
+                log::warn!("A confirmed change to History failed ({})", error.code);
                 format!("{refused} {}", error_text(&error))
             });
             let answer: Job = Box::new(move || {
@@ -808,6 +810,45 @@ impl HistoryController {
                     for id in &rows {
                         m.free(id);
                     }
+                });
+            },
+            done,
+        );
+    }
+
+    /// Makes a dictation a note, or a note a dictation (after the question,
+    /// when there was one), also when the page closes meanwhile. `done` as for
+    /// [`Self::delete`].
+    pub fn set_kind(&self, id: &str, note: bool, done: impl FnOnce() + Send + 'static) {
+        let refused = if note {
+            "This could not be made a note."
+        } else {
+            "This could not be made a dictation."
+        };
+        let id = id.to_string();
+        self.change(|m| {
+            m.busy = Some(id.clone());
+            m.error = None;
+        });
+        let asked = id.clone();
+        self.run_confirmed(
+            refused,
+            move |engine| engine.set_kind(&asked, note),
+            move |this, result| {
+                if result.is_ok() && this.model().notes_only() {
+                    // It leaves the list, and takes its playback along.
+                    if this.model().playing.as_deref() == Some(id.as_str()) {
+                        this.stop_playback();
+                    }
+                    this.change(|m| m.left_notes(&id));
+                }
+                this.reload_now();
+                this.measure();
+                this.change(|m| {
+                    if let Err(error) = result {
+                        m.error = Some(error);
+                    }
+                    m.free(&id);
                 });
             },
             done,

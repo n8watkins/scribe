@@ -307,6 +307,16 @@ fn the_page_runs_on_the_real_engine() {
             .unwrap(),
         [Some(bytes), None, Some(bytes)]
     );
+    // A dictation made a note takes its audio along, and back.
+    page.set_kind(&first, true).unwrap();
+    assert_eq!(audio(), (2 * bytes, 2 * bytes));
+    page.set_kind(&first, false).unwrap();
+    assert_eq!((total(), audio()), (entries, (3 * bytes, bytes)));
+    assert!(first_clip.exists());
+    assert_eq!(
+        page.set_kind("nobody", true).unwrap_err().code,
+        "transcript_not_found"
+    );
     page.delete_audio(std::slice::from_ref(&first)).unwrap();
     assert!(!first_clip.exists() && second_clip.exists() && note_clip.exists());
     assert_eq!((total(), audio()), (entries, (2 * bytes, bytes)));

@@ -156,6 +156,27 @@ fn a_note_is_counted_as_a_note() {
     test.core.shutdown();
 }
 
+/// The totals say what it was when it was spoken.
+#[test]
+fn a_change_of_kind_changes_no_total() {
+    for was_note in [false, true] {
+        let test = dictated("bring the small lamp", &[], was_note);
+        let core = &test.core;
+        let counted = read(core).unwrap();
+        assert_eq!(total(&counted, Kind::Dictations), [("", 1)]);
+        let id = {
+            let db = core.backend().db().unwrap();
+            db.last_recorded().unwrap().unwrap().id
+        };
+        for is_note in [!was_note, was_note] {
+            let entry = crate::data_hygiene::set_kind(core, &id, is_note).unwrap();
+            assert_eq!(entry.is_note, is_note);
+            assert_eq!(read(core).unwrap(), counted);
+        }
+        core.shutdown();
+    }
+}
+
 #[test]
 fn what_went_out_and_where_to_is_counted() {
     let test = TestCore::new();

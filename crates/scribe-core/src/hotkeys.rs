@@ -37,6 +37,8 @@ pub enum HotkeyAction {
     OpenDashboard,
     DiscardDictation,
     TransformSelection,
+    PasteLastAudio,
+    PasteLastNote,
 }
 
 impl HotkeyAction {
@@ -56,6 +58,8 @@ impl HotkeyAction {
             "transformSelection" | "transform_selection" | "transform-selection" => {
                 Ok(Self::TransformSelection)
             }
+            "pasteLastAudio" | "paste_last_audio" | "paste-last-audio" => Ok(Self::PasteLastAudio),
+            "pasteLastNote" | "paste_last_note" | "paste-last-note" => Ok(Self::PasteLastNote),
             _ => Err(CommandError::new(
                 "invalid_hotkey_action",
                 format!("Unknown hotkey action '{}'.", value),
@@ -71,9 +75,22 @@ impl HotkeyAction {
             Self::OpenDashboard => "open_dashboard",
             Self::DiscardDictation => "discard_dictation",
             Self::TransformSelection => "transform_selection",
+            Self::PasteLastAudio => "paste_last_audio",
+            Self::PasteLastNote => "paste_last_note",
         }
     }
 
+    /// Whether this action may have no shortcut. The others always have one.
+    pub fn can_be_unset(self) -> bool {
+        matches!(self, Self::PasteLastAudio | Self::PasteLastNote)
+    }
+
+    /// Whether this action has no shortcut, which is no failure.
+    pub fn is_unset(self, hotkeys: &HotkeySettings) -> bool {
+        self.can_be_unset() && self.shortcut(hotkeys).trim().is_empty()
+    }
+
+    /// Its shortcut, empty when it has none.
     pub fn shortcut(self, hotkeys: &HotkeySettings) -> &str {
         match self {
             Self::HoldToTalk => &hotkeys.hold_to_talk,
@@ -82,6 +99,8 @@ impl HotkeyAction {
             Self::OpenDashboard => &hotkeys.open_dashboard,
             Self::DiscardDictation => &hotkeys.discard_dictation,
             Self::TransformSelection => &hotkeys.transform_selection,
+            Self::PasteLastAudio => hotkeys.paste_last_audio.as_deref().unwrap_or_default(),
+            Self::PasteLastNote => hotkeys.paste_last_note.as_deref().unwrap_or_default(),
         }
     }
 
@@ -93,6 +112,8 @@ impl HotkeyAction {
             Self::OpenDashboard => hotkeys.open_dashboard = shortcut,
             Self::DiscardDictation => hotkeys.discard_dictation = shortcut,
             Self::TransformSelection => hotkeys.transform_selection = shortcut,
+            Self::PasteLastAudio => hotkeys.paste_last_audio = Some(shortcut),
+            Self::PasteLastNote => hotkeys.paste_last_note = Some(shortcut),
         }
     }
 
@@ -107,6 +128,8 @@ impl HotkeyAction {
             Self::OpenDashboard => Some(hotkeys.open_dashboard_trigger),
             Self::DiscardDictation => Some(hotkeys.discard_dictation_trigger),
             Self::TransformSelection => Some(hotkeys.transform_selection_trigger),
+            Self::PasteLastAudio => Some(hotkeys.paste_last_audio_trigger),
+            Self::PasteLastNote => Some(hotkeys.paste_last_note_trigger),
         }
     }
 
@@ -135,14 +158,25 @@ impl HotkeyAction {
                 hotkeys.transform_selection_trigger = edge;
                 true
             }
+            Self::PasteLastAudio => {
+                hotkeys.paste_last_audio_trigger = edge;
+                true
+            }
+            Self::PasteLastNote => {
+                hotkeys.paste_last_note_trigger = edge;
+                true
+            }
         }
     }
 }
 
-const HOTKEY_ACTIONS: [HotkeyAction; 6] = [
+/// Every action, in the order the Hotkeys page lists them.
+const HOTKEY_ACTIONS: [HotkeyAction; 8] = [
     HotkeyAction::HoldToTalk,
     HotkeyAction::ToggleDictation,
     HotkeyAction::PasteLastTranscript,
+    HotkeyAction::PasteLastAudio,
+    HotkeyAction::PasteLastNote,
     HotkeyAction::OpenDashboard,
     HotkeyAction::DiscardDictation,
     HotkeyAction::TransformSelection,
@@ -194,6 +228,8 @@ pub struct HotkeyBindingStatus {
     pub normalized_shortcut: Option<String>,
     /// Which key edge this bind acts on, or None for Hold-to-Talk (a hold).
     pub trigger: Option<TriggerEdge>,
+    /// False without an error or a `disabled_reason` too when `shortcut` is
+    /// empty: the action has none.
     pub registered: bool,
     pub error: Option<String>,
     /// Set when the binding is intentionally not registered (Transform
@@ -217,12 +253,10 @@ pub struct HotkeyRegistrationFailure {
 }
 
 /// Notifies the frontend that one or more hotkey bindings could not be
-/// registered. No-op when `failures` is empty.
+/// registered. No-op when `failures` is empty. Of the two shortcuts Scribe gave
+/// people by itself ([`give_new_keys`]) only the Hotkeys page tells: a key they
+/// never asked for must not greet them with a notice at every start.
 pub fn emit_registration_failures(host: &dyn Host, failures: &[HotkeyRegistrationFailure]) {
-    if failures.is_empty() {
-        return;
-    }
-
     for failure in failures {
         log::error!(
             "Hotkey registration failed for {:?} ({}): {}",
@@ -232,10 +266,16 @@ pub fn emit_registration_failures(host: &dyn Host, failures: &[HotkeyRegistratio
         );
     }
 
+    let told: Vec<_> = failures
+        .iter()
+        .filter(|failure| !failure.action.can_be_unset())
+        .cloned()
+        .collect();
+    if told.is_empty() {
+        return;
+    }
     host.emit(CoreEvent::HotkeyRegistrationFailed(
-        HotkeyRegistrationFailedPayload {
-            failures: failures.to_vec(),
-        },
+        HotkeyRegistrationFailedPayload { failures: told },
     ));
 }
 
@@ -506,6 +546,7 @@ pub fn setup(
     let active = HOTKEY_ACTIONS
         .into_iter()
         .filter(|action| action_enabled(*action, transform_enabled))
+        .filter(|action| !action.is_unset(hotkeys))
         .count();
     log::info!(
         "Registered {} of {} hotkey bindings",
@@ -819,6 +860,9 @@ pub fn validate_hotkeys(hotkeys: &HotkeySettings) -> Result<(), CommandError> {
     let mut seen = HashMap::<BindingKey, HotkeyAction>::new();
 
     for action in HOTKEY_ACTIONS {
+        if action.is_unset(hotkeys) {
+            continue;
+        }
         let shortcut = action.shortcut(hotkeys);
         let parsed = parse_shortcut(shortcut)?;
 
@@ -834,6 +878,75 @@ pub fn validate_hotkeys(hotkeys: &HotkeySettings) -> Result<(), CommandError> {
     }
 
     Ok(())
+}
+
+/// Gives Paste Last Audio and Paste Last Note their first shortcuts, Ctrl+Alt+A
+/// and Ctrl+Alt+Q (with Shift too in Scribe Dev). One stays without a shortcut
+/// when another action has those keys, or when they type a character on one of
+/// the user's keyboard layouts, as AltGr+Q types "@" on a German one: Windows
+/// reads AltGr as Ctrl+Alt, and Scribe would take that character away.
+///
+/// Decided once, at the first start that has them and by Reset to defaults, and
+/// saved either way, so a shortcut the user took away stays away. Only on
+/// Windows, the one system where the layouts can be asked. True when anything
+/// was decided; the caller saves the settings.
+pub fn give_new_keys(hotkeys: &mut HotkeySettings, dev: bool) -> bool {
+    #[cfg(windows)]
+    return give_new_keys_in(hotkeys, dev, crate::platform::types_a_character);
+    #[cfg(not(windows))]
+    {
+        let _ = (hotkeys, dev);
+        false
+    }
+}
+
+/// [`give_new_keys`] with `types`: whether a letter types something with Ctrl
+/// and Alt held, and Shift when that is true.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn give_new_keys_in(
+    hotkeys: &mut HotkeySettings,
+    dev: bool,
+    types: impl Fn(char, bool) -> bool,
+) -> bool {
+    let mut decided = false;
+    for (action, letter) in [
+        (HotkeyAction::PasteLastAudio, 'A'),
+        (HotkeyAction::PasteLastNote, 'Q'),
+    ] {
+        let undecided = match action {
+            HotkeyAction::PasteLastAudio => hotkeys.paste_last_audio.is_none(),
+            _ => hotkeys.paste_last_note.is_none(),
+        };
+        if !undecided {
+            continue;
+        }
+        decided = true;
+        let shortcut = if dev {
+            format!("Ctrl+Alt+Shift+{letter}")
+        } else {
+            format!("Ctrl+Alt+{letter}")
+        };
+        let mut next = hotkeys.clone();
+        action.set_shortcut(&mut next, shortcut.clone());
+        let why_not = if validate_hotkeys(&next).is_err() {
+            Some("another action has it")
+        } else if types(letter, dev) {
+            Some("it types a character on one of the keyboard layouts")
+        } else {
+            None
+        };
+        match why_not {
+            Some(why) => {
+                log::info!("{action:?} starts without a shortcut, not {shortcut}: {why}");
+                action.set_shortcut(hotkeys, String::new());
+            }
+            None => {
+                log::info!("{action:?} starts as {shortcut}");
+                *hotkeys = next;
+            }
+        }
+    }
+    decided
 }
 
 /// Whether `action` should be registered at all. Transform Selection is only
@@ -875,10 +988,11 @@ pub fn replace_hotkeys(
 }
 
 /// Binds `shortcut` to `action` (the `rebind_hotkey` command, and the native
-/// Hotkeys page): checks the new set, registers it, and saves it. When the
-/// changed binding is the one that could not be registered, the previous set
-/// is registered again and its error returned, so the working shortcut stays.
-/// Runs on an engine thread.
+/// Hotkeys page), or takes its shortcut away when that is empty and the action
+/// can do without ([`HotkeyAction::can_be_unset`]): checks the new set,
+/// registers it, and saves it. When the changed binding is the one that could
+/// not be registered, the previous set is registered again and its error
+/// returned, so the working shortcut stays. Runs on an engine thread.
 pub fn rebind(
     core: &Core,
     action: HotkeyAction,
@@ -888,7 +1002,9 @@ pub fn rebind(
     let _writes = settings_store::lock(state.settings_writes());
     // An X11 grab needs a key and takes a bare key from every app.
     #[cfg(target_os = "linux")]
-    if crate::settings::unusable_on_linux(&shortcut) {
+    if !(shortcut.trim().is_empty() && action.can_be_unset())
+        && crate::settings::unusable_on_linux(&shortcut)
+    {
         return Err(CommandError::new(
             "invalid_hotkey",
             "Linux needs a key with Ctrl, Alt or Super, such as Ctrl+Alt+Space. Function keys such as F9 also work alone.",
@@ -980,8 +1096,11 @@ pub fn reset_to_defaults(core: &Core) -> Result<HotkeyStatus, CommandError> {
 /// engine thread.
 pub fn store_default_set(
     core: &Core,
-    next_hotkeys: HotkeySettings,
+    mut next_hotkeys: HotkeySettings,
 ) -> Result<HotkeyStatus, CommandError> {
+    // The production set can be loaded into Scribe Dev: its keys, not Dev's.
+    let dev = next_hotkeys == HotkeySettings::dev_defaults();
+    give_new_keys(&mut next_hotkeys, dev);
     let state = core.backend();
     let _writes = settings_store::lock(state.settings_writes());
     let mut settings = state.db()?.get_settings()?;
@@ -1229,7 +1348,7 @@ fn register_bindings(
 
     let transform_enabled = transform_enabled(runtime);
     for action in HOTKEY_ACTIONS {
-        if !action_enabled(action, transform_enabled) {
+        if !action_enabled(action, transform_enabled) || action.is_unset(hotkeys) {
             continue;
         }
         let shortcut_text = action.shortcut(hotkeys);
@@ -1477,6 +1596,7 @@ fn native_status(
         }
         let registration_error = runtime.registration_error_for(action);
         let (normalized_shortcut, registered, error) = match parse_shortcut(shortcut) {
+            _ if action.is_unset(hotkeys) => (None, false, None),
             Ok(ParsedShortcut::Plugin(parsed)) => {
                 let registered = is_registered(parsed);
                 let error = if registered { None } else { registration_error };
@@ -1655,6 +1775,14 @@ pub(crate) fn run_action(target: &(impl ActionTarget + ?Sized), action: HotkeyAc
         }
         HotkeyAction::PasteLastTranscript => {
             target.submit(Intent::PasteLast);
+            Ok(())
+        }
+        HotkeyAction::PasteLastAudio => {
+            target.submit(Intent::PasteLastAudio);
+            Ok(())
+        }
+        HotkeyAction::PasteLastNote => {
+            target.submit(Intent::PasteLastNote);
             Ok(())
         }
         HotkeyAction::OpenDashboard => {
@@ -2072,12 +2200,15 @@ mod wayland {
             HotkeyAction::OpenDashboard => "Show Scribe",
             HotkeyAction::DiscardDictation => "Cancel the recording (Scribe)",
             HotkeyAction::TransformSelection => "Transform the selected text (Scribe)",
+            HotkeyAction::PasteLastAudio => "Paste the last audio (Scribe)",
+            HotkeyAction::PasteLastNote => "Paste the last note (Scribe)",
         }
     }
 
     pub(super) fn specs(hotkeys: &HotkeySettings) -> Vec<ShortcutSpec> {
         HOTKEY_ACTIONS
             .into_iter()
+            .filter(|action| !action.is_unset(hotkeys))
             .map(|action| ShortcutSpec {
                 id: action.event_name().to_string(),
                 description: description(action).to_string(),
@@ -2163,7 +2294,7 @@ mod wayland {
                     .cloned();
                 let enabled = action_enabled(action, transform_enabled);
                 let registered = enabled && state == PortalState::Active && trigger.is_some();
-                let error = (enabled && !registered).then(|| {
+                let error = (enabled && !registered && !action.is_unset(hotkeys)).then(|| {
                     match state {
                         PortalState::Starting => "Waiting for your desktop's shortcut dialog.",
                         PortalState::Declined => {
@@ -2386,6 +2517,15 @@ mod tests {
         }
     }
 
+    /// The same with the two that may have none.
+    fn all_keyed_hotkeys() -> HotkeySettings {
+        HotkeySettings {
+            paste_last_audio: Some("Ctrl+Alt+A".to_string()),
+            paste_last_note: Some("Ctrl+Alt+Q".to_string()),
+            ..keyed_hotkeys()
+        }
+    }
+
     fn binding(status: &HotkeyStatus, action: HotkeyAction) -> &HotkeyBindingStatus {
         status
             .bindings
@@ -2426,6 +2566,120 @@ mod tests {
         assert!(!paste.registered);
         assert_eq!(paste.error.as_deref(), Some("Taken."));
         assert_eq!(binding(&status, HotkeyAction::ToggleDictation).error, None);
+    }
+
+    /// Without a shortcut the two actions that may do without are neither
+    /// registered nor failed, and an empty one is no duplicate of another.
+    #[test]
+    fn an_action_without_a_shortcut_is_left_out() {
+        for none in [None, Some(String::new())] {
+            let hotkeys = HotkeySettings {
+                paste_last_audio: none.clone(),
+                paste_last_note: none,
+                ..keyed_hotkeys()
+            };
+            validate_hotkeys(&hotkeys).unwrap();
+            let host = recording_host();
+            let runtime = HotkeyRuntime::default();
+            let registration = register_bindings(&host, &runtime, &hotkeys);
+            assert!(registration.failures.is_empty());
+            assert_eq!(host.calls().len(), 5);
+
+            let status = native_status(&runtime, &hotkeys, |_| true);
+            for action in [HotkeyAction::PasteLastAudio, HotkeyAction::PasteLastNote] {
+                let binding = binding(&status, action);
+                assert_eq!(binding.shortcut, "");
+                assert_eq!(binding.normalized_shortcut, None);
+                assert!(!binding.registered);
+                assert_eq!(binding.error, None);
+                assert_eq!(binding.disabled_reason, None);
+            }
+        }
+        // Every other action needs one.
+        let hotkeys = HotkeySettings {
+            open_dashboard: String::new(),
+            ..keyed_hotkeys()
+        };
+        assert_eq!(
+            validate_hotkeys(&hotkeys).unwrap_err().code,
+            "invalid_hotkey"
+        );
+    }
+
+    fn new_keys(hotkeys: &HotkeySettings) -> [Option<&str>; 2] {
+        [&hotkeys.paste_last_audio, &hotkeys.paste_last_note].map(|key| key.as_deref())
+    }
+
+    #[test]
+    fn the_new_keys_go_only_where_nothing_uses_them() {
+        let nothing = |_, _| false;
+        let mut hotkeys = keyed_hotkeys();
+        assert!(give_new_keys_in(&mut hotkeys, false, nothing));
+        assert_eq!(new_keys(&hotkeys), [Some("Ctrl+Alt+A"), Some("Ctrl+Alt+Q")]);
+        assert!(!give_new_keys_in(&mut hotkeys, false, nothing), "once");
+
+        let mut dev = HotkeySettings::dev_defaults();
+        assert!(give_new_keys_in(&mut dev, true, nothing));
+        assert_eq!(
+            new_keys(&dev),
+            [Some("Ctrl+Alt+Shift+A"), Some("Ctrl+Alt+Shift+Q")]
+        );
+        validate_hotkeys(&dev).unwrap();
+
+        // The user's own shortcut stays theirs, however it is written.
+        let mut hotkeys = HotkeySettings {
+            open_dashboard: "alt + control + q".into(),
+            ..keyed_hotkeys()
+        };
+        assert!(give_new_keys_in(&mut hotkeys, false, nothing));
+        assert_eq!(new_keys(&hotkeys), [Some("Ctrl+Alt+A"), Some("")]);
+        assert_eq!(hotkeys.open_dashboard, "alt + control + q");
+
+        // German: AltGr+Q types "@".
+        let german = |letter, shift: bool| letter == 'Q' && !shift;
+        let mut hotkeys = keyed_hotkeys();
+        assert!(give_new_keys_in(&mut hotkeys, false, german));
+        assert_eq!(new_keys(&hotkeys), [Some("Ctrl+Alt+A"), Some("")]);
+        assert!(!give_new_keys_in(&mut hotkeys, false, nothing), "decided");
+
+        // One the user took away, or chose, is left alone.
+        let mut hotkeys = HotkeySettings {
+            paste_last_audio: Some(String::new()),
+            paste_last_note: Some("Ctrl+Alt+N".into()),
+            ..keyed_hotkeys()
+        };
+        assert!(!give_new_keys_in(&mut hotkeys, false, nothing));
+        assert_eq!(new_keys(&hotkeys), [Some(""), Some("Ctrl+Alt+N")]);
+    }
+
+    /// Another program has the keys Scribe picked by itself: the page tells,
+    /// and no notice does. A shortcut of the user's still sends one.
+    #[test]
+    fn a_taken_new_key_is_told_of_on_the_page_only() {
+        let host = recording_host();
+        host.fail(Failing::RegisterShortcut);
+        let runtime = HotkeyRuntime::default();
+        let hotkeys = all_keyed_hotkeys();
+        let failures = register_bindings(&host, &runtime, &hotkeys).failures;
+        runtime.store_registration_errors(&failures);
+        let ours = |failure: &&HotkeyRegistrationFailure| failure.action.can_be_unset();
+
+        let only: Vec<_> = failures.iter().filter(ours).cloned().collect();
+        assert_eq!(only.len(), 2);
+        emit_registration_failures(&host, &only);
+        assert!(host.events().is_empty());
+        let status = native_status(&runtime, &hotkeys, |_| false);
+        assert!(binding(&status, HotkeyAction::PasteLastNote)
+            .error
+            .is_some());
+
+        emit_registration_failures(&host, &failures);
+        let told = host.events();
+        let [CoreEvent::HotkeyRegistrationFailed(told)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(told.failures.len(), failures.len() - 2);
+        assert!(!told.failures.iter().any(|failure| ours(&failure)));
     }
 
     fn expect_plugin(shortcut: &str) -> HotKey {
@@ -2583,6 +2837,9 @@ mod tests {
         for hotkeys in [HotkeySettings::default(), HotkeySettings::dev_defaults()] {
             assert!(validate_hotkeys(&hotkeys).is_ok());
             for action in HOTKEY_ACTIONS {
+                if action.is_unset(&hotkeys) {
+                    continue;
+                }
                 let bind = action.shortcut(&hotkeys);
                 match parse_shortcut(bind) {
                     Ok(ParsedShortcut::Plugin(shortcut)) => {
@@ -2779,6 +3036,8 @@ mod tests {
         let actions = [
             (HotkeyAction::ToggleDictation, Intent::Toggle),
             (HotkeyAction::PasteLastTranscript, Intent::PasteLast),
+            (HotkeyAction::PasteLastAudio, Intent::PasteLastAudio),
+            (HotkeyAction::PasteLastNote, Intent::PasteLastNote),
             (HotkeyAction::DiscardDictation, Intent::Cancel),
             (HotkeyAction::TransformSelection, Intent::ToggleTransform),
         ];
@@ -2971,7 +3230,7 @@ mod tests {
     fn bindings_are_registered_through_the_host_in_action_order() {
         let host = recording_host();
         let runtime = HotkeyRuntime::default();
-        let hotkeys = keyed_hotkeys();
+        let hotkeys = all_keyed_hotkeys();
 
         let registration = register_bindings(&host, &runtime, &hotkeys);
 
@@ -3318,7 +3577,7 @@ mod tests {
         let hotkeys = HotkeySettings {
             toggle_dictation: "Backquote".to_string(),
             toggle_dictation_trigger: TriggerEdge::Release,
-            ..keyed_hotkeys()
+            ..all_keyed_hotkeys()
         };
         register_hotkey_set_in(&host, &runtime, &watchers, &hotkeys);
         let keyed: Vec<HotKey> = HOTKEY_ACTIONS
@@ -3446,6 +3705,33 @@ mod tests {
         test.core.shutdown();
     }
 
+    /// An empty shortcut takes the key away from the two actions that may do
+    /// without, for good; the others keep theirs.
+    #[test]
+    fn a_shortcut_can_be_taken_away_and_stays_away() {
+        let test = keyed_engine();
+        let key = plugin_shortcut("Ctrl+Alt+Q");
+        rebind(&test.core, HotkeyAction::PasteLastNote, "Ctrl+Alt+Q".into()).unwrap();
+        assert!(test.host.is_shortcut_registered(key));
+        let status = rebind(&test.core, HotkeyAction::PasteLastNote, String::new()).unwrap();
+        assert_eq!(binding(&status, HotkeyAction::PasteLastNote).error, None);
+        assert!(!test.host.is_shortcut_registered(key));
+        let mut stored = stored_hotkeys(&test);
+        assert_eq!(stored.paste_last_note.as_deref(), Some(""));
+        give_new_keys_in(&mut stored, false, |_, _| false);
+        assert_eq!(new_keys(&stored), [Some("Ctrl+Alt+A"), Some("")]);
+
+        let error = rebind(&test.core, HotkeyAction::OpenDashboard, String::new()).unwrap_err();
+        assert_eq!(error.code, "invalid_hotkey");
+        assert_eq!(stored_hotkeys(&test).open_dashboard, "Ctrl+Alt+D");
+        // The freed keys can go to another action, and back.
+        let taken = "Ctrl+Alt+Q".to_string();
+        rebind(&test.core, HotkeyAction::OpenDashboard, taken.clone()).unwrap();
+        let error = rebind(&test.core, HotkeyAction::PasteLastNote, taken).unwrap_err();
+        assert!(error.message.contains("is already assigned to"));
+        test.core.shutdown();
+    }
+
     /// A shortcut the system refuses (another app holds it): the working
     /// set is registered again, nothing is saved, and the refusal is the
     /// error.
@@ -3508,7 +3794,9 @@ mod tests {
     /// nothing and announces nothing.
     #[test]
     fn a_reset_registers_and_stores_the_defaults_or_rolls_back() {
-        let defaults = AppSettings::default().hotkeys;
+        // On Windows a reset gives Paste last audio and note their keys too.
+        let mut defaults = AppSettings::default().hotkeys;
+        give_new_keys(&mut defaults, false);
 
         // A refused save first: the working set comes back.
         let test = keyed_engine();

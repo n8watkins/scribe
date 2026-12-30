@@ -5,6 +5,7 @@ mod clipboard_loan;
 mod file_description;
 mod foreground;
 mod key_events;
+mod layouts;
 #[cfg(test)]
 mod letter_keys_proof;
 mod mic_state;
@@ -12,6 +13,7 @@ mod mic_state;
 pub use self::clipboard_loan::{lend_clipboard_file, lend_clipboard_text, ClipboardLoan};
 pub use self::file_description::file_description;
 pub(crate) use self::key_events::{hears_keys, keys, listen_for_keys};
+pub(crate) use self::layouts::types_a_character;
 pub use self::mic_state::{capture_endpoint_muted, microphone_privacy_block};
 use super::{
     app_process, choose_stop_target, file_drop::file_list, in_front_for_the_paste, window_kind,
@@ -572,21 +574,29 @@ impl Drop for ClipboardGuard {
 /// hold it (Win32 allows only one owner at a time). Returns a guard that
 /// closes it on drop.
 fn open_clipboard_with_retry() -> Result<ClipboardGuard, CommandError> {
-    const ATTEMPTS: u32 = 6;
-    for attempt in 0..ATTEMPTS {
+    open_clipboard_within(Duration::from_millis(100))
+}
+
+/// How long a restore waits for a program that holds the clipboard. Longer
+/// than any other use: giving up loses what the user had copied.
+const RESTORE_WAIT: Duration = Duration::from_secs(2);
+
+fn open_clipboard_within(limit: Duration) -> Result<ClipboardGuard, CommandError> {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
         // HWND::default() (null) ties the clipboard to the current task
         // without associating a specific window, which is fine here.
         if unsafe { OpenClipboard(HWND::default()) }.is_ok() {
             return Ok(ClipboardGuard);
         }
-        if attempt + 1 < ATTEMPTS {
-            thread::sleep(Duration::from_millis(20));
+        if std::time::Instant::now() >= deadline {
+            return Err(CommandError::new(
+                "clipboard_unavailable",
+                "Could not open the clipboard; another app may be holding it.",
+            ));
         }
+        thread::sleep(Duration::from_millis(20));
     }
-    Err(CommandError::new(
-        "clipboard_unavailable",
-        "Could not open the clipboard; another app may be holding it.",
-    ))
 }
 
 /// Clipboard formats backed by GDI/handle objects rather than HGLOBAL
@@ -719,7 +729,7 @@ pub fn restore_clipboard_if_unchanged(
         }
     }
 
-    let _guard = match open_clipboard_with_retry() {
+    let _guard = match open_clipboard_within(RESTORE_WAIT) {
         Ok(guard) => guard,
         Err(error) => {
             free(&blocks);

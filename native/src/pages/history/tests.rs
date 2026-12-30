@@ -438,6 +438,157 @@ fn deleting_the_audio_that_plays_stops_it() {
     assert!(now > stops);
 }
 
+/// The settings of a page with these timers, in days, and this backup.
+fn keeping(settings: AppSettings) -> super::engine::HistorySettings {
+    (&settings).into()
+}
+
+#[test]
+fn a_dictation_is_made_a_note_and_a_note_a_dictation() {
+    let (page, engine, player) = page(12);
+    let row = |id: &str| {
+        let rows = page.model().view().rows;
+        rows.into_iter().find(|row| row.id == id)
+    };
+    assert_eq!(row("fx00001").unwrap().kind_label, "Make this a note");
+    assert_eq!(row("fx00002").unwrap().kind_label, "Make this a dictation");
+
+    // Its text, time and audio stay, and it stays open and ticked.
+    let before = page.model().transcript("fx00004").unwrap().clone();
+    let audio = page.model().view().space.size;
+    page.toggle_select("fx00004");
+    page.toggle_expanded("fx00004");
+    page.play("fx00004");
+    page.set_kind("fx00004", true, || ());
+    page.wait_idle();
+    assert!(engine.calls().contains(&"set-kind fx00004 note".into()));
+    let m = page.model();
+    let after = m.transcript("fx00004").unwrap();
+    assert!(after.is_note);
+    assert_eq!(
+        (&after.text, after.created_at, &after.audio_path),
+        (&before.text, before.created_at, &before.audio_path)
+    );
+    assert_eq!((m.busy, m.playing.as_deref()), (None, Some("fx00004")));
+    let now = row("fx00004").unwrap();
+    assert!(now.expanded && now.selected && now.meta.starts_with("Note | "));
+    assert_eq!(now.kind_label, "Make this a dictation");
+    assert_eq!(audio, "1.8 GB");
+    let SpaceRead::Read(space) = m.space else {
+        panic!("not measured")
+    };
+    assert!(space.note_audio > super::fixtures::space().note_audio);
+
+    // On Notes it leaves the list, and takes its playback along.
+    page.set_tab(Tab::Notes);
+    page.wait_idle();
+    assert_eq!(page.model().total, 4);
+    page.toggle_select("fx00004");
+    page.play("fx00004");
+    page.wait_idle();
+    page.set_kind("fx00004", false, || ());
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!((m.total, m.selected.len(), m.playing), (3, 0, None));
+    assert_eq!(player.calls().last().map(String::as_str), Some("stop"));
+
+    // A refusal says so, and changes nothing.
+    engine.fail_next("The database is busy.");
+    page.set_kind("fx00002", false, || ());
+    page.wait_idle();
+    let m = page.model();
+    assert_eq!(
+        m.error.as_deref(),
+        Some("This could not be made a dictation. The database is busy.")
+    );
+    assert_eq!((m.total, m.busy), (3, None));
+}
+
+/// Only a change that would lose something asks, and says what and when.
+#[test]
+fn a_change_of_kind_says_before_what_it_would_lose() {
+    let (page, _, _) = page(12);
+    let mut m = page.model();
+    let ask = |m: &HistoryModel, id: &str, days: i64| {
+        let now = fixed_now() + chrono::Duration::days(days);
+        m.ask_kind(id, now).unwrap()
+    };
+    assert_eq!(ask(&m, "fx00001", 0), (true, None));
+    assert_eq!(ask(&m, "fx00002", 0), (false, None));
+    assert!(m.ask_kind("nobody", fixed_now()).is_none());
+
+    // Notes stay for good and dictations 30 days; the notes' audio 7 days.
+    let settings = AppSettings {
+        history_retention_days: Some(30),
+        history_audio_retention_days: AudioRetention::Days(30),
+        notes_retention_days: None,
+        notes_audio_retention_days: AudioRetention::Days(7),
+        github_repo: "alice/notes".into(),
+        github_sync_enabled: true,
+        github_sync_all_transcripts: false,
+        ..AppSettings::default()
+    };
+    m.settings = keeping(settings.clone());
+    let (to_note, question) = ask(&m, "fx00001", 0);
+    let question = question.unwrap();
+    // It opens on Cancel: audio is lost by it.
+    assert!(to_note && question.deletes);
+    let question = question.confirm;
+    assert_eq!(
+        (question.title.as_str(), question.confirm.as_str()),
+        ("Make this a note?", "Make it a note")
+    );
+    assert_eq!(
+        question.message,
+        "The audio of your notes is deleted after 7 days, so this recording goes on Dec 14, 2026."
+    );
+    // One without a recording loses nothing.
+    assert_eq!(ask(&m, "fx00003", 0), (true, None));
+    let question = ask(&m, "fx00002", 0).1.unwrap();
+    assert!(question.deletes);
+    let question = question.confirm;
+    assert_eq!(
+        (question.title.as_str(), question.confirm.as_str()),
+        ("Make this a dictation?", "Make it a dictation")
+    );
+    assert_eq!(
+        question.message,
+        "Your dictations are deleted after 30 days, so this one goes on Jan 6, 2027. It leaves your GitHub backup, which has no dictations."
+    );
+    // Its time is over already.
+    let question = ask(&m, "fx00002", 40).1.unwrap();
+    assert!(question.deletes);
+    let question = question.confirm;
+    assert!(question.message.starts_with(
+        "Your dictations are deleted after 30 days, and this one is older: it goes the next time you dictate or Scribe starts. "
+    ));
+
+    // Only the backup: nothing is deleted here.
+    m.settings = keeping(AppSettings {
+        history_retention_days: None,
+        ..settings.clone()
+    });
+    let question = ask(&m, "fx00002", 0).1.unwrap();
+    assert!(!question.deletes);
+    assert_eq!(
+        question.confirm.message,
+        "It leaves your GitHub backup, which has no dictations."
+    );
+
+    // Text and audio, each on its day.
+    m.settings = keeping(AppSettings {
+        history_retention_days: None,
+        notes_retention_days: Some(30),
+        notes_audio_retention_days: AudioRetention::Days(7),
+        github_repo: String::new(),
+        ..settings
+    });
+    assert_eq!(
+        ask(&m, "fx00001", 10).1.unwrap().confirm.message,
+        "Your notes are deleted after 30 days, so this one goes on Jan 6, 2027. The audio of your notes is deleted after 7 days, and this recording is older: it goes the next time you dictate or Scribe starts."
+    );
+}
+
 #[test]
 fn new_times_show_at_once_and_a_dictation_is_measured() {
     let (page, engine, _) = page(12);

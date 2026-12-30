@@ -7,6 +7,7 @@ use std::time::Duration as Time;
 use chrono::{DateTime, Duration, NaiveDate};
 use scribe_core::app_state::{AppStateSnapshot, AppStatus};
 use scribe_core::events::CoreEvent;
+use scribe_core::hotkey_uses::{HotkeyUse, HotkeyUseCount};
 use scribe_core::usage_stats::{DayTotal, Kind};
 
 use super::StatsController;
@@ -292,9 +293,31 @@ fn what_went_out_and_when() {
     assert_eq!((shown.busiest, shown.hours.len()), (Some(15), 24));
     assert_eq!(shown.busiest_text, "Busiest at 3 PM");
     assert!((shown.hours[0] - 0.5).abs() < f32::EPSILON);
-    assert_eq!(shown.counts[0].label, "Pasted again with Ctrl+Alt+V");
-    read.paste_again.clear();
-    assert_eq!(numbers(&read, Range::Year).counts[0].label, "Pasted again");
+
+    // Each key that pastes something again, and no other.
+    let used = |date: &str, action: HotkeyUse, uses: u32| HotkeyUseCount {
+        date: date.parse().unwrap(),
+        action,
+        uses,
+    };
+    read.stats.hotkeys.days = vec![
+        used("2026-11-02", HotkeyUse::PasteLastAudio, 100),
+        used("2026-12-28", HotkeyUse::PasteLastTranscript, 5),
+        used("2026-12-28", HotkeyUse::DiscardDictation, 7),
+        used("2026-12-29", HotkeyUse::PasteLastAudio, 3),
+        used("2026-12-29", HotkeyUse::PasteLastNote, 2),
+        used("2026-12-29", HotkeyUse::HoldToTalk, 40),
+    ];
+    let counts = |range: Range| {
+        let rows = numbers(&read, range).counts.into_iter();
+        rows.map(|row| (row.label, row.value)).collect::<Vec<_>>()
+    };
+    let row = |label: &str, value: &str| (label.to_string(), value.to_string());
+    assert_eq!(
+        counts(Range::Week),
+        [row("Pasted again", "10"), row("Canceled", "7")]
+    );
+    assert_eq!(counts(Range::Year)[0], row("Pasted again", "110"));
 
     // Only midnight's: the first hour is one too.
     read.stats.totals.retain(|t| t.name != "15");

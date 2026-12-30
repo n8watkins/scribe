@@ -35,7 +35,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::host::WindowPort;
 use crate::nav::{self, Page};
 use crate::pages::{
-    self, CarefulShell,
+    self,
     about::{AboutController, engine::AboutEngine, fixtures::FixtureAbout, model::Tab as AboutTab},
     appearance::{
         AppearanceController, WeakAppearance,
@@ -3870,15 +3870,13 @@ impl FramePageShell {
     }
 }
 
-impl CarefulShell for FramePageShell {
-    fn confirm_carefully(&self, confirm: Confirm, then: OnConfirm) {
-        Self::ask(confirm, false, true, then);
-    }
-}
-
 impl PageShell for FramePageShell {
     fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm) {
         Self::ask(confirm, danger, false, then);
+    }
+
+    fn confirm_carefully(&self, confirm: Confirm, then: OnConfirm) {
+        Self::ask(confirm, false, true, then);
     }
 
     fn confirm_with(&self, confirm: Confirm, option: &str, then: OnConfirmWith) {

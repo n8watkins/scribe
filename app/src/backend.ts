@@ -94,6 +94,10 @@ export type HotkeySettings = {
   holdToTalk: string;
   toggleDictation: string;
   pasteLastTranscript: string;
+  /** Null until Scribe gave them their keys once, "" for none (cleared, or
+   * the keys were not free). */
+  pasteLastAudio: string | null;
+  pasteLastNote: string | null;
   openDashboard: string;
   discardDictation: string;
   /** Selected-text transform: rewrite the highlighted text with the local LLM
@@ -101,6 +105,8 @@ export type HotkeySettings = {
   transformSelection: string;
   toggleDictationTrigger: TriggerEdge;
   pasteLastTranscriptTrigger: TriggerEdge;
+  pasteLastAudioTrigger: TriggerEdge;
+  pasteLastNoteTrigger: TriggerEdge;
   openDashboardTrigger: TriggerEdge;
   discardDictationTrigger: TriggerEdge;
   transformSelectionTrigger: TriggerEdge;
@@ -513,6 +519,8 @@ export type HotkeyAction =
   | "holdToTalk"
   | "toggleDictation"
   | "pasteLastTranscript"
+  | "pasteLastAudio"
+  | "pasteLastNote"
   | "openDashboard"
   | "discardDictation"
   | "transformSelection";

@@ -222,7 +222,6 @@ pub fn read(scene: Scene) -> Read {
         .into_iter()
         .map(|(from, to)| (from.clone(), (from, to)))
         .collect();
-    let mut paste_again = "Ctrl+Alt+V";
     if empty {
         app_names.clear();
         rules.clear();
@@ -243,7 +242,6 @@ pub fn read(scene: Scene) -> Read {
             "small.en-q5_1".into(),
             "Distilled Large v3 Turbo, English and German, Q8_0".into(),
         );
-        paste_again = "Ctrl+Alt+Shift+PageDown";
     }
     let dictated: Vec<NaiveDate> = sums
         .keys()
@@ -261,6 +259,8 @@ pub fn read(scene: Scene) -> Read {
             })
     };
     let mut days: Vec<HotkeyUseCount> = uses(HotkeyUse::PasteLastTranscript, 7, 2)
+        .chain(uses(HotkeyUse::PasteLastAudio, 9, 1))
+        .chain(uses(HotkeyUse::PasteLastNote, 20, 1))
         .chain(uses(HotkeyUse::DiscardDictation, 4, 2))
         .chain(uses(HotkeyUse::HoldToTalk, 1, 9))
         .collect();
@@ -280,7 +280,6 @@ pub fn read(scene: Scene) -> Read {
         },
         rules,
         models,
-        paste_again: paste_again.into(),
     }
 }
 

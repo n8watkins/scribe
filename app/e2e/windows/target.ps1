@@ -10,6 +10,8 @@
 # appended to "<InfoPath>.events" ("activated" or "deactivated"), so the test
 # can tell if anything took the focus from it, however briefly, and so is
 # every mouse button press and release it gets ("mouse down", "mouse up").
+# -TakesFiles makes it an app that takes files, like a chat: files pasted with
+# Ctrl+V are copied into that folder, and text goes into the box as ever.
 # -MoreWindows adds two more windows to the same app: a second, separate one,
 # and a dialog that belongs to the first (its owner), each with a text box.
 # Run with Windows PowerShell in STA mode:
@@ -24,7 +26,8 @@ param(
   # An ordinary app window, not always on top: the other stand-ins (always on
   # top) then sit above it like a browser's picture-in-picture video.
   [switch]$NotTopMost,
-  [switch]$MoreWindows
+  [switch]$MoreWindows,
+  [string]$TakesFiles
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -75,6 +78,21 @@ if ($PasteDelayMs -ne 0) {
       if ($script:PasteDelayMs -gt 0) {
         Start-Sleep -Milliseconds $script:PasteDelayMs
         $sender.Paste()
+      }
+    }
+  })
+}
+
+if ($TakesFiles) {
+  $box.Add_KeyDown({
+    param($sender, $e)
+    if ($e.Control -and $e.KeyCode -eq [System.Windows.Forms.Keys]::V -and [System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
+      $e.SuppressKeyPress = $true
+      foreach ($file in [System.Windows.Forms.Clipboard]::GetFileDropList()) {
+        # Written whole and renamed into place, so the reader never sees half a file.
+        $there = Join-Path $script:TakesFiles ([System.IO.Path]::GetFileName($file))
+        Copy-Item -LiteralPath $file -Destination "$there.part"
+        Move-Item -Force -LiteralPath "$there.part" -Destination $there
       }
     }
   })

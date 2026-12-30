@@ -21,6 +21,9 @@ Scribe is free and open source under the MIT license.
   The transcript is in History as always.
   When the app takes no files, when it is a terminal, or when **Save audio** is off on **Your data**, Scribe types the text and says why.
 - **Paste last transcript:** a hotkey re-inserts your most recent dictation anywhere, instantly.
+- **Paste the last audio or note again:** `Ctrl+Alt+A` pastes the recording of the last thing you said as a `.wav` file, even if it went out as text or as a note, and `Ctrl+Alt+Q` pastes your last note.
+  Where audio can't go, such as a terminal, or when no recording was kept, Scribe pastes the text and says why.
+- **Turn a dictation into a note afterwards (new Windows app):** **Make this a note** in **History**, and **Make this a dictation** turns it back.
 - **Instant clipboard paste with restore:** insertion borrows the clipboard for a single paste and then puts back what you had copied (text, images, and files).
   When Scribe can't put it back, such as files copied from inside a zip folder, it leaves the clipboard alone and types the text instead.
   When an app ignores the paste, the text stays on the clipboard and a notification says so.
@@ -114,6 +117,8 @@ These are the Windows defaults; macOS uses `Control+Option` and Linux `Ctrl+Alt`
 | Save it as a note | tap `Q` while you talk in toggle mode |
 | Paste the audio (new Windows app) | tap `A` while you talk in toggle mode |
 | Paste last transcript | `Ctrl+Alt+V` |
+| Paste last audio (Windows) | `Ctrl+Alt+A` |
+| Paste last note (Windows) | `Ctrl+Alt+Q` |
 | Transform selection | `Ctrl+Alt+R` |
 | Discard / cancel recording | `Ctrl+Alt+X` |
 | Open dashboard | `Ctrl+Alt+F` |

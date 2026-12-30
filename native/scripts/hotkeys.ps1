@@ -18,7 +18,8 @@
 #   H  every behavior of today's page: a new shortcut recorded for each
 #      action, Escape and a press elsewhere ending a recording, a shortcut
 #      Windows refuses shown on its row, Press and Release, Reset to
-#      defaults, Refresh after a failed read, the hold-to-talk note;
+#      defaults, Refresh after a failed read, the hold-to-talk note; and
+#      Clear, which takes a shortcut away (not in today's app);
 #   K  every control named for a screen reader, Tab order and Shift+Tab back;
 #   R  the real engine: recording does not fire the bound key, hotkeys off
 #      (on this page and on Home's Hotkeys card);
@@ -94,6 +95,8 @@ $HK_ROWS = @(
   , @("Hold to talk", "hold_to_talk", "Ctrl + Win")
   , @("Toggle dictation", "toggle_dictation", "~ (tilde)")
   , @("Paste last transcript", "paste_last_transcript", "Ctrl + Alt + V")
+  , @("Paste last audio", "paste_last_audio", "Ctrl + Alt + A")
+  , @("Paste last note", "paste_last_note", "Ctrl + Alt + Q")
   , @("Open Scribe", "open_dashboard", "Ctrl + Alt + F")
   , @("Discard recording", "discard_dictation", "Ctrl + Alt + X")
   , @("Transform selection", "transform_selection", "Ctrl + Alt + R")
@@ -150,6 +153,8 @@ function Trigger-El($h, [string]$label, [string]$option) {
   }
   $null
 }
+# Clear, on the two rows whose shortcut can be taken away.
+function Clear-El($h, [string]$label) { Btn $h "Clear the shortcut of $label" }
 function Chosen($e) { if ($e) { [bool](Describe $e).selected } else { $false } }
 # The page opened fresh (another page first, so its state starts over), the
 # fixture on Local AI on so Transform selection registers, and, with -Reset,
@@ -177,7 +182,7 @@ function Run-Proofs {
   [void](Bring-Front $h)
   Fresh-Page $h
 
-  Try-Check "H" "rows" "The six rows in today's order with today's shortcuts, Press and Release, the toolbar and the hold note" {
+  Try-Check "H" "rows" "The eight rows in order with their shortcuts, Press and Release, the toolbar and the hold note" {
     Dump-Tree $h "hotkeys-default"
     Shot-Client $h "hotkeys-default" | ForEach-Object { $_.Dispose() }
     $facts = [ordered]@{}
@@ -187,14 +192,18 @@ function Run-Proofs {
       $facts["'$($row[0])' shows $($row[2])"] = @([bool]((Bind-Name $h $row[0]) -eq (Bound-Name $row[0] $row[2])), "the button is named '$(Bind-Name $h $row[0])'")
     }
     $facts["Reset to defaults and Refresh are there"] = [bool]((Btn $h "Reset to defaults") -and (Btn $h "Refresh"))
-    foreach ($row in $HK_ROWS[1..5]) {
+    foreach ($row in $HK_ROWS[1..7]) {
       $press = Trigger-El $h $row[0] "Press"; $release = Trigger-El $h $row[0] "Release"
       $wantRelease = ($row[0] -eq "Toggle dictation")
       $facts["'$($row[0])' has Press and Release, $(if ($wantRelease) { 'Release' } else { 'Press' }) chosen"] = [bool]($press -and $release -and (Chosen $release) -eq $wantRelease -and (Chosen $press) -eq (-not $wantRelease))
     }
+    foreach ($row in $HK_ROWS) {
+      $can = $row[0] -in @("Paste last audio", "Paste last note")
+      $facts["'$($row[0])' has $(if ($can) { 'a' } else { 'no' }) Clear"] = [bool]([bool](Clear-El $h $row[0]) -eq $can)
+    }
     $facts["Hold to talk has no Press and Release"] = [bool](-not (Trigger-El $h "Hold to talk" "Press"))
     $facts["the hold-to-talk note is on the page"] = [bool](Has-Text $h $HOLD_NOTE)
-    Check-All "rows" "The six rows in today's order with today's shortcuts, Press and Release, the toolbar and the hold note" $facts "the lines under the names are accessible descriptions, which UI Automation's HelpText does not carry; tests/hotkeys.rs checks them headless" "H"
+    Check-All "rows" "The eight rows in order with their shortcuts, Press and Release, the toolbar and the hold note" $facts "the lines under the names are accessible descriptions, which UI Automation's HelpText does not carry; tests/hotkeys.rs checks them headless" "H"
   }
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
@@ -205,7 +214,7 @@ function Run-Proofs {
     $listTypes = @($lists | ForEach-Object { Type-Name $_ } | Sort-Object -Unique)
     Check-All "names" "Every control has a name a screen reader reads" ([ordered]@{
       "no control is nameless" = @([bool]($nameless.Count -eq 0), $(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' }))
-      "five Press and Release choices are named 'Act on key press or release'" = @([bool]($lists.Count -eq 5), "found $($lists.Count), control type $($listTypes -join ', ')")
+      "seven Press and Release choices are named 'Act on key press or release'" = @([bool]($lists.Count -eq 7), "found $($lists.Count), control type $($listTypes -join ', ')")
     }) "" "K"
   }
 
@@ -231,6 +240,7 @@ function Run-Proofs {
     $inOrder = ($binds -join "|") -eq ($wantBinds -join "|")
     $firstTwo = $page.Count -ge 2 -and $page[0] -eq "Reset to defaults" -and $page[1] -eq "Refresh"
     $choices = @($page | Where-Object { $_ -in @("Press", "Release") }).Count
+    $clears = @($page | Where-Object { $_ -like "Clear the shortcut of *" }).Count
     # Back: Shift+Tab from where the walk ended (the title bar) to Reset to
     # defaults, one key at a time; the stops are the forward ones in reverse.
     $back = New-Object System.Collections.ArrayList
@@ -243,8 +253,9 @@ function Run-Proofs {
     Set-Content (Join-Path $out "tab-stops.txt") (@("forward") + $stops + @("", "back") + $back) -Encoding utf8
     Check-All "tab-order" "Tab reaches every control in today's order, each in view, and Shift+Tab walks it back" ([ordered]@{
       "Reset to defaults then Refresh come first" = [bool]$firstTwo
-      "the six shortcut buttons follow in today's order" = [bool]$inOrder
-      "the five rows with a choice give Press and Release a stop each" = @([bool]($choices -eq 5), "$choices stops named Press or Release")
+      "the eight shortcut buttons follow in order" = [bool]$inOrder
+      "the seven rows with a choice give Press and Release a stop each" = @([bool]($choices -eq 7), "$choices stops named Press or Release")
+      "Clear is a stop on the two rows that have it" = @([bool]($clears -eq 2), "$clears stops named Clear the shortcut of ...")
       "the page is left for the title bar after the last shortcut" = [bool]($stops[$stops.Count - 1] -eq "Minimize" -and $page[$page.Count - 1] -eq (Bound-Name "Transform selection" "Ctrl + Alt + R"))
       "every stop is in view" = @([bool]($outOfView.Count -eq 0), $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none out of view' }))
       "Shift+Tab walks the same stops back" = @([bool](($back -join "|") -eq ($forward -join "|")), "back: $($back -join ' > ')")
@@ -375,6 +386,32 @@ function Run-Proofs {
     $triggers = @(Calls | Where-Object { $_ -like "trigger *" }).Count - $triggersBefore
     $facts["three choices, three saves"] = @([bool]($triggers -eq 3), "$triggers trigger lines")
     Check-All "triggers" "Press and Release save the row's choice, and only that row's" $facts "" "H"
+  }
+
+  Try-Check "H" "clear" "Clear takes the shortcut of Paste last audio away, the row says Not set, and new keys can be recorded" {
+    Fresh-Page $h -Reset
+    $unset = "Paste last audio: Not set. Click to set."
+    Click-El (Clear-El $h "Paste last audio"); Mouse-Away
+    $heard = Heard "rebind paste_last_audio="
+    $shown = [bool](Wait-Shown $h { param($w) [bool]((Bind-Name $h "Paste last audio") -eq $unset) } "the row to say Not set" 8)
+    $gone = [bool](-not (Clear-El $h "Paste last audio") -and -not (Trigger-El $h "Paste last audio" "Press"))
+    $other = [bool]((Bind-Name $h "Paste last note") -eq (Bound-Name "Paste last note" "Ctrl + Alt + Q"))
+    Shot-Client $h "hotkeys-not-set" | ForEach-Object { $_.Dispose() }
+    Click-El (Bind-El $h "Paste last audio"); $rec = [bool](Is-Recording $h "Paste last audio")
+    Press "D9" @("Ctrl", "Alt")
+    $saved = Heard "rebind paste_last_audio=Ctrl+Alt+9"
+    $set = Is-Bound $h "Paste last audio" "Ctrl + Alt + 9"
+    $n = Times "reset"
+    Click-El (Btn $h "Reset to defaults"); [void](Heard "reset" ($n + 1))
+    Check-All "clear" "Clear takes the shortcut of Paste last audio away, the row says Not set, and new keys can be recorded" ([ordered]@{
+      "the engine heard that it has none" = [bool]$heard
+      "the button is named '$unset'" = $shown
+      "Clear and the choice went with it" = $gone
+      "Paste last note keeps its shortcut" = $other
+      "a click records new keys" = $rec
+      "Ctrl + Alt + 9 is saved" = [bool]($saved -and $set)
+      "Reset to defaults gives Ctrl + Alt + A again" = [bool](Is-Bound $h "Paste last audio" "Ctrl + Alt + A")
+    }) "" "H"
   }
 
   Try-Check "H" "reset" "Reset to defaults puts every shortcut and choice back" {
@@ -579,7 +616,7 @@ function Run-Real {
   Open-Page $h "Hotkeys"
   [void](Wait-Shown $h { param($w) [bool](Bind-El $h "Open Scribe") } "the rows with hotkeys off" 20)
   Mouse-Away
-  Try-Check "R" "hotkeys-off" "With hotkeys off the page still lists the six rows, records and ends, and no shortcut fires" {
+  Try-Check "R" "hotkeys-off" "With hotkeys off the page still lists the eight rows, records and ends, and no shortcut fires" {
     Shot-Client $h "hotkeys-off" | ForEach-Object { $_.Dispose() }
     $rows = @($HK_ROWS | Where-Object { Find-El $h $_[0] "Group" })
     Click-El (Bind-El $h "Open Scribe"); $rec = [bool](Is-Recording $h "Open Scribe")
@@ -595,8 +632,8 @@ function Run-Real {
     $notRegistered = @($said | Where-Object { $_ -like "Not registered*" })
     $offLine = @($said | Where-Object { $_ -eq "Started without --hotkeys: this copy takes no hotkeys." })
     $lines = @($said | Where-Object { $_ -like "Not registered*" -or $_ -like "*hotkeys*" })
-    Check-All "hotkeys-off" "With hotkeys off the page still lists the six rows, records and ends, and no shortcut fires" ([ordered]@{
-      "six rows are listed" = @([bool]($rows.Count -eq 6), "$($rows.Count) rows")
+    Check-All "hotkeys-off" "With hotkeys off the page still lists the eight rows, records and ends, and no shortcut fires" ([ordered]@{
+      "eight rows are listed" = @([bool]($rows.Count -eq 8), "$($rows.Count) rows")
       "a click records" = $rec
       "Escape ends it" = $ended
       "Ctrl+Alt+Shift+F, Open Scribe's default, does not hide the window" = $still
@@ -611,9 +648,11 @@ function Run-Real {
     $id = 9000
     # Modifiers: Alt 1, Ctrl 2, Shift 4. The first four are the Dev build's
     # own defaults (Paste, Open Scribe, Discard, Transform; Toggle is Ctrl+Shift+
-    # Backquote), the rest what the checks above bound.
+    # Backquote; then Paste last audio and Paste last note), the rest what the
+    # checks above bound.
     foreach ($p in @(@("Ctrl+Alt+Shift+V", 7, 0x56), @("Ctrl+Alt+Shift+F", 7, 0x46), @("Ctrl+Alt+Shift+X", 7, 0x58), @("Ctrl+Alt+Shift+R", 7, 0x52),
         @("Ctrl+Shift+Backquote", 6, 0xC0), @("Backquote", 0, 0xC0),
+        @("Ctrl+Alt+Shift+A", 7, 0x41), @("Ctrl+Alt+Shift+Q", 7, 0x51), @("Ctrl+Alt+A", 3, 0x41), @("Ctrl+Alt+Q", 3, 0x51),
         @("Ctrl+Alt+V", 3, 0x56), @("Ctrl+Alt+F", 3, 0x46), @("Ctrl+Alt+X", 3, 0x58), @("Ctrl+Alt+R", 3, 0x52),
         @("Ctrl+Alt+4", 3, 0x34), @("Ctrl+Alt+1", 3, 0x31), @("Ctrl+Alt+K", 3, 0x4B))) {
       $id++; $probes[$p[0]] = [HK]::Probe($id, [uint32]$p[1], [uint32]$p[2])

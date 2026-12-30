@@ -14,7 +14,7 @@ use crate::{
     error::CommandError,
     model_manager::DownloadRegistry,
     output,
-    transcript::Transcript,
+    transcript::{newer, Transcript},
 };
 
 /// The state the commands share. A cheap handle: clones share one
@@ -240,15 +240,28 @@ impl Backend {
     /// The Last Transcript Buffer: an unsaved dictation when the last save
     /// failed (it is newer than anything in the database), else the saved one.
     pub fn last_transcript(&self) -> Result<Option<Transcript>, CommandError> {
-        let unsaved = self
-            .unsaved_last_transcript
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone());
-        match unsaved {
+        match self.unsaved() {
             Some(transcript) => Ok(Some(transcript)),
             None => self.db()?.get_last_transcript(),
         }
+    }
+
+    /// The entry whose save failed.
+    fn unsaved(&self) -> Option<Transcript> {
+        let slot = self.unsaved_last_transcript.lock().ok()?;
+        slot.clone()
+    }
+
+    /// The last thing recorded, a dictation or a note, for Paste Last Audio.
+    pub fn last_recorded(&self) -> Result<Option<Transcript>, CommandError> {
+        let unsaved = self.unsaved().filter(Transcript::was_recorded);
+        Ok(newer(unsaved, self.db()?.last_recorded()?))
+    }
+
+    /// The last note taken on this PC, for Paste Last Note.
+    pub fn last_note(&self) -> Result<Option<Transcript>, CommandError> {
+        let unsaved = self.unsaved().filter(Transcript::is_own_note);
+        Ok(newer(unsaved, self.db()?.last_note()?))
     }
 
     /// Stashes the selection captured at the start of a voice transform. Every

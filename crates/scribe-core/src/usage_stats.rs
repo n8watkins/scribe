@@ -34,7 +34,7 @@ use crate::{
     transcript::Transcript,
 };
 
-/// Since when it is counted as it happens (RFC 3339), written by migration 8
+/// Since when it is counted as it happens (RFC 3339), written by migration 7
 /// and again by a delete. What History still has from before is filled in once.
 const SINCE_KEY: &str = "usage_stats_since";
 /// There once the days before [`SINCE_KEY`] were filled in, or never will be.

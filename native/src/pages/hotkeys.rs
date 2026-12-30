@@ -289,7 +289,7 @@ impl HotkeysController {
         true
     }
 
-    /// Saves a recorded combination (`applyRebind`). The rebind registers
+    /// Saves a recorded combination (`applyRebind`), or none at all. The rebind registers
     /// the new set, or the working one again when Windows refuses the new
     /// key; a refusal before that (a duplicate, a key the engine does not
     /// know) leaves the hotkeys released, so they are registered again
@@ -313,6 +313,16 @@ impl HotkeysController {
                 })
             })
         });
+    }
+
+    /// Clear: the action has no shortcut from now on. Only for one that can
+    /// do without ([`HotkeyAction::can_be_unset`]).
+    pub fn clear(&self, action: HotkeyAction) {
+        let model = self.model();
+        if model.busy || model.capturing().is_some() || !action.can_be_unset() {
+            return;
+        }
+        self.rebind(action, String::new());
     }
 
     /// Press or Release was chosen (`applyTrigger`).

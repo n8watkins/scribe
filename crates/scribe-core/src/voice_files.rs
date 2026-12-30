@@ -21,7 +21,8 @@
 //!   marked, and goes at the next [`sweep`] that can delete it.
 //! - **The recording goes on its own** (retention, or with History off the
 //!   next dictation), or **the user edits the text** the file is named after
-//!   ([`text_changed`]): it goes too, but [`JUST_COPIED`] after the copy at
+//!   ([`text_changed`]), or **a dictation becomes a note** or a note a
+//!   dictation ([`kind_changed`]): it goes too, but [`JUST_COPIED`] after the copy at
 //!   the earliest, since an app may still be about to read it.
 //! - **Neither**: the last [`KEEP_NEWEST`] and everything younger than
 //!   [`KEEP_FOR`] stay.
@@ -193,6 +194,29 @@ pub fn text_changed(dirs: &DataDirs, transcript: &Transcript) {
         // Only an empty folder goes.
         let _ = fs::remove_dir(&folder);
     }
+}
+
+/// After the entry `transcript_id` became a note, or a dictation when it
+/// `was_note`: deletes its voice files among those of the kind it was. One
+/// just copied stays until it is no longer that.
+pub fn kind_changed(dirs: &DataDirs, transcript_id: &str, was_note: bool) {
+    let _lock = lock();
+    let now = SystemTime::now();
+    let Some(kind) = own_kind_folder(dirs, was_note) else {
+        return;
+    };
+    let folder = kind.join(key(transcript_id));
+    if !is_own_folder(&folder) {
+        return;
+    }
+    for (path, made) in recordings_in(&folder) {
+        if is_just_copied(made, now) || !delete_file(&path) {
+            mark(&folder, OUTDATED);
+        }
+    }
+    drop_records(&folder);
+    // Only an empty folder goes.
+    let _ = fs::remove_dir(&folder);
 }
 
 /// Deletes the voice files of the dictations ("Clear history") or the notes
@@ -1028,6 +1052,34 @@ mod tests {
         age_it(&fresh);
         sweep(dirs, Some(&ids));
         assert!(!fresh.exists() && renamed.exists());
+    }
+
+    /// The file among the other kind's goes; one just copied goes later.
+    #[test]
+    fn a_changed_kind_takes_the_file_among_the_other_kinds() {
+        let folder = Folder::new();
+        let dirs = &folder.dirs;
+        let ids = ["a".to_string()];
+        let other = folder.aged("b", DAY);
+
+        let old = folder.aged("a", DAY);
+        kind_changed(dirs, "a", false);
+        assert!(!old.parent().unwrap().exists());
+
+        let fresh = folder.aged("a", Duration::ZERO);
+        kind_changed(dirs, "a", false);
+        let note = make(dirs, &folder.entry("a", "words", true)).unwrap();
+        assert_ne!(note, fresh);
+        sweep(dirs, Some(&["a".to_string(), "b".to_string()]));
+        assert!(fresh.exists() && note.exists());
+        date(&fresh, SystemTime::now() - JUST_COPIED);
+        sweep(dirs, Some(&["a".to_string(), "b".to_string()]));
+        assert!(!fresh.exists() && note.exists() && other.exists());
+
+        // Nothing was copied.
+        kind_changed(dirs, "c", true);
+        sweep(dirs, Some(&ids));
+        assert!(note.exists());
     }
 
     fn file_age(file: &Path) -> Duration {

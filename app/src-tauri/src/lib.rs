@@ -457,6 +457,13 @@ pub fn run() {
             if settings_migrated {
                 db.save_settings(&settings)?;
             }
+            // A disk that takes no more never stops the start: the next one
+            // decides again.
+            if hotkeys::give_new_keys(&mut settings.hotkeys, host.flavor().is_dev()) {
+                if let Err(error) = db.save_given_keys(&settings) {
+                    log::warn!("The new paste keys could not be saved. {}", error.message);
+                }
+            }
             log::info!(
                 "Settings loaded (defaults version {}, output mode {:?}, model {:?})",
                 settings.defaults_version,

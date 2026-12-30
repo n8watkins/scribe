@@ -107,7 +107,10 @@ fn the_page_loads_the_production_binds_on_the_real_engine() {
 
     // The engine's load itself: today's production binds, stored and
     // announced, the Dev seeding marked done; none counted as unregistered,
-    // since this copy registers no hotkey on purpose.
+    // since this copy registers no hotkey on purpose. Paste last audio and
+    // note get their production keys with it.
+    let mut production = production;
+    scribe_core::hotkeys::give_new_keys(&mut production, false);
     let engine = Arc::new(CoreDeveloper(core.clone()));
     assert!(engine.dev_flavor());
     assert!(!engine.hotkeys_enabled());

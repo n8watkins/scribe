@@ -11,6 +11,7 @@ use crate::assistants::suggestions::{self, Place};
 use crate::core::test_core::TestCore;
 use crate::data_hygiene;
 use crate::github_backup::fake_github::FakeGitHub;
+use crate::transcript::KindChange;
 use crate::usage_stats::tests::{have_secrets, tells_secrets};
 
 const REPO: &str = "alice/notes";
@@ -608,6 +609,92 @@ fn clearing_and_age_leave_the_backup_as_it_is() {
     backup.sync_now();
     let all = backup.all();
     assert!(all.contains("\ncleared\n") && all.contains("a cleared note"));
+    backup.done();
+}
+
+/// An entry that becomes the other kind moves to the other files by itself,
+/// and back; twice between two syncs is no change at all.
+#[test]
+fn an_entry_moves_to_the_files_of_its_new_kind() {
+    let at = local(12, 17);
+    let file_of = |backup: &Backup, is_note: bool| {
+        let (path, _) = written(at, here_at(at), is_note);
+        backup.github.text(&path).unwrap_or_default()
+    };
+    for was_note in [false, true] {
+        let backup = Backup::new();
+        let said = entry("a thought", at, was_note);
+        backup.save(&said);
+        for is_note in [false, true] {
+            backup.save(&entry("another", local(12, 20), is_note));
+        }
+        backup.sync_now();
+        assert!(file_of(&backup, was_note).contains("a thought"));
+
+        let moved = data_hygiene::set_kind(backup.core(), &said.id, !was_note).unwrap();
+        assert_eq!(moved.id, said.id);
+        assert!(soon(|| {
+            !file_of(&backup, was_note).contains("a thought")
+                && file_of(&backup, !was_note).contains("a thought")
+        }));
+        for is_note in [false, true] {
+            assert!(file_of(&backup, is_note).contains("another"));
+        }
+
+        let before = backup.all();
+        {
+            let db = backup.db();
+            db.set_kind(&said.id, was_note).unwrap();
+            db.set_kind(&said.id, !was_note).unwrap();
+        }
+        backup.sync_now();
+        assert_eq!(backup.all(), before);
+        assert!(backup.db().github_removed().unwrap().is_empty());
+        backup.done();
+    }
+}
+
+/// With only one of the two backups on, an entry leaves the one it was in
+/// and is not in the other.
+#[test]
+fn an_entry_of_a_kind_that_is_not_backed_up_only_leaves() {
+    let backup = Backup::new();
+    let said = entry("a thought", local(12, 17), true);
+    backup.save(&said);
+    backup.save(&entry("another", local(12, 20), true));
+    backup.sync_now();
+    {
+        let db = backup.db();
+        let mut settings = db.get_settings().unwrap();
+        settings.github_sync_all_transcripts = false;
+        db.save_settings(&settings).unwrap();
+        assert!(
+            KindChange::of(
+                &said,
+                &settings.retention_windows(),
+                settings.backup_kinds()
+            )
+            .leaves_backup
+        );
+    }
+    // As the worker of an app with that switch off would send it.
+    backup.db().set_kind(&said.id, false).unwrap();
+    let core = backup.core();
+    let state = core.backend();
+    let (repo, notes) = {
+        let db = state.db().unwrap();
+        let repo = db.get_settings().unwrap().github_repo;
+        (repo.clone(), NotesHere::read(&db, repo).unwrap())
+    };
+    let to = GitHubBackup::with_base("tok", "alice", "notes", &backup.github.base);
+    let mut seen = DaysSeen::default();
+    let sent = send_notes(state, &to, &notes, None, &mut seen);
+    assert!(sent.is_ok(), "{repo}");
+    let all = backup.all();
+    assert!(
+        !all.contains("a thought") && all.contains("another"),
+        "{all}"
+    );
     backup.done();
 }
 

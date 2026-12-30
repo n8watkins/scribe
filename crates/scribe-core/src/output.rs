@@ -387,6 +387,8 @@ pub enum Voice<'a> {
     Recording(&'a Path),
     /// "Save audio clips" is off: there is none to send.
     NotKept,
+    /// It is not there any more, or never was ([`NoVoice::Gone`]).
+    Gone,
 }
 
 /// The user's clipboard, which Scribe still has to put back: it tried after a
@@ -562,8 +564,10 @@ fn paste_voice<S: OutputPlatform>(
     };
     let no_file = |error| failed(Some(NoVoice::Failed), error);
     let no_clipboard = |error| failed(Some(NoVoice::ClipboardInUse), error);
-    let Voice::Recording(recording) = voice else {
-        return Err(Some(NoVoice::NotKept));
+    let recording = match voice {
+        Voice::Recording(recording) => recording,
+        Voice::NotKept => return Err(Some(NoVoice::NotKept)),
+        Voice::Gone => return Err(Some(NoVoice::Gone)),
     };
     system.can_copy_files().map_err(no_file)?;
 
@@ -742,6 +746,70 @@ fn paste_last_in(core: &Core, system: &impl OutputPlatform) -> Result<OutputResu
     let paste_method = state.db()?.get_settings()?.paste_method;
 
     paste_transcript_text(core, system, &transcript, paste_method, None, None, true)
+}
+
+/// Pastes the recording of the last thing recorded as a file, however it went
+/// out the first time: as text, as audio or as a note. The text goes out
+/// instead when the recording can't, and Scribe says why, as with A during a
+/// dictation ([`crate::send_voice`]).
+pub fn paste_last_audio(core: &Core) -> Result<OutputResult, CommandError> {
+    paste_last_audio_in(core, &SystemOutput)
+}
+
+fn paste_last_audio_in(
+    core: &Core,
+    system: &impl OutputPlatform,
+) -> Result<OutputResult, CommandError> {
+    let state = core.backend();
+    let last = state.last_recorded()?.ok_or_else(|| {
+        CommandError::new(
+            "last_recording_missing",
+            "There is no recording to paste yet.",
+        )
+    })?;
+    let settings = state.db()?.get_settings()?;
+    let recording = last
+        .audio_path
+        .as_deref()
+        .map(Path::new)
+        .filter(|path| path.is_file());
+    let voice = match recording {
+        Some(recording) => Voice::Recording(recording),
+        None if settings.save_audio_clips => Voice::Gone,
+        None => Voice::NotKept,
+    };
+    let mut owed = None;
+    match paste_voice(core, system, &last, &settings, voice, None, &mut owed) {
+        Ok(result) => return Ok(result),
+        Err(why) => tell_text_instead(core.host().as_ref(), &last, &settings, why),
+    }
+    paste_transcript_text(
+        core,
+        system,
+        &last,
+        settings.paste_method.clone(),
+        None,
+        owed,
+        true,
+    )
+}
+
+/// Pastes the newest note taken on this PC, as text.
+pub fn paste_last_note(core: &Core) -> Result<OutputResult, CommandError> {
+    paste_last_note_in(core, &SystemOutput)
+}
+
+fn paste_last_note_in(
+    core: &Core,
+    system: &impl OutputPlatform,
+) -> Result<OutputResult, CommandError> {
+    let state = core.backend();
+    let note = state
+        .last_note()?
+        .ok_or_else(|| CommandError::new("last_note_missing", "There is no note to paste yet."))?;
+    let paste_method = state.db()?.get_settings()?.paste_method;
+
+    paste_transcript_text(core, system, &note, paste_method, None, None, true)
 }
 
 /// Copies the Last Transcript Buffer to the clipboard.
@@ -1384,21 +1452,29 @@ fn restore_result(
         },
         // The paste already succeeded; only the restore failed. Report the
         // partial success honestly rather than erroring the whole operation.
-        Err(error) => OutputResult {
-            transcript_id: transcript.id.clone(),
-            action: OutputAction::Paste,
-            status: OutputStatus::ClipboardRestoreFailed,
-            output_mode,
-            paste_method: Some(PasteMethod::ClipboardPaste),
-            // Restore failed, so the transcript is still sitting on the
-            // clipboard.
-            copied: true,
-            pasted: true,
-            clipboard_restored: Some(false),
-            clipboard_preservation: ClipboardPreservation::RestoreFailed,
-            clipboard_restore_error: Some(error.message),
-            message: "Pasted transcript, but couldn't restore your previous clipboard.".to_string(),
-        },
+        Err(error) => {
+            log::warn!(
+                "Could not put the clipboard back after the paste ({}): {}",
+                error.code,
+                error.message
+            );
+            OutputResult {
+                transcript_id: transcript.id.clone(),
+                action: OutputAction::Paste,
+                status: OutputStatus::ClipboardRestoreFailed,
+                output_mode,
+                paste_method: Some(PasteMethod::ClipboardPaste),
+                // Restore failed, so the transcript is still sitting on the
+                // clipboard.
+                copied: true,
+                pasted: true,
+                clipboard_restored: Some(false),
+                clipboard_preservation: ClipboardPreservation::RestoreFailed,
+                clipboard_restore_error: Some(error.message),
+                message: "Pasted transcript, but couldn't restore your previous clipboard."
+                    .to_string(),
+            }
+        }
     }
 }
 
@@ -3561,6 +3637,140 @@ mod tests {
                 .iter()
                 .filter(|event| matches!(event, CoreEvent::OutputCompleted(_)));
             assert_eq!(completed.count(), 1, "{name}");
+            test.core.shutdown();
+        }
+    }
+
+    /// An entry with a recording, as one made `ago` seconds ago is saved.
+    fn saved(test: &TestCore, text: &str, ago: i64, is_note: bool) -> Transcript {
+        let mut entry = hello();
+        entry.text = text.to_string();
+        let clips = test.core.backend().dirs().clips();
+        let clip = clips.join(format!("{}.wav", entry.id));
+        std::fs::create_dir_all(&clips).unwrap();
+        std::fs::write(&clip, format!("RIFF {text}")).unwrap();
+        entry.audio_path = Some(clip.to_string_lossy().into_owned());
+        entry.created_at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+        entry.duration_ms = Some(3_000);
+        entry.is_note = is_note;
+        let db = test.core.backend().db().unwrap();
+        if is_note {
+            db.save_note_transcript(&entry).unwrap();
+        } else {
+            db.save_last_transcript(&entry).unwrap();
+        }
+        drop(db);
+        entry
+    }
+
+    /// Paste Last Audio sends the recording of whatever was recorded last, and
+    /// Paste Last Note the newest note's text; neither changes what Paste Last
+    /// Transcript has.
+    #[test]
+    fn the_last_audio_and_the_last_note_paste_again() {
+        let test = TestCore::new();
+        let nothing = |error: CommandError| error.code;
+        let system = FakeSystem::new(&test.host);
+        let error = paste_last_audio_in(&test.core, &system).unwrap_err();
+        assert_eq!(nothing(error), "last_recording_missing");
+        let error = paste_last_note_in(&test.core, &system).unwrap_err();
+        assert_eq!(nothing(error), "last_note_missing");
+
+        saved(&test, "older note", 40, true);
+        saved(&test, "the note", 30, true);
+        saved(&test, "the dictation", 20, false);
+        {
+            let db = test.core.backend().db().unwrap();
+            db.save_last_transcript(&hello()).unwrap();
+        }
+        let usage = || {
+            let stats = crate::usage_stats::read(&test.core).unwrap();
+            (stats.totals, stats.app_names)
+        };
+        let counted = usage();
+        assert!(!counted.0.is_empty());
+        // The buffer's `hello` has no recording of its own and is newer.
+        let system = FakeSystem::new(&test.host);
+        let result = paste_last_audio_in(&test.core, &system).unwrap();
+        assert_eq!(result.action, OutputAction::Paste);
+        assert_eq!(system.on_clipboard(), COPIED);
+        assert!(matches!(
+            voice_events(&test)[..],
+            [VoiceSendEvent::TextInstead {
+                why: NoVoice::Gone,
+                ..
+            }]
+        ));
+
+        // A note made last is what was recorded last.
+        let note = saved(&test, "newest note", 0, true);
+        let db_last = || {
+            let db = test.core.backend().db().unwrap();
+            db.last_recorded().unwrap().unwrap().id
+        };
+        assert_eq!(db_last(), note.id);
+        let system = FakeSystem::new(&test.host);
+        let result = paste_last_audio_in(&test.core, &system).unwrap();
+        assert_eq!(result.action, OutputAction::PasteAudio);
+        assert!(system
+            .calls()
+            .contains(&Sys::LendClipboardFile("newest note.wav".into())));
+
+        let system = FakeSystem::new(&test.host);
+        let result = paste_last_note_in(&test.core, &system).unwrap();
+        assert_eq!(result.action, OutputAction::Paste);
+        assert!(system
+            .calls()
+            .contains(&Sys::LendClipboardText("newest note".into())));
+        let system = FakeSystem::new(&test.host);
+        paste_last_in(&test.core, &system).unwrap();
+        assert!(system
+            .calls()
+            .contains(&Sys::LendClipboardText("hello".into())));
+        // It is no new dictation, nor another use of an app.
+        assert_eq!(usage(), counted);
+        test.core.shutdown();
+    }
+
+    /// Where the audio can't go, the text does, once, and Scribe says why.
+    #[test]
+    fn the_last_audio_goes_out_as_text_where_it_must() {
+        let cases: [(&str, Change, NoVoice); 4] = [
+            ("a terminal", |s| s.terminal = true, NoVoice::Terminal),
+            (
+                "not read",
+                |s| s.file_outcome = LoanOutcome::NotRead,
+                NoVoice::NotTaken,
+            ),
+            ("deleted", |_| {}, NoVoice::Gone),
+            ("not kept", |_| {}, NoVoice::NotKept),
+        ];
+        for (name, change, why) in cases {
+            let test = TestCore::new();
+            let entry = saved(&test, "the words", 5, false);
+            if why == NoVoice::Gone || why == NoVoice::NotKept {
+                std::fs::remove_file(entry.audio_path.as_ref().unwrap()).unwrap();
+            }
+            {
+                let db = test.core.backend().db().unwrap();
+                let mut settings = db.get_settings().unwrap();
+                settings.save_audio_clips = why != NoVoice::NotKept;
+                db.save_settings(&settings).unwrap();
+            }
+            let mut system = FakeSystem::new(&test.host);
+            change(&mut system);
+            let result = paste_last_audio_in(&test.core, &system).unwrap();
+            assert_eq!(result.action, OutputAction::Paste, "{name}");
+            let calls = system.calls().into_iter();
+            let texts = calls
+                .filter(|call| matches!(call, Sys::LendClipboardText(text) if text == "the words"));
+            assert_eq!(texts.count(), 1, "{name}");
+            assert_eq!(system.on_clipboard(), COPIED, "{name}");
+            let events = voice_events(&test);
+            assert!(
+                matches!(events[..], [VoiceSendEvent::TextInstead { why: said, .. }] if said == why),
+                "{name}: {events:?}"
+            );
             test.core.shutdown();
         }
     }

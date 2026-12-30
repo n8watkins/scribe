@@ -383,6 +383,8 @@ function Test-HeldFiles {
     Check "held for long: 0.99.0-rc.1 is started again and says the update did not finish" ($null -ne $line)
     Check "held for long: that was after about 30 s" ($seconds -ge 28 -and $seconds -le 75) "($seconds s)"
     Check "held for long: it does not install that version by itself again" ($null -ne (Wait-Line $stable.Log $offset 'not installing 0\.99\.0-rc\.2 automatically again: .* it can be installed from General' 60))
+    # Logged just after the line above.
+    Wait-Line $stable.Log $offset 'Showed the "Scribe update available" notification' 30 | Out-Null
     Check "held for long: the user is told that version is there to install" ((Read-Log $stable.Log $offset) -match '(?s)did not finish; this copy is still.*Showed the "Scribe update available" notification')
     $running = Scribe-Processes
     Check "held for long: one Scribe runs, from the same folder" ($running.Count -eq 1 -and $running[0].ExecutablePath -ieq $stable.Exe) "($($running.ExecutablePath -join ', '))"

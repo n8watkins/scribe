@@ -633,6 +633,29 @@ impl HistoryEngine for FixtureHistory {
         Ok(())
     }
 
+    fn set_kind(&self, id: &str, note: bool) -> Result<(), CommandError> {
+        let kind = if note { "note" } else { "dictation" };
+        self.record(format!("set-kind {id} {kind}"))?;
+        let mut space = lock(&self.space);
+        let mut all = lock(&self.transcripts);
+        let entry = all.iter_mut().find(|t| t.id == id);
+        let entry = entry.ok_or_else(|| not_found(id))?;
+        if entry.is_note != note
+            && entry.audio_path.is_some()
+            && let Some(space) = space.as_mut()
+        {
+            let (from, to) = if note {
+                (&mut space.dictation_audio, &mut space.note_audio)
+            } else {
+                (&mut space.note_audio, &mut space.dictation_audio)
+            };
+            *from = from.saturating_sub(recording_size(entry));
+            *to += recording_size(entry);
+        }
+        entry.is_note = note;
+        Ok(())
+    }
+
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError> {
         self.record(format!("analyze {id}"))?;
         let mut all = lock(&self.transcripts);

@@ -12,6 +12,8 @@
 //!   `paste_unavailable`, `prepare_paste`.
 //! - Keystrokes: `paste_key_let_go`, `send_paste_shortcut`,
 //!   `send_copy_shortcut`, `type_text_while`, `can_capture_selection`.
+//!   Windows alone has `types_a_character` (what AltGr types on the user's
+//!   keyboard layouts).
 //! - Clipboard: `ClipboardSnapshot`, `try_save_clipboard_snapshot`,
 //!   `restore_clipboard_if_unchanged`, `clipboard_sequence_number`,
 //!   `set_private_clipboard_text`, `open_clipboard`, and `lend_clipboard_text`

@@ -614,6 +614,29 @@ fn change_entry(
     Ok(updated)
 }
 
+/// Makes one entry a note, or a dictation, and answers it as it is then
+/// ([`crate::db::Database::set_kind`]). It moves to the other files of the
+/// GitHub backup.
+pub fn set_kind(
+    core: &Core,
+    id: &str,
+    note: bool,
+) -> Result<crate::transcript::Transcript, CommandError> {
+    let updated = change_kind(core.backend(), id, note)?;
+    core.note_sync().notify();
+    Ok(updated)
+}
+
+fn change_kind(
+    state: &BackendState,
+    id: &str,
+    note: bool,
+) -> Result<crate::transcript::Transcript, CommandError> {
+    let updated = state.db()?.set_kind(id, note)?;
+    crate::voice_files::kind_changed(state.dirs(), id, !note);
+    Ok(updated)
+}
+
 /// Deletes one entry with its recording, and what other apps were given of
 /// it: the plain-text copy "Open in editor" made, and its voice files. It
 /// leaves the GitHub backup too.
@@ -1072,7 +1095,7 @@ mod tests {
     use super::*;
     use crate::db::Database;
     use crate::settings::AudioRetention;
-    use crate::transcript::Transcript;
+    use crate::transcript::{KindChange, Transcript};
 
     fn write(path: &Path, bytes: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1566,6 +1589,83 @@ mod tests {
         let (_, dictation) = saved(false);
         clear_notes(&state).unwrap();
         assert!(!second_note.exists() && dictation.exists());
+    }
+
+    #[test]
+    fn a_change_of_kind_keeps_the_recording_and_the_editor_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_with(Database::in_memory().unwrap(), root.path());
+        let (said, file) = copied(&state, false);
+        state.db().unwrap().save_last_transcript(&said).unwrap();
+        write(&state.dirs().editor_copy(&said.id), b"text");
+        let clip = PathBuf::from(said.audio_path.clone().unwrap());
+
+        let note = change_kind(&state, &said.id, true).unwrap();
+        assert!(note.is_note && note.id == said.id);
+        assert!(clip.exists() && state.dirs().editor_copy(&said.id).exists());
+        // Another program may be about to read the file just copied.
+        assert!(file.exists());
+
+        let back = change_kind(&state, &said.id, false).unwrap();
+        assert_eq!((&back.id, &back.audio_path), (&said.id, &said.audio_path));
+        assert!(clip.exists() && state.dirs().editor_copy(&said.id).exists());
+    }
+
+    /// What the question before a change of kind tells, and only when the
+    /// change makes it so.
+    #[test]
+    fn a_shorter_timer_and_a_backup_that_ends_are_told_before() {
+        let mut said = Transcript::new_last_buffer("a thought", None, None, None).unwrap();
+        said.audio_path = Some("a.wav".into());
+        let after = |days: i64| Some(said.created_at + chrono::Duration::days(days));
+        let mut settings = AppSettings {
+            history_retention_days: Some(30),
+            notes_retention_days: None,
+            history_audio_retention_days: AudioRetention::Days(7),
+            notes_audio_retention_days: AudioRetention::Days(7),
+            ..AppSettings::default()
+        };
+        let of = |is_note: bool, settings: &AppSettings| {
+            let entry = Transcript {
+                is_note,
+                ..said.clone()
+            };
+            KindChange::of(
+                &entry,
+                &settings.retention_windows(),
+                settings.backup_kinds(),
+            )
+        };
+
+        // A note is kept longer: nothing to say. The other way it is.
+        assert!(of(false, &settings).is_nothing());
+        let back = of(true, &settings);
+        assert_eq!((back.deleted, back.audio_deleted), (after(30), None));
+
+        // Audio that goes sooner, and with the text only once.
+        settings.notes_audio_retention_days = AudioRetention::Days(1);
+        let note = of(false, &settings);
+        assert_eq!((note.deleted, note.audio_deleted), (None, after(1)));
+        settings.notes_retention_days = Some(1);
+        let note = of(false, &settings);
+        assert_eq!((note.deleted, note.audio_deleted), (after(1), None));
+        let silent = Transcript {
+            audio_path: None,
+            ..said.clone()
+        };
+        settings.notes_retention_days = None;
+        let windows = settings.retention_windows();
+        assert!(KindChange::of(&silent, &windows, settings.backup_kinds()).is_nothing());
+
+        // The backup: connected, with this kind and without the other.
+        settings.notes_audio_retention_days = AudioRetention::Days(7);
+        settings.github_sync_all_transcripts = true;
+        settings.github_sync_enabled = false;
+        assert!(of(false, &settings).is_nothing());
+        settings.github_repo = "alice/notes".into();
+        assert!(of(false, &settings).leaves_backup && !of(true, &settings).leaves_backup);
+        settings.github_sync_enabled = true;
+        assert!(of(false, &settings).is_nothing());
     }
 
     /// Clearing the last transcript takes the voice file of a dictation no

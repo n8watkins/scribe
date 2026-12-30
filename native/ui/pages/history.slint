@@ -28,6 +28,8 @@ export struct HistoryRow {
     // The list's first row: its tooltips open below (history.css).
     first: bool,
     date: string,
+    // "Make this a note", or a dictation.
+    kind-label: string,
     // The text as the three-line clamp shows it (white space run together,
     // as `white-space: normal` does), and in full when open.
     clamp-text: string,
@@ -199,6 +201,8 @@ export global HistoryData {
     callback open-externally(string);
     callback insert(string);
     callback delete(string);
+    // Makes a dictation a note, or a note a dictation.
+    callback change-kind(string);
     callback delete-selected();
     callback choose-removal(bool);
     callback cancel-removal();
@@ -1214,12 +1218,33 @@ component HistoryItem {
             // in the middle.
             alignment: center;
             // The date leads the row (`.history-row-date`; the shared
-            // `.history-row span` rule makes it 11.5 px and muted).
-            Label {
-                text: root.entry.date;
-                font-size: 11.5px;
-                color: Theme.p.text-muted;
-                accessible-role: none;
+            // `.history-row span` rule makes it 11.5 px and muted). At the
+            // other end of its line, the button that changes the entry's kind.
+            Rectangle {
+                height: date.height;
+                date := Label {
+                    x: 0;
+                    text: root.entry.date;
+                    font-size: 11.5px;
+                    color: Theme.p.text-muted;
+                    accessible-role: none;
+                }
+                TextButton {
+                    x: parent.width - self.width;
+                    y: (parent.height - self.height) / 2;
+                    width: self.preferred-width;
+                    text: root.entry.kind-label;
+                    quiet: true;
+                    enabled: !root.entry.busy;
+                    clicked => {
+                        HistoryData.change-kind(root.entry.id);
+                    }
+                    changed has-focus => {
+                        if self.has-focus {
+                            root.reveal();
+                        }
+                    }
+                }
             }
             // `margin: 3px 0 4px`, the date's 2 px folded into the 3.
             Rectangle {

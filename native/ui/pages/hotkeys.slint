@@ -33,6 +33,9 @@ export struct HotkeyRow {
     has-trigger: bool,
     trigger: int,
     triggers-enabled: bool,
+    // Clear, for a shortcut that can be taken away, and whether it was.
+    can-clear: bool,
+    unset: bool,
     // The button: what it shows, what a screen reader says, whether it
     // works, whether it records, and the words under it.
     bind-text: string,
@@ -68,6 +71,8 @@ export global HotkeysData {
     // watch ends a recording on any other press).
     callback bind-pointer-down();
     callback trigger-chosen(int, int);
+    // A row's Clear: the action has no shortcut from now on.
+    callback clear(int);
     // A key while a row records: its text, pressed or released, repeated,
     // and the modifiers held.
     callback capture-key(string, bool, bool, bool, bool, bool, bool);
@@ -81,6 +86,8 @@ component BindKey {
     in property <bool> enabled;
     in property <bool> capturing;
     in property <bool> failed;
+    // No shortcut: the words are no key, and are drawn as words.
+    in property <bool> unset;
     out property <bool> has-focus: focus.has-focus;
     property <bool> keyboard;
     property <bool> clicking;
@@ -191,10 +198,11 @@ component BindKey {
             width: self.preferred-width;
             text: root.text;
             font-size: 14px;
-            font-weight: Theme.weight-heavy;
+            font-weight: root.unset ? 600 : Theme.weight-heavy;
             letter-spacing: 0.14px;
             overflow: clip;
-            color: root.capturing ? Theme.p.accent-bright : root.failed ? Theme.p.danger : Theme.p.text;
+            color: root.capturing ? Theme.p.accent-bright : root.failed ? Theme.p.danger
+                : root.unset ? Theme.p.text-muted : Theme.p.text;
         }
     }
     touch := TouchArea {
@@ -220,7 +228,7 @@ component BindKey {
 component HotkeyRowView {
     in property <HotkeyRow> item;
     in property <int> index;
-    // The Compact window's tighter row, so the six rows fit it.
+    // The Compact window's tighter row, so that more of them fit it.
     in property <bool> compact;
     property <length> pad: root.compact ? 5px : 7px;
     // Bound both ways to the row's model data, so a click shows at once
@@ -298,6 +306,24 @@ component HotkeyRowView {
                 alignment: end;
                 spacing: 10px;
                 horizontal-stretch: 0;
+                if root.item.can-clear: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Clear";
+                        accessible-label: "Clear the shortcut of " + root.item.label;
+                        kind: ButtonKind.ghost;
+                        dense: true;
+                        enabled: root.item.triggers-enabled;
+                        clicked => {
+                            // The button goes with the shortcut: the keyboard
+                            // stays in the row.
+                            if self.focus-visible {
+                                key.focus();
+                            }
+                            HotkeysData.clear(root.index);
+                        }
+                    }
+                }
                 if root.item.has-trigger: VerticalLayout {
                     alignment: center;
                     Segmented {
@@ -318,8 +344,9 @@ component HotkeyRowView {
                 VerticalLayout {
                     alignment: center;
                     spacing: 3px;
-                    BindKey {
+                    key := BindKey {
                         index: root.index;
+                        unset: root.item.unset && !root.item.capturing;
                         text: root.item.bind-text;
                         name: root.item.bind-name;
                         enabled: root.item.bind-enabled;

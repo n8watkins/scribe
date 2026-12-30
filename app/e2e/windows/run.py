@@ -81,6 +81,10 @@ SHIPPED_HOTKEYS = {
     "toggleDictationTrigger": "release",
     "pasteLastTranscript": "Ctrl+Alt+V",
     "pasteLastTranscriptTrigger": "press",
+    "pasteLastAudio": "Ctrl+Alt+A",
+    "pasteLastAudioTrigger": "press",
+    "pasteLastNote": "Ctrl+Alt+Q",
+    "pasteLastNoteTrigger": "press",
     "openDashboard": "Ctrl+Alt+F",
     "openDashboardTrigger": "press",
     "discardDictation": "Ctrl+Alt+X",
@@ -94,6 +98,10 @@ DEV_HOTKEYS = {
     "toggleDictationTrigger": "release",
     "pasteLastTranscript": "Ctrl+Alt+Shift+V",
     "pasteLastTranscriptTrigger": "press",
+    "pasteLastAudio": "Ctrl+Alt+Shift+A",
+    "pasteLastAudioTrigger": "press",
+    "pasteLastNote": "Ctrl+Alt+Shift+Q",
+    "pasteLastNoteTrigger": "press",
     "openDashboard": "Ctrl+Alt+Shift+F",
     "openDashboardTrigger": "press",
     "discardDictation": "Ctrl+Alt+Shift+X",
@@ -126,6 +134,8 @@ CLIPS = {
     "dev_hold": "Bring a warm jacket because the evening gets cold.",
     "bare_toggle": "Please book a table for four people tonight.",
     "note_chord": "Buy fresh bread and green apples on the way home.",
+    "paste_again_note": "Ask the neighbor about the broken garden fence.",
+    "paste_again_text": "The kitchen window faces the quiet river valley.",
     "chord_hold": "The train leaves the station at half past seven.",
     "press_trigger": "Our garden needs more sunflowers next spring.",
     "rebind_key": "Call the plumber about the leaking kitchen sink.",
@@ -303,6 +313,8 @@ user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+# Without these, -1 (topmost) is passed as 32 bits and the call fails.
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, *[ctypes.c_int] * 4, wintypes.UINT]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindow.argtypes = [wintypes.HWND]
 user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
@@ -1082,6 +1094,14 @@ def notes() -> dict[str, str]:
     return dict(rows)
 
 
+def recording_of(transcript_id: str) -> Path:
+    """The recording History kept of an entry."""
+    with db() as connection:
+        row = connection.execute("SELECT audio_path FROM transcripts WHERE id = ?", (transcript_id,)).fetchone()
+    check(row is not None and bool(row[0]), f"{transcript_id} has no recording")
+    return Path(row[0])
+
+
 def notification_log(title: str) -> str:
     """What the log says once Windows has taken a notification
     (`scribe_desktop::notify`)."""
@@ -1110,6 +1130,7 @@ class Target:
         game: bool = False,
         topmost: bool = True,
         more_windows: bool = False,
+        takes_files: Path | None = None,
     ) -> None:
         self.name = name
         self.title = f"Scribe E2E target {name}"
@@ -1139,6 +1160,7 @@ class Target:
                 *(["-Game"] if game else []),
                 *([] if topmost else ["-NotTopMost"]),
                 *(["-MoreWindows"] if more_windows else []),
+                *(["-TakesFiles", str(takes_files)] if takes_files else []),
             ]
         )
         data = json.loads(wait_until(f"target window {name} to open", lambda: info.exists() and info.read_text(), 60))
@@ -1201,6 +1223,115 @@ class Target:
             self.process.kill()
 
 
+def new_window(describe: str, kind: str, title: str) -> int:
+    """The visible top-level window of class `kind` whose title starts with
+    `title`, once it is there."""
+
+    def find():
+        found: list[int] = []
+
+        def visit(hwnd, _):
+            if user32.IsWindowVisible(hwnd) and window_class(hwnd) == kind and window_title(hwnd).startswith(title):
+                found.append(hwnd)
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(visit), 0)
+        return found and found[0]
+
+    return wait_until(describe, find, 60)
+
+
+def window_class(hwnd: int) -> str:
+    kind = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, kind, 256)
+    return kind.value
+
+
+def raise_window(hwnd: int) -> None:
+    """Puts a topmost window above the others that are, without the focus, so
+    that a click meant for it lands on it."""
+    user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013)  # no size, no move, no activation
+
+
+class Notepad(Target):
+    """Windows' own Notepad on an empty file. Used like a Target."""
+
+    def __init__(self, work: Path, left: int, top: int) -> None:
+        self.name = "Notepad"
+        page = work / "scribe-notepad.txt"
+        page.write_text("", encoding="utf-8")
+        self.process = subprocess.Popen(["notepad.exe", str(page)])
+        self.form = new_window("Notepad to open", "Notepad", "scribe-notepad")
+        user32.SetWindowPos(self.form, -1, left, top, 480, 190, 0)  # topmost, as the stand-ins are
+
+        def edit():
+            found: list[int] = []
+
+            def visit(hwnd, _):
+                if window_class(hwnd) in ("Edit", "RichEditD2DPT"):
+                    found.append(hwnd)
+                return True
+
+            user32.EnumChildWindows(self.form, WNDENUMPROC(visit), 0)
+            return found and found[0]
+
+        self.box = wait_until("Notepad's text", edit, 30)
+
+    def focus(self) -> None:
+        if not self.has_focus():
+            raise_window(self.form)
+        super().focus()
+
+    def close(self) -> None:
+        # Its process may be another than the one started; what is typed is
+        # not saved.
+        subprocess.run(["taskkill", "/F", "/PID", str(window_pid(self.form))], capture_output=True, check=False)
+
+
+class Terminal:
+    """A real console window (conhost) with a program that reads lines
+    (terminal.py)."""
+
+    def __init__(self, work: Path, left: int, top: int) -> None:
+        self.name = "Terminal"
+        self.out = work / "terminal.jsonl"
+        self.out.unlink(missing_ok=True)
+        title = "Scribe E2E terminal"
+        self.process = subprocess.Popen(
+            ["conhost.exe", sys.executable, str(HERE / "terminal.py"), "--title", title, "--out", str(self.out)]
+        )
+        self.form = new_window("the terminal to open", "ConsoleWindowClass", title)
+        user32.SetWindowPos(self.form, -1, left, top, 480, 190, 0)
+
+    def has_focus(self) -> bool:
+        return user32.GetForegroundWindow() == self.form
+
+    def focus(self) -> None:
+        if self.has_focus():
+            return
+        raise_window(self.form)
+        user32.SetForegroundWindow(self.form)
+        try:
+            wait_until("", self.has_focus, timeout=1)
+            return
+        except CheckFailed:
+            pass
+        # Its title bar: a click into the text would start a selection.
+        rect = wintypes.RECT()
+        user32.GetWindowRect(self.form, ctypes.byref(rect))
+        click(rect.left + 200, rect.top + 14)
+        wait_until("the terminal to take focus", self.has_focus, timeout=5)
+
+    def lines(self) -> list[str]:
+        try:
+            return [json.loads(line) for line in self.out.read_text(encoding="utf-8").splitlines()]
+        except OSError:
+            return []
+
+    def close(self) -> None:
+        self.process.kill()
+
+
 # --------------------------------------------------------------------------
 # Who has the foreground
 # --------------------------------------------------------------------------
@@ -1240,6 +1371,7 @@ user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.GetAncestor.restype = wintypes.HWND
 user32.IsIconic.argtypes = [wintypes.HWND]
+user32.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
 user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 kernel32.GetCurrentThreadId.restype = wintypes.DWORD
@@ -4023,7 +4155,7 @@ class Run:
         missing = [
             f"{b['action']} {b['shortcut']}: {b.get('error')}"
             for b in status["bindings"]
-            if not b["registered"] and not b.get("disabledReason")
+            if b["shortcut"] and not b["registered"] and not b.get("disabledReason")
         ]
         check(not missing, f"After {command} these hotkeys are not registered: {missing}")
         return status
@@ -4368,6 +4500,137 @@ class Run:
         wait_until("Q to type normally after the note chord", lambda: target.text == "q", 5)
         self.nothing_started("typing Q", count)
         print(f"Note chord: note {note!r}")
+
+    def paste_last_audio_and_note(self) -> None:
+        """Paste Last Audio and Paste Last Note on their shipped keys, after a
+        note and then after a dictation: into an app that takes files, into
+        Windows' Notepad, which takes none, and into a real terminal. Paste
+        Last Transcript is untouched by either. After a restart both still
+        work, and an audio whose file is gone goes out as its text."""
+        for action, letter in [("PasteLastAudio", "A"), ("PasteLastNote", "Q")]:
+            # Every new installation's own, decided at its first start.
+            check(log_lines(f"{action} starts as Ctrl+Alt+Shift+{letter}"), f"{action} did not get its key at the first start")
+        stored = json.loads(setting_value("app_settings"))["hotkeys"]
+        audio_key, note_key = Chord(stored["pasteLastAudio"]), Chord(stored["pasteLastNote"])
+        check((audio_key.text, note_key.text) == ("Ctrl+Alt+A", "Ctrl+Alt+Q"), f"The keys are {audio_key} and {note_key}")
+        for key_ in (audio_key, note_key):
+            check(hotkey_grabbed(key_), f"Scribe does not hold {key_}")
+        toggle, sentinel = self.chord("toggleDictation"), "clipboard before pasting again"
+        folder = self.work / "pasted-audio"
+        folder.mkdir(exist_ok=True)
+
+        def recordings() -> list[bytes]:
+            return [path.read_bytes() for path in folder.glob("*.wav")]
+
+        def restored() -> None:
+            wait_until("the clipboard to be restored", lambda: self.clipboard.read() == sentinel, 15)
+
+        def text_in(target, chord: Chord, text: str) -> None:
+            self.ready(target, sentinel)
+            self.keys.press(chord)
+            wait_until(f"the text of {chord} in {target.name}", lambda: target.text.strip() == text.strip(), 20)
+            restored()
+            stays("one paste and no stray letter", lambda: target.text.strip() == text.strip(), seen=lambda: target.text)
+
+        def audio_in(target, wanted: Path) -> None:
+            for path in folder.glob("*"):
+                path.unlink()
+            self.ready(target, sentinel)
+            self.keys.press(audio_key)
+            wait_until("the audio in the app that takes files", recordings, 20)
+            restored()
+            stays(
+                "only the audio in the app",
+                lambda: target.text == "" and recordings() == [wanted.read_bytes()],
+                seen=lambda: f"text {target.text!r}, files {[path.name for path in folder.glob('*')]}",
+            )
+
+        def line_in(terminal: Terminal, chord: Chord, text: str) -> None:
+            wait_idle()
+            terminal.focus()
+            self.clipboard.write(sentinel)
+            before, changes = len(terminal.lines()), Clipboard.sequence()
+            self.keys.press(chord)
+            wait_until(f"{chord} to use the clipboard", lambda: Clipboard.sequence() != changes, 20)
+            restored()
+            self.shot(f"paste-again-terminal-{chord}")
+            time.sleep(0.3)
+            self.keys.tap(0x0D)
+            wait_until("the line in the terminal", lambda: len(terminal.lines()) > before, 10)
+            got = terminal.lines()[before:]
+            check([line.strip() for line in got] == [text.strip()], f"{chord} put {got!r} into the terminal, not {text!r}")
+
+        opened: list = []
+        try:
+            chat = Target("Chat", self.work, 20, top=560, takes_files=folder)
+            opened.append(chat)
+            notepad = Notepad(self.work, 520, 560)
+            opened.append(notepad)
+            terminal = Terminal(self.work, 520, 560)
+            opened.append(terminal)
+
+            before = notes()
+            self.ready(chat, sentinel)
+            self.use_clip("paste_again_note")
+            played = clips_finished()
+            self.press_note_chord(toggle)
+            wait_recording()
+            wait_clip_played(played)
+            self.press_note_chord(toggle)
+            note_id = wait_until("the note to be saved", lambda: next(iter(set(notes()) - set(before)), None), 120, 0.1)
+            wait_idle()
+            note = notes()[note_id]
+            check_words(note, key_words(CLIPS["paste_again_note"]), "The note")
+
+            # The note is the last thing recorded: its audio, and its text
+            # where audio can't go.
+            audio_in(chat, recording_of(note_id))
+            self.shot("paste-again-audio")
+            text_in(notepad, audio_key, note)
+            self.shot("paste-again-notepad")
+            text_in(notepad, note_key, note)
+            line_in(terminal, audio_key, note)
+            line_in(terminal, note_key, note)
+
+            # A dictation after it, which went out as text.
+            self.ready(notepad, sentinel)
+            self.use_clip("paste_again_text")
+            previous, played = last_transcript(), clips_finished()
+            self.tap_watched_toggle(toggle, starts=True)
+            wait_recording()
+            wait_clip_played(played)
+            self.tap_watched_toggle(toggle)
+            said = wait_new_transcript(previous)
+            check_words(said["text"], key_words(CLIPS["paste_again_text"]), "The transcript")
+            wait_until("the transcript in Notepad", lambda: notepad.text.strip() == said["text"].strip(), 10)
+            audio_in(chat, recording_of(said["id"]))
+            text_in(notepad, note_key, note)
+            text_in(notepad, self.chord("pasteLastTranscript"), said["text"])
+
+            if NATIVE:
+                # What History holds is enough. The Tauri app's commands and
+                # state stream, which later scenarios use, would not outlive it.
+                self.app.stop()
+                self.app.launch()
+                self.dashboard = wait_until("the window after the restart", self.app.main_window, 30)
+                audio_in(chat, recording_of(said["id"]))
+                text_in(notepad, note_key, note)
+
+            # Its timer, or the user, deleted the recording.
+            recording_of(said["id"]).unlink()
+            gone = len(log_lines("goes out as text, not as voice: Some(Gone)"))
+            text_in(chat, audio_key, said["text"])
+            self.shot("paste-again-audio-gone")
+            check(len(log_lines("goes out as text, not as voice: Some(Gone)")) == gone + 1, "Scribe did not say that the audio is gone")
+        except Exception:
+            # The run's own picture comes once these windows are closed.
+            self.shot("paste-again-failed")
+            front = user32.GetForegroundWindow()
+            print(f"In front: {window_class(front)} {window_title(front)!r}; its focus: {window_class(focused_control(front) or 0)}")
+            raise
+        finally:
+            for app in opened:
+                app.close()
 
     def production_chord_hold(self) -> None:
         self.chord_hold_dictation(self.chord("holdToTalk"), "chord_hold")
@@ -4786,6 +5049,10 @@ class Run:
             ("Default hotkeys: bare toggle key on Release types nothing and pastes the dictation", self.bare_key_toggle),
             ("Default hotkeys: over a full-screen game, the bare toggle key never takes the foreground", self.bare_toggle_keeps_the_game_in_front),
             ("Default hotkeys: hold the toggle key and tap Q for a note", self.note_chord),
+            (
+                "Default hotkeys: Paste last audio and Paste last note, in a chat, Notepad and a terminal",
+                self.paste_last_audio_and_note,
+            ),
             ("Default hotkeys: modifier-only hold to talk, a short tap starts nothing", self.production_chord_hold),
             ("Default hotkeys: toggle on the Press trigger", self.press_trigger_toggle),
             ("Default hotkeys: rebind the watched toggle to a bare key, then a combination", self.rebind_while_watching),

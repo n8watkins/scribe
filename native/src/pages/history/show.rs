@@ -9,7 +9,7 @@
 
 use std::rc::Rc;
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, NaiveDate, Utc};
 use scribe_core::transcript::TranscriptSort;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -34,6 +34,10 @@ pub trait PageShell {
     /// `done` that closes the dialog; until then it shows "Working…". On
     /// cancel nothing runs.
     fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm);
+    /// [`Self::confirm`], not red, that opens on Cancel: for what a stray
+    /// Enter must not do, though it deletes nothing by itself (what an
+    /// assistant may read, an entry that is kept for less time from then on).
+    fn confirm_carefully(&self, confirm: Confirm, then: OnConfirm);
     /// A red confirm dialog with a choice in it, `option`, not ticked.
     fn confirm_with(&self, confirm: Confirm, _option: &str, then: OnConfirmWith) {
         self.confirm(confirm, true, Box::new(move |done| then(false, done)));
@@ -77,6 +81,7 @@ fn row(view: &RowView) -> HistoryRow {
         id: view.id.as_str().into(),
         first: view.first,
         date: view.date.as_str().into(),
+        kind_label: view.kind_label.as_str().into(),
         clamp_text: view.clamp_text.as_str().into(),
         text: view.text.as_str().into(),
         meta: view.meta.as_str().into(),
@@ -296,6 +301,27 @@ fn ask_delete(controller: &HistoryController, ids: Vec<String>, shell: &dyn Page
     );
 }
 
+/// Makes the entry a note, or a dictation; asks first when something would be
+/// lost by it.
+fn change_kind(controller: &HistoryController, id: String, shell: &dyn PageShell) {
+    let Some((note, question)) = controller.model().ask_kind(&id, Utc::now()) else {
+        return;
+    };
+    let Some(question) = question else {
+        return controller.set_kind(&id, note, || {});
+    };
+    let page = controller.downgrade();
+    let then: OnConfirm = Box::new(move |done| match page.upgrade() {
+        Some(page) => page.set_kind(&id, note, done),
+        None => done(),
+    });
+    if question.deletes {
+        shell.confirm_carefully(question.confirm, then);
+    } else {
+        shell.confirm(question.confirm, false, then);
+    }
+}
+
 /// Wires the window's History page to `controller`: a fresh view (today's
 /// page starts empty each time it opens), every control to its action, and
 /// each change of the model drawn. Every callback holds the controller
@@ -506,6 +532,13 @@ pub fn bind_with(
     data.on_delete_selected(move || {
         if let Some(c) = with(&w) {
             ask_delete(&c, c.model().selected, s.as_ref());
+        }
+    });
+    let w = controller.downgrade();
+    let s = shell.clone();
+    data.on_change_kind(move |id| {
+        if let Some(c) = with(&w) {
+            change_kind(&c, id.to_string(), s.as_ref());
         }
     });
     let w = controller.downgrade();

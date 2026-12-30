@@ -74,11 +74,16 @@ If Windows privacy settings block microphone access for desktop apps, turn it on
 | Save it as a note | tap `Q` while you talk in toggle mode |
 | Paste the audio (new Windows app) | tap `A` while you talk in toggle mode |
 | Paste last transcript | `Ctrl+Alt+V` |
+| Paste last audio | `Ctrl+Alt+A` |
+| Paste last note | `Ctrl+Alt+Q` |
 | Transform selection | `Ctrl+Alt+R` |
 | Discard recording | `Ctrl+Alt+X` |
 | Open dashboard | `Ctrl+Alt+F` |
 
 Rebind them on the **Hotkeys** page, which reports conflicts.
+
+Paste last audio and Paste last note can also go without a shortcut: **Clear** on the **Hotkeys** page.
+They start without one when you already use those keys in Scribe, or when they type a character on one of your keyboard layouts, as `AltGr+Q` types `@` on a German one.
 
 `Q` and `A` can't be changed.
 Each is a switch: tap it again and you get text as usual, or tap the other one to change your mind.
