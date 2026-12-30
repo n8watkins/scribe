@@ -607,9 +607,9 @@ fn change_entry(
     Ok(updated)
 }
 
-/// Makes one entry a note, or a dictation, and answers it as it is then: with
-/// a new id when it needs one ([`crate::db::Database::set_kind`]). It moves to
-/// the other files of the GitHub backup.
+/// Makes one entry a note, or a dictation, and answers it as it is then
+/// ([`crate::db::Database::set_kind`]). It moves to the other files of the
+/// GitHub backup.
 pub fn set_kind(
     core: &Core,
     id: &str,
@@ -626,12 +626,7 @@ fn change_kind(
     note: bool,
 ) -> Result<crate::transcript::Transcript, CommandError> {
     let updated = state.db()?.set_kind(id, note)?;
-    let dirs = state.dirs();
-    crate::voice_files::kind_changed(dirs, id, !note);
-    if updated.id != id {
-        // So that it still goes with the entry. Mostly there is none.
-        let _ = fs::rename(dirs.editor_copy(id), dirs.editor_copy(&updated.id));
-    }
+    crate::voice_files::kind_changed(state.dirs(), id, !note);
     Ok(updated)
 }
 
@@ -1604,19 +1599,9 @@ mod tests {
         // Another program may be about to read the file just copied.
         assert!(file.exists());
 
-        // The user's other devices have the note, then hear that it is gone.
-        state
-            .db()
-            .unwrap()
-            .notes_to_send(Utc::now())
-            .expect("the note is sent");
-        change_kind(&state, &said.id, false).unwrap();
-        let again = change_kind(&state, &said.id, true).unwrap();
-        assert_ne!(again.id, said.id);
-        assert_eq!(again.audio_path, said.audio_path);
-        assert!(clip.exists());
-        assert!(!state.dirs().editor_copy(&said.id).exists());
-        assert!(state.dirs().editor_copy(&again.id).exists());
+        let back = change_kind(&state, &said.id, false).unwrap();
+        assert_eq!((&back.id, &back.audio_path), (&said.id, &said.audio_path));
+        assert!(clip.exists() && state.dirs().editor_copy(&said.id).exists());
     }
 
     /// What the question before a change of kind tells, and only when the

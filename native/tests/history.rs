@@ -373,6 +373,14 @@ fn the_history_page_works_on_the_fixture_engine() {
     pump(&main);
     assert!(!ui.get_dialog_open());
     assert_eq!(set_kinds().len(), 2, "Escape changes nothing");
+    // Cancel has the focus, so Enter loses nothing either.
+    button("Make this a note").mock_single_click(left);
+    pump(&main);
+    assert!(ui.get_dialog().start_on_cancel);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!ui.get_dialog_open());
+    assert_eq!(set_kinds().len(), 2, "Enter changes nothing");
     button("Make this a note").mock_single_click(left);
     pump(&main);
     button("Make it a note").mock_single_click(left);

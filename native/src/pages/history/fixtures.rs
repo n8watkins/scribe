@@ -633,7 +633,7 @@ impl HistoryEngine for FixtureHistory {
         Ok(())
     }
 
-    fn set_kind(&self, id: &str, note: bool) -> Result<String, CommandError> {
+    fn set_kind(&self, id: &str, note: bool) -> Result<(), CommandError> {
         let kind = if note { "note" } else { "dictation" };
         self.record(format!("set-kind {id} {kind}"))?;
         let mut space = lock(&self.space);
@@ -653,7 +653,7 @@ impl HistoryEngine for FixtureHistory {
             *to += recording_size(entry);
         }
         entry.is_note = note;
-        Ok(entry.id.clone())
+        Ok(())
     }
 
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError> {

@@ -26,15 +26,6 @@ pub mod your_data;
 
 use crate::nav::Page;
 use crate::ui::PageKind;
-use history::model::Confirm;
-use history::show::{OnConfirm, PageShell};
-
-/// The window to a page that also asks for something a stray Enter must not
-/// allow, though nothing is deleted (what an assistant may read).
-pub trait CarefulShell: PageShell {
-    /// [`PageShell::confirm`], not red, that opens on Cancel.
-    fn confirm_carefully(&self, confirm: Confirm, then: OnConfirm);
-}
 
 /// What the frame draws for a page.
 pub fn kind(page: Page) -> PageKind {

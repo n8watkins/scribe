@@ -3,7 +3,7 @@
 //! controller. Runs on the interface thread; the controller's changes
 //! arrive from its engine thread and are drawn through the event loop.
 //! Disconnect and Everything ask through the frame's dialog (the window's
-//! [`CarefulShell`]). No key and no setup text passes through here.
+//! [`PageShell`]). No key and no setup text passes through here.
 
 use std::rc::Rc;
 
@@ -16,7 +16,7 @@ use super::model::{
 };
 use super::setup::Kind;
 use super::{AssistantsController, WeakAssistants};
-use crate::pages::CarefulShell;
+use crate::pages::history::show::PageShell;
 use crate::ui::{AssistantsData, AssistantsItem, AssistantsLine, ScribeWindow};
 use scribe_core::assistants::Level;
 use scribe_core::events::CoreEvent;
@@ -186,7 +186,7 @@ fn level_at(index: i32) -> Option<Level> {
 /// Wires the open page to `controller`: what it shows follows the model,
 /// and its controls reach the controller (and the frame's dialog, through
 /// `shell`).
-pub fn bind(ui: &ScribeWindow, controller: &AssistantsController, shell: Rc<dyn CarefulShell>) {
+pub fn bind(ui: &ScribeWindow, controller: &AssistantsController, shell: Rc<dyn PageShell>) {
     let data = ui.global::<AssistantsData>();
     let kinds: Vec<SharedString> = Kind::ALL.iter().map(|kind| kind.label().into()).collect();
     data.set_kinds(ModelRc::new(VecModel::from(kinds)));

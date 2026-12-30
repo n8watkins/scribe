@@ -197,7 +197,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - A key another program holds is shown on Hotkeys only, with no notice at the start.
 - Paste last audio pastes the recording of the last thing recorded, a dictation or a note, however it went out then.
   It pastes the text instead, and says why, in a terminal, in an app that takes no files, and when no recording is kept: Save audio was off, or its "Keep for" time or the user deleted it.
-- Paste last note pastes the newest note taken on this PC, as text; a note an assistant saved or one from another device is not meant.
+- Paste last note pastes the newest note taken on this PC, as text; a note an assistant saved is not meant.
 - Paste last transcript (`Ctrl+Alt+V`) is as it was: the last dictation, never a note.
 - After a restart all three work from what is stored.
 - With Keep history off: the last dictation is still kept for Paste last transcript, with its recording while Save audio is on, and Paste last audio uses that; notes are saved either way, so Paste last note works as ever.
@@ -245,7 +245,6 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - GitHub backup: the entry's line leaves the files of its old kind and is written to those of the new one, if that kind is backed up; History says before when it would leave the backup.
 - Assistants: what each may read of dictations and of notes applies by the new kind at once.
 - Paste last note finds a dictation made a note; Paste last transcript keeps what it had.
-- Notes shared between devices: `docs/NOTE-SYNC.md`, "Changing and deleting".
 
 ## Local AI
 

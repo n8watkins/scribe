@@ -113,11 +113,6 @@ pub struct RecordingTimes {
     pub utc_offset_minutes: i32,
 }
 
-/// An id no entry has.
-pub(crate) fn new_id() -> String {
-    format!("tx_{}", Uuid::new_v4().simple())
-}
-
 /// The one made later.
 pub(crate) fn newer(one: Option<Transcript>, other: Option<Transcript>) -> Option<Transcript> {
     one.into_iter()
@@ -246,7 +241,7 @@ impl Transcript {
         let metadata = metadata_for_text(&text);
 
         Some(Self {
-            id: new_id(),
+            id: format!("tx_{}", Uuid::new_v4().simple()),
             text,
             created_at: Utc::now(),
             duration_ms,

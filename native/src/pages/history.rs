@@ -825,27 +825,22 @@ impl HistoryController {
         } else {
             "This could not be made a dictation."
         };
-        let old = id.to_string();
+        let id = id.to_string();
         self.change(|m| {
-            m.busy = Some(old.clone());
+            m.busy = Some(id.clone());
             m.error = None;
         });
-        let asked = old.clone();
-        let (say, new) = mpsc::channel();
+        let asked = id.clone();
         self.run_confirmed(
             refused,
-            move |engine| {
-                let _ = say.send(engine.set_kind(&asked, note)?);
-                Ok(())
-            },
+            move |engine| engine.set_kind(&asked, note),
             move |this, result| {
-                if let Ok(new) = new.try_recv() {
-                    let notes = this.model().notes_only();
-                    let playing = this.model().playing;
-                    if notes && playing.as_deref() == Some(old.as_str()) {
+                if result.is_ok() && this.model().notes_only() {
+                    // It leaves the list, and takes its playback along.
+                    if this.model().playing.as_deref() == Some(id.as_str()) {
                         this.stop_playback();
                     }
-                    this.change(|m| m.kind_changed(&old, &new));
+                    this.change(|m| m.left_notes(&id));
                 }
                 this.reload_now();
                 this.measure();
@@ -853,7 +848,7 @@ impl HistoryController {
                     if let Err(error) = result {
                         m.error = Some(error);
                     }
-                    m.free(&old);
+                    m.free(&id);
                 });
             },
             done,

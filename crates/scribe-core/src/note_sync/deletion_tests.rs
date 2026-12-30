@@ -631,6 +631,7 @@ fn an_entry_moves_to_the_files_of_its_new_kind() {
         assert!(file_of(&backup, was_note).contains("a thought"));
 
         let moved = data_hygiene::set_kind(backup.core(), &said.id, !was_note).unwrap();
+        assert_eq!(moved.id, said.id);
         assert!(soon(|| {
             !file_of(&backup, was_note).contains("a thought")
                 && file_of(&backup, !was_note).contains("a thought")
@@ -642,8 +643,8 @@ fn an_entry_moves_to_the_files_of_its_new_kind() {
         let before = backup.all();
         {
             let db = backup.db();
-            let back = db.set_kind(&moved.id, was_note).unwrap();
-            db.set_kind(&back.id, !was_note).unwrap();
+            db.set_kind(&said.id, was_note).unwrap();
+            db.set_kind(&said.id, !was_note).unwrap();
         }
         backup.sync_now();
         assert_eq!(backup.all(), before);

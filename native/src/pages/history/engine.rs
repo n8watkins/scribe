@@ -152,9 +152,8 @@ pub trait HistoryEngine: Send + Sync + 'static {
     fn combine(&self, ids: &[String]) -> Result<String, CommandError>;
     /// `save_combined_transcript`.
     fn save_combined(&self, text: &str) -> Result<(), CommandError>;
-    /// Makes a dictation a note, or a note a dictation: its id then, which can
-    /// be a new one. Not in the Tauri app.
-    fn set_kind(&self, id: &str, note: bool) -> Result<String, CommandError>;
+    /// Makes a dictation a note, or a note a dictation. Not in the Tauri app.
+    fn set_kind(&self, id: &str, note: bool) -> Result<(), CommandError>;
     /// `analyze_note`: the transcript with its new analysis.
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError>;
     /// The combine preview's Copy (`navigator.clipboard.writeText` today):
@@ -274,8 +273,8 @@ impl HistoryEngine for CoreHistory {
         data_hygiene::save_combined_transcript(self.0.backend(), text).map(|_| ())
     }
 
-    fn set_kind(&self, id: &str, note: bool) -> Result<String, CommandError> {
-        data_hygiene::set_kind(&self.0, id, note).map(|entry| entry.id)
+    fn set_kind(&self, id: &str, note: bool) -> Result<(), CommandError> {
+        data_hygiene::set_kind(&self.0, id, note).map(|_| ())
     }
 
     fn analyze(&self, id: &str) -> Result<Transcript, CommandError> {

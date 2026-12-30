@@ -32,6 +32,10 @@ pub trait PageShell {
     /// `done` that closes the dialog; until then it shows "Working…". On
     /// cancel nothing runs.
     fn confirm(&self, confirm: Confirm, danger: bool, then: OnConfirm);
+    /// [`Self::confirm`], not red, that opens on Cancel: for what a stray
+    /// Enter must not do, though it deletes nothing by itself (what an
+    /// assistant may read, an entry that is kept for less time from then on).
+    fn confirm_carefully(&self, confirm: Confirm, then: OnConfirm);
     /// Opens another page (History's Settings button).
     fn navigate(&self, page: Page);
 }
@@ -301,14 +305,15 @@ fn change_kind(controller: &HistoryController, id: String, shell: &dyn PageShell
         return controller.set_kind(&id, note, || {});
     };
     let page = controller.downgrade();
-    shell.confirm(
-        question,
-        false,
-        Box::new(move |done| match page.upgrade() {
-            Some(page) => page.set_kind(&id, note, done),
-            None => done(),
-        }),
-    );
+    let then: OnConfirm = Box::new(move |done| match page.upgrade() {
+        Some(page) => page.set_kind(&id, note, done),
+        None => done(),
+    });
+    if question.deletes {
+        shell.confirm_carefully(question.confirm, then);
+    } else {
+        shell.confirm(question.confirm, false, then);
+    }
 }
 
 /// Wires the window's History page to `controller`: a fresh view (today's

@@ -504,22 +504,6 @@ fn a_dictation_is_made_a_note_and_a_note_a_dictation() {
     assert_eq!((m.total, m.busy), (3, None));
 }
 
-/// A note the user's other devices heard was deleted gets a new id.
-#[test]
-fn a_new_id_keeps_the_rows_state() {
-    let mut m = page(12).0.model();
-    m.toggle_select("fx00001");
-    m.toggle_select("fx00004");
-    m.toggle_expanded("fx00004");
-    m.playing = Some("fx00004".into());
-    m.kind_changed("fx00004", "new");
-    assert_eq!(m.selected, ids(&["fx00001", "new"]));
-    assert!(m.expanded.contains("new") && !m.expanded.contains("fx00004"));
-    assert_eq!(m.playing.as_deref(), Some("new"));
-    assert!(m.recording_size("new").is_some());
-    assert!(m.recording_size("fx00004").is_none());
-}
-
 /// Only a change that would lose something asks, and says what and when.
 #[test]
 fn a_change_of_kind_says_before_what_it_would_lose() {
@@ -547,7 +531,9 @@ fn a_change_of_kind_says_before_what_it_would_lose() {
     m.settings = keeping(settings.clone());
     let (to_note, question) = ask(&m, "fx00001", 0);
     let question = question.unwrap();
-    assert!(to_note);
+    // It opens on Cancel: audio is lost by it.
+    assert!(to_note && question.deletes);
+    let question = question.confirm;
     assert_eq!(
         (question.title.as_str(), question.confirm.as_str()),
         ("Make this a note?", "Make it a note")
@@ -559,6 +545,8 @@ fn a_change_of_kind_says_before_what_it_would_lose() {
     // One without a recording loses nothing.
     assert_eq!(ask(&m, "fx00003", 0), (true, None));
     let question = ask(&m, "fx00002", 0).1.unwrap();
+    assert!(question.deletes);
+    let question = question.confirm;
     assert_eq!(
         (question.title.as_str(), question.confirm.as_str()),
         ("Make this a dictation?", "Make it a dictation")
@@ -569,9 +557,23 @@ fn a_change_of_kind_says_before_what_it_would_lose() {
     );
     // Its time is over already.
     let question = ask(&m, "fx00002", 40).1.unwrap();
+    assert!(question.deletes);
+    let question = question.confirm;
     assert!(question.message.starts_with(
         "Your dictations are deleted after 30 days, and this one is older: it goes the next time you dictate or Scribe starts. "
     ));
+
+    // Only the backup: nothing is deleted here.
+    m.settings = keeping(AppSettings {
+        history_retention_days: None,
+        ..settings.clone()
+    });
+    let question = ask(&m, "fx00002", 0).1.unwrap();
+    assert!(!question.deletes);
+    assert_eq!(
+        question.confirm.message,
+        "It leaves your GitHub backup, which has no dictations."
+    );
 
     // Text and audio, each on its day.
     m.settings = keeping(AppSettings {
@@ -582,7 +584,7 @@ fn a_change_of_kind_says_before_what_it_would_lose() {
         ..settings
     });
     assert_eq!(
-        ask(&m, "fx00001", 10).1.unwrap().message,
+        ask(&m, "fx00001", 10).1.unwrap().confirm.message,
         "Your notes are deleted after 30 days, so this one goes on Jan 6, 2027. The audio of your notes is deleted after 7 days, and this recording is older: it goes the next time you dictate or Scribe starts."
     );
 }

@@ -308,9 +308,9 @@ fn the_page_runs_on_the_real_engine() {
         [Some(bytes), None, Some(bytes)]
     );
     // A dictation made a note takes its audio along, and back.
-    assert_eq!(page.set_kind(&first, true).unwrap(), first);
+    page.set_kind(&first, true).unwrap();
     assert_eq!(audio(), (2 * bytes, 2 * bytes));
-    assert_eq!(page.set_kind(&first, false).unwrap(), first);
+    page.set_kind(&first, false).unwrap();
     assert_eq!((total(), audio()), (entries, (3 * bytes, bytes)));
     assert!(first_clip.exists());
     assert_eq!(
