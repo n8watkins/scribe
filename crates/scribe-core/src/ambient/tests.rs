@@ -830,6 +830,38 @@ fn a_key_that_hangs_opens_nothing_on_a_sleeping_pc() {
     bench.core().shutdown();
 }
 
+/// A Scribe that can't be told of the lock does not listen at all.
+#[test]
+fn without_the_pcs_word_it_does_not_listen() {
+    struct Silent;
+
+    impl Pc for Silent {
+        fn is_locked(&self) -> bool {
+            false
+        }
+
+        fn watch(&self, _: Tell) -> Result<Box<dyn Send>, String> {
+            Err("no window".into())
+        }
+    }
+
+    let bench = Bench::new();
+    turn_on(&bench);
+    let core = bench.core();
+    core.shutdown();
+    let opened = bench.room.opened();
+    let mut devices = bench.room.devices();
+    devices.pc = Arc::new(Silent);
+    let core = &TestCore::with_note_sync_in(bench.test.dir, NoteSyncWorker::spawn).core;
+    core.listening().start_with(core, devices);
+    until("it gave up", || !core.backend().reports().listened_to());
+    until("the microphone is closed", || !bench.room.is_open());
+    // It was on: the engine opened it before the PC was asked.
+    assert!(bench.room.opened() <= opened + 1);
+    assert!(core.listening().status().is_none());
+    core.shutdown();
+}
+
 /// Only when Settings leaves the choice to Windows.
 #[test]
 fn a_new_default_microphone_is_taken_when_it_is_the_one_in_use() {

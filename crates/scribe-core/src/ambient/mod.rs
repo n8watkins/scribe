@@ -44,7 +44,11 @@ use scribe_ambient::{
 };
 
 pub(crate) use self::app::Devices;
-use self::{app::Scribe, pc::Pc, reports::Report};
+use self::{
+    app::Scribe,
+    pc::{Following, Pc},
+    reports::Report,
+};
 use crate::{backend::BackendState, core::Core, host::Host, paths::Paths, settings::AppSettings};
 
 /// Set to true by the pull request that brings the Timeline and Listening
@@ -280,8 +284,7 @@ struct Work {
 
 impl Work {
     fn run(self) {
-        let away = self.devices.pc.is_locked().then_some(Away::Locked);
-        let (engine, app) = match self.open(away) {
+        let (engine, app, following) = match self.open() {
             Ok(open) => open,
             Err(error) => {
                 log::error!("All-day listening can't open: {error}");
@@ -294,17 +297,6 @@ impl Work {
                 return;
             }
         };
-        let backend = self.backend.clone();
-        let follows_default = move || {
-            let settings = backend.db().and_then(|db| db.get_settings());
-            settings.is_ok_and(|settings| settings.selected_mic_id.is_none())
-        };
-        // Before anybody can turn it on: it must not go on listening on a
-        // locked PC.
-        let following = pc::follow(self.devices.pc.as_ref(), &engine, away, follows_default);
-        if let Err(error) = &following {
-            log::error!("All-day listening can't follow the PC: {error}");
-        }
         *lock(&self.engine) = Some(Arc::clone(&engine));
         let orders = {
             let (engine, orders) = (Arc::clone(&engine), self.orders);
@@ -337,7 +329,9 @@ impl Work {
         }
     }
 
-    fn open(&self, away: Option<Away>) -> Result<(Arc<Running>, Arc<Scribe>), String> {
+    fn open(&self) -> Result<(Arc<Running>, Arc<Scribe>, Following), String> {
+        let pc = self.devices.pc.as_ref();
+        let away = pc.is_locked().then_some(Away::Locked);
         let voice_detector = (self.devices.load_voice_detector)()?;
         // Of a phrase that was being transcribed in a crash.
         let _ = fs::remove_file(self.folder.join(app::PHRASE_FILE));
@@ -359,7 +353,15 @@ impl Work {
             away,
         };
         let engine = Running::start(parts, on_a_thread()).map_err(|error| error.to_string())?;
-        Ok((Arc::new(engine), app))
+        let engine = Arc::new(engine);
+        let backend = self.backend.clone();
+        let follows_default = move || {
+            let settings = backend.db().and_then(|db| db.get_settings());
+            settings.is_ok_and(|settings| settings.selected_mic_id.is_none())
+        };
+        // Without it a locked PC would be listened to, so it is not open.
+        let following = pc::follow(pc, &engine, away, follows_default)?;
+        Ok((engine, app, following))
     }
 }
 
