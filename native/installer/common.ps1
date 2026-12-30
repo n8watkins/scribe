@@ -60,10 +60,20 @@ function Stop-Scribe {
 # run should never show fails the check instead of hanging the job.
 function Run-Wait([string] $file, [string] $arguments, [int] $TimeoutSec = 300) {
   Write-Host "  run: $file $arguments"
+  Remove-Item -LiteralPath (Join-Path $env:TEMP "scribe-setup-failed.txt") -Force -ErrorAction SilentlyContinue
   $process = Start-Process $file -ArgumentList $arguments -PassThru
   if (-not $process.WaitForExit($TimeoutSec * 1000)) {
     $process | Stop-Process -Force -ErrorAction SilentlyContinue
     return -1
+  }
+  # A native setup that fails leaves a note (.onInstFailed in hooks.nsh).
+  if ($process.ExitCode -ne 0 -and $file -like "*-setup.exe") {
+    $why = Join-Path $env:TEMP "scribe-setup-failed.txt"
+    if (Test-Path -LiteralPath $why) {
+      Get-Content -LiteralPath $why | ForEach-Object { Note "the setup's own note: $_" }
+    } else {
+      Note "the setup left no note: it ended before its first section, or it is an older one"
+    }
   }
   return $process.ExitCode
 }

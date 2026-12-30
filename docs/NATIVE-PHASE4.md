@@ -33,7 +33,7 @@ The owner said "gate ok" on 2026-12-09 (`docs/NATIVE-PHASE3.md`, "The gates for 
 - **The old engine files go, by name only.**
   The installer does not own `$INSTDIR\bin`, whatever the spike's rule says (`docs/BUNDLE-BRIDGE.md`): the folder page and `/D=` take any folder (typing one does not add `\Scribe`), and `SCRIBE_ADOPT_OLD_INSTALL_DIR` can bring such a folder back, so Scribe can live in `D:\Apps` beside other tools that keep `D:\Apps\bin`.
   So `native/installer/hooks.nsh` names every file a Scribe build has shipped under `bin\windows` (the ten engine files, and `README.md`, the only one retired), and never deletes or stops anything by folder:
-  - PREINSTALL stops the app (the template's own check, run early) and every engine exe by its full path in `bin\windows`, then sets each old file aside under a second name (`Scribe.exe.scribe-old`).
+  - PREINSTALL stops the app (by process, not with the template's own check) and every engine exe by its full path in `bin\windows`, then sets each old file aside under a second name (`Scribe.exe.scribe-old`).
   - POSTINSTALL, once this build's files are written, deletes the files set aside and the retired ones (`README.md`).
   - A real uninstall deletes every listed file, then `bin\windows`, `bin` and the install folder, each only if that leaves it empty (`RMDir` without `/r`).
   - Each step does nothing when `$INSTDIR` is empty or a drive root.
@@ -46,6 +46,9 @@ The owner said "gate ok" on 2026-12-09 (`docs/NATIVE-PHASE3.md`, "The gates for 
   If it stays held, or a new file cannot be written, every old file gets its name back, the Installed apps entry stays as it was, the setup ends with exit code 2 and the Scribe its updater closed is started again (`native/installer/hooks.nsh`, "ALL OR NOTHING").
   Scribe then says the update did not finish, and it can be installed again from General.
   A setup with its window open says what it waits for, then offers Retry and Cancel; a silent or passive one never asks.
+  A program that has `Scribe.exe` open but lets it be renamed holds nothing up: Windows itself and Explorer do that for a few milliseconds now and then.
+  The template's check for a running app ended the setup at once when it met one it could not close, so before the files are set aside the native setup closes Scribe itself, by process, and nothing else.
+  A setup that failed leaves `%TEMP%\scribe-setup-failed.txt`: the step it reached, the file that was held and the programs that had `Scribe.exe` open.
   The MSI has none of this: Windows Installer handles files in use itself.
   The "held files" scenario of `.github/scripts/updater/native.ps1` proves it.
 - **`scribe-mcp.exe` ships beside `Scribe.exe`.**
