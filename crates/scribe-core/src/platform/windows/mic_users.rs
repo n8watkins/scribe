@@ -478,7 +478,10 @@ mod tests {
         until(&users, &[]);
 
         drop(watch);
-        assert!(users.recv_timeout(PATIENCE).is_err(), "nobody is told");
+        // A second word of the last change may still be in line. After it the
+        // thread is gone, and with it who could tell more.
+        assert!(users.try_iter().all(|users| users.is_empty()));
+        assert_eq!(users.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
