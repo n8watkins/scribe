@@ -1,6 +1,6 @@
 //! The sound side of all-day listening: a microphone's stream becomes saved
 //! phrases. The plan is in `docs/ROADMAP.md`, under "Listening on Windows".
-//! Nothing calls this crate yet.
+//! `scribe-ambient` joins it with the database.
 //!
 //! ```text
 //! Input (microphone.rs) -> Listener -> 16 kHz (resample.rs)
@@ -37,7 +37,7 @@ pub use input::{Input, InputError, OpenInput, Sink};
 pub use listener::{Event, Gap, Listener, Reason, State};
 pub use opus_file::{read_phrase, For, Sound};
 pub use phrase::{recover, EndedBy, Phrase};
-pub use service::Service;
+pub use service::{Service, ServiceError};
 pub use time::{Clock, Now, SystemClock, Time};
 
 /// Samples a second, everywhere behind the resampler.
