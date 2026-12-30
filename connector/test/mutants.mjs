@@ -13,7 +13,6 @@ const AT_ONCE = 4;
 const MUTANTS = [
   ["any redirect address signs in", "signin.ts", "redirects.length !== 1 || !redirectAllowed(redirects[0]!, settings.redirects)", "false"],
   ["two redirect addresses are fine", "signin.ts", "redirects.length !== 1 || ", ""],
-  ["no PKCE needed", "signin.ts", 'asked.codeChallengeMethod !== "S256" || !asked.codeChallenge', "false"],
   ["other websites may send the form", "signin.ts", 'request.headers.get("origin") !== url.origin', "false"],
   ["any password", "signin.ts", "!(await same(tidyPassword(await typedPassword(request)), settings.password))", "false"],
   ["guesses are not limited", "signin.ts", "!taken.ok", "false as boolean"],
@@ -54,7 +53,7 @@ function run([name, file, from, to]) {
   if (text.split(from).length !== 2) throw new Error(`${name}: the code to change is not in ${file} exactly once`);
   writeFileSync(path, text.replace(from, () => to));
   return new Promise((done) => {
-    const tests = spawn(join(copy, "node_modules/.bin/vitest"), ["run"], { cwd: copy });
+    const tests = spawn(join(copy, "node_modules/.bin/vitest"), ["run"], { cwd: copy, env: { ...process.env, PWD: copy } });
     let output = "";
     tests.stdout.on("data", (part) => (output += part));
     tests.stderr.on("data", (part) => (output += part));

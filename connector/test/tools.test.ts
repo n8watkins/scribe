@@ -207,6 +207,20 @@ describe("when the notes can't be read", () => {
   });
 });
 
+it("logs only the kind of an error that nobody expected", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const { access_token } = await signedIn(run());
+  const app = run({
+    openStore: () => {
+      throw new RangeError("Buy oat milk.");
+    },
+  });
+  const response = await ask(app, access_token, "tools/list");
+  expect(response.status).toBe(500);
+  expect(await response.text()).not.toContain("milk");
+  expect(logged.mock.calls).toEqual([["request failed", "RangeError"]]);
+});
+
 describe("the protocol", () => {
   it("works with the official client, in its old and its new version", async () => {
     const { app, key } = await open(new MemoryStore(NOTES));

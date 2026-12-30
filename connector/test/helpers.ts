@@ -15,11 +15,11 @@ export function entry(id: string, day: string, time: string, text: string, more:
   return { id, rev: 1, kind: "note", madeMs: Date.parse(`${day}T${time}:00Z`), day, time, text, summary: null, device: "pc", savedBy: null, ...more };
 }
 
-type Options = { store?: NoteStore; settings?: Partial<Record<"CONNECTOR_PASSWORD" | "SHARE_DICTATIONS" | "EXTRA_REDIRECT_URIS", string>> };
+type Options = { store?: NoteStore; openStore?: () => NoteStore; settings?: Partial<Record<"CONNECTOR_PASSWORD" | "SHARE_DICTATIONS" | "EXTRA_REDIRECT_URIS", string>> };
 
 /** The connector as a function, with settings and notes of the test's own. */
-export function run({ store = new MemoryStore([]), settings = {} }: Options = {}) {
-  const worker = connector(() => store);
+export function run({ store = new MemoryStore([]), openStore = () => store, settings = {} }: Options = {}) {
+  const worker = connector(openStore);
   const own = { ...env, CONNECTOR_PASSWORD: PASSWORD, ...settings } as Env;
   return async (path: string, init: RequestInit = {}): Promise<Response> => {
     const ctx = createExecutionContext();

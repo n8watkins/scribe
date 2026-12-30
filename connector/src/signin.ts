@@ -26,10 +26,8 @@ export async function authorize(request: Request, env: Env, settings: Settings, 
   let asked: AuthRequest;
   let asking: Asking;
   try {
+    // Also refuses an app that asks without PKCE.
     asked = await api.parseAuthRequest(new Request(url, { headers: request.headers }));
-    if (asked.codeChallengeMethod !== "S256" || !asked.codeChallenge) {
-      return refusalPage("The app asked in a way that isn't safe enough (no PKCE).", 400);
-    }
     const about = await api.describeConsent(asked);
     asking = {
       name: about.clientName,

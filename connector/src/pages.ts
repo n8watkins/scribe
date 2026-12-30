@@ -80,7 +80,7 @@ export function signInPage(asking: Asking, problem: string | null, status = 200)
 <p>Continue only if you just started this yourself.</p>
 ${problem ? `<p class="bad" role="alert">${escape(problem)}</p>` : ""}
 <form method="post"><label for="password">Connector password</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus maxlength="300"><button>Allow and sign in</button></form>
-<p class="soft">It can't change or delete anything. To stop it, close this page.</p>`,
+<p class="soft">It can't change or delete anything. To say no, close this page.</p>`,
     status,
     [asking.redirectOrigin],
   );
