@@ -623,6 +623,9 @@ fn it_listens_beside_dictation_and_closes_with_scribe() {
         bench.room.transcribed.load(Ordering::SeqCst) == 1
     });
     bench.dictate(Intent::Toggle, "Dictated.", |_| {
+        // The microphone sent nothing while this began. The listener takes
+        // up to two seconds of sound to see that it is later than it counted.
+        bench.room.sounds(false, 2.0);
         bench.room.sounds(true, 1.0);
     });
     until("the dictation is there", || {

@@ -52,9 +52,10 @@ const SAME_CALL: Duration = Duration::from_secs(3);
 /// has it, give or take this. So a wrong clock never costs a whole day.
 const SINCE_LAST_LOOK: Duration = Duration::from_secs(60);
 /// The erased time ends this long before Scribe's own voice does: the next
-/// phrase reaches back over the cut there by 0.2 seconds, and it may be the
-/// answer. What was said up to the cut is a phrase that goes as a whole.
-const VOICE_IS_OVER: Duration = Duration::from_millis(250);
+/// phrase reaches back over the cut there by 0.2 seconds, sound comes in a
+/// little late (more so over Bluetooth), and it may be the answer. What was
+/// said up to the cut is a phrase that goes as a whole.
+const VOICE_IS_OVER: Duration = Duration::from_millis(500);
 /// It takes a few seconds. One that never ended must not erase the evening.
 const LONGEST_PROMPT: Duration = Duration::from_secs(30);
 
@@ -898,8 +899,9 @@ mod tests {
         questions.prompt_ends(at(1206).time);
         assert_eq!(fates(&questions), [Fate::Erase, Fate::Erase]);
         assert!(questions.holds(ms(1205), ms(1206)));
-        // The next phrase reaches back over the cut a little.
-        assert!(!questions.holds(ms(1206) - 200, ms(1208)));
+        // The next phrase reaches back over the cut a little, and its sound
+        // may have come in late.
+        assert!(!questions.holds(ms(1206) - 200 - 250, ms(1208)));
         let ends: Vec<_> = questions.held.iter().map(|held| held.voice).collect();
         assert_eq!(ends, [Some(at(1202).time), Some(at(1206).time)]);
         // One that never ended.
