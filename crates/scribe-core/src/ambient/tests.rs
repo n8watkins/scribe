@@ -3,6 +3,7 @@
 //! engine are made up.
 
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     sync::atomic::AtomicUsize,
     time::Instant,
@@ -660,6 +661,14 @@ fn turn_on(bench: &Bench) {
     until("the microphone is open", || bench.room.is_open());
 }
 
+/// Into the log of a run that passes too, where `println!` is kept back: how
+/// long sleep has to wait is a number to watch.
+fn measured(what: &str, took: Duration) {
+    let mut log = std::io::stderr();
+    let _ = writeln!(log, "measured: {what} after {took:?}");
+    assert!(took < Duration::from_secs(1), "{what}: {took:?}");
+}
+
 /// Long enough for what must not happen to have happened.
 fn a_moment() {
     thread::sleep(Duration::from_millis(400));
@@ -766,8 +775,7 @@ fn sleep_and_the_lock_wait_for_no_order() {
     room.tell(PcEvent::Sleeps);
     let took = from.elapsed();
     assert!(!room.is_open());
-    println!("ready for sleep after {took:?}, behind a slow order");
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    measured("ready for sleep, behind a slow order,", took);
     room.tell(PcEvent::Woke);
     until("it is open again", || room.is_open());
     room.tell(PcEvent::Locked);
@@ -801,9 +809,7 @@ fn a_key_that_hangs_opens_nothing_on_a_sleeping_pc() {
         let from = Instant::now();
         scope.spawn(|| room.tell(PcEvent::Sleeps));
         until("it is closed", || !room.is_open());
-        let took = from.elapsed();
-        println!("closed after {took:?}, with the database held");
-        assert!(took < Duration::from_secs(1), "{took:?}");
+        measured("closed, with the database held,", from.elapsed());
         writer.execute_batch("COMMIT").unwrap();
     });
     room.tell(PcEvent::Woke);
@@ -954,8 +960,9 @@ fn windows_messages_close_the_microphone_and_open_it_again() {
 
     let from = Instant::now();
     send(WM_POWERBROADCAST, PBT_APMSUSPEND);
-    println!("Windows may sleep after {:?}", from.elapsed());
+    let took = from.elapsed();
     assert!(!bench.room.is_open(), "closed when Windows goes on");
+    measured("Windows may sleep", took);
     send(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
     send(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
     until("it is open again", || bench.room.is_open());

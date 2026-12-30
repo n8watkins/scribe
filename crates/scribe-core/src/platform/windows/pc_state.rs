@@ -420,7 +420,10 @@ impl IMMNotificationClient_Impl for DefaultMicrophone_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::{
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
     use windows::Win32::{
         Media::Audio::{eCommunications, eRender},
         UI::WindowsAndMessaging::{IsWindow, IsWindowVisible, SendMessageW},
@@ -437,6 +440,15 @@ mod tests {
         };
         let watch = Watch::start(Arc::clone(&tell)).unwrap();
         let window = HWND(watch.window() as *mut _);
+        // Asked to tell of the screen, Windows tells at once how it is now. That
+        // comes first here, or it would come between two of the messages below.
+        // (A dimmed screen is told of too, but not passed on.)
+        let from = Instant::now();
+        let is_screen = |event: &PcEvent| matches!(event, PcEvent::ScreenOn | PcEvent::ScreenOff);
+        while !told.lock().unwrap().iter().any(is_screen) && from.elapsed() < Duration::from_secs(5)
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
         let send = |message, what: u32, about: isize| {
             told.lock().unwrap().clear();
             // SAFETY: the window is there, and `about` points at a setting
