@@ -11,8 +11,7 @@
 #      the header paused, away and asking, each in words; the other ways to
 #      pause behind the arrow; new words for a phrase; the search over all
 #      days; "Delete the last 10 minutes?" with Cancel first, from the button
-#      and as the key asks it, and History's copy only after Undo; the
-#      settings search;
+#      and as the key asks it, and History's copy only after Undo;
 #   K  every control named, and the Tab order there and back;
 #   P  nothing that was said in any log of the run;
 #   M  memory: the page open, reopened five times, left, and the window
@@ -413,18 +412,9 @@ function Run-Proofs {
     }) "" "K"
   }
 
-  Try-Check "H" "search" "The settings search finds the page by what it does" {
-    $ways = [ordered]@{}
-    foreach ($word in @("timeline", "listening")) {
-      Open-Page $h "Home"
-      Press K @("Ctrl"); Type-Keys $word; Start-Sleep -Milliseconds 800
-      $first = "$(Find-All $h "ListItem" | Select-Object -First 1 | ForEach-Object { $_.Current.Name })"
-      Press Enter; Start-Sleep -Milliseconds 500
-      $title = Page-Title $h
-      $ways["'$word' and Enter open it"] = @(($title -eq "Timeline"), "the first result: '$first'; the page: '$title'")
-    }
-    Check-All "search" "The settings search finds the page by what it does" $ways
-  }
+  # The settings search finds no unfinished page, in a test copy either
+  # (settings_search.rs). When users get the page it needs its entries there
+  # and a check here, as assistants.ps1 has.
   Stop-Shell
 
   Try-Check "M" "memory" "Memory: the Timeline open, after reopening it five times, on another page, the window closed" {

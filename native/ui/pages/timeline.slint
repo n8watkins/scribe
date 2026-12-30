@@ -12,7 +12,7 @@
 // the dialog for new words and "Delete the last 10 minutes?" cover the whole
 // window, so the frame draws them (`PageOverlays` in `host.slint`).
 import {
-    Theme, Icon, IconName, Label, WrapLabel, FocusRing, Tip, Pressable, FocusReturn, Button, ButtonKind,
+    Theme, Icon, IconName, Label, WrapLabel, FocusRing, FieldRing, Tip, Pressable, FocusReturn, Button, ButtonKind,
     IconButton, TextButton, Checkbox, TextField, Editor, SearchField, DateFilter, Day, Badge, BadgeKind, Kbd,
     InlineNotice, NoticeKind, CardFace, ScrollArea,
 } from "../kit/kit.slint";
@@ -92,8 +92,8 @@ export global TimelineData {
     in property <string> cut;
     // "2 phrases", "" with none ticked.
     in property <string> ticked;
-    // The row to bring into view.
-    in property <string> reveal;
+    // The row to bring into view, "" once it is.
+    in-out property <string> reveal;
     // The open menu, and the button it belongs to in the window.
     in property <bool> menu-open;
     in property <string> menu-label;
@@ -803,17 +803,26 @@ component ListLine {
     // list shows it.
     callback reached();
     property <bool> wanted: TimelineData.reveal != "" && TimelineData.reveal == root.entry.id;
-    changed wanted => {
-        if root.wanted {
-            root.reached();
-        }
-    }
     min-height: layout.preferred-height;
     preferred-height: self.min-height;
     max-height: self.min-height;
     layout := VerticalLayout {
         // 6 px between a box and the next.
         padding-bottom: root.entry.last ? 6px : 0px;
+        // A timer and no `changed wanted`: a row that is made after it was
+        // asked for is wanted from the start, and that is no change.
+        if root.wanted: Rectangle {
+            height: 0px;
+            Timer {
+                interval: 1ms;
+                triggered => {
+                    self.running = false;
+                    root.reached();
+                    // Once: the row may be made again under who reads on.
+                    TimelineData.reveal = "";
+                }
+            }
+        }
         if root.entry.kind == TimelineKind.conversation: ConversationRow {
             entry: root.entry;
             reached => { root.reached(); }
@@ -1128,13 +1137,24 @@ component Header inherits Panel {
                 }
             }
         }
-        SearchField {
+        Rectangle {
             horizontal-stretch: 1;
-            placeholder: "Search all days";
-            label: "Search all days";
-            text <=> TimelineData.query;
-            edited(text) => {
-                TimelineData.search(text);
+            // The kit's field shows no focus of its own unless it is boxed.
+            FieldRing {
+                width: 100%;
+                height: 100%;
+                shown: field.has-focus;
+            }
+            HorizontalLayout {
+                field := SearchField {
+                    horizontal-stretch: 1;
+                    placeholder: "Search all days";
+                    label: "Search all days";
+                    text <=> TimelineData.query;
+                    edited(text) => {
+                        TimelineData.search(text);
+                    }
+                }
             }
         }
     }
@@ -1281,6 +1301,35 @@ export component TimelinePage {
     }
 }
 
+// Words over the choices after them.
+component MenuHeading {
+    in property <TimelineMenuItem> item;
+    property <length> rule: root.item.rule ? 11px : 0px;
+    min-width: self.preferred-width;
+    preferred-width: 18px + words.preferred-width;
+    min-height: root.rule + 10px + words.height;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    accessible-role: text;
+    accessible-label: root.item.text;
+    if root.item.rule: Rectangle {
+        x: 5px;
+        y: 5px;
+        width: root.width - 10px;
+        height: Theme.hairline;
+        background: Theme.line(0.16);
+    }
+    words := Label {
+        x: 9px;
+        y: root.rule + 5px;
+        text: root.item.text;
+        font-size: Theme.text-button;
+        color: Theme.p.text-muted;
+    }
+}
+
+// A choice. The role is on the line itself, around what takes the focus: a
+// screen reader reads out the nearest one, which would be the whole menu.
 component MenuLine {
     in property <TimelineMenuItem> item;
     in property <bool> wanted;
@@ -1292,16 +1341,10 @@ component MenuLine {
     min-height: root.rule + 10px + words.height + (root.item.note != "" ? note.height : 0px);
     preferred-height: self.min-height;
     max-height: self.min-height;
-    if root.item.heading: Rectangle {
-        accessible-role: text;
-        accessible-label: root.item.text;
-    }
-    if !root.item.heading: Rectangle {
-        accessible-role: button;
-        accessible-label: root.item.text;
-        accessible-description: root.item.note;
-        accessible-action-default => { press.activate(true); }
-    }
+    accessible-role: button;
+    accessible-label: root.item.text;
+    accessible-description: root.item.note;
+    accessible-action-default => { press.activate(true); }
     init => {
         if root.wanted {
             press.focus-now();
@@ -1323,7 +1366,6 @@ component MenuLine {
         y: root.rule;
         width: 100%;
         height: root.height - root.rule;
-        enabled: !root.item.heading;
         tab-stop: false;
         clicked => {
             root.chosen();
@@ -1335,14 +1377,14 @@ component MenuLine {
         }
         Rectangle {
             border-radius: Theme.radius-compact;
-            background: root.item.heading || !(press.hovered || press.has-focus) ? transparent : root.item.danger ? Theme.red(0.12) : Theme.p.accent-ring;
+            background: !(press.hovered || press.has-focus) ? transparent : root.item.danger ? Theme.red(0.12) : Theme.p.accent-ring;
         }
         words := Label {
             x: 9px + (root.item.indent ? 9px : 0px);
             y: 5px;
             text: root.item.text;
-            font-size: root.item.heading ? Theme.text-button : Theme.text-small;
-            color: root.item.danger ? Theme.p.danger : root.item.heading ? Theme.p.text-muted : Theme.p.text;
+            font-size: Theme.text-small;
+            color: root.item.danger ? Theme.p.danger : Theme.p.text;
         }
         note := Label {
             visible: root.item.note != "";
@@ -1436,14 +1478,19 @@ export component TimelineMenu {
             TouchArea { }
             items := VerticalLayout {
                 padding: 5px + Theme.hairline;
-                for item[i] in TimelineData.menu: MenuLine {
-                    item: item;
-                    wanted: root.at == i;
-                    chosen => {
-                        TimelineData.choose(i);
+                for item[i] in TimelineData.menu: VerticalLayout {
+                    if item.heading: MenuHeading {
+                        item: item;
                     }
-                    taken => {
-                        root.at = i;
+                    if !item.heading: MenuLine {
+                        item: item;
+                        wanted: root.at == i;
+                        chosen => {
+                            TimelineData.choose(i);
+                        }
+                        taken => {
+                            root.at = i;
+                        }
                     }
                 }
             }
@@ -1739,14 +1786,14 @@ export component TimelineDeleteLast inherits TimelineDialog {
                 width: 100%;
                 height: 34px;
                 enabled: root.heard-any;
+                accessible-role: button;
+                accessible-label: "Show what was heard";
+                accessible-expanded: TimelineData.last-shown;
+                accessible-action-default => { show.activate(true); }
                 clicked => {
                     TimelineData.show-said(!TimelineData.last-shown);
                 }
                 Rectangle {
-                    accessible-role: button;
-                    accessible-label: "Show what was heard";
-                    accessible-expanded: TimelineData.last-shown;
-                    accessible-action-default => { show.activate(true); }
                     Icon {
                         x: 9px + Theme.hairline;
                         y: (parent.height - self.height) / 2;

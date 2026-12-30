@@ -395,27 +395,32 @@ fn the_timeline_works_on_the_fixture_engine() {
     pump(&main);
     main.timeline().unwrap().open_found("p4059");
     pump(&main);
-    pump(&main);
+    // The look makes the rows, as drawing the window does.
     let list = with_role(&ui, "Timeline of Mon, Dec 28", AccessibleRole::List).unwrap();
+    pump(&main);
     let (top, bottom) = (
         list.absolute_position().y,
         list.absolute_position().y + list.size().height,
     );
-    let shown = ui
+    let rows: Vec<(String, f32, f32)> = ui
         .root_element()
         .query_descendants()
         .match_accessible_role(AccessibleRole::ListItem)
         .find_all()
         .into_iter()
-        .filter(|e| {
-            e.accessible_label()
-                .is_some_and(|l| l.starts_with("2:28:45"))
-        })
-        .any(|e| {
+        .map(|e| {
             let y = e.absolute_position().y;
-            y >= top - 1.0 && y + e.size().height <= bottom + 1.0
-        });
-    assert!(shown, "the found line is not in view");
+            let label = e.accessible_label().unwrap_or_default();
+            (label.to_string(), y, y + e.size().height)
+        })
+        .collect();
+    assert!(
+        rows.iter().any(|(label, from, to)| {
+            label.starts_with("2:28:45") && *from >= top - 1.0 && *to <= bottom + 1.0
+        }),
+        "the found line is not in view, {top} to {bottom}: {rows:?}, asked for {:?}",
+        data.get_reveal()
+    );
     ui.window()
         .set_size(slint::LogicalSize::new(1120.0, 2600.0));
 
