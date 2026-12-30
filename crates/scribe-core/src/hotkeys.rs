@@ -3794,7 +3794,9 @@ mod tests {
     /// nothing and announces nothing.
     #[test]
     fn a_reset_registers_and_stores_the_defaults_or_rolls_back() {
-        let defaults = AppSettings::default().hotkeys;
+        // On Windows a reset gives Paste last audio and note their keys too.
+        let mut defaults = AppSettings::default().hotkeys;
+        give_new_keys(&mut defaults, false);
 
         // A refused save first: the working set comes back.
         let test = keyed_engine();
