@@ -71,8 +71,7 @@ fn a_dark_screen_asks_and_only_the_two_words_answer() {
     bench.room.sounds(false, 2.5);
     engine.prompt_ends();
     drop(engine);
-    // A microphone never stops sending sound.
-    bench.room.sounds(false, 0.5);
+    a_moment();
     assert_eq!(bench.room.transcribed.load(Ordering::SeqCst), 0);
     assert!(bench.heard().is_empty());
     *lock(&bench.room.says) = None;

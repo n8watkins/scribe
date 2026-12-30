@@ -39,7 +39,8 @@ const RATE: usize = 16_000;
 /// A room with a microphone of its own for listening.
 #[derive(Default)]
 struct Room {
-    open: Mutex<Option<Sink>>,
+    /// Who hears it, and up to when it was heard.
+    open: Mutex<Option<(Sink, Instant)>>,
     /// How often the microphone was opened, a detector was loaded and a
     /// phrase was transcribed.
     opened: AtomicUsize,
@@ -131,7 +132,7 @@ impl Drop for Closer {
 impl Input for RoomMicrophone {
     fn open(&mut self, sink: Sink) -> Result<OpenInput, InputError> {
         self.0.opened.fetch_add(1, Ordering::SeqCst);
-        *lock(&self.0.open) = Some(sink);
+        *lock(&self.0.open) = Some((sink, Instant::now()));
         Ok(OpenInput {
             rate: RATE as u32,
             stream: Box::new(Closer(Arc::clone(&self.0))),
@@ -235,18 +236,32 @@ impl Room {
         lock(&self.open).is_some()
     }
 
-    /// Sound in the room, as long as it takes.
+    /// Sound in the room, as long as it takes. It was quiet since the last.
     fn sounds(&self, loud: bool, seconds: f64) {
-        let level = if loud { 0.3 } else { 0.001 };
-        for piece in 0..(seconds * 100.0) as usize {
-            let sound = (0..RATE / 100)
-                .map(|at| if (at + piece) % 2 == 0 { level } else { -level })
-                .collect();
-            let sink = lock(&self.open).clone();
-            if let Some(sink) = sink {
-                sink.sound(sound, Duration::ZERO);
-            }
+        self.is_heard(false);
+        let over = Instant::now() + Duration::from_secs_f64(seconds);
+        while Instant::now() < over {
             thread::sleep(Duration::from_millis(10));
+            self.is_heard(loud);
+        }
+    }
+
+    /// Everything up to now, however long a sleep took: a microphone that
+    /// falls behind the clock has lost sound, and that ends a phrase.
+    fn is_heard(&self, loud: bool) {
+        const PIECE: Duration = Duration::from_millis(10);
+        let level = if loud { 0.3 } else { 0.001 };
+        let now = Instant::now();
+        loop {
+            let (sink, until) = match &mut *lock(&self.open) {
+                Some((sink, until)) if *until + PIECE <= now => {
+                    *until += PIECE;
+                    (sink.clone(), *until)
+                }
+                _ => return,
+            };
+            let sound = (0..RATE / 100).map(|at| if at % 2 == 0 { level } else { -level });
+            sink.sound(sound.collect(), until.elapsed());
         }
     }
 }
@@ -623,9 +638,6 @@ fn it_listens_beside_dictation_and_closes_with_scribe() {
         bench.room.transcribed.load(Ordering::SeqCst) == 1
     });
     bench.dictate(Intent::Toggle, "Dictated.", |_| {
-        // The microphone sent nothing while this began. The listener takes
-        // up to two seconds of sound to see that it is later than it counted.
-        bench.room.sounds(false, 2.0);
         bench.room.sounds(true, 1.0);
     });
     until("the dictation is there", || {

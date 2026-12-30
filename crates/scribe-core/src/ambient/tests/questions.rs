@@ -257,7 +257,8 @@ fn a_yes_keeps_what_was_held_once_and_in_order() {
     // The end of the call changes nothing.
     let opened = bench.room.opened();
     bench.room.app_closes("Talk");
-    thread::sleep(Duration::from_secs(4));
+    // One that sends nothing for three seconds would be opened again.
+    bench.room.sounds(false, 4.0);
     assert_eq!((bench.heard(), bench.room.opened()), (heard, opened));
     bench.core().shutdown();
 }

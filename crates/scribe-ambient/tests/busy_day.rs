@@ -236,6 +236,8 @@ impl Day {
         assert_eq!(asked.is_some(), heard && self.recording().is_none());
         if let Some(asked) = asked {
             if self.roll(2) == 0 {
+                // One of a moment ago may never have ended.
+                self.world.engine().prompt_ends();
                 let begun = self.world.now();
                 assert!(self.world.engine().prompt_begins(asked));
                 let of_the_prompt = self.world.say(2.0);
