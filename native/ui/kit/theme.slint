@@ -417,6 +417,10 @@ export global Theme {
         : name == ThemeName.custom ? Presets.custom(custom)
         : Presets.midnight;
 
+    // All-day listening is on: the same blue in every theme, and the tray
+    // icon's (`src/tray_picture.rs`).
+    out property <color> listening: p.light ? #0891b2 : #22d3ee;
+
     // `rgba(var(--scribe-surface-rgb), alpha)`: the translucent inset of
     // rows, fields and panels.
     public pure function inset(alpha: float) -> color {

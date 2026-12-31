@@ -11,7 +11,10 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
-use scribe_core::error::CommandError;
+use scribe_core::{
+    ambient::shown::{Known, shown},
+    error::CommandError,
+};
 
 use super::engine::{
     About, Answer, Asked, Away, Conversation, ConversationId, Day, Deletion, DeletionId, Dictation,
@@ -19,8 +22,8 @@ use super::engine::{
     PhraseId, PhraseState, Problem, Reason, SavedAs, Silence, Source, Status, Stay, Stretch,
     StretchId, StretchKind, Time, Timeline, TimelineEngine, TitleBy,
 };
-use super::model::hours_west;
-use crate::pages::history::player::tone_wav;
+use super::model::{clock, hours_west, of_time};
+use crate::pages::history::{model::Zone, player::tone_wav};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -53,7 +56,8 @@ impl Scene {
     }
 }
 
-/// How listening is doing, by the name a proof gives it.
+/// How listening is doing, by the name a proof gives it: it listens since
+/// 2:50 PM, or does something else since 3:05 PM.
 pub fn now_named(name: &str) -> Option<Now> {
     let since = time(at(28, 15, 5, 0).to_utc());
     let (status, about) = match name {
@@ -71,6 +75,8 @@ pub fn now_named(name: &str) -> Option<Now> {
             (Status::Away(Away::Call), Some(About::Call { app }))
         }
         "guest" => (Status::Away(Away::Guest), Some(About::Guest)),
+        // Its question was put away.
+        "guest-later" => (Status::Away(Away::Guest), None),
         "still-here" => (
             Status::Listening,
             Some(About::StillThere { by_voice: true }),
@@ -79,14 +85,30 @@ pub fn now_named(name: &str) -> Option<Now> {
             Status::Problem(Problem::NotHearing(Silence::NoMicrophone)),
             None,
         ),
+        // It hung while a guest check waited.
+        "stuck" => (Status::Problem(Problem::Stuck), Some(About::Guest)),
         "off" => (Status::Off, None),
         _ => return None,
     };
+    let known = Known {
+        status,
+        asked: about.as_ref(),
+        apps: match status {
+            Status::Away(Away::Call) => &["Discord".into()],
+            _ => &[],
+        },
+        since: Some(match status {
+            Status::Listening => time(at(28, 14, 50, 0).to_utc()),
+            _ => since,
+        }),
+        asks_when_away: false,
+    };
+    let zone = Zone::Fixed(hours_west(8));
     Some(Now {
         status: Some(status),
+        shown: Some(shown(&known, |at| clock(of_time(at, zone)))),
         question: about.map(|about| Asked { about, since }),
         behind: if name == "behind" { 4 } else { 0 },
-        asks_when_away: false,
         key: KEY.into(),
     })
 }
@@ -513,7 +535,9 @@ impl FixtureTimeline {
 
     /// Whether Scribe asks "Are you still here?".
     pub fn set_asks_when_away(&self, on: bool) {
-        lock(&self.state).now.asks_when_away = on;
+        if let Some(shown) = &mut lock(&self.state).now.shown {
+            shown.asks_when_away = on;
+        }
     }
 
     pub fn set_timeline(&self, timeline: Timeline) {
@@ -540,6 +564,15 @@ impl FixtureTimeline {
         });
         let said = phrase(id, conversation.unwrap_or(0), from, 3, text);
         state.timeline.phrases.push(said);
+    }
+
+    /// Somebody dictates now, for eight seconds.
+    pub fn dictate(&self, id: i64, text: &str) {
+        let mut state = lock(&self.state);
+        let from = state.time.with_timezone(&hours_west(8));
+        state.time += TimeDelta::seconds(8);
+        let said = dictation(id, SavedAs::Text, from, text);
+        state.timeline.dictations.push(said);
     }
 
     /// Undo comes too late from now on.
@@ -587,11 +620,9 @@ impl FixtureTimeline {
 
     fn listen(&self, call: &str, state: &str) -> Result<(), CommandError> {
         self.record(call.into())?;
-        let asks = lock(&self.state).now.asks_when_away;
-        self.set_now(Now {
-            asks_when_away: asks,
-            ..now_named(state).expect("a state")
-        });
+        let before = lock(&self.state).now.shown.clone();
+        self.set_now(now_named(state).expect("a state"));
+        self.set_asks_when_away(before.is_some_and(|shown| shown.asks_when_away));
         Ok(())
     }
 
