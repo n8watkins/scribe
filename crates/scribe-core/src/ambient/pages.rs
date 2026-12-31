@@ -22,8 +22,8 @@ use crate::{
 /// from the moment it is asked for this, not from when its window is up.
 pub const DELETE_LAST_ROUTE: &str = "timeline/delete-last-minutes";
 
-/// The route that opens the setup: for the key, which can do nothing else
-/// before the user went through it.
+/// The route that opens the setup: for a press of the key that was on its way
+/// while the setup was taken back.
 pub const SET_UP_ROUTE: &str = "listening/setup";
 
 /// Saves `text`, said at `said_at`, as a note in History and gives its id. It

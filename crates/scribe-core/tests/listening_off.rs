@@ -6,7 +6,6 @@
 use std::sync::Arc;
 
 use scribe_core::{
-    ambient::pages::SET_UP_ROUTE,
     backend::BackendState,
     core::{Core, CoreCell, CoreParts},
     data_hygiene::DataDirs,
@@ -118,8 +117,8 @@ fn without_listening(settings: &mut serde_json::Value) {
 /// Every setting is as it was, the user's keys are theirs, and of the new two
 /// one stays without a shortcut because its keys are taken. No engine opens: no
 /// thread, no folder, nothing for the shell to show, and so nothing that asks
-/// Windows about the lock, sleep or who has the microphone. The key only opens
-/// the setup.
+/// Windows about the lock, sleep or who has the microphone. The keys it lists
+/// are not registered, so other apps keep them.
 #[test]
 fn before_the_setup_an_update_changes_nothing() {
     // Such a thread would be seen.
@@ -201,8 +200,16 @@ fn before_the_setup_an_update_changes_nothing() {
         shortcut(HotkeyAction::DeleteLastMinutes),
         delete.unwrap_or_default()
     );
+    // Listed, but left to other apps until it is set up. (Ctrl+Alt+L is the
+    // user's own here.)
+    let row = listed
+        .iter()
+        .find(|row| row.action == HotkeyAction::DeleteLastMinutes);
+    let why = row.expect("it is listed").disabled_reason.as_deref();
+    assert_eq!(why, Some(hotkeys::LISTENING_NOT_SET_UP));
     let backspace = "Ctrl+Alt+Backspace".parse().unwrap();
-    assert_eq!(host.is_shortcut_registered(backspace), cfg!(windows));
+    assert!(!host.is_shortcut_registered(backspace));
+    assert!(host.is_shortcut_registered("Ctrl+Alt+L".parse().unwrap()));
 
     core.listening().start(&core);
     core.listening().someone_is_here();
@@ -220,9 +227,7 @@ fn before_the_setup_an_update_changes_nothing() {
     assert!(!host.calls().iter().any(opened), "no window by itself");
 
     core.listening().toggle();
-    let setup = HostCall::OpenDashboard(Some(SET_UP_ROUTE.into()));
-    assert_eq!(host.calls().iter().filter(|call| opened(call)).count(), 1);
-    assert!(host.calls().contains(&setup), "the key opens the setup");
+    assert!(!host.calls().iter().any(opened), "nothing to turn on");
     nothing_is_on();
     let after = core.backend().db().unwrap().get_settings().unwrap();
     assert_eq!(after, settings);

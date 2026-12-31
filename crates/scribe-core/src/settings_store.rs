@@ -229,7 +229,8 @@ fn apply_settings_change(
 /// real one; tests record the calls.
 trait SettingsEffects {
     fn apply_autostart(&self, enabled: bool) -> Result<(), CommandError>;
-    fn set_transform_enabled(&self, enabled: bool);
+    /// Which hotkeys have a use now ([`hotkeys::follow_uses`]).
+    fn follow_hotkey_uses(&self, settings: &AppSettings);
     fn replace_hotkeys(
         &self,
         previous: &HotkeySettings,
@@ -249,8 +250,8 @@ impl SettingsEffects for AppEffects<'_> {
         crate::autostart::apply(self.core.host().as_ref(), enabled)
     }
 
-    fn set_transform_enabled(&self, enabled: bool) {
-        hotkeys::set_transform_enabled(self.core, enabled);
+    fn follow_hotkey_uses(&self, settings: &AppSettings) {
+        hotkeys::follow_uses(self.core, settings);
     }
 
     fn replace_hotkeys(
@@ -290,17 +291,17 @@ fn apply_settings_change_in(
         effects.apply_autostart(settings.launch_at_startup)?;
     }
 
-    // Transform Selection is only bound while Local AI is on, so turning it on
-    // or off re-registers the hotkey set too.
-    let transform_toggled = previous.notes_analysis_enabled != settings.notes_analysis_enabled;
-    let rebind = previous.hotkeys != settings.hotkeys || transform_toggled;
+    // Transform Selection is only bound while Local AI is on, and the two keys
+    // of all-day listening once that is set up, so a change of either registers
+    // the hotkey set anew too.
+    let rebind = previous.hotkeys != settings.hotkeys || hotkeys::uses_differ(previous, &settings);
     let mut hotkey_failures = Vec::new();
     if rebind {
-        effects.set_transform_enabled(settings.notes_analysis_enabled);
+        effects.follow_hotkey_uses(&settings);
         hotkey_failures = match effects.replace_hotkeys(&previous.hotkeys, &settings.hotkeys) {
             Ok(failures) => failures,
             Err(error) => {
-                effects.set_transform_enabled(previous.notes_analysis_enabled);
+                effects.follow_hotkey_uses(previous);
                 return Err(error);
             }
         };
@@ -308,7 +309,7 @@ fn apply_settings_change_in(
 
     if let Err(error) = save_settings_change(state, previous, &settings) {
         if rebind {
-            effects.set_transform_enabled(previous.notes_analysis_enabled);
+            effects.follow_hotkey_uses(previous);
             let _ = effects.replace_hotkeys(&settings.hotkeys, &previous.hotkeys);
         }
         if previous.launch_at_startup != settings.launch_at_startup {
@@ -678,8 +679,11 @@ mod tests {
             Ok(())
         }
 
-        fn set_transform_enabled(&self, enabled: bool) {
-            self.record(format!("transform {enabled}"));
+        fn follow_hotkey_uses(&self, settings: &AppSettings) {
+            self.record(format!(
+                "uses: local ai {}, listening {}",
+                settings.notes_analysis_enabled, settings.listening_set_up
+            ));
         }
 
         fn replace_hotkeys(
@@ -729,7 +733,10 @@ mod tests {
             effects.calls(),
             [
                 format!("autostart {}", next.launch_at_startup),
-                format!("transform {}", next.notes_analysis_enabled),
+                format!(
+                    "uses: local ai {}, listening {}",
+                    next.notes_analysis_enabled, next.listening_set_up
+                ),
                 format!(
                     "hotkeys {} -> Ctrl+Alt+P",
                     previous.hotkeys.paste_last_transcript
@@ -772,12 +779,18 @@ mod tests {
             effects.calls(),
             [
                 format!("autostart {}", next.launch_at_startup),
-                format!("transform {}", next.notes_analysis_enabled),
+                format!(
+                    "uses: local ai {}, listening {}",
+                    next.notes_analysis_enabled, next.listening_set_up
+                ),
                 format!(
                     "hotkeys {} -> Ctrl+Alt+P",
                     previous.hotkeys.paste_last_transcript
                 ),
-                format!("transform {}", previous.notes_analysis_enabled),
+                format!(
+                    "uses: local ai {}, listening {}",
+                    previous.notes_analysis_enabled, previous.listening_set_up
+                ),
                 format!(
                     "hotkeys Ctrl+Alt+P -> {}",
                     previous.hotkeys.paste_last_transcript

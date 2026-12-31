@@ -16,7 +16,7 @@ use global_hotkey::{
 use serde::Serialize;
 
 use crate::{
-    ambient::pages::DELETE_LAST_ROUTE,
+    ambient::{is_set_up, pages::DELETE_LAST_ROUTE},
     audio,
     core::Core,
     dictation_worker::{self, Intent},
@@ -25,7 +25,7 @@ use crate::{
     host::Host,
     hotkey_uses::{self, HotkeyUse},
     letter_keys::{self, Letter, LetterKeys, Tap},
-    settings::{HotkeySettings, TriggerEdge},
+    settings::{AppSettings, HotkeySettings, TriggerEdge},
     settings_store,
 };
 
@@ -222,7 +222,8 @@ const HOTKEY_ACTIONS: [HotkeyAction; 10] = [
 ///
 /// An app without all-day listening has no keys for it: the two are given no
 /// shortcut, not registered and not listed, whatever is stored. An app with it
-/// has them before it is set up too, because the key is a way to the setup.
+/// lists them from the start, and registers them once it is set up
+/// ([`why_off`]).
 pub fn actions(listens_all_day: bool) -> impl Iterator<Item = HotkeyAction> {
     HOTKEY_ACTIONS
         .into_iter()
@@ -284,8 +285,8 @@ pub struct HotkeyBindingStatus {
     pub registered: bool,
     pub error: Option<String>,
     /// Set when the binding is intentionally not registered (Transform
-    /// Selection while Local AI is off), so the UI shows why instead of a
-    /// registration failure.
+    /// Selection while Local AI is off, the two of all-day listening before
+    /// it is set up), so the UI shows why instead of a registration failure.
     pub disabled_reason: Option<String>,
     /// The keys the desktop assigned, when the GlobalShortcuts portal owns
     /// the hotkeys (as the desktop words them, such as "Ctrl+Alt+Space").
@@ -457,6 +458,9 @@ pub struct HotkeyRuntime {
     /// Mirrors the Local AI switch: Transform Selection is only registered
     /// while it is on, so its chord is free for other apps otherwise.
     transform_enabled: AtomicBool,
+    /// Whether all-day listening is set up. Its two keys are only registered
+    /// then, for the same reason: other apps use them too.
+    listening_set_up: AtomicBool,
     /// The desktop's GlobalShortcuts portal delivers the hotkeys (native
     /// Wayland); nothing is registered with the global-shortcut plugin then.
     portal_owns_hotkeys: AtomicBool,
@@ -575,7 +579,8 @@ impl HotkeyRuntime {
 /// Registers the hotkeys and fills in `core`'s hotkey runtime, which the
 /// `Core` holds, so a key press that arrives the moment a hotkey is
 /// registered finds it. The shell calls it on its main thread before the
-/// event loop starts (the one registration allowed there).
+/// event loop starts (the one registration allowed there). Whether all-day
+/// listening is set up it reads from the stored settings itself.
 pub fn setup(
     core: &Core,
     hotkeys: &HotkeySettings,
@@ -585,6 +590,10 @@ pub fn setup(
     runtime
         .transform_enabled
         .store(transform_enabled, Ordering::SeqCst);
+    let settings = core.backend().db().and_then(|db| db.get_settings());
+    runtime
+        .listening_set_up
+        .store(settings.is_ok_and(|s| is_set_up(&s)), Ordering::SeqCst);
     validate_hotkeys(hotkeys)?;
     // Not from this crate's tests: there is one portal per process, so of tests
     // that run at once all but the first took it for the owner of their keys.
@@ -599,7 +608,7 @@ pub fn setup(
         return Ok(());
     }
     let active = actions_of(core.host().as_ref())
-        .filter(|action| action_enabled(*action, transform_enabled))
+        .filter(|action| why_off(runtime, *action).is_none())
         .filter(|action| !action.is_unset(hotkeys))
         .count();
     log::info!(
@@ -946,11 +955,12 @@ const DELETE_LAST_MINUTES_GETS_A_KEY: bool = true;
 /// Scribe Dev): Paste Last Audio Ctrl+Alt+A and Paste Last Note Ctrl+Alt+Q, and
 /// in an app with all-day listening ([`actions`]) its own two, Ctrl+Alt+L to
 /// turn it on and off and Ctrl+Alt+Backspace to delete the last 10 minutes
-/// ([`DELETE_LAST_MINUTES_GETS_A_KEY`]). Those come before its setup: the key is
-/// one way to it. One stays without a shortcut when another action has those
-/// keys, or when they type a character on one of the user's keyboard layouts, as
-/// AltGr+Q types "@" on a German one: Windows reads AltGr as Ctrl+Alt, and
-/// Scribe would take that character away.
+/// ([`DELETE_LAST_MINUTES_GETS_A_KEY`]). Those two are only chosen here, and
+/// listed: until it is set up they stay free for other apps ([`why_off`]). One
+/// stays without a shortcut when another action has those keys, or when they
+/// type a character on one of the user's keyboard layouts, as AltGr+Q types "@"
+/// on a German one: Windows reads AltGr as Ctrl+Alt, and Scribe would take that
+/// character away.
 ///
 /// Decided once, at the first start that has them and by Reset to defaults, and
 /// saved either way, so a shortcut the user took away stays away. Only on
@@ -1020,25 +1030,46 @@ fn give_new_keys_in(
     decided
 }
 
-/// Whether `action` should be registered at all. Transform Selection is only
-/// bound while Local AI is on; every other action always is.
-fn action_enabled(action: HotkeyAction, transform_enabled: bool) -> bool {
-    action != HotkeyAction::TransformSelection || transform_enabled
+/// Why `action` is not registered at all now, in the words its row on Hotkeys
+/// has for it, or None when it is. An action without a use leaves its keys to
+/// other apps: Transform Selection while Local AI is off, and the two of all-day
+/// listening until that is set up. Every other action always has one.
+fn why_off(runtime: &HotkeyRuntime, action: HotkeyAction) -> Option<&'static str> {
+    if action == HotkeyAction::TransformSelection {
+        let on = runtime.transform_enabled.load(Ordering::SeqCst);
+        (!on).then_some("Off while Local AI is off. Turn on Local AI to use it.")
+    } else if action.is_for_listening() {
+        let set_up = runtime.listening_set_up.load(Ordering::SeqCst);
+        (!set_up).then_some(LISTENING_NOT_SET_UP)
+    } else {
+        None
+    }
 }
 
-fn transform_enabled(runtime: &HotkeyRuntime) -> bool {
-    runtime.transform_enabled.load(Ordering::SeqCst)
+/// What the rows of all-day listening say before its setup.
+pub const LISTENING_NOT_SET_UP: &str = "Works once all-day listening is set up";
+
+/// Whether two settings differ in which actions have a use ([`why_off`]), so
+/// that the hotkeys have to be registered anew.
+pub(crate) fn uses_differ(a: &AppSettings, b: &AppSettings) -> bool {
+    let uses = |settings: &AppSettings| (settings.notes_analysis_enabled, is_set_up(settings));
+    uses(a) != uses(b)
 }
 
-/// Records whether Local AI is on, which decides whether Transform Selection
-/// gets registered. Returns the previous value. Callers re-register the hotkey
-/// set (`replace_hotkeys`) afterwards for the change to take effect.
-pub fn set_transform_enabled(core: &Core, enabled: bool) -> bool {
-    swap_transform_enabled(core.hotkey_runtime(), enabled)
+/// Records which actions have a use with these settings ([`why_off`]). Callers
+/// re-register the hotkey set (`replace_hotkeys`) afterwards for the change to
+/// take effect.
+pub(crate) fn follow_uses(core: &Core, settings: &AppSettings) {
+    set_uses(
+        core.hotkey_runtime(),
+        settings.notes_analysis_enabled,
+        is_set_up(settings),
+    );
 }
 
-fn swap_transform_enabled(runtime: &HotkeyRuntime, enabled: bool) -> bool {
-    runtime.transform_enabled.swap(enabled, Ordering::SeqCst)
+fn set_uses(runtime: &HotkeyRuntime, local_ai: bool, listening: bool) {
+    runtime.transform_enabled.store(local_ai, Ordering::SeqCst);
+    runtime.listening_set_up.store(listening, Ordering::SeqCst);
 }
 
 /// Swaps the registered hotkey set. Registration is best-effort per binding:
@@ -1417,9 +1448,8 @@ fn register_bindings(
         };
     }
 
-    let transform_enabled = transform_enabled(runtime);
     for action in actions_of(host) {
-        if !action_enabled(action, transform_enabled) || action.is_unset(hotkeys) {
+        if why_off(runtime, action).is_some() || action.is_unset(hotkeys) {
             continue;
         }
         let shortcut_text = action.shortcut(hotkeys);
@@ -1643,12 +1673,11 @@ fn native_status(
     actions: impl Iterator<Item = HotkeyAction>,
     is_registered: impl Fn(HotKey) -> bool,
 ) -> HotkeyStatus {
-    let transform_enabled = transform_enabled(runtime);
     let mut bindings = Vec::new();
 
     for action in actions {
         let shortcut = action.shortcut(hotkeys);
-        if !action_enabled(action, transform_enabled) {
+        if let Some(why) = why_off(runtime, action) {
             bindings.push(HotkeyBindingStatus {
                 action,
                 shortcut: shortcut.to_string(),
@@ -1660,9 +1689,7 @@ fn native_status(
                 trigger: action.trigger(hotkeys),
                 registered: false,
                 error: None,
-                disabled_reason: Some(
-                    "Off while Local AI is off. Turn on Local AI to use it.".to_string(),
-                ),
+                disabled_reason: Some(why.to_string()),
                 system_trigger: None,
             });
             continue;
@@ -2266,9 +2293,8 @@ mod wayland {
     use std::sync::{atomic::Ordering, Arc};
 
     use super::{
-        action_enabled, actions_of, handle_press_edge, handle_release_edge, run_action,
-        transform_enabled, HotkeyAction, HotkeyBindingStatus, HotkeyRuntime, HotkeyStatus,
-        PortalState,
+        actions_of, handle_press_edge, handle_release_edge, run_action, why_off, HotkeyAction,
+        HotkeyBindingStatus, HotkeyRuntime, HotkeyStatus, PortalState,
     };
     use crate::{
         core::Core,
@@ -2345,7 +2371,7 @@ mod wayland {
             return;
         };
         let runtime = core.hotkey_runtime();
-        if !action_enabled(action, transform_enabled(runtime)) {
+        if why_off(runtime, action).is_some() {
             return;
         }
         // A portal that answered after startup gave up on it: the X11 grabs
@@ -2379,7 +2405,6 @@ mod wayland {
             PortalShortcutsState::Declined => PortalState::Declined,
             PortalShortcutsState::Active => PortalState::Active,
         };
-        let transform_enabled = transform_enabled(runtime);
         let bindings = actions
             .map(|action| {
                 let trigger = portal
@@ -2387,9 +2412,10 @@ mod wayland {
                     .get(action.event_name())
                     .filter(|trigger| !trigger.trim().is_empty())
                     .cloned();
-                let enabled = action_enabled(action, transform_enabled);
-                let registered = enabled && state == PortalState::Active && trigger.is_some();
-                let error = (enabled && !registered && !action.is_unset(hotkeys)).then(|| {
+                let off = why_off(runtime, action);
+                let registered = off.is_none() && state == PortalState::Active && trigger.is_some();
+                let missing = off.is_none() && !registered && !action.is_unset(hotkeys);
+                let error = missing.then(|| {
                     match state {
                         PortalState::Starting => "Waiting for your desktop's shortcut dialog.",
                         PortalState::Declined => {
@@ -2406,9 +2432,7 @@ mod wayland {
                     trigger: None,
                     registered,
                     error,
-                    disabled_reason: (!enabled).then(|| {
-                        "Off while Local AI is off. Turn on Local AI to use it.".to_string()
-                    }),
+                    disabled_reason: off.map(str::to_string),
                     system_trigger: trigger,
                 }
             })
@@ -2528,15 +2552,43 @@ mod tests {
         assert_eq!(*target.counted.lock().unwrap(), [HotkeyUse::OpenDashboard]);
     }
 
+    /// Transform Selection needs Local AI, the two of all-day listening its
+    /// setup. Every other action always has its keys.
     #[test]
-    fn transform_selection_is_only_registered_with_local_ai_on() {
-        assert!(!action_enabled(HotkeyAction::TransformSelection, false));
-        assert!(action_enabled(HotkeyAction::TransformSelection, true));
-        for action in HOTKEY_ACTIONS {
-            if action != HotkeyAction::TransformSelection {
-                assert!(action_enabled(action, false), "{action:?} must stay bound");
+    fn an_action_without_a_use_is_off() {
+        let runtime = HotkeyRuntime::default();
+        for (local_ai, listening) in [(false, false), (true, false), (false, true), (true, true)] {
+            set_uses(&runtime, local_ai, listening);
+            for action in HOTKEY_ACTIONS {
+                let on = match action {
+                    HotkeyAction::TransformSelection => local_ai,
+                    HotkeyAction::ToggleListening | HotkeyAction::DeleteLastMinutes => listening,
+                    _ => true,
+                };
+                let off = why_off(&runtime, action);
+                assert_eq!(off.is_none(), on, "{action:?}: {off:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_change_of_local_ai_or_the_setup_registers_the_keys_anew() {
+        let before = AppSettings::default();
+        let with = |change: fn(&mut AppSettings)| {
+            let mut settings = before.clone();
+            change(&mut settings);
+            settings
+        };
+        assert!(!uses_differ(&before, &before));
+        assert!(uses_differ(
+            &before,
+            &with(|s| s.notes_analysis_enabled = !s.notes_analysis_enabled)
+        ));
+        assert!(uses_differ(&before, &with(|s| s.listening_set_up = true)));
+        assert!(!uses_differ(
+            &before,
+            &with(|s| s.listening_saves_audio = !s.listening_saves_audio)
+        ));
     }
 
     fn recording_host() -> crate::host::RecordingHost {
@@ -2597,16 +2649,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_transform_switch_returns_the_previous_value() {
-        let runtime = HotkeyRuntime::default();
-        assert!(!transform_enabled(&runtime));
-        assert!(!swap_transform_enabled(&runtime, true));
-        assert!(transform_enabled(&runtime));
-        assert!(swap_transform_enabled(&runtime, false));
-        assert!(!transform_enabled(&runtime));
-    }
-
     fn keyed_hotkeys() -> HotkeySettings {
         HotkeySettings {
             hold_to_talk: "Ctrl+Alt+Space".to_string(),
@@ -2662,13 +2704,18 @@ mod tests {
         let transform = binding(&status, HotkeyAction::TransformSelection);
         assert!(!transform.registered);
         assert!(transform.disabled_reason.is_some());
+        for action in LISTENING {
+            let row = binding(&status, action);
+            assert!(!row.registered && row.error.is_none());
+            assert_eq!(row.disabled_reason.as_deref(), Some(LISTENING_NOT_SET_UP));
+        }
         let toggle = binding(&status, HotkeyAction::ToggleDictation);
         assert!(toggle.registered);
         assert_eq!(toggle.error, None);
         assert_eq!(toggle.trigger, Some(hotkeys.toggle_dictation_trigger));
         assert_eq!(binding(&status, HotkeyAction::HoldToTalk).trigger, None);
 
-        swap_transform_enabled(&runtime, true);
+        set_uses(&runtime, true, false);
         runtime.store_registration_errors(&[HotkeyRegistrationFailure {
             action: HotkeyAction::PasteLastTranscript,
             shortcut: hotkeys.paste_last_transcript.clone(),
@@ -2699,6 +2746,7 @@ mod tests {
             validate_hotkeys(&hotkeys).unwrap();
             let host = listening_host();
             let runtime = HotkeyRuntime::default();
+            set_uses(&runtime, false, true);
             let registration = register_bindings(&host, &runtime, &hotkeys);
             assert!(registration.failures.is_empty());
             assert_eq!(host.calls().len(), 5);
@@ -2848,6 +2896,7 @@ mod tests {
         let host = listening_host();
         host.fail(Failing::RegisterShortcut);
         let runtime = HotkeyRuntime::default();
+        set_uses(&runtime, false, true);
         let hotkeys = all_keyed_hotkeys();
         let failures = register_bindings(&host, &runtime, &hotkeys).failures;
         runtime.store_registration_errors(&failures);
@@ -3444,6 +3493,7 @@ mod tests {
     fn bindings_are_registered_through_the_host_in_action_order() {
         let host = listening_host();
         let runtime = HotkeyRuntime::default();
+        set_uses(&runtime, false, true);
         let hotkeys = all_keyed_hotkeys();
 
         let registration = register_bindings(&host, &runtime, &hotkeys);
@@ -3475,7 +3525,7 @@ mod tests {
         assert!(host.events().is_empty());
 
         // With Local AI on, Transform Selection is registered last.
-        swap_transform_enabled(&runtime, true);
+        set_uses(&runtime, true, true);
         let host = recording_host();
         register_bindings(&host, &runtime, &hotkeys);
         assert_eq!(
@@ -3796,7 +3846,7 @@ mod tests {
         register_hotkey_set_in(&host, &runtime, &watchers, &hotkeys);
         let keyed: Vec<HotKey> = HOTKEY_ACTIONS
             .into_iter()
-            .filter(|action| action_enabled(*action, false))
+            .filter(|action| why_off(&runtime, *action).is_none())
             .map(|action| plugin_shortcut(action.shortcut(&hotkeys)))
             .collect();
         assert!(keyed.iter().all(|key| host.is_shortcut_registered(*key)));
@@ -3943,6 +3993,132 @@ mod tests {
         rebind(&test.core, HotkeyAction::OpenDashboard, taken.clone()).unwrap();
         let error = rebind(&test.core, HotkeyAction::PasteLastNote, taken).unwrap_err();
         assert!(error.message.contains("is already assigned to"));
+        test.core.shutdown();
+    }
+
+    /// A test engine with all-day listening, not set up, and its two keys.
+    fn engine_with_listening() -> crate::core::test_core::TestCore {
+        let test = crate::core::test_core::TestCore::new();
+        test.host.listen_all_day();
+        {
+            let db = test.core.backend().db().unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.hotkeys = all_keyed_hotkeys();
+            db.save_settings(&settings).unwrap();
+        }
+        setup(&test.core, &all_keyed_hotkeys(), false).unwrap();
+        test
+    }
+
+    fn set_listening_up(test: &crate::core::test_core::TestCore, is: bool) {
+        let patch = serde_json::json!({ "listeningSetUp": is });
+        settings_store::patch_settings_now(&test.core, patch.as_object().unwrap()).unwrap();
+    }
+
+    fn listening_rows(test: &crate::core::test_core::TestCore) -> [HotkeyBindingStatus; 2] {
+        let status = saved_status(&test.core).unwrap();
+        LISTENING.map(|action| binding(&status, action).clone())
+    }
+
+    /// Other apps have Ctrl+Alt+L and Ctrl+Alt+Backspace until all-day
+    /// listening is set up. The moment it is Scribe has them, without a start
+    /// of its own, and gives them back when it is no longer set up.
+    #[test]
+    fn the_listening_keys_are_taken_with_the_setup_and_given_back_after_it() {
+        let test = engine_with_listening();
+        let keys = ["Ctrl+Alt+L", "Ctrl+Alt+Backspace"].map(plugin_shortcut);
+        let held = || keys.map(|key| test.host.is_shortcut_registered(key));
+        let asked =
+            |call: &HostCall| matches!(call, HostCall::RegisterShortcut(key) if keys.contains(key));
+        assert_eq!(held(), [false, false]);
+        assert!(!test.host.calls().iter().any(asked), "never even tried");
+        for row in listening_rows(&test) {
+            assert!(!row.registered && row.error.is_none(), "{row:?}");
+            assert_eq!(row.disabled_reason.as_deref(), Some(LISTENING_NOT_SET_UP));
+        }
+        // A recording of another combination brings back only what was there.
+        suspend_for_capture(&test.core);
+        assert!(resume_after_capture(&test.core).is_empty());
+        assert_eq!(held(), [false, false]);
+
+        set_listening_up(&test, true);
+        assert_eq!(held(), [true, true]);
+        let runtime = test.core.hotkey_runtime();
+        assert_eq!(
+            keys.map(|key| runtime.action_for(&key)),
+            LISTENING.map(Some)
+        );
+        for row in listening_rows(&test) {
+            assert!(row.registered && row.disabled_reason.is_none(), "{row:?}");
+        }
+
+        set_listening_up(&test, false);
+        assert_eq!(held(), [false, false]);
+        assert_eq!(keys.map(|key| runtime.action_for(&key)), [None, None]);
+        assert!(test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
+        test.core.shutdown();
+
+        // Set up already, the next start has them from the start.
+        let test = engine_with_listening();
+        set_listening_up(&test, true);
+        setup(&test.core, &all_keyed_hotkeys(), false).unwrap();
+        assert!(listening_rows(&test).iter().all(|row| row.registered));
+        test.core.shutdown();
+    }
+
+    /// Before the setup a listening key can be changed and cleared as any
+    /// other, even to keys another app has: nothing is registered yet that
+    /// could be refused. As the setup ends, that shows on Hotkeys, without a
+    /// notice, and the other keys work on.
+    #[test]
+    fn another_app_with_a_listening_key_shows_once_listening_is_set_up() {
+        let test = engine_with_listening();
+        test.host.take_shortcut(plugin_shortcut("Ctrl+Alt+K"));
+        let chosen = "Ctrl+Alt+K".to_string();
+        let status = rebind(&test.core, HotkeyAction::ToggleListening, chosen).unwrap();
+        let row = binding(&status, HotkeyAction::ToggleListening);
+        assert_eq!(row.shortcut, "Ctrl+Alt+K");
+        assert_eq!(row.disabled_reason.as_deref(), Some(LISTENING_NOT_SET_UP));
+        rebind(&test.core, HotkeyAction::DeleteLastMinutes, String::new()).unwrap();
+        // Keys another action has are no choice before the setup either.
+        let taken = "Ctrl+Alt+D".to_string();
+        rebind(&test.core, HotkeyAction::DeleteLastMinutes, taken).unwrap_err();
+
+        set_listening_up(&test, true);
+        let [toggle, delete] = listening_rows(&test);
+        let refused = CommandError::hotkey_registration_failed("Ctrl+Alt+K").message;
+        assert!(!toggle.registered && toggle.disabled_reason.is_none());
+        assert_eq!(toggle.error, Some(refused));
+        assert!(
+            !delete.registered && delete.error.is_none(),
+            "it was cleared"
+        );
+        let told = |event: &CoreEvent| matches!(event, CoreEvent::HotkeyRegistrationFailed(_));
+        assert!(!test.host.events().iter().any(told), "only Hotkeys says so");
+        assert!(test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
+        test.core.shutdown();
+    }
+
+    /// A setup that could not be saved has taken no key.
+    #[test]
+    fn a_setup_that_is_not_saved_gives_the_keys_back() {
+        let test = engine_with_listening();
+        test.core.backend().db().unwrap().fail_settings_saves();
+        let patch = serde_json::json!({ "listeningSetUp": true });
+        settings_store::patch_settings_now(&test.core, patch.as_object().unwrap()).unwrap_err();
+        for key in ["Ctrl+Alt+L", "Ctrl+Alt+Backspace"] {
+            assert!(
+                !test.host.is_shortcut_registered(plugin_shortcut(key)),
+                "{key}"
+            );
+        }
+        assert!(test
+            .host
+            .is_shortcut_registered(plugin_shortcut("Ctrl+Alt+D")));
         test.core.shutdown();
     }
 

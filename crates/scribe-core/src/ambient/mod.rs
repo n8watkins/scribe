@@ -2,8 +2,8 @@
 //! it of every dictation, and closes it.
 //!
 //! **Nothing exists until the user has set it up** ([`is_set_up`]): no
-//! engine, no folder, no thread, no microphone. The keys are there before
-//! that, and then `Ctrl+Alt+L` only opens the setup ([`Listening::toggle`]).
+//! engine, no folder, no thread, no microphone, and none of its keys is
+//! registered with the system (`crate::hotkeys`).
 //!
 //! **What a shell does:** [`Listening::start`] once at its start, and nothing
 //! else. `Core::shutdown` closes it, a settings change reaches it by itself
@@ -109,7 +109,7 @@ struct State {
     /// What it hears and transcribes with. Set by the shell's `start`; without
     /// it a settings change opens nothing.
     devices: Option<Devices>,
-    /// Where the setup is opened. Set with the devices.
+    /// Where the setup is opened ([`the_key_did`]). Set with the devices.
     host: Option<Arc<dyn Host>>,
     open: Option<Open>,
     /// Everything is being deleted: nothing opens until that is over.
@@ -220,15 +220,13 @@ impl Listening {
         });
     }
 
-    /// The key: listening on or off. Before the setup it opens that, and a
-    /// guest check that was put away is asked again. Returns at once.
+    /// The key: listening on or off. A guest check that was put away is asked
+    /// again. Returns at once. Until all-day listening is set up there is no
+    /// such key ([`crate::hotkeys`]) and no engine, so nothing happens.
     pub fn toggle(&self) {
         let Some(host) = lock(&self.0).host.clone() else {
             return;
         };
-        if self.is_waiting_for_setup() {
-            return the_key_did(Turned::SetupFirst, host.as_ref());
-        }
         self.order(move |engine| match engine.toggle() {
             Ok(turned) => the_key_did(turned, host.as_ref()),
             Err(error) => log::error!("The key of all-day listening failed: {error}"),
@@ -383,12 +381,6 @@ impl Listening {
                 log::error!("All-day listening can't be told who stays: {error}");
             }
         });
-    }
-
-    /// Before the setup there is no engine that could say so.
-    fn is_waiting_for_setup(&self) -> bool {
-        let state = lock(&self.0);
-        state.devices.is_some() && state.open.is_none() && !state.deleting
     }
 
     /// Has the engine do something that may take a while, after what was
@@ -565,7 +557,8 @@ fn remove(folder: &Path) -> io::Result<()> {
 }
 
 /// After `GuestCheck` the engine asks its question again, and [`watch`] tells
-/// the shell of it as of any other.
+/// the shell of it as of any other. `SetupFirst` is what a press comes to that
+/// was on its way while the setup was taken back: the key is let go of then.
 fn the_key_did(turned: Turned, host: &dyn Host) {
     log::info!("The key of all-day listening: {turned:?}");
     if turned == Turned::SetupFirst {
