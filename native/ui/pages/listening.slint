@@ -107,7 +107,7 @@ component SwitchSetting inherits SettingRow {
 
 component ListeningCard inherits Card {
     title: "Listening";
-    icon: IconName.clock;
+    icon: IconName.ear;
     SwitchSetting {
         label: "Listen all day";
         compact: root.compact;
@@ -462,7 +462,7 @@ component SetupError inherits Words {
 
 export component ListeningSetupWhat inherits SetupStep {
     title: "Listen all day";
-    icon: IconName.clock;
+    icon: IconName.ear;
     number: 1;
     init => {
         root.remember();

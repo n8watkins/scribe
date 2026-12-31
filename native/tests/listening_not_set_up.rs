@@ -27,7 +27,7 @@ type Ui = scribe_native::ui::ScribeWindow;
 /// The pages of all-day listening, with their icons.
 const PAGES: [(Page, IconName, PageKind); 2] = [
     (Page::Timeline, IconName::Timeline, PageKind::Timeline),
-    (Page::Listening, IconName::Clock, PageKind::Listening),
+    (Page::Listening, IconName::Ear, PageKind::Listening),
 ];
 
 /// The page's sidebar entry.

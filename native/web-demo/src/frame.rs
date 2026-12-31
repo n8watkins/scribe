@@ -573,7 +573,7 @@ fn icon(name: &str) -> IconName {
         "mic" => IconName::Mic,
         "book-open" => IconName::BookOpen,
         "radio" => IconName::Radio,
-        "clock" => IconName::Clock,
+        "ear" => IconName::Ear,
         "database" => IconName::Database,
         "keyboard" => IconName::Keyboard,
         "sparkles" => IconName::Sparkles,

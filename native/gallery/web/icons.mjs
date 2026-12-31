@@ -45,6 +45,8 @@ const NAMES = [
   "chart-no-axes-column",
   // Timeline.
   "chart-no-axes-gantt", "pencil", "ellipsis", "chevron-left", "chevron-right",
+  // Listening.
+  "ear",
 ];
 
 mkdirSync(out, { recursive: true });

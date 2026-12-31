@@ -23,6 +23,7 @@ export enum IconName {
     wand,
     plug, chart,
     timeline, pencil, ellipsis, chevron-left, chevron-right,
+    ear,
 }
 
 // An icon at `size` (Lucide's `size` prop), drawn in `color`.
@@ -108,6 +109,7 @@ export component Icon {
         : root.name == IconName.plug ? @image-url("icons/plug.svg")
         : root.name == IconName.chart ? @image-url("icons/chart-no-axes-column.svg")
         : root.name == IconName.timeline ? @image-url("icons/chart-no-axes-gantt.svg")
+        : root.name == IconName.ear ? @image-url("icons/ear.svg")
         : root.name == IconName.pencil ? @image-url("icons/pencil.svg")
         : root.name == IconName.ellipsis ? @image-url("icons/ellipsis.svg")
         : root.name == IconName.chevron-left ? @image-url("icons/chevron-left.svg")

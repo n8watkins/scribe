@@ -149,7 +149,7 @@ impl Page {
             Page::Dictation => "mic",
             Page::Words => "book-open",
             Page::Microphone => "radio",
-            Page::Listening => "clock",
+            Page::Listening => "ear",
             Page::ModelsLanguage => "database",
             Page::Hotkeys => "keyboard",
             Page::LocalAi => "sparkles",
