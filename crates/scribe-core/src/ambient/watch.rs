@@ -11,7 +11,7 @@
 
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, Weak,
     },
     thread::{self, JoinHandle},
@@ -19,7 +19,7 @@ use std::{
 
 use chrono::{DateTime, Local, Utc};
 use crossbeam_channel::{bounded, Receiver, Sender};
-use scribe_ambient::{audio::Time, store::Reason, About, MicrophoneUser, Running, Status};
+use scribe_ambient::{audio::Time, store::Reason, MicrophoneUser, Question, Running, Status};
 
 use super::{
     lock,
@@ -42,7 +42,7 @@ impl Known {
         let engine = engine.filter(|_| set_up.load(Ordering::SeqCst))?;
         Some(Seen {
             status: engine.status(),
-            asked: engine.question().map(|question| question.about),
+            asked: engine.question(),
             apps: lock(&self.apps).clone(),
             asks_when_away: self.asks_when_away.load(Ordering::SeqCst),
         })
@@ -97,6 +97,14 @@ impl Look {
             self.again();
         }
         shown
+    }
+
+    /// The question that was shown with this number, if none was seen after
+    /// it. It may be over by now.
+    pub fn asked(&self, number: u64) -> Option<Question> {
+        let told = lock(&self.known.told);
+        let (last, question) = told.asked.as_ref()?;
+        (*last == number).then(|| question.clone())
     }
 }
 
@@ -165,9 +173,17 @@ fn clock(at: Time) -> String {
 #[derive(Debug, Clone, PartialEq)]
 struct Seen {
     status: Status,
-    asked: Option<About>,
+    asked: Option<Question>,
     apps: Vec<String>,
     asks_when_away: bool,
+}
+
+/// For a question that is seen for the first time. The engine's own ids begin
+/// again each time it is opened, and a late answer must not meet another
+/// question.
+fn new_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// What was seen last and since when it is so, and what was told last.
@@ -175,6 +191,9 @@ struct Seen {
 struct Told {
     seen: Option<Seen>,
     shown: Option<Shown>,
+    /// The last question that was seen, by its number. It stays when it is
+    /// over.
+    asked: Option<(u64, Question)>,
     since: Option<Time>,
     hears_since: Option<Time>,
     /// When the pause began that Scribe was opened in, until that was seen.
@@ -214,9 +233,21 @@ impl Told {
                 true => self.hears_since.or(Some(now)),
                 false => None,
             };
+            let asked = seen.asked.as_ref().map(|question| {
+                let number = match &self.asked {
+                    Some((number, last)) if last.id == question.id => *number,
+                    _ => new_number(),
+                };
+                self.asked = Some((number, question.clone()));
+                shown::Asked {
+                    number,
+                    about: &question.about,
+                    since: question.since,
+                }
+            });
             let known = shown::Known {
                 status: seen.status,
-                asked: seen.asked.as_ref(),
+                asked,
                 apps: &seen.apps,
                 since: self.hears_since.or(self.since),
                 asks_when_away: seen.asks_when_away,

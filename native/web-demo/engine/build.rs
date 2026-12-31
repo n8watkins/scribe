@@ -56,7 +56,11 @@ const PICKS: &[(&str, &str, &[&str])] = &[
     // whether it is set up.
     ("ambient", "ambient/mod.rs", &["PAGES_EXIST", "is_set_up"]),
     // What it is doing, which the engine tells with an event.
-    ("shown", "ambient/shown.rs", &["Mark", "Main", "Shown"]),
+    (
+        "shown",
+        "ambient/shown.rs",
+        &["Mark", "Main", "Shown", "Asking", "Question"],
+    ),
     (
         "hotkeys",
         "hotkeys.rs",
