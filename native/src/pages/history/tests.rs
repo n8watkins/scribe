@@ -711,6 +711,27 @@ fn a_copy_that_could_not_go_is_told_and_history_is_deleted_anyway() {
     );
     assert_eq!(engine.on_timeline(), ids(&["fx00001"]));
     assert_eq!(page.model().total, 12);
+
+    // Both fail: for several, some may have gone before History stopped.
+    engine.fail_timeline(true);
+    let busy = "could be deleted. The database is busy.";
+    let may = "The Timeline may still have copies of those that are gone.";
+    for (about, says) in [
+        (
+            &["fx00001"][..],
+            "The entry could not be deleted. The database is busy.".into(),
+        ),
+        (
+            &["fx00001", "fx00004"],
+            format!("Not every entry {busy} {may}"),
+        ),
+    ] {
+        asked(&page, about, true);
+        engine.fail_next("The database is busy.");
+        page.confirm_removal();
+        page.wait_idle();
+        assert_eq!(page.model().error, Some(says));
+    }
 }
 
 /// The Timeline can't be read: the delete is still offered, and nothing is

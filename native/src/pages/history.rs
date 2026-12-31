@@ -63,7 +63,8 @@ pub const DEBOUNCE: Duration = Duration::from_millis(180);
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
 
-/// What a delete that was done has still to tell, shown as an error is.
+/// What a delete has to tell besides whether it was done, shown as an error
+/// is: that the Timeline kept its copies.
 type StillToSay = Option<String>;
 
 /// Whether the space is being measured.
@@ -127,18 +128,21 @@ impl WeakHistory {
     }
 }
 
-/// It was done, and that is all there is to it.
-fn nothing((): ()) -> StillToSay {
-    None
-}
-
-/// The entries went, and the Timeline's copies did not.
-fn copies_kept(entries: usize) -> &'static str {
-    if entries == 1 {
+/// The Timeline could not erase its copies of these entries. They are gone
+/// from History, or, when it `stopped` before the last, some of them are.
+fn copies_kept(entries: usize, stopped: bool) -> StillToSay {
+    let says = if stopped {
+        // One that could not go is still there, and so is its copy.
+        if entries == 1 {
+            return None;
+        }
+        "The Timeline may still have copies of those that are gone."
+    } else if entries == 1 {
         "It is gone from History, but its copy on the Timeline could not be deleted. You can delete it there."
     } else {
         "They are gone from History, but their copies on the Timeline could not be deleted. You can delete them there."
-    }
+    };
+    Some(says.into())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -265,13 +269,14 @@ impl HistoryController {
     /// Runs a delete (or a change of kind) the user confirmed, now, on a
     /// thread of its own that holds the engine. Its answer goes to `then` on
     /// the page's thread: a failure as what to show (`refused` says what did
-    /// not happen), or, when it was done, what there is still to say; with
+    /// not happen, and what else there is to say follows), or, when it was
+    /// done, only what else there is to say; with
     /// the page closed, to the one open by then, or to the next
     /// ([`Outstanding::settled`]). `done` runs after either.
     fn run_confirmed(
         &self,
         refused: &'static str,
-        act: impl FnOnce(&dyn HistoryEngine) -> Result<StillToSay, CommandError> + Send + 'static,
+        act: impl FnOnce(&dyn HistoryEngine) -> (Result<(), CommandError>, StillToSay) + Send + 'static,
         then: impl FnOnce(&HistoryController, Result<StillToSay, String>) + Send + 'static,
         done: impl FnOnce() + Send + 'static,
     ) {
@@ -283,14 +288,21 @@ impl HistoryController {
         let work = move || {
             let act = std::panic::AssertUnwindSafe(|| act(engine.as_ref()));
             // A panic is a refusal, so the dialog closes and says so.
-            let result = std::panic::catch_unwind(act).unwrap_or_else(|_| {
+            let (result, also) = std::panic::catch_unwind(act).unwrap_or_else(|_| {
                 let message = crate::friendly_error::NOTHING_TO_SHOW;
-                Err(CommandError::new("internal_error", message))
+                (Err(CommandError::new("internal_error", message)), None)
             });
-            let result = result.map_err(|error| {
-                log::warn!("A confirmed change to History failed ({})", error.code);
-                format!("{refused} {}", error_text(&error))
-            });
+            let result = match result {
+                Ok(()) => Ok(also),
+                Err(error) => {
+                    log::warn!("A confirmed change to History failed ({})", error.code);
+                    let mut says = format!("{refused} {}", error_text(&error));
+                    if let Some(also) = also {
+                        says = format!("{says} {also}");
+                    }
+                    Err(says)
+                }
+            };
             let answer: Job = Box::new(move || {
                 match weak.upgrade() {
                     Some(inner) => then(&HistoryController { inner }, result),
@@ -824,20 +836,18 @@ impl HistoryController {
         self.change(|m| m.analyzing.retain(|a| !gone.contains(a)));
         let act = move |engine: &dyn HistoryEngine, ids: &[String]| {
             let deleted = engine.delete(ids);
-            let copies = if timeline_too {
-                engine.delete_on_timeline(ids)
-            } else {
-                Ok(())
-            };
+            if !timeline_too {
+                return (deleted, None);
+            }
             // Also when not every entry could go: those before it did.
-            deleted?;
-            Ok(copies.err().map(|error| {
+            let also = engine.delete_on_timeline(ids).err().and_then(|error| {
                 log::warn!(
                     "The Timeline kept its copies of a History delete ({})",
                     error.code
                 );
-                copies_kept(ids.len()).to_string()
-            }))
+                copies_kept(ids.len(), deleted.is_err())
+            });
+            (deleted, also)
         };
         self.delete_from(ids, refused, act, done);
     }
@@ -846,8 +856,7 @@ impl HistoryController {
     /// [`Self::delete`].
     pub fn delete_audio(&self, ids: &[String], done: impl FnOnce() + Send + 'static) {
         let refused = "The audio could not be deleted.";
-        let act =
-            |engine: &dyn HistoryEngine, ids: &[String]| engine.delete_audio(ids).map(nothing);
+        let act = |engine: &dyn HistoryEngine, ids: &[String]| (engine.delete_audio(ids), None);
         self.delete_from(ids, refused, act, done);
     }
 
@@ -855,7 +864,7 @@ impl HistoryController {
         &self,
         ids: &[String],
         refused: &'static str,
-        act: impl FnOnce(&dyn HistoryEngine, &[String]) -> Result<StillToSay, CommandError>
+        act: impl FnOnce(&dyn HistoryEngine, &[String]) -> (Result<(), CommandError>, StillToSay)
         + Send
         + 'static,
         done: impl FnOnce() + Send + 'static,
@@ -912,7 +921,7 @@ impl HistoryController {
         let asked = id.clone();
         self.run_confirmed(
             refused,
-            move |engine| engine.set_kind(&asked, note).map(nothing),
+            move |engine| (engine.set_kind(&asked, note), None),
             move |this, result| {
                 if result.is_ok() && this.model().notes_only() {
                     // It leaves the list, and takes its playback along.
@@ -998,7 +1007,7 @@ impl HistoryController {
         });
         self.run_confirmed(
             refused,
-            move |engine| act(engine, confirmed).map(nothing),
+            move |engine| (act(engine, confirmed), None),
             move |this, result| {
                 match result {
                     Ok(_) => {
