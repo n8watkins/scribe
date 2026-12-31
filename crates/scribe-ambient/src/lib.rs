@@ -40,6 +40,7 @@
 //! is written there.
 
 mod app;
+mod calls;
 mod core;
 mod ears;
 mod engine;
@@ -51,6 +52,7 @@ mod text;
 mod timeline;
 
 pub use app::{App, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop};
+pub use calls::recover_calls;
 pub use ears::{on_a_thread, Ears, Hire, OnEvent};
 pub use engine::{Away, Engine, Error, Parts, Problem, Status, Turned};
 pub use questions::{About, Answer, MicrophoneUser, Question, QuestionId};
