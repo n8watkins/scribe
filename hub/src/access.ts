@@ -102,6 +102,20 @@ export async function findDevice(request: Request, db: D1Database, now: number):
   return device;
 }
 
+export interface Source {
+  id: string;
+  name: string | null;
+}
+
+/** Where entries can come from, to choose from: every device in use, and whatever else has some. */
+export async function listSources(db: D1Database, used: Set<string>): Promise<Source[]> {
+  const { results } = await db.prepare("SELECT id, name, mark IS NOT NULL AS current FROM devices ORDER BY current DESC, made, id").all<Source & { current: number }>();
+  return [
+    ...results.filter(({ id, current }) => current || used.has(id)).map(({ id, name }) => ({ id, name })),
+    ...["page", "assistant"].filter((id) => used.has(id)).map((id) => ({ id, name: null })),
+  ];
+}
+
 /** What to call the one who wrote an entry. */
 export async function writerNames(db: D1Database): Promise<Map<string, string>> {
   const { results } = await db.prepare("SELECT id, name FROM devices").all<{ id: string; name: string }>();

@@ -1,8 +1,9 @@
 /** What the page asks for, and who gets it. The page itself is checked by `check-page.mjs`, in a browser. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MOST_DEVICES } from "../src/access";
+import { madeUp } from "../preview/made-up.js";
 import { apply } from "../src/store";
-import { Browser, call, DAY, db, emptyHub, note, ORIGIN, OTHER_PASSWORD, PASSWORD, playInternet, run, signedIn } from "./helpers";
+import { Browser, call, DAY, db, Device, emptyHub, note, NOW, ORIGIN, OTHER_PASSWORD, PASSWORD, playInternet, run, signedIn } from "./helpers";
 
 let page: Browser;
 
@@ -129,7 +130,7 @@ describe("entries", () => {
     expect(second.next).toBeNull();
     expect((await page.json("GET", "entries?kind=dictation")).entries.map(({ id }: { id: string }) => id)).toEqual(["tx_said"]);
     expect((await page.json("GET", "start")).counts).toEqual({ notes: 45, dictations: 1 });
-    for (const bad of ["entries", "entries?kind=all", "entries?kind=note&after=x", "entries?kind=note&after=1.%20"]) {
+    for (const bad of ["entries", "entries?kind=", "entries?kind=note&after=x", "entries?kind=note&after=1.%20"]) {
       expect((await page.ask("GET", bad)).status, bad).toBe(400);
     }
   });
@@ -172,6 +173,52 @@ describe("entries", () => {
     await apply(db, [note("tx_1", "Said.", { kind: "dictation", summary: "Short.", made, offset: 60 })], "page", Date.now());
     const { entry } = (await (await put("tx_1", "Said.", 1, "note")).json()) as any;
     expect(entry).toMatchObject({ kind: "note", summary: "Short.", made, offset: 60, rev: 2 });
+  });
+
+  it("that were recorded here are kept from when it began, as either kind, however late they arrive", async () => {
+    const started = Date.now() - 2 * DAY;
+    const stopped = started + 40 * 60_000;
+    for (const kind of ["dictation", "note"]) {
+      const body = { base: 0, kind, text: "Forty minutes.", offset: 60, started, stopped };
+      const { entry } = (await (await page.ask("PUT", `entries/tx_${kind}`, body)).json()) as any;
+      expect(entry).toMatchObject({ kind, made: started, started, stopped, offset: 60, rev: 1 });
+      // Changing the words later changes nothing of that.
+      const { entry: changed } = (await (await put(`tx_${kind}`, "Forty good minutes.", 1, kind)).json()) as any;
+      expect(changed).toMatchObject({ made: started, started, stopped, rev: 2 });
+    }
+    const { results } = await db.prepare("SELECT DISTINCT origin FROM entries").all();
+    expect(results).toEqual([{ origin: "spoken" }]);
+
+    const base = { base: 0, kind: "dictation", text: "x", offset: 0 };
+    for (const bad of [{ started }, { stopped }, { started: stopped, stopped: started }, { started: "now", stopped }, { started: -1, stopped }, { started, stopped: 1e300 }]) {
+      expect((await page.ask("PUT", "entries/tx_bad", { ...base, ...bad })).status, JSON.stringify(bad)).toBe(400);
+    }
+    // A phone whose clock is ahead must not put it above everything else for days.
+    const ahead = Date.now() + DAY;
+    const { entry } = (await (await page.ask("PUT", "entries/tx_ahead", { ...base, started: ahead, stopped: ahead })).json()) as any;
+    expect(entry.made).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("say why, when the age limit is over before a recording arrives", async () => {
+    await page.ask("PUT", "keep", { days: 7 });
+    const started = Date.now() - 8 * DAY;
+    const late = await page.ask("PUT", "entries/tx_late", { base: 0, kind: "dictation", text: "Late.", offset: 0, started, stopped: started + 1 });
+    expect(late.status).toBe(410);
+    expect(await late.json()).toEqual({ error: "aged" });
+  });
+
+  it("hold two hours of talking, through every door", async () => {
+    const said = madeUp(NOW, 1500).map(({ text }) => text).join(" ").split(/\s+/).slice(0, 20_000);
+    expect(said).toHaveLength(20_000);
+    const text = `${said.join(" ")} zebracorn`;
+    const body = { base: 0, kind: "dictation", text, offset: 0, started: Date.now() - 7_200_000, stopped: Date.now() };
+    expect((await page.ask("PUT", "entries/tx_long", body)).status).toBe(200);
+    expect((await page.json("GET", "entries/tx_long")).text).toBe(text);
+    const { entries } = await page.json("GET", "entries?kind=all&words=zebracorn&length=long");
+    expect(entries).toMatchObject([{ id: "tx_long", words: 20_001, cut: true, excerpt: expect.stringContaining("\u0002zebracorn\u0003") }]);
+    const device = await Device.add("PC");
+    await device.sync();
+    expect(device.texts()).toEqual({ tx_long: text });
   });
 
   it("must be something, and not too much", async () => {

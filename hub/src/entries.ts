@@ -45,6 +45,9 @@ export type Refusal = "too_long" | "empty" | "not_valid";
 const ID = /^tx_[A-Za-z0-9_-]{1,125}$/;
 export const isId = (value: unknown): value is string => typeof value === "string" && ID.test(value);
 
+/** A day that the calendar has, as YYYY-MM-DD. */
+export const isDay = (text: string) => /^\d{4}-\d\d-\d\d$/.test(text) && new Date(`${text}T00:00:00Z`).toJSON()?.slice(0, 10) === text;
+
 const FIRST = Date.UTC(2000, 0, 1);
 const LAST = Date.UTC(2100, 0, 1);
 const time = z

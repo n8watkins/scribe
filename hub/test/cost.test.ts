@@ -1,8 +1,8 @@
 /** The numbers in section 7 of `docs/HUB.md`: what one request takes from the free plan's daily amounts. */
 import { beforeEach, expect, it } from "vitest";
 import { madeUp } from "../preview/made-up.js";
-import { apply, find, get, news, type Question } from "../src/store";
-import { db, emptyHub, note, NOW } from "./helpers";
+import { apply, find, get, news, overview, type Question } from "../src/store";
+import { db, emptyHub, note, NOW, question } from "./helpers";
 
 const MANY = 2000;
 let cost = { queries: 0, read: 0, written: 0 };
@@ -38,7 +38,8 @@ const costOf = async (work: () => Promise<unknown>) => {
   await work();
   return cost;
 };
-const ask = (more: Partial<Question>): Question => ({ kinds: ["note"], words: "", from: null, to: null, after: null, limit: 30, characters: 300, ...more });
+
+const ask = (more: Partial<Question>) => question({ kinds: ["note"], limit: 30, characters: 300, ...more });
 
 beforeEach(async () => {
   await emptyHub();
@@ -67,6 +68,22 @@ it("is what docs/HUB.md says", async () => {
   const common = await costOf(() => find(watched, ask({ kinds: ["dictation"], words: "the" }), NOW));
   expect(common.read).toBeLessThan(3 * MANY);
   expect(common.queries).toBeLessThan(5);
+
+  // Filters that let most entries through cost no more than the list. One that
+  // lets hardly any through has to look at all of them.
+  for (const more of [{ order: "oldest" }, { length: "short" }, { without: "lighthouse" }] as const) {
+    expect((await costOf(() => find(watched, ask({ kinds: ["note", "dictation"], ...more }), NOW))).read, JSON.stringify(more)).toBeLessThan(200);
+  }
+  const both = ["note", "dictation"] as Question["kinds"];
+  expect((await costOf(() => find(watched, ask({ kinds: both, sources: ["nobody"], length: "long" }), NOW))).read).toBeLessThan(1.1 * MANY);
+  expect((await costOf(() => find(watched, ask({ kinds: both, without: "the" }), NOW))).read).toBeLessThan(3.1 * MANY);
+  const worst = ask({ kinds: both, words: "the", without: "a", sources: ["nobody"], length: "long", order: "oldest" });
+  expect((await costOf(() => find(watched, worst, NOW))).read).toBeLessThan(5 * MANY);
+  expect((await costOf(() => overview(watched, NOW))).read).toBeLessThan(1.1 * MANY);
+
+  // An hour of talking is one entry like any other.
+  const hour = Array.from({ length: 10_000 }, (_, at) => `word${at % 3000}`).join(" ");
+  expect((await costOf(() => apply(watched, [note("tx_hour", hour, { kind: "dictation" })], "page", NOW))).written).toBe(5 + 1);
 
   const one = await costOf(() => get(watched, "tx_first_3", NOW));
   expect(one.read).toBeLessThan(5);

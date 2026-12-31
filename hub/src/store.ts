@@ -329,6 +329,14 @@ export interface Position {
 export interface Question {
   kinds: Kind[];
   words: string;
+  /** The words as one phrase: whole words, next to each other, in this order. */
+  exact: boolean;
+  /** An entry with any of these whole words is left out. */
+  without: string;
+  /** Where entries come from: ids of devices, `page` or `assistant`. */
+  sources: string[] | null;
+  length: Length | null;
+  order: Order;
   /** Days as YYYY-MM-DD, both included, by the clock of the place where the entry was made. */
   from: string | null;
   to: string | null;
@@ -337,6 +345,15 @@ export interface Question {
   /** How much of each text is wanted. */
   characters: number;
 }
+
+export type Length = "short" | "long";
+export type Order = "newest" | "oldest";
+/** In words. */
+const SHORT_BELOW = 50;
+const LONG_FROM = 200;
+
+/** The same as the page says beside an entry: the assistant that saved it, or else who wrote its newest version. */
+const SOURCE = "iif(e.saved_by IS NULL, e.writer, 'assistant')";
 
 export interface Found {
   /** With the first `characters` of each text. */
@@ -350,23 +367,44 @@ export const FOUND = { start: "\u0002", end: "\u0003" };
 /** Scripts without spaces between words: the index has whole sentences of them as one word. */
 const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
-/** What the user typed, as words to look for. Nothing in it is taken for search syntax. */
-function readWords(text: string): { match: string | null; parts: string[] } {
-  const words = tidyWords(text);
-  const parts = words.filter((word) => NO_SPACES.test(word));
-  const match = words.filter((word) => !NO_SPACES.test(word)).map((word) => `"${word.replaceAll('"', '""')}"*`);
-  return { match: match.length > 0 ? match.join(" AND ") : null, parts };
+/**
+ * What to look for: `match` in the index, and `parts` letter by letter in the
+ * text. Nothing the user typed is taken for search syntax.
+ */
+interface Wanted {
+  match: string | null;
+  parts: string[];
 }
 
+/** Every word, in any order. The start of a word is enough. */
+function readWords(text: string): Wanted {
+  const words = tidyWords(text).slice(0, 12);
+  const match = words.filter((word) => !NO_SPACES.test(word)).map((word) => `${quoted(word)}*`);
+  return { match: match.length > 0 ? match.join(" AND ") : null, parts: words.filter((word) => NO_SPACES.test(word)) };
+}
+
+function readPhrase(text: string): Wanted {
+  const phrase = tidyWords(text).join(" ");
+  if (!phrase) return { match: null, parts: [] };
+  return NO_SPACES.test(phrase) ? { match: null, parts: [phrase] } : { match: quoted(phrase), parts: [] };
+}
+
+/** Whole words only: nobody sees what was left out, so it has to be what was asked for. */
+function readUnwanted(text: string): Wanted {
+  const words = tidyWords(text);
+  const match = words.filter((word) => !NO_SPACES.test(word)).map(quoted);
+  return { match: match.length > 0 ? match.join(" OR ") : null, parts: words.filter((word) => NO_SPACES.test(word)) };
+}
+
+const quoted = (words: string) => `"${words.replaceAll('"', '""')}"`;
 const tidyWords = (text: string) =>
   text
     .replace(/\p{Cc}/gu, " ")
     .split(/\s+/)
-    .filter((word) => /[\p{L}\p{N}]/u.test(word))
-    .slice(0, 12);
+    .filter((word) => /[\p{L}\p{N}]/u.test(word));
 
 export async function find(db: D1Database, question: Question, now: number): Promise<Found> {
-  const { match, parts } = readWords(question.words);
+  const { match, parts } = question.exact ? readPhrase(question.words) : readWords(question.words);
   if (question.words.trim() && !match && parts.length === 0) return { entries: [], next: null };
   const oldest = cutoff((await readState(db)).keepDays, now);
 
@@ -376,7 +414,8 @@ export async function find(db: D1Database, question: Question, now: number): Pro
     conditions.push(sql);
     values.push(...more);
   };
-  if (question.after) where("(e.made, e.id) < (?, ?)", question.after.made, question.after.id);
+  const [past, order] = question.order === "newest" ? ["<", "DESC"] : [">", "ASC"];
+  if (question.after) where(`(e.made, e.id) ${past} (?, ?)`, question.after.made, question.after.id);
   // The clock decides the day; the plain time first, because it has an index.
   const local = "e.made + coalesce(e.offset_minutes, 0) * 60000";
   if (question.from) {
@@ -388,6 +427,12 @@ export async function find(db: D1Database, question: Question, now: number): Pro
     where(`e.made < ? AND ${local} < ?`, end + DAY, end);
   }
   for (const part of parts) where("(instr(e.text, ?) OR instr(e.summary, ?))", part, part);
+  const unwanted = readUnwanted(question.without);
+  if (unwanted.match) where("e.n NOT IN (SELECT rowid FROM words WHERE words MATCH ?)", unwanted.match);
+  if (unwanted.parts.length > 0) where("NOT EXISTS (SELECT 1 FROM json_each(?) WHERE instr(e.text, value) OR instr(e.summary, value))", JSON.stringify(unwanted.parts));
+  if (question.sources) where(`${SOURCE} IN (SELECT value FROM json_each(?))`, JSON.stringify(question.sources));
+  if (question.length === "short") where("e.word_count < ?", SHORT_BELOW);
+  if (question.length === "long") where("e.word_count >= ?", LONG_FROM);
 
   const columns = COLUMNS.split(", ").map((name) => (name === "text" ? "substr(e.text, 1, ?) AS text" : `e.${name}`));
   // One list for each kind, because each kind has its own order in the index.
@@ -396,11 +441,11 @@ export async function find(db: D1Database, question: Question, now: number): Pro
       SELECT e.n, length(e.text) AS characters, ${columns.join(", ")}
       FROM ${match ? "words JOIN entries e ON e.n = words.rowid" : "entries e"}
       WHERE ${[...(match ? ["words MATCH ?"] : []), "e.kind = ?", ...(kind === "dictation" ? ["e.made >= ?"] : []), ...conditions].join(" AND ")}
-      ORDER BY e.made DESC, e.id DESC LIMIT ?)`,
+      ORDER BY e.made ${order}, e.id ${order} LIMIT ?)`,
     values: [question.characters, ...(match ? [match] : []), kind, ...(kind === "dictation" ? [oldest] : []), ...values, question.limit + 1],
   }));
   const { results } = await db
-    .prepare(`${lists.map(({ sql }) => sql).join(" UNION ALL ")} ORDER BY made DESC, id DESC LIMIT ?`)
+    .prepare(`${lists.map(({ sql }) => sql).join(" UNION ALL ")} ORDER BY made ${order}, id ${order} LIMIT ?`)
     .bind(...lists.flatMap((list) => list.values), question.limit + 1)
     .all<Row & { n: number; characters: number }>();
 
@@ -461,4 +506,18 @@ export async function counts(db: D1Database, now: number): Promise<{ notes: numb
     .bind(cutoff(keepDays, now))
     .first<{ notes: number; dictations: number }>();
   return row ?? { notes: 0, dictations: 0 };
+}
+
+/** The counts, and where entries come from, in one pass over the table. */
+export async function overview(db: D1Database, now: number): Promise<{ counts: { notes: number; dictations: number }; sources: Set<string> }> {
+  const { keepDays } = await readState(db);
+  const row = await db
+    .prepare(
+      `SELECT count(*) FILTER (WHERE e.kind = 'note') AS notes, count(*) FILTER (WHERE e.kind = 'dictation') AS dictations, json_group_array(DISTINCT ${SOURCE}) AS sources
+       FROM entries e WHERE e.kind = 'note' OR e.made >= ?`,
+    )
+    .bind(cutoff(keepDays, now))
+    .first<{ notes: number; dictations: number; sources: string }>();
+  const { notes, dictations, sources } = row!;
+  return { counts: { notes, dictations }, sources: new Set(JSON.parse(sources) as string[]) };
 }

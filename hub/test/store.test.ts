@@ -1,19 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { apply, countOlder, counts, eraseOld, find, FOUND, get, news, setKeepDays, type Question } from "../src/store";
-import { DAY, db, emptyHub, note, NOW } from "./helpers";
+import { DAY, db, emptyHub, note, NOW, question as ask } from "./helpers";
 
 beforeEach(emptyHub);
 
-const ask = (more: Partial<Question> = {}): Question => ({
-  kinds: ["note", "dictation"],
-  words: "",
-  from: null,
-  to: null,
-  after: null,
-  limit: 50,
-  characters: 1000,
-  ...more,
-});
 const ids = async (more: Partial<Question> = {}) => (await find(db, ask(more), NOW)).entries.map(({ id }) => id);
 const put = (...entries: Parameters<typeof note>[]) =>
   apply(
