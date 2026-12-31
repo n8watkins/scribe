@@ -194,7 +194,9 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
     Scribe's own dictation is never such an app.
   - "Pause for a guest" closes it until everyone said yes, also over a restart.
 - The setup's room test hears one sentence with the microphone listening will use (`ambient/room_test.rs`).
-  Its sound stays in memory and is thrown away, and its text is only shown: neither is saved or logged.
+  Its text is only shown, and its sound is thrown away: neither is kept or logged.
+  With a Whisper model the sound stays in memory.
+  The Parakeet model gets it in a temporary file, which is removed as soon as the text is there.
 - "Delete all" on the Listening page closes the engine and deletes its folder, text and audio.
   It turns listening off.
   History, the settings and the finished setup stay.
@@ -239,6 +241,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   Nothing shows the mark while `PAGES_EXIST` is off.
 - Off or unavailable: without listening set up there is no mark, whatever this says.
   Off hides only the mark on the screen; the tray icon's own mark and words stay.
+  So does the card with a question (`native/src/question_window.rs`): it then stands where the mark would be. There is no setting that turns the questions off.
 - Implications:
   - The place is where the user dragged the mark, in physical pixels; without one it is left of the pill's own first place.
   - A monitor that is gone loses nothing: the mark goes back to its saved place once the monitor is there again.
@@ -251,6 +254,8 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - On:
   - After 20 minutes without keyboard or mouse, or when the screen goes off, Scribe asks whether anybody is still there.
     Without an answer in 2 minutes the microphone closes, and the next key or mouse movement opens it again if listening was on.
+  - The question is on the Timeline and on a card on the screen, which says when Scribe pauses if nobody answers.
+    A full-screen app is never covered by it.
   - A key, the mouse, a dictation or a button in Scribe is an answer.
     Saying exactly "keep listening" is one too, three times in a row at most; it needs the speech model that is loaded for dictation.
   - A game controller and a video that plays are not counted as using the PC.
@@ -286,7 +291,10 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Values: as for Paste last audio and Paste last note below, and given in the same way: `Ctrl+Alt+L` and `Ctrl+Alt+Backspace` (Scribe Dev: with Shift).
 - The first turns listening on and off, during a dictation too, and never touches the dictation.
   Before setup, and while the guest check waits, it turns nothing on.
-- The second deletes what listening heard in the last 10 minutes.
+  Before setup it opens Scribe on the Listening page with the setup.
+  While the guest check waits it brings the question back on the screen.
+- The second deletes nothing by itself: it opens Scribe on the Timeline with "Delete the last 10 minutes?".
+  The minutes count back from the moment the key was pressed.
 - Neither counts on Stats.
 
 ## Dictation output
