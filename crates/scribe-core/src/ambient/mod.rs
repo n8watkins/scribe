@@ -48,17 +48,15 @@ use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
     on_a_thread, About, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running,
-    Status, Turned,
+    Status, Stay, Turned,
 };
-
-pub use scribe_ambient::Stay;
 
 pub(crate) use self::app::Devices;
 use self::{
     app::Scribe,
     pc::{Following, Pc},
     reports::Report,
-    shown::Main,
+    shown::{Main, Shown},
     watch::{Eyes, Look},
 };
 use crate::{backend::BackendState, core::Core, host::Host, paths::Paths, settings::AppSettings};
@@ -323,6 +321,17 @@ impl Listening {
         self.engine().map(|engine| engine.status())
     }
 
+    /// What the tray and the mark show, as it is right now, for the Timeline;
+    /// `None` before the setup. Never waits either.
+    pub fn shown(&self) -> Option<Shown> {
+        let (look, set_up) = {
+            let state = lock(&self.0);
+            let open = state.open.as_ref()?;
+            (open.look.clone(), Arc::clone(&open.set_up))
+        };
+        look.now(self.engine().as_deref(), &set_up)
+    }
+
     /// The engine, for the pages. Let go of it soon: closing Scribe waits for
     /// that.
     pub fn engine(&self) -> Option<Arc<Running>> {
@@ -436,6 +445,7 @@ impl Work {
                 return;
             }
         };
+        self.look.opened(&engine);
         *lock(&self.engine) = Some(Arc::clone(&engine));
         let eyes = self
             .eyes

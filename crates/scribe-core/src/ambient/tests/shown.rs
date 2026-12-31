@@ -1,6 +1,9 @@
 //! What the shell is told to show, from a whole engine. Which words and which
 //! mark belong to which state is tested in `shown.rs`.
 
+use chrono::Local;
+use scribe_ambient::store::Reason;
+
 use super::*;
 use crate::{
     ambient::shown::{Main, Mark, Shown},
@@ -206,5 +209,50 @@ fn nothing_is_shown_once_it_is_not_set_up() {
     until("it shows nothing", || {
         bench.told().last() == Some(&None) && !bench.room.is_open()
     });
+    bench.core().shutdown();
+}
+
+/// The Timeline asks the engine itself, and doesn't wait for the beat on
+/// which the shell is told.
+#[test]
+fn the_timeline_sees_at_once_what_the_shell_is_told() {
+    let bench = Bench::new();
+    let _quiet = Quiet::in_the_room(&bench);
+    let listening = bench.core().listening();
+    assert_eq!(listening.shown(), None, "before the setup");
+    bench.listen();
+    listening.click(Main::TurnOn);
+    let told = bench.shows(Mark::Listening, "Listening since");
+    assert_eq!(listening.shown(), Some(told));
+    listening.engine().unwrap().toggle().unwrap();
+    let shown = listening.shown().unwrap();
+    assert_eq!(shown.mark, Mark::Paused);
+    assert_eq!(bench.shows(Mark::Paused, "Paused: you paused it at"), shown);
+    bench.core().shutdown();
+    assert_eq!(listening.shown(), None);
+}
+
+#[test]
+fn a_pause_keeps_its_time_while_scribe_is_closed() {
+    let bench = Bench::with_the_key();
+    let quiet = Quiet::in_the_room(&bench);
+    bench.core().listening().click(Main::TurnOn);
+    bench.shows(Mark::Listening, "Listening since");
+    bench.core().listening().click(Main::Pause);
+    bench.shows(Mark::Paused, "Paused: you paused it at");
+    drop(quiet);
+    bench.core().shutdown();
+    // Made at a time nobody can take for the restart's.
+    let made = Utc::now() - chrono::Duration::hours(3);
+    let micros = made.timestamp_micros();
+    let gap = format!("{} {micros} {micros}", Reason::Paused.as_str());
+    let mut store = AmbientStore::open(bench.folder()).unwrap();
+    store.remember("gap", Some(&gap)).unwrap();
+    drop(store);
+    let bench = bench.restarted();
+    let clock = made.with_timezone(&Local).format("%-I:%M %p");
+    let words = format!("Paused: you paused it at {clock}");
+    let shown = bench.shows(Mark::Paused, &words);
+    assert_eq!(bench.core().listening().shown(), Some(shown));
     bench.core().shutdown();
 }

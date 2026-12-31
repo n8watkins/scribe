@@ -6,6 +6,8 @@
 //! and once a second on the engine's own beat (`App::may_listen`) for what it
 //! does by itself: a question that comes up, a pause that is over. No timer of
 //! its own, and as long as nothing changes the shell hears nothing.
+//!
+//! The Timeline looks when it wants to ([`Look::now`]) and gets the same.
 
 use std::{
     sync::{
@@ -17,24 +19,42 @@ use std::{
 
 use chrono::{DateTime, Local, Utc};
 use crossbeam_channel::{bounded, Receiver, Sender};
-use scribe_ambient::{audio::Time, About, MicrophoneUser, Running, Status};
+use scribe_ambient::{audio::Time, store::Reason, About, MicrophoneUser, Running, Status};
 
 use super::{
     lock,
-    shown::{hears, shown, Known, Shown},
+    shown::{self, hears, shown, Shown},
 };
 use crate::{events::CoreEvent, host::Host};
 
-/// The names of the other apps that have the microphone open.
-type Apps = Arc<Mutex<Vec<String>>>;
+/// What is known beside the engine, and what was seen last.
+struct Known {
+    /// The names of the other apps that have the microphone open.
+    apps: Mutex<Vec<String>>,
+    asks_when_away: AtomicBool,
+    told: Mutex<Told>,
+}
+
+impl Known {
+    /// `None` when it is not set up any more, or closed. Neither question to
+    /// the engine waits for anything it is doing.
+    fn see(&self, engine: Option<&Running>, set_up: &AtomicBool) -> Option<Seen> {
+        let engine = engine.filter(|_| set_up.load(Ordering::SeqCst))?;
+        Some(Seen {
+            status: engine.status(),
+            asked: engine.question().map(|question| question.about),
+            apps: lock(&self.apps).clone(),
+            asks_when_away: self.asks_when_away.load(Ordering::SeqCst),
+        })
+    }
+}
 
 /// Has the state looked at again. Never waits, and may be called with
 /// anything locked.
 #[derive(Clone)]
 pub(super) struct Look {
     again: Sender<()>,
-    apps: Apps,
-    asks_when_away: Arc<AtomicBool>,
+    known: Arc<Known>,
 }
 
 impl Look {
@@ -46,39 +66,58 @@ impl Look {
     /// These apps have the microphone now. Which they are goes to the user's
     /// screen and into no log.
     pub fn microphone_users(&self, users: &[MicrophoneUser]) {
-        *lock(&self.apps) = users.iter().map(|user| user.name.clone()).collect();
+        *lock(&self.known.apps) = users.iter().map(|user| user.name.clone()).collect();
         self.again();
     }
 
     /// The setting: whether it asks if anybody is still there.
     pub fn asks_when_away(&self, asks: bool) {
-        self.asks_when_away.store(asks, Ordering::SeqCst);
+        self.known.asks_when_away.store(asks, Ordering::SeqCst);
         self.again();
+    }
+
+    /// `engine` was just opened. A pause goes on while Scribe is closed, and
+    /// is told with the time the user made it. Reads the database.
+    pub fn opened(&self, engine: &Running) {
+        match engine.read_day(Local::now().date_naive()) {
+            Ok(day) => {
+                let paused = day.open.filter(|open| open.reason == Reason::Paused);
+                lock(&self.known.told).paused_before =
+                    paused.map(|open| Time(open.since.timestamp_micros()));
+            }
+            Err(error) => log::warn!("Since when all-day listening is paused: {error}"),
+        }
+    }
+
+    /// What there is to show now. The shell hears of it too, if it is news.
+    pub fn now(&self, engine: Option<&Running>, set_up: &AtomicBool) -> Option<Shown> {
+        let mut told = lock(&self.known.told);
+        let shown = told.look(self.known.see(engine, set_up), now());
+        if shown != told.told {
+            self.again();
+        }
+        shown
     }
 }
 
 /// What will look, once there is an engine.
 pub(super) struct Eyes {
     todo: Receiver<()>,
-    apps: Apps,
-    asks_when_away: Arc<AtomicBool>,
+    known: Arc<Known>,
 }
 
 pub(super) fn look(asks_when_away: bool) -> (Look, Eyes) {
     let (again, todo) = bounded(1);
-    let apps = Apps::default();
-    let asks_when_away = Arc::new(AtomicBool::new(asks_when_away));
+    let known = Arc::new(Known {
+        apps: Mutex::default(),
+        asks_when_away: AtomicBool::new(asks_when_away),
+        told: Mutex::default(),
+    });
     let look = Look {
         again,
-        apps: Arc::clone(&apps),
-        asks_when_away: Arc::clone(&asks_when_away),
+        known: Arc::clone(&known),
     };
-    let eyes = Eyes {
-        todo,
-        apps,
-        asks_when_away,
-    };
-    (look, eyes)
+    (look, Eyes { todo, known })
 }
 
 impl Eyes {
@@ -93,35 +132,23 @@ impl Eyes {
         let engine = Arc::downgrade(engine);
         thread::Builder::new()
             .name("ambient-shown".into())
-            .spawn(move || {
-                let mut told = Told::default();
-                loop {
-                    let seen = self.see(&engine, &set_up);
-                    let gone = seen.is_none() && engine.strong_count() == 0;
-                    if let Some(next) = told.next(seen, now()) {
-                        host.emit(CoreEvent::Listening(next));
-                    }
-                    if gone || self.todo.recv().is_err() {
-                        break;
-                    }
+            .spawn(move || loop {
+                let (next, gone) = self.see(&engine, &set_up);
+                if let Some(next) = next {
+                    host.emit(CoreEvent::Listening(next));
+                }
+                if gone || self.todo.recv().is_err() {
+                    break;
                 }
             })
     }
 
-    /// `None` when it is not set up any more, or closed.
-    fn see(&self, engine: &Weak<Running>, set_up: &AtomicBool) -> Option<Seen> {
-        if !set_up.load(Ordering::SeqCst) {
-            return None;
-        }
-        let engine = engine.upgrade()?;
-        // Neither of them waits for anything the engine is doing.
-        let (status, question) = (engine.status(), engine.question());
-        Some(Seen {
-            status,
-            asked: question.map(|question| question.about),
-            apps: lock(&self.apps).clone(),
-            asks_when_away: self.asks_when_away.load(Ordering::SeqCst),
-        })
+    /// What to tell, if it is news, and whether the engine is gone.
+    fn see(&self, engine: &Weak<Running>, set_up: &AtomicBool) -> (Option<Option<Shown>>, bool) {
+        let engine = engine.upgrade();
+        let mut told = lock(&self.known.told);
+        let seen = self.known.see(engine.as_deref(), set_up);
+        (told.next(seen, now()), engine.is_none())
     }
 }
 
@@ -143,32 +170,51 @@ struct Seen {
     asks_when_away: bool,
 }
 
-/// What was told last, and since when it is so.
+/// What was seen last and since when it is so, and what was told last.
 #[derive(Default)]
 struct Told {
     seen: Option<Seen>,
     shown: Option<Shown>,
     since: Option<Time>,
     hears_since: Option<Time>,
+    /// When the pause began that Scribe was opened in, until that was seen.
+    paused_before: Option<Time>,
+    told: Option<Shown>,
 }
 
 impl Told {
     /// What to tell, if it is not what was told last.
     fn next(&mut self, seen: Option<Seen>, now: Time) -> Option<Option<Shown>> {
-        if seen == self.seen {
+        let shown = self.look(seen, now);
+        if shown == self.told {
             return None;
+        }
+        self.told.clone_from(&shown);
+        Some(shown)
+    }
+
+    /// What to show, whether it was told or not.
+    fn look(&mut self, seen: Option<Seen>, now: Time) -> Option<Shown> {
+        if seen == self.seen {
+            return self.shown.clone();
         }
         let shown = seen.as_ref().map(|seen| {
             let same = |last: &Seen| (last.status, &last.asked) == (seen.status, &seen.asked);
             if !self.seen.as_ref().is_some_and(same) {
-                self.since = Some(now);
+                self.since = Some(match seen.status {
+                    Status::Paused { .. } => self.paused_before.take().unwrap_or(now),
+                    _ => now,
+                });
+                if seen.status != Status::Starting {
+                    self.paused_before = None;
+                }
             }
             // The microphone stays open through a hiccup of the database.
             self.hears_since = match hears(seen.status) {
                 true => self.hears_since.or(Some(now)),
                 false => None,
             };
-            let known = Known {
+            let known = shown::Known {
                 status: seen.status,
                 asked: seen.asked.as_ref(),
                 apps: &seen.apps,
@@ -178,11 +224,8 @@ impl Told {
             shown(&known, clock)
         });
         self.seen = seen;
-        if shown == self.shown {
-            return None;
-        }
         self.shown.clone_from(&shown);
-        Some(shown)
+        shown
     }
 }
 
@@ -245,6 +288,36 @@ mod tests {
         let both = told.next(with(away, &["Zoom", "Discord"]), at(4));
         let text = both.unwrap().unwrap().text;
         assert_eq!(text, "Paused: other apps are using the microphone");
+    }
+
+    /// The Timeline looked first. The shell still has to be told.
+    #[test]
+    fn a_look_takes_nothing_from_what_is_told() {
+        let mut told = Told::default();
+        let looked = told.look(seen(Status::Listening), at(1));
+        let listening = format!("Listening since {}", clock(at(1)));
+        assert_eq!(looked.unwrap().text, listening);
+        assert_eq!(text(&mut told, Status::Listening, 2), Some(listening));
+        assert_eq!(text(&mut told, Status::Listening, 3), None);
+    }
+
+    #[test]
+    fn a_pause_from_before_scribe_was_opened_keeps_its_time() {
+        let paused = Status::Paused { until: None };
+        let opened = || Told {
+            paused_before: Some(at(1)),
+            ..Told::default()
+        };
+        let mut told = opened();
+        text(&mut told, Status::Starting, 4);
+        let words = |minute| Some(format!("Paused: you paused it at {}", clock(at(minute))));
+        assert_eq!(text(&mut told, paused, 5), words(1));
+        // Only that one.
+        text(&mut told, Status::Listening, 6);
+        assert_eq!(text(&mut told, paused, 7), words(7));
+        let mut told = opened();
+        text(&mut told, Status::Listening, 5);
+        assert_eq!(text(&mut told, paused, 7), words(7));
     }
 
     #[test]
