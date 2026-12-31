@@ -78,10 +78,10 @@ $work = Join-Path $env:RUNNER_TEMP ("scribe-native-stage6-" + [guid]::NewGuid().
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
-$PAGES = @("Home", "History", "Timeline", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+$PAGES = @("Home", "History", "Timeline", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Listening", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
-# The Timeline is still being built: only a test copy started with this
-# shows it (nav.rs, `unfinished`).
+# The Timeline and Listening are still being built: only a test copy started
+# with this shows them (nav.rs, `unfinished`).
 $STAGE6_SWITCH = @("--unfinished-pages")
 $LOG_NAME = "stage6.log"
 $report = [ordered]@{
@@ -137,6 +137,9 @@ $STAGE6_PAGES = @(
   # The Timeline on its closed day: the stops of its own proof's Tab order
   # (timeline.ps1's $TL_TAB_ORDER). Its dialog has Cancel first.
   @{ page = "Timeline"; proof = "timeline"; stops = 22; dialog = "Delete last 10 minutes"; before = "timeline scene day" }
+  # Listening set up and on (listening.ps1's $LS_TAB_ORDER). Its dialog has
+  # Cancel first.
+  @{ page = "Listening"; proof = "listening"; stops = 8; dialog = "Delete all"; before = "listening scene on" }
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 # The pages this run checks: all, or those -Pages names. A name with no line

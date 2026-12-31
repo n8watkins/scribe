@@ -42,7 +42,7 @@ $work = Join-Path $env:RUNNER_TEMP ("scribe-native-timeline-" + [guid]::NewGuid(
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
-$PAGES = @("Home", "History", "Timeline", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+$PAGES = @("Home", "History", "Timeline", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Listening", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 $LOG_NAME = "timeline.log"
 $report = [ordered]@{
@@ -413,9 +413,9 @@ function Run-Proofs {
     }) "" "K"
   }
 
-  # The settings search finds no unfinished page, in a test copy either
-  # (settings_search.rs). When users get the page it needs its entries there
-  # and a check here, as assistants.ps1 has.
+  # The settings search has no entry for the Timeline yet, in a test copy
+  # either (settings_search.rs). When users get the page it needs one there
+  # and a check here, as listening.ps1 has.
   Stop-Shell
 
   Try-Check "M" "memory" "Memory: the Timeline open, after reopening it five times, on another page, the window closed" {
