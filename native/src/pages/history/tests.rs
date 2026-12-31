@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{FixedOffset, NaiveDate, TimeZone, Utc};
-use scribe_core::settings::{AppSettings, AudioRetention};
+use scribe_core::settings::{AppSettings, AudioRetention, DeleteFromTimelineToo};
 use scribe_core::transcript::TranscriptSort;
 
 use super::engine::{EveryTime, Space};
@@ -436,6 +436,322 @@ fn deleting_the_audio_that_plays_stops_it() {
     assert!(page.model().playing.is_none());
     let now = player.calls().iter().filter(|c| *c == "stop").count();
     assert!(now > stops);
+}
+
+// ---- the Timeline's copies ----
+
+use DeleteFromTimelineToo::{Always, Ask as AskFirst, Never};
+
+/// A page of twelve entries with all-day listening set up.
+fn listening(
+    rule: DeleteFromTimelineToo,
+    copies: &[(&str, bool)],
+) -> (HistoryController, Arc<FixtureHistory>) {
+    let (page, engine, _) = page(0);
+    engine.set_count(12);
+    engine.listen(rule, copies);
+    page.start();
+    page.wait_idle();
+    (page, engine)
+}
+
+/// The question about these entries once the Timeline was asked, with the
+/// audio only or the text too.
+fn asked(page: &HistoryController, about: &[&str], with_text: bool) -> RemovalView {
+    assert!(page.model().timeline_matters(&ids(about)));
+    page.cancel_removal();
+    page.ask_with_timeline(ids(about));
+    page.wait_idle();
+    if with_text {
+        page.choose_removal(true);
+    }
+    page.model().removal_view().unwrap()
+}
+
+/// What it says of the Timeline: the box and its line, or the line at the
+/// foot.
+fn of_the_timeline(view: &RemovalView) -> String {
+    match (view.also.as_str(), view.foot.as_str()) {
+        ("", foot) => foot.into(),
+        (also, "") => format!("[] {also} / {}", view.also_note),
+        both => panic!("one of the two: {both:?}"),
+    }
+}
+
+/// Today's users: the Timeline is neither asked nor spoken of, whatever is
+/// on it.
+#[test]
+fn nothing_speaks_of_the_timeline_before_it_is_set_up() {
+    let defaults = super::engine::HistorySettings::from(&AppSettings::default());
+    assert_eq!(defaults.timeline, None);
+    let settings = AppSettings {
+        listening_set_up: true,
+        delete_from_timeline_too: Always,
+        ..AppSettings::default()
+    };
+    // As the engine says it, which is never before its pages exist.
+    let set_up = scribe_core::ambient::is_set_up(&settings);
+    assert_eq!(keeping(settings).timeline, set_up.then_some(Always));
+
+    let (page, engine, _) = page(12);
+    let mut before = engine.settings().unwrap();
+    engine.listen(Always, &[("fx00001", true), ("fx00002", true)]);
+    before.timeline = None;
+    engine.set_settings(before);
+    for about in [&["fx00001"][..], &["fx00002"], &["fx00001", "fx00002"]] {
+        assert!(!page.model().timeline_matters(&ids(about)));
+    }
+    let view = question(&page, &["fx00001"]);
+    assert_eq!(of_the_timeline(&view) + &view.message, "");
+    page.choose_removal(true);
+    let view = page.model().removal_view().unwrap();
+    assert_eq!(of_the_timeline(&view) + &view.message, "");
+    page.confirm_removal();
+    page.wait_idle();
+    assert_eq!(engine.on_timeline(), ids(&["fx00001", "fx00002"]));
+    let asked = |call: &String| call.starts_with("delete-on-timeline");
+    assert!(!engine.calls().iter().any(asked));
+}
+
+#[test]
+fn a_delete_asks_about_the_copy_with_a_box_that_is_not_ticked() {
+    let copies = [("fx00001", true), ("fx00002", false), ("fx00004", false)];
+    let (page, _) = listening(AskFirst, &copies);
+    let view = asked(&page, &["fx00001"], true);
+    assert_eq!(view.title, "Delete this dictation?");
+    assert_eq!(view.also, "Also delete it from the Timeline");
+    assert_eq!(view.also_note, "The Timeline keeps its own copy.");
+    assert!(!view.also_on && view.foot.is_empty() && view.message.is_empty());
+    page.tick_timeline(true);
+    let view = page.model().removal_view().unwrap();
+    assert!(view.also_on);
+    assert_eq!(view.confirm, "Delete dictation");
+
+    // Only the audio: there is nothing to ask, and it says what stays.
+    page.choose_removal(false);
+    let view = page.model().removal_view().unwrap();
+    assert_eq!(
+        of_the_timeline(&view),
+        "The Timeline still has its own audio. You can delete that there."
+    );
+    // The next question starts over.
+    assert!(!asked(&page, &["fx00001"], true).also_on);
+    // A copy without audio, and an entry without a copy.
+    assert_eq!(of_the_timeline(&asked(&page, &["fx00004"], false)), "");
+    assert_eq!(of_the_timeline(&asked(&page, &["fx00007"], false)), "");
+    assert_eq!(of_the_timeline(&asked(&page, &["fx00007"], true)), "");
+
+    // Without audio in History there is no choice, only the box.
+    let view = asked(&page, &["fx00002"], false);
+    assert_eq!(view.title, "Delete this note?");
+    assert_eq!(
+        view.message,
+        "Its text is removed from this device. This note can't be recovered."
+    );
+    assert_eq!(view.confirm, "Delete note");
+    assert_eq!(view.also, "Also delete it from the Timeline");
+    assert!(view.with_text && !view.also_on);
+    let view = asked(&page, &["fx00003"], false);
+    assert!(!view.message.is_empty());
+    assert_eq!(of_the_timeline(&view), "", "no copy, nothing to say");
+}
+
+#[test]
+fn several_entries_are_counted() {
+    let three = ["fx00001", "fx00004", "fx00005"];
+    let all = three.map(|id| (id, true));
+    for (rule, copies, with_text, says) in [
+        (
+            AskFirst,
+            &all[..],
+            true,
+            "[] Also delete them from the Timeline / The Timeline keeps its own copies.",
+        ),
+        (
+            AskFirst,
+            &all[..2],
+            true,
+            "[] Also delete 2 of them from the Timeline / Only 2 of the 3 have a copy there.",
+        ),
+        (
+            AskFirst,
+            &all[..1],
+            true,
+            "[] Also delete 1 of them from the Timeline / Only 1 of the 3 has a copy there.",
+        ),
+        (AskFirst, &[], true, ""),
+        (Always, &all, true, "Their copies on the Timeline go too."),
+        (
+            Always,
+            &all[..2],
+            true,
+            "The Timeline's copies of 2 of them go too.",
+        ),
+        (
+            Always,
+            &all[..1],
+            true,
+            "The Timeline's copy of 1 of them goes too.",
+        ),
+        (Always, &[], true, ""),
+        (Never, &all, true, ""),
+        (
+            Never,
+            &all,
+            false,
+            "The Timeline still has its own audio of them. You can delete that there.",
+        ),
+        (
+            Always,
+            &all[..2],
+            false,
+            "The Timeline still has its own audio of 2 of them. You can delete that there.",
+        ),
+    ] {
+        let (page, _) = listening(rule, copies);
+        let view = asked(&page, &three, with_text);
+        assert_eq!(of_the_timeline(&view), says);
+    }
+    let (page, _) = listening(Always, &all);
+    let one = asked(&page, &three[..1], true);
+    assert_eq!(of_the_timeline(&one), "Its copy on the Timeline goes too.");
+    // Never, and no audio: today's question, and the Timeline isn't asked.
+    let (page, _) = listening(Never, &[("fx00002", true)]);
+    assert!(!page.model().timeline_matters(&ids(&["fx00002"])));
+    plain(page.model().ask_delete(&ids(&["fx00002"])));
+}
+
+/// What reaches the engine for each rule and answer, and what the Timeline
+/// has afterwards.
+#[test]
+fn the_copy_goes_only_when_the_user_wants_it() {
+    for (rule, with_text, tick, goes) in [
+        (AskFirst, true, true, true),
+        (AskFirst, true, false, false),
+        (AskFirst, false, true, false),
+        (Always, true, false, true),
+        (Always, false, false, false),
+        (Never, true, true, false),
+    ] {
+        let about = format!("{rule:?}, text {with_text}, ticked {tick}");
+        let copies = [("fx00001", true), ("fx00004", true), ("fx00005", true)];
+        let (page, engine) = listening(rule, &copies);
+        asked(&page, &["fx00001", "fx00004"], with_text);
+        page.tick_timeline(tick);
+        page.confirm_removal();
+        page.wait_idle();
+        let m = page.model();
+        assert_eq!((m.removal, m.error), (None, None), "{about}");
+        let deletes: Vec<_> = engine.calls();
+        let deletes: Vec<_> = deletes.iter().filter(|c| c.starts_with("delete")).collect();
+        if goes {
+            let both = [
+                "delete fx00001,fx00004",
+                "delete-on-timeline fx00001,fx00004",
+            ];
+            assert_eq!(deletes, both, "{about}");
+            assert_eq!(engine.on_timeline(), ids(&["fx00005"]), "{about}");
+        } else {
+            assert_eq!(deletes.len(), 1, "{about}");
+            assert_eq!(engine.on_timeline().len(), 3, "{about}");
+        }
+    }
+    // Clearing never asks about it.
+    let (page, engine) = listening(Always, &[("fx00001", true)]);
+    let Ask::Choice(removal) = page.model().ask_clear() else {
+        panic!("there is audio");
+    };
+    assert_eq!(removal.timeline, None);
+    page.ask(removal);
+    page.choose_removal(true);
+    page.confirm_removal();
+    page.wait_idle();
+    assert!(engine.calls().contains(&"clear-history".to_string()));
+    assert_eq!(engine.on_timeline(), ids(&["fx00001"]));
+}
+
+#[test]
+fn a_copy_that_could_not_go_is_told_and_history_is_deleted_anyway() {
+    for (about, says) in [
+        (
+            &["fx00001"][..],
+            "It is gone from History, but its copy on the Timeline could not be deleted. You can delete it there.",
+        ),
+        (
+            &["fx00001", "fx00004"],
+            "They are gone from History, but their copies on the Timeline could not be deleted. You can delete them there.",
+        ),
+    ] {
+        let (page, engine) = listening(AskFirst, &[("fx00001", true), ("fx00004", true)]);
+        for id in about {
+            page.toggle_select(id);
+        }
+        asked(&page, about, true);
+        page.tick_timeline(true);
+        engine.fail_timeline(true);
+        page.confirm_removal();
+        page.wait_idle();
+        let m = page.model();
+        assert_eq!(m.error.as_deref(), Some(says));
+        assert_eq!(m.total as usize, 12 - about.len());
+        assert!(m.selected.is_empty() && m.busy.is_none() && m.removal.is_none());
+        assert_eq!(engine.on_timeline().len(), 2);
+    }
+
+    // History's own failure is the one that is told, and what is still there
+    // keeps its copy.
+    let (page, engine) = listening(Always, &[("fx00001", true)]);
+    asked(&page, &["fx00001"], true);
+    engine.fail_next("The database is busy.");
+    page.confirm_removal();
+    page.wait_idle();
+    assert_eq!(
+        page.model().error.as_deref(),
+        Some("The entry could not be deleted. The database is busy.")
+    );
+    assert_eq!(engine.on_timeline(), ids(&["fx00001"]));
+    assert_eq!(page.model().total, 12);
+}
+
+/// The Timeline can't be read: the delete is still offered, and nothing is
+/// promised.
+#[test]
+fn a_timeline_that_cannot_be_read_holds_nothing_up() {
+    for (rule, with_text, one, two) in [
+        (
+            AskFirst,
+            true,
+            "The Timeline can't be read right now. A copy there stays.",
+            "The Timeline can't be read right now. Copies there stay.",
+        ),
+        (
+            Always,
+            true,
+            "If the Timeline has a copy, it goes too.",
+            "Copies on the Timeline go too.",
+        ),
+        (Never, true, "", ""),
+        (
+            AskFirst,
+            false,
+            "The Timeline can't be read right now. Audio it has stays there.",
+            "The Timeline can't be read right now. Audio it has stays there.",
+        ),
+    ] {
+        let (page, engine) = listening(rule, &[("fx00001", true)]);
+        engine.fail_timeline(true);
+        let view = asked(&page, &["fx00001"], with_text);
+        assert_eq!(of_the_timeline(&view), one);
+        let view = asked(&page, &["fx00001", "fx00004"], with_text);
+        assert_eq!(of_the_timeline(&view), two);
+        // It is back by the time of the answer: Always still holds.
+        engine.fail_timeline(false);
+        page.confirm_removal();
+        page.wait_idle();
+        assert_eq!(page.model().error, None);
+        let gone = with_text && rule == Always;
+        assert_eq!(engine.on_timeline().is_empty(), gone, "{rule:?}");
+    }
 }
 
 /// The settings of a page with these timers, in days, and this backup.

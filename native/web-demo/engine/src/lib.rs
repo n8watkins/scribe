@@ -88,6 +88,7 @@ pub mod events {
 }
 
 pub mod ambient {
+    use crate::settings::AppSettings;
     include!(concat!(env!("OUT_DIR"), "/ambient.rs"));
 }
 

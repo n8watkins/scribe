@@ -22,7 +22,10 @@ use scribe_core::{
 use scribe_native::{
     nav::Page,
     pages::history::{
-        engine::{EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, WrittenBy},
+        engine::{
+            EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, TimelineCopies,
+            WrittenBy,
+        },
         fixtures::{FixtureHistory, FixturePlayer},
     },
     shutdown::{EngineShutdown, Outcome, QUIT_WAIT, quit_wait},
@@ -110,6 +113,12 @@ impl HistoryEngine for Slow {
     fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError> {
         self.deletes.pass();
         self.fixture.delete_audio(ids)
+    }
+    fn timeline_copies(&self, ids: &[String]) -> Result<TimelineCopies, CommandError> {
+        self.fixture.timeline_copies(ids)
+    }
+    fn delete_on_timeline(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.fixture.delete_on_timeline(ids)
     }
     fn clear_history_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.deletes.pass();

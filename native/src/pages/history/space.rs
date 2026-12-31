@@ -1,14 +1,16 @@
 //! The space History's recordings take and what a delete frees: the small
 //! button in the archive's header with its menu, and the question a delete
-//! asks when there is audio, "Audio only" or "Text and audio". Not in the
-//! Tauri app. No toolkit here, as in `model`.
+//! asks when there is audio, "Audio only" or "Text and audio", with what it
+//! does on the Timeline ([`OnTimeline`]). Not in the Tauri app. No toolkit
+//! here, as in `model`.
 
 use std::collections::HashMap;
 
+use scribe_core::settings::DeleteFromTimelineToo;
 use scribe_core::transcript::Transcript;
 
-use super::engine::Space;
-use super::model::{Confirm, HistoryModel, delete_message, format_count, size_text};
+use super::engine::{Space, TimelineCopies};
+use super::model::{Confirm, HistoryModel, delete_message, format_count, format_number, size_text};
 
 /// What is known of the space History takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,11 +50,109 @@ pub enum Target {
     Tab,
 }
 
+/// What the Timeline has of the entries a question is about, and what
+/// becomes of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnTimeline {
+    pub rule: DeleteFromTimelineToo,
+    /// None when it could not be read.
+    pub copies: Option<TimelineCopies>,
+    /// The box is ticked: its copies go too. Never by itself.
+    pub ticked: bool,
+}
+
+impl OnTimeline {
+    /// Whether its copies go with the entries' text.
+    fn goes_too(&self) -> bool {
+        match self.rule {
+            DeleteFromTimelineToo::Ask => self.ticked,
+            DeleteFromTimelineToo::Never => false,
+            // Not known: then it is tried.
+            DeleteFromTimelineToo::Always => self.copies.is_none_or(|copies| copies.entries > 0),
+        }
+    }
+
+    /// The box and the line under it, when it asks: of `all` entries.
+    fn question(&self, all: usize) -> Option<(String, String)> {
+        let copies = self.copies?.entries;
+        if self.rule != DeleteFromTimelineToo::Ask || copies == 0 {
+            return None;
+        }
+        let number = |n: usize| format_number(n as u64);
+        Some(match (copies, all) {
+            (_, 1) => (
+                "Also delete it from the Timeline".into(),
+                "The Timeline keeps its own copy.".into(),
+            ),
+            _ if copies == all => (
+                "Also delete them from the Timeline".into(),
+                "The Timeline keeps its own copies.".into(),
+            ),
+            _ => (
+                format!("Also delete {} of them from the Timeline", number(copies)),
+                format!(
+                    "Only {} of the {} {} a copy there.",
+                    number(copies),
+                    number(all),
+                    if copies == 1 { "has" } else { "have" }
+                ),
+            ),
+        })
+    }
+
+    /// What is said without asking, of `all` entries; empty for nothing.
+    fn line(&self, all: usize, with_text: bool) -> String {
+        use DeleteFromTimelineToo::{Always, Ask, Never};
+        let one = all == 1;
+        let number = |n: usize| format_number(n as u64);
+        let Some(copies) = self.copies else {
+            return match (with_text, self.rule) {
+                (false, _) => "The Timeline can't be read right now. Audio it has stays there.",
+                (true, Ask) if one => "The Timeline can't be read right now. A copy there stays.",
+                (true, Ask) => "The Timeline can't be read right now. Copies there stay.",
+                (true, Always) if one => "If the Timeline has a copy, it goes too.",
+                (true, Always) => "Copies on the Timeline go too.",
+                (true, Never) => "",
+            }
+            .into();
+        };
+        if !with_text {
+            return match copies.with_audio {
+                0 => String::new(),
+                _ if one => {
+                    "The Timeline still has its own audio. You can delete that there.".into()
+                }
+                n => format!(
+                    "The Timeline still has its own audio of {}. You can delete that there.",
+                    if n == all {
+                        "them".to_string()
+                    } else {
+                        format!("{} of them", number(n))
+                    }
+                ),
+            };
+        }
+        match copies.entries {
+            0 => String::new(),
+            _ if self.rule != Always => String::new(),
+            _ if one => "Its copy on the Timeline goes too.".into(),
+            n if n == all => "Their copies on the Timeline go too.".into(),
+            1 => "The Timeline's copy of 1 of them goes too.".into(),
+            n => format!("The Timeline's copies of {} of them go too.", number(n)),
+        }
+    }
+}
+
 /// The open question. "Audio only" is chosen first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Removal {
     pub target: Target,
+    /// There is no audio, so there is nothing to choose: the text goes, and
+    /// these words ask.
+    pub plain: Option<Confirm>,
     pub with_text: bool,
+    /// None: nothing is said of the Timeline.
+    pub timeline: Option<OnTimeline>,
     /// It was answered, and the delete runs.
     pub busy: bool,
 }
@@ -61,9 +161,16 @@ impl Removal {
     fn new(target: Target) -> Self {
         Self {
             target,
+            plain: None,
             with_text: false,
+            timeline: None,
             busy: false,
         }
+    }
+
+    /// Whether the Timeline's copies go with what is deleted here.
+    pub fn timeline_too(&self) -> bool {
+        self.with_text && self.timeline.is_some_and(|timeline| timeline.goes_too())
     }
 }
 
@@ -93,8 +200,15 @@ pub struct SpaceView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovalView {
     pub title: String,
+    /// In place of the two choices, when there is no audio; else empty.
+    pub message: String,
     pub audio_note: String,
     pub text_note: String,
+    /// The box under the choices, "Also delete it from the Timeline", and
+    /// the line that goes with it; empty for none.
+    pub also: String,
+    pub also_note: String,
+    pub also_on: bool,
     /// A line under the choices; empty for none.
     pub foot: String,
     pub confirm: String,
@@ -222,18 +336,57 @@ impl HistoryModel {
             let target = Target::Entries(ids.to_vec());
             return Some(Ask::Choice(Removal::new(target)));
         }
+        Some(Ask::Plain(self.plain_question(ids)))
+    }
+
+    /// Whether the Timeline must be asked about these entries before the
+    /// user is: it is set up, and something is to be said of its copies.
+    pub fn timeline_matters(&self, ids: &[String]) -> bool {
+        let Some(rule) = self.settings.timeline else {
+            return false;
+        };
+        let audio = !self.recordings_of(ids).is_empty();
+        !ids.is_empty() && (audio || rule != DeleteFromTimelineToo::Never)
+    }
+
+    /// The question about these entries with what the Timeline has of them
+    /// (`copies`, None when it could not be read): the page's own dialog
+    /// also when there is no audio.
+    pub fn ask_with_timeline(
+        &self,
+        ids: &[String],
+        copies: Option<TimelineCopies>,
+    ) -> Option<Removal> {
+        let mut removal = match self.ask_delete(ids)? {
+            Ask::Choice(removal) => removal,
+            Ask::Plain(confirm) => Removal {
+                plain: Some(confirm),
+                with_text: true,
+                ..Removal::new(Target::Entries(ids.to_vec()))
+            },
+        };
+        removal.timeline = self.settings.timeline.map(|rule| OnTimeline {
+            rule,
+            copies,
+            ticked: false,
+        });
+        Some(removal)
+    }
+
+    /// Today's question about entries without audio.
+    fn plain_question(&self, ids: &[String]) -> Confirm {
         if let [id] = ids
             && let Some(t) = self.transcript(id)
         {
             let what = if t.is_note { "note" } else { "transcript" };
-            return Some(Ask::Plain(Confirm {
+            return Confirm {
                 title: format!("Delete this {what}?"),
                 message: delete_message(t),
                 confirm: format!("Delete {what}"),
-            }));
+            };
         }
         let what = noun(self.notes_among(ids), ids.len());
-        Some(Ask::Plain(Confirm {
+        Confirm {
             title: self.delete_title(ids),
             message: format!(
                 "{} removed from this device. {} can't be recovered.",
@@ -249,7 +402,7 @@ impl HistoryModel {
                 },
             ),
             confirm: format!("Delete {what}"),
-        }))
+        }
     }
 
     fn delete_title(&self, ids: &[String]) -> String {
@@ -274,14 +427,32 @@ impl HistoryModel {
 
     pub fn removal_view(&self) -> Option<RemovalView> {
         let removal = self.removal.as_ref()?;
-        let (title, audio_note, text_note, foot, confirm) = match &removal.target {
+        let (mut title, audio_note, text_note, mut foot, mut confirm) = match &removal.target {
             Target::Entries(ids) => self.entries_words(ids, removal.with_text),
             Target::Tab => self.tab_words(removal.with_text),
         };
+        let mut message = String::new();
+        if let Some(plain) = &removal.plain {
+            title = plain.title.clone();
+            message = plain.message.clone();
+            confirm = plain.confirm.clone();
+        }
+        let mut question = None;
+        if let (Target::Entries(ids), Some(timeline)) = (&removal.target, &removal.timeline) {
+            if removal.with_text {
+                question = timeline.question(ids.len());
+            }
+            foot = timeline.line(ids.len(), removal.with_text);
+        }
+        let (also, also_note) = question.unwrap_or_default();
         Some(RemovalView {
             title,
+            message,
             audio_note,
             text_note,
+            also,
+            also_note,
+            also_on: removal.timeline.is_some_and(|timeline| timeline.ticked),
             foot,
             confirm,
             with_text: removal.with_text,

@@ -13,6 +13,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -21,12 +22,13 @@ use scribe_core::{
     dictation::{DictationResult, DictationStatus},
     error::CommandError,
     events::CoreEvent,
+    settings::DeleteFromTimelineToo,
     transcript::{Transcript, TranscriptSearchResult, TranscriptSort},
 };
 
 use super::engine::{
-    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, WrittenBy,
-    transcript_audio_missing,
+    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, TimelineCopies,
+    WrittenBy, transcript_audio_missing,
 };
 use super::player::{ClipPlayer, tone_wav};
 use crate::demo_text::not_in_demo;
@@ -252,6 +254,9 @@ pub struct FixtureHistory {
     /// Entries whose recording's file is gone.
     lost: Mutex<Vec<String>>,
     /// The next call fails with this message (a proof of the error line).
+    /// The entries the Timeline has a copy of, and whether with audio.
+    timeline: Mutex<Vec<(String, bool)>>,
+    timeline_fails: AtomicBool,
     fail_next: Mutex<Option<String>>,
     calls: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
@@ -285,6 +290,8 @@ impl FixtureHistory {
             rules: Mutex::new(Vec::new()),
             space: Mutex::new(Some(space())),
             lost: Mutex::new(Vec::new()),
+            timeline: Mutex::new(Vec::new()),
+            timeline_fails: AtomicBool::new(false),
             fail_next: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             journal,
@@ -368,6 +375,36 @@ impl FixtureHistory {
                 *taken = taken.saturating_sub(recording_size(t));
             }
         }
+    }
+
+    /// All-day listening is set up with this answer to "Also delete it from
+    /// the Timeline?", and the Timeline has a copy of these entries, with
+    /// audio or without.
+    pub fn listen(&self, rule: DeleteFromTimelineToo, copies: &[(&str, bool)]) {
+        lock(&self.settings).timeline = Some(rule);
+        let copies = copies.iter().map(|(id, audio)| (id.to_string(), *audio));
+        *lock(&self.timeline) = copies.collect();
+    }
+
+    /// The entries the Timeline still has a copy of.
+    pub fn on_timeline(&self) -> Vec<String> {
+        let copies = lock(&self.timeline);
+        copies.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The Timeline can neither be read nor changed from now on, or can again.
+    pub fn fail_timeline(&self, fails: bool) {
+        self.timeline_fails.store(fails, Ordering::SeqCst);
+    }
+
+    fn timeline_works(&self) -> Result<(), CommandError> {
+        if self.timeline_fails.load(Ordering::SeqCst) {
+            return Err(CommandError::new(
+                "timeline_store",
+                "The Timeline can't be read or changed right now. Try again.",
+            ));
+        }
+        Ok(())
     }
 
     /// The next command fails with `message`.
@@ -525,6 +562,15 @@ impl HistoryEngine for FixtureHistory {
         Ok(())
     }
 
+    fn delete_on_timeline(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.record(format!("delete-on-timeline {}", ids.join(",")))?;
+        self.timeline_works()?;
+        let all = lock(&self.transcripts);
+        let gone = |id: &String| ids.contains(id) && !all.iter().any(|t| &t.id == id);
+        lock(&self.timeline).retain(|(id, _)| !gone(id));
+        Ok(())
+    }
+
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.record("clear-history".into())?;
         if let Some(space) = lock(&self.space).as_mut() {
@@ -562,6 +608,16 @@ impl HistoryEngine for FixtureHistory {
     }
 
     // Not in the journal: the page asks for these on its own, at any moment.
+
+    fn timeline_copies(&self, ids: &[String]) -> Result<TimelineCopies, CommandError> {
+        self.timeline_works()?;
+        let copies = lock(&self.timeline);
+        let asked = || copies.iter().filter(|(id, _)| ids.contains(id));
+        Ok(TimelineCopies {
+            entries: asked().count(),
+            with_audio: asked().filter(|(_, audio)| *audio).count(),
+        })
+    }
 
     fn space(&self) -> Result<Space, CommandError> {
         lock(&self.space)
