@@ -288,6 +288,11 @@ pub struct AppSettings {
     /// the PC. Off, it rests only while the PC is locked. No page has it yet.
     #[serde(default = "default_listening_asks_when_away")]
     pub listening_asks_when_away: bool,
+    /// What becomes of the Timeline's own copy of a dictation or a note that
+    /// the user deletes in History. No page has it yet, and it does nothing
+    /// before all-day listening is set up.
+    #[serde(default)]
+    pub delete_from_timeline_too: DeleteFromTimelineToo,
     pub hotkeys: HotkeySettings,
 }
 
@@ -600,6 +605,20 @@ impl GpuAcceleration {
     pub fn is_off(self) -> bool {
         matches!(self, GpuAcceleration::Off)
     }
+}
+
+/// Whether what the user deletes in History goes from the Timeline of all-day
+/// listening too, which has a copy of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteFromTimelineToo {
+    /// History offers it in a box that is not ticked.
+    #[default]
+    Ask,
+    /// It stays on the Timeline, and nothing is asked.
+    Never,
+    /// It goes too, and History says so before it deletes.
+    Always,
 }
 
 /// Which key edge a single-shot hotkey acts on. Hold-to-Talk is excluded — it
@@ -980,6 +999,7 @@ impl Default for AppSettings {
             model_suggestion_dismissed: false,
             listening_set_up: false,
             listening_asks_when_away: default_listening_asks_when_away(),
+            delete_from_timeline_too: DeleteFromTimelineToo::default(),
             hotkeys: HotkeySettings::default(),
         }
     }
@@ -2483,6 +2503,26 @@ mod tests {
 
         assert!(!hotkeys.migrate_legacy_defaults());
         assert_eq!(hotkeys, before);
+    }
+
+    #[test]
+    fn deleting_from_the_timeline_too_asks_unless_the_user_said_otherwise() {
+        use DeleteFromTimelineToo::{Always, Ask, Never};
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        assert_eq!(value["deleteFromTimelineToo"], "ask");
+        // A file from before there was a choice.
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("deleteFromTimelineToo");
+        let old: AppSettings = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(old, AppSettings::default());
+        for (name, choice) in [("ask", Ask), ("never", Never), ("always", Always)] {
+            value["deleteFromTimelineToo"] = name.into();
+            let read: AppSettings = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(read.delete_from_timeline_too, choice);
+            assert_eq!(serde_json::to_value(&read).unwrap(), value);
+        }
     }
 
     #[test]
