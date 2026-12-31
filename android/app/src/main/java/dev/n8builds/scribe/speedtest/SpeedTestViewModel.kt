@@ -4,27 +4,24 @@ import android.app.ActivityManager
 import android.app.Application
 import android.os.Build
 import android.speech.SpeechRecognizer
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.n8builds.scribe.BuildConfig
 import dev.n8builds.scribe.ScribeApp
+import dev.n8builds.scribe.ScribeService
 import dev.n8builds.scribe.audio.Clip
-import dev.n8builds.scribe.audio.RecorderService
 import dev.n8builds.scribe.audio.Recording
+import dev.n8builds.scribe.models.Downloads
 import dev.n8builds.scribe.models.SPEECH_MODELS
 import dev.n8builds.scribe.models.SpeechModel
 import dev.n8builds.scribe.transcribe.SPEECH_THREADS
-import java.io.IOException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 
 data class ModelRow(val model: SpeechModel, val installed: Boolean, val chosen: Boolean)
 
@@ -68,7 +65,30 @@ class SpeedTestViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         viewModelScope.launch {
-            RecorderService.recording.collect { recording ->
+            app.downloads.installed.collect { installed ->
+                mutableState.update { state ->
+                    // One that has just arrived comes in ticked.
+                    state.copy(models = state.models.map {
+                        val here = it.model.id in installed
+                        if (here == it.installed) it else it.copy(installed = here, chosen = here)
+                    })
+                }
+            }
+        }
+        viewModelScope.launch {
+            app.downloads.state.collect { download ->
+                mutableState.update {
+                    when (download) {
+                        is Downloads.State.Running ->
+                            if (it.busy is Busy.Running) it else it.copy(busy = Busy.Downloading(download.model.id, download.bytes), problem = null)
+                        is Downloads.State.Failed -> it.copy(busy = it.busy as? Busy.Running, problem = download.problem)
+                        Downloads.State.Idle -> it.copy(busy = it.busy as? Busy.Running)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            app.recording.collect { recording ->
                 mutableState.update { it.copy(recording = recording) }
                 if (recording is Recording.Stopped) reloadClips()
             }
@@ -91,31 +111,9 @@ class SpeedTestViewModel(application: Application) : AndroidViewModel(applicatio
         state.copy(models = state.models.map { if (it.model.id == model.id) change(it) else it })
     }
 
-    fun download(model: SpeechModel) = work {
-        mutableState.update { it.copy(busy = Busy.Downloading(model.id, 0)) }
-        try {
-            withContext(Dispatchers.IO) {
-                var shown = 0L
-                app.models.download(model) { bytes ->
-                    ensureActive()
-                    if (bytes - shown >= PROGRESS_STEP_BYTES || bytes < shown) {
-                        shown = bytes
-                        mutableState.update { it.copy(busy = Busy.Downloading(model.id, bytes)) }
-                    }
-                }
-            }
-            updateModel(model) { it.copy(installed = true, chosen = true) }
-        } catch (e: IOException) {
-            Log.w(TAG, "The download failed", e)
-            val reason = e.message ?: "The connection was lost"
-            mutableState.update { it.copy(problem = "${model.name} was not downloaded. $reason. Download again to carry on.") }
-        }
-    }
-
+    /** When it is not in use any more: notes may be being written with it. */
     fun delete(model: SpeechModel) {
-        if (state.value.busy != null) return
-        app.models.delete(model)
-        updateModel(model) { it.copy(installed = false, chosen = false) }
+        if (state.value.busy == null) app.scope.launch { app.downloads.delete(model) }
     }
 
     fun delete(clip: Clip) {
@@ -130,18 +128,23 @@ class SpeedTestViewModel(application: Application) : AndroidViewModel(applicatio
         val models = now.models.filter { it.chosen && it.installed }.map(ModelRow::model)
         val clips = now.clips.filter(ClipRow::chosen).map(ClipRow::clip)
         val runs = models.flatMap { model -> clips.map { clip -> model to clip } }
+        fun show(index: Int, stage: Stage) {
+            val (model, clip) = runs[index]
+            mutableState.update { it.copy(busy = Busy.Running(index + 1, runs.size, model.name, clip.name, stage)) }
+        }
         work {
-            runs.forEachIndexed { index, (model, clip) ->
-                val result = speedTest.run(model, clip) { stage ->
-                    mutableState.update { it.copy(busy = Busy.Running(index + 1, runs.size, model.name, clip.name, stage)) }
+            show(0, Stage.WAITING)
+            app.engineTurn.withLock {
+                runs.forEachIndexed { index, (model, clip) ->
+                    val result = speedTest.run(model, clip) { show(index, it) }
+                    mutableState.update { it.copy(results = it.results + result) }
                 }
-                mutableState.update { it.copy(results = it.results + result) }
             }
         }
     }
 
     fun stop() {
-        job?.cancel()
+        if (state.value.busy is Busy.Downloading) ScribeService.stopDownload(app) else job?.cancel()
     }
 
     fun clearResults() = mutableState.update { it.copy(results = emptyList()) }
@@ -177,10 +180,5 @@ class SpeedTestViewModel(application: Application) : AndroidViewModel(applicatio
             memoryMb = (memory.totalMem / 1024 / 1024).toInt(),
             ownRecognizer = if (since12) SpeechRecognizer.isOnDeviceRecognitionAvailable(app) else null,
         )
-    }
-
-    private companion object {
-        const val TAG = "SpeedTest"
-        const val PROGRESS_STEP_BYTES = 1_000_000L
     }
 }

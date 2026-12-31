@@ -64,6 +64,33 @@ class WavTest {
     }
 
     @Test
+    fun `mending makes a cut-off recording a file any player opens`() {
+        val file = folder.newFile()
+        val cutOff = WavWriter(file)
+        repeat(25) { cutOff.write(tenth(1000), SAMPLE_RATE / 10) }
+        // The phone stopped in the middle of a sample.
+        RandomAccessFile(file, "rw").use { it.setLength(it.length() - 1) }
+        assertEquals(2.5, mendWav(file), 0.001)
+        assertEquals(2.5, read(file).size / SAMPLE_RATE.toDouble(), 0.001)
+        assertEquals(0.0, mendWav(folder.newFile()), 0.0)
+    }
+
+    @Test
+    fun `a long recording is read in parts, finished or not`() {
+        val file = folder.newFile()
+        val writer = WavWriter(file)
+        writer.write(ShortArray(1000) { (it * 32).toShort() }, 1000)
+        WavSound(file).use {
+            assertEquals(1000, it.size)
+            assertEquals(listOf(500 * 32 / 32768f, 501 * 32 / 32768f), it.read(500, 2).toList())
+        }
+        writer.close()
+        WavSound(file).use { assertEquals(read(file).toList(), it.read(0, it.size).toList()) }
+        val other = folder.newFile().apply { writeText("not a sound file, but longer than the header of one") }
+        assertThrows(IOException::class.java) { WavSound(other) }
+    }
+
+    @Test
     fun `the clips that come with the app are as long as they say`() {
         val seconds = { name: String -> read(File("src/main/assets/clips/$name")).size / SAMPLE_RATE.toDouble() }
         assertEquals(11.0, seconds("kennedy-11s.wav"), 0.05)

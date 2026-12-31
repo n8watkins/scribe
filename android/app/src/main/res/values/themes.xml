@@ -4,5 +4,8 @@
     <style name="Theme.Scribe" parent="@android:style/Theme.DeviceDefault.DayNight">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/window</item>
     </style>
+
+    <style name="Theme.Scribe.Widget" parent="@android:style/Theme.DeviceDefault.DayNight" />
 </resources>

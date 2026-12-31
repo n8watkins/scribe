@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The colors of the widget and of the window before the first frame: Pewter, Scribe's light theme
+     (native/ui/kit/theme.slint). Midnight is in values-night. The app's own are in ui/Theme.kt. -->
+<resources>
+    <color name="window">#D6DADF</color>
+    <color name="widget_background">#E8EBEF</color>
+    <color name="widget_border">#241F2937</color>
+    <color name="widget_text">#1F2937</color>
+    <color name="widget_muted">#4B5563</color>
+    <color name="widget_accent">#075985</color>
+    <color name="widget_bars">#0369A1</color>
+    <color name="widget_on_accent">#F8FAFC</color>
+</resources>

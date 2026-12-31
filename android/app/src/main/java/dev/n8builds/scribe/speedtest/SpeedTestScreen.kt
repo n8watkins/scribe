@@ -1,16 +1,21 @@
 package dev.n8builds.scribe.speedtest
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -21,7 +26,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import dev.n8builds.scribe.audio.Clip
 import dev.n8builds.scribe.audio.Recording
 import dev.n8builds.scribe.models.SpeechModel
+import dev.n8builds.scribe.ui.DownloadProgress
+import dev.n8builds.scribe.ui.TopLine
+import dev.n8builds.scribe.ui.megabytes
 
 interface SpeedTestActions {
     fun choose(model: SpeechModel, chosen: Boolean)
@@ -49,22 +56,16 @@ interface SpeedTestActions {
     fun clearResults()
 }
 
-/** A plain screen on purpose: Scribe's look on the phone is chosen later. */
 @Composable
-fun SpeedTestScreen(state: SpeedTestState, actions: SpeedTestActions) {
+fun SpeedTestScreen(state: SpeedTestState, actions: SpeedTestActions, onBack: () -> Unit) {
     val insets = WindowInsets.safeDrawing.asPaddingValues()
-    Surface {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        TopLine("Speed test", onBack)
         LazyColumn(
-            Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = insets.calculateTopPadding() + 16.dp,
-                bottom = insets.calculateBottomPadding() + 24.dp,
-            ),
+            Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = insets.calculateBottomPadding() + 24.dp),
         ) {
             item {
-                Text("Speed test", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
                 Text(
                     "Times speech models on this phone. The sound never leaves it.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -129,15 +130,7 @@ private fun ModelItem(row: ModelRow, state: SpeedTestState, actions: SpeedTestAc
         }
     }
     if (downloading != null) {
-        LinearProgressIndicator(
-            progress = { downloading.bytes.toFloat() / row.model.bytes },
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-        )
-        Text(
-            "${megabytes(downloading.bytes)} of ${megabytes(row.model.bytes)}. Keep Scribe open.",
-            Modifier.padding(vertical = 4.dp),
-            style = MaterialTheme.typography.bodySmall,
-        )
+        DownloadProgress(row.model, downloading.bytes, Modifier.padding(vertical = 4.dp))
     }
 }
 
@@ -271,9 +264,8 @@ private fun Fact(name: String, value: String) {
     }
 }
 
-private fun megabytes(bytes: Long) = "${bytes / 1_000_000} MB"
-
 private fun stageWords(stage: Stage) = when (stage) {
+    Stage.WAITING -> "Waits until your recordings are written down"
     Stage.STARTING -> "Starting"
     Stage.LOADING -> "Loading the model"
     Stage.FIRST -> "First time"
