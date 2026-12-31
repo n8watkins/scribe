@@ -6,8 +6,8 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use scribe_ambient_audio::{read_phrase, Clock, For, Sound, Time};
 use scribe_ambient_store::{
-    self as store, AmbientStore, Behind, Conversation, ConversationId, Deletion, DeletionId, Found,
-    Item, NoteText, PhraseId, Search, Timeline, TitleBy, What,
+    self as store, AmbientStore, Behind, Conversation, ConversationId, Deletion, DeletionId,
+    Dictation, Found, Item, NoteText, PhraseId, Search, Timeline, TitleBy, What,
 };
 
 use crate::{
@@ -29,27 +29,6 @@ pub struct Day {
 pub struct Open {
     pub reason: store::Reason,
     pub since: DateTime<Utc>,
-}
-
-/// The setting for deleting in History what the Timeline has as well.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DeleteToo {
-    /// Ask, with the box not ticked.
-    #[default]
-    Ask,
-    Never,
-    Always,
-}
-
-/// What to do on the Timeline after something was deleted in History.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Matching {
-    /// Nothing, and nothing to ask.
-    Nothing,
-    /// Ask whether to delete these too, with [`Engine::delete`].
-    Ask(Vec<Item>),
-    /// Delete them with [`Engine::delete`].
-    Delete(Vec<Item>),
 }
 
 impl Engine {
@@ -110,19 +89,11 @@ impl Engine {
         Ok(Some(sound.map_err(store::Error::Files)?))
     }
 
-    /// What to do when a dictation or note is deleted in History by hand.
-    /// Deleting there never touches the Timeline by itself, and when History
-    /// deletes by its own timer nothing is asked: don't call this then.
-    pub fn matching(&self, history_id: &str, setting: DeleteToo) -> Result<Matching, Error> {
-        if setting == DeleteToo::Never {
-            return Ok(Matching::Nothing);
-        }
-        let items = self.read(|store| store.copy_of(history_id))?;
-        Ok(match setting {
-            _ if items.is_empty() => Matching::Nothing,
-            DeleteToo::Always => Matching::Delete(items),
-            _ => Matching::Ask(items),
-        })
+    /// The Timeline's own copies of these entries of History, dictations,
+    /// notes and pasted audio, for the question whether they go too when the
+    /// user deletes the entries there. Never the talk a note was made from.
+    pub fn copies_of(&self, history_ids: &[String]) -> Result<Vec<Dictation>, Error> {
+        self.read(|store| store.copies_of(history_ids))
     }
 
     fn read<T>(&self, what: impl FnOnce(&AmbientStore) -> store::Result<T>) -> Result<T, Error> {
@@ -137,6 +108,15 @@ impl Engine {
     /// too: that is the app's to do.
     pub fn delete(&self, items: &[Item]) -> Result<Option<Deletion>, Error> {
         self.write(|core| core.delete(What::Items(items)))
+    }
+
+    /// Erases the copies of these entries of History at once, for good: the
+    /// question was asked there, where nothing brings an entry back. Gives
+    /// how many there were. What can't be erased now is hidden and erased
+    /// later, as after any deletion; after an error all of them are still
+    /// there.
+    pub fn erase_copies_of(&self, history_ids: &[String]) -> Result<usize, Error> {
+        self.write(|core| core.erase_copies_of(history_ids))
     }
 
     /// "Delete the last 10 minutes", with the sentence being said just now.

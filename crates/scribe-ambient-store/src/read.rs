@@ -101,7 +101,11 @@ pub struct Dictation {
 }
 
 impl Dictation {
-    fn list(conn: &Connection, condition: &str, params: impl Params) -> Result<Vec<Self>> {
+    pub(crate) fn list(
+        conn: &Connection,
+        condition: &str,
+        params: impl Params,
+    ) -> Result<Vec<Self>> {
         let mut dictations = conn
             .prepare_cached(&format!(
                 "SELECT id, history_id, saved_as, started_at, ended_at, utc_offset, edited, private

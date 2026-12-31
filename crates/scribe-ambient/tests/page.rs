@@ -9,7 +9,7 @@ use common::{moment, span, World, FOREVER};
 use scribe_ambient::{
     audio::{Rules, Time},
     store::{audio_path, Item, Keep, KeepFor, Search},
-    DeleteToo, Matching, NoText, Said,
+    NoText, Said,
 };
 
 const TEN_MINUTES: Duration = Duration::from_secs(600);
@@ -117,34 +117,48 @@ fn undoing_brings_back_a_dictation_that_was_settled_meanwhile() {
 }
 
 #[test]
-fn deleting_in_history_only_asks() {
+fn what_goes_in_history_goes_here_at_once_when_asked() {
     let mut world = World::listening();
-    let from = world.start_dictation("one");
-    world.say(2.0);
-    world.save_dictation("one", from, world.now());
+    for session in ["one", "two"] {
+        let from = world.start_dictation(session);
+        world.say(2.0);
+        world.save_dictation(session, from, world.now());
+        world.quiet(5.0);
+    }
     world.say(2.0);
     world.quiet(5.0);
-    let talk = world.phrase_with("word2");
+    let talk = world.phrase_with("word3");
     world.engine().note_made("a-note", &[talk]).unwrap();
-    let matching = |id, setting| world.engine().matching(id, setting).unwrap();
-    let copy = Item::Dictation(world.timeline().dictations[0].id);
-    for (id, item) in [("history-one", copy), ("a-note", talk)] {
-        assert_eq!(
-            matching(id, DeleteToo::default()),
-            Matching::Ask(vec![item])
-        );
-        assert_eq!(
-            matching(id, DeleteToo::Always),
-            Matching::Delete(vec![item])
-        );
-        assert_eq!(matching(id, DeleteToo::Never), Matching::Nothing);
-    }
-    assert_eq!(matching("unknown", DeleteToo::Always), Matching::Nothing);
+    let files = world.audio_files();
+
+    let ids = ["history-one", "a-note", "unknown"].map(String::from);
+    let copies = world.engine().copies_of(&ids).unwrap();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].text, "word1");
+    let its = copies[0].audio.clone();
+    assert!(!its.is_empty());
     // Nothing was touched by asking.
-    assert_eq!(world.dictations(), ["word1"]);
-    assert_eq!(world.talk(), ["word2"]);
-    world.engine().delete(&[copy]).unwrap();
-    assert_eq!(matching("history-one", DeleteToo::Ask), Matching::Nothing);
+    assert_eq!(world.dictations(), ["word1", "word2"]);
+
+    // There is no undo in History, so nothing waits for one.
+    assert_eq!(world.engine().erase_copies_of(&ids).unwrap(), 1);
+    let left = files - its.len();
+    assert_eq!(world.audio_files(), left);
+    let gone = |file: &String| !world.folder.path().join(file).exists();
+    assert!(its.iter().all(gone));
+    assert_eq!(world.dictations(), ["word2"]);
+    assert_eq!(world.talk(), ["word3"]);
+    assert!(world.engine().copies_of(&ids).unwrap().is_empty());
+    assert_eq!(world.engine().erase_copies_of(&ids).unwrap(), 0);
+
+    // And it stays so.
+    world.quiet(12.0);
+    world.crash();
+    world.open();
+    world.catch_up();
+    assert_eq!(world.dictations(), ["word2"]);
+    assert_eq!(world.talk(), ["word3"]);
+    assert_eq!(world.audio_files(), left);
 }
 
 // ---- Reading ----

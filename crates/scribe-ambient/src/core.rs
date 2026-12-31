@@ -529,10 +529,16 @@ impl Core {
         let Some(deletion) = self.store.delete(range, utc(now.time.max(to)))? else {
             return Ok(());
         };
-        // Should erasing fail, it is due again at once.
-        self.open_deletions.push((deletion.id, now.steady));
-        let erased = self.store.erase(deletion.id)?;
-        self.open_deletions.retain(|(id, _)| *id != deletion.id);
+        self.erase_now(deletion.id)
+    }
+
+    /// Erases what this deletion hides without the time to undo it. Should
+    /// that fail, it is due again at once.
+    fn erase_now(&mut self, deletion: DeletionId) -> store::Result<()> {
+        let now = self.clock.now();
+        self.open_deletions.push((deletion, now.steady));
+        let erased = self.store.erase(deletion)?;
+        self.open_deletions.retain(|(id, _)| *id != deletion);
         if !erased.finished {
             self.finish_erasing = now.steady + FINISH_ERASING_CALL;
         }
@@ -836,6 +842,25 @@ impl Core {
             self.open_deletions.push((deletion.id, now.steady + UNDO));
         }
         Ok(deletion)
+    }
+
+    /// The Timeline's copies of these entries of History, for good and at
+    /// once. Gives how many there were; after an error all of them are still
+    /// there.
+    pub fn erase_copies_of(&mut self, history_ids: &[String]) -> store::Result<usize> {
+        let copies = self.store.copies_of(history_ids)?;
+        let items: Vec<_> = copies.iter().map(|c| Item::Dictation(c.id)).collect();
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let now = utc(self.clock.now().time);
+        if let Some(deletion) = self.store.delete(store::What::Items(&items), now)? {
+            // No page and no search shows them any more.
+            if let Err(error) = self.erase_now(deletion.id) {
+                log::error!("What was deleted in History is erased here later: {error}");
+            }
+        }
+        Ok(items.len())
     }
 
     /// Up to now, and never into what is said from now on: a phrase keeps a

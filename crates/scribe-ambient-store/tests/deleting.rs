@@ -352,6 +352,49 @@ fn deleting_in_history_can_take_the_copy_here_when_asked() {
     assert!(!room.on_disk("turnips"));
 }
 
+#[test]
+fn only_the_copies_of_what_goes_in_history_go() {
+    let mut room = Room::new();
+    let before = room.say("08:50", "parsnips");
+    let mut covered = Vec::new();
+    for (id, time, word) in [("h1", "09:00", "turnips"), ("h2", "09:10", "leeks")] {
+        let held = room.hear(time, Arrival::Held);
+        let to = format!("{time}:30");
+        room.dictate(id, time, &to, word, &[held]);
+        covered.push(held);
+    }
+    let after = room.say("09:20", "carrots");
+    // A note made of the talk is no copy of it.
+    let talk = [Item::Phrase(before), Item::Phrase(after)];
+    room.store.note_made("n1", utc("11:00"), &talk).unwrap();
+    let talks = room.talks();
+
+    let ids = ["h1", "n1", "unknown"].map(String::from);
+    let copies = room.store.copies_of(&ids).unwrap();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].history_id, "h1");
+    assert_eq!(copies[0].text, "turnips");
+    assert_eq!(copies[0].audio.len(), 1);
+    assert!(room.store.copies_of(&[]).unwrap().is_empty());
+
+    let audio = room.path(&copies[0].audio[0]);
+    let deletion = room.delete(&[Item::Dictation(copies[0].id)]);
+    assert!(room.store.copies_of(&ids).unwrap().is_empty());
+    assert!(room.store.erase(deletion.id).unwrap().finished);
+    assert!(!room.on_disk("turnips") && !audio.exists());
+    assert!(room.find("turnips").is_empty());
+
+    // Everything else is as it was: the talk, its audio, the other one.
+    assert_eq!(room.texts(), ["parsnips", "carrots"]);
+    assert_eq!(room.talks(), talks);
+    assert_eq!(room.find("parsnips").len(), 1);
+    assert_eq!(room.day().dictations[0].text, "leeks");
+    assert_eq!(room.store.copies_of(&["h2".into()]).unwrap().len(), 1);
+    for phrase in [before, after, covered[1]] {
+        assert!(room.path(&room.get(phrase).audio.unwrap()).exists());
+    }
+}
+
 /// Keeps a file from being removed, as a player or a virus scanner does.
 struct Held {
     #[cfg(windows)]
