@@ -1,0 +1,31 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "scribe-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-22",
+  // Needed to fetch the page with which Claude identifies itself: without it
+  // such a request could be sent to a server behind this Worker's own domain.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  // One address only. Every address would be a way in of its own.
+  "preview_urls": false,
+  // What is changed in Cloudflare's dashboard stays after the next deploy.
+  "keep_vars": true,
+  // The page itself: nothing private is in these files. Cloudflare serves them
+  // without running the Worker, with the headers in page/_headers.
+  "assets": { "directory": "page" },
+  // Notes and transcriptions. Neither this nor the namespace below has an id
+  // here: the first `wrangler deploy` makes both and writes their ids in.
+  "d1_databases": [{ "binding": "DB", "database_name": "scribe-hub", "migrations_dir": "migrations" }],
+  // Which assistants are signed in. Never notes.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  // Counts wrong passwords in one place for the whole world.
+  "durable_objects": {
+    "bindings": [{ "name": "GATE", "class_name": "Gate" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gate"] }],
+  // Erases transcriptions past the age limit.
+  "triggers": { "crons": ["23 * * * *"] },
+  // Nothing is logged, so no request can leave a trace of what was asked.
+  "observability": { "enabled": false }
+}
