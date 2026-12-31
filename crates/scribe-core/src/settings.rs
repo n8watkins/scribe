@@ -280,13 +280,14 @@ pub struct AppSettings {
     /// Models page was answered (switched or kept the current model).
     #[serde(default)]
     pub model_suggestion_dismissed: bool,
-    /// The user went through the setup of all-day listening. No page sets it
-    /// yet, and it does nothing by itself: see `ambient::is_set_up`.
+    /// The user went through the setup of all-day listening. Only the end of
+    /// it sets this (`ambient::Listening::finish_setup`), and it does nothing
+    /// by itself: see `ambient::is_set_up`.
     #[serde(default)]
     pub listening_set_up: bool,
     /// Shows the small mark of all-day listening on the screen, once that is
-    /// set up. No page has it yet.
-    #[serde(default = "default_show_listening_mark")]
+    /// set up.
+    #[serde(default = "on_by_default")]
     pub show_listening_mark: bool,
     /// Where the user dragged that mark to (physical pixels, its top left
     /// corner while it says nothing). None means beside the pill's place.
@@ -295,12 +296,32 @@ pub struct AppSettings {
     #[serde(default)]
     pub listening_mark_y: Option<i32>,
     /// All-day listening asks whether anybody is still there when nobody uses
-    /// the PC. Off, it rests only while the PC is locked. No page has it yet.
+    /// the PC. Off, it rests only while the PC is locked.
     #[serde(default = "default_listening_asks_when_away")]
     pub listening_asks_when_away: bool,
+    /// All-day listening goes on when Scribe starts, if it was on. A pause of
+    /// the user's own stays either way.
+    #[serde(default = "on_by_default")]
+    pub listening_starts_with_scribe: bool,
+    /// The microphone of all-day listening, in the form of `selected_mic_id`.
+    /// `None` is the one dictation uses.
+    #[serde(default)]
+    pub listening_mic_id: Option<String>,
+    /// All-day listening plays a sound when it opens the microphone. It does
+    /// not follow `sounds_enabled`: this one is for the people in the room.
+    #[serde(default = "on_by_default")]
+    pub listening_open_sound: bool,
+    /// All-day listening keeps its audio. Off, each file goes once its text
+    /// exists, those from before too.
+    #[serde(default = "on_by_default")]
+    pub listening_saves_audio: bool,
+    /// For how many days all-day listening keeps its text and audio: 30, or
+    /// `None` for ever.
+    #[serde(default)]
+    pub listening_keep_days: Option<u16>,
     /// What becomes of the Timeline's own copy of a dictation or a note that
-    /// the user deletes in History. No page has it yet, and it does nothing
-    /// before all-day listening is set up.
+    /// the user deletes in History. It does nothing before all-day listening
+    /// is set up.
     #[serde(default)]
     pub delete_from_timeline_too: DeleteFromTimelineToo,
     pub hotkeys: HotkeySettings,
@@ -359,8 +380,9 @@ fn default_silence_auto_stop_enabled() -> bool {
     true
 }
 
-/// A microphone that is open all day is never open unseen by default.
-fn default_show_listening_mark() -> bool {
+/// Also for a microphone that is open all day: it is never open unseen or
+/// unheard by default.
+fn on_by_default() -> bool {
     true
 }
 
@@ -1013,10 +1035,15 @@ impl Default for AppSettings {
             window_size_logical: false,
             model_suggestion_dismissed: false,
             listening_set_up: false,
-            show_listening_mark: default_show_listening_mark(),
+            show_listening_mark: true,
             listening_mark_x: None,
             listening_mark_y: None,
             listening_asks_when_away: default_listening_asks_when_away(),
+            listening_starts_with_scribe: true,
+            listening_mic_id: None,
+            listening_open_sound: true,
+            listening_saves_audio: true,
+            listening_keep_days: None,
             delete_from_timeline_too: DeleteFromTimelineToo::default(),
             hotkeys: HotkeySettings::default(),
         }
@@ -1319,6 +1346,12 @@ impl AppSettings {
         if !matches!(self.notes_retention_days, Some(7 | 30 | 90 | 365) | None) {
             return Err(SettingsValidationError::new(
                 "notesRetentionDays must be 7, 30, 90, 365, or null.",
+            ));
+        }
+
+        if !matches!(self.listening_keep_days, Some(30) | None) {
+            return Err(SettingsValidationError::new(
+                "listeningKeepDays must be 30 or null.",
             ));
         }
 
@@ -1838,6 +1871,39 @@ mod tests {
         assert!(settings.validate().is_ok());
 
         settings.notes_analysis_prompt = "  ".to_string();
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn listening_begins_as_its_page_shows_it() {
+        // Settings from before the page have none of its keys.
+        let mut json = serde_json::to_value(AppSettings::default()).unwrap();
+        let object = json.as_object_mut().unwrap();
+        for key in [
+            "listeningSetUp",
+            "listeningAsksWhenAway",
+            "listeningStartsWithScribe",
+            "listeningMicId",
+            "listeningOpenSound",
+            "listeningSavesAudio",
+            "listeningKeepDays",
+        ] {
+            // A patch can name only a key that is written.
+            assert!(object.remove(key).is_some(), "{key}");
+        }
+        let mut settings: AppSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(settings, AppSettings::default());
+        assert!(!settings.listening_set_up);
+        assert!(settings.listening_asks_when_away);
+        assert!(settings.listening_starts_with_scribe);
+        assert_eq!(settings.listening_mic_id, None);
+        assert!(settings.listening_open_sound);
+        assert!(settings.listening_saves_audio);
+        assert_eq!(settings.listening_keep_days, None);
+
+        settings.listening_keep_days = Some(30);
+        assert!(settings.validate().is_ok());
+        settings.listening_keep_days = Some(7);
         assert!(settings.validate().is_err());
     }
 

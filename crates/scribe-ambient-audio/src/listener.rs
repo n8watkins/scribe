@@ -121,7 +121,7 @@ const SETTLED_AFTER: Duration = Duration::from_secs(10);
 const STALLED_AFTER: Duration = Duration::from_secs(3);
 /// A sample this close to zero is digital silence: no real microphone is so
 /// quiet (`mic_check.rs` in scribe-core uses the same).
-const DIGITAL_SILENCE: f32 = 1e-6;
+pub(crate) const DIGITAL_SILENCE: f32 = 1e-6;
 /// Digital silence for this long is a mute when the system says so, and a gap
 /// without one.
 const MUTED_AFTER: Duration = Duration::from_secs(1);

@@ -305,6 +305,7 @@ pub fn bind(
     ui: &ScribeWindow,
     controller: &TimelineController,
     in_history: impl Fn(Tab) + 'static,
+    set_up: impl Fn() + 'static,
 ) -> Timer {
     let data = ui.global::<TimelineData>();
     data.set_rows(ModelRc::new(VecModel::default()));
@@ -332,7 +333,7 @@ pub fn bind(
     };
     data.on_pause(act(TimelineController::pause));
     data.on_resume(act(TimelineController::resume));
-    data.on_set_up(act(TimelineController::set_up));
+    data.on_set_up(set_up);
     data.on_pause_menu(act(|page| page.open_menu(MenuOf::Pause)));
     data.on_ticked_menu(act(|page| page.open_menu(MenuOf::Ticked)));
     data.on_close_menu(act(TimelineController::close_menu));

@@ -16,7 +16,9 @@
 //! - [`link`] replaces `Opener::open_url` (`lib.rs:74`-`:77`) and opens
 //!   `https` links only. Every caller (the window's license link, the release
 //!   page, the GitHub sign-in page) names an `https` page, so the narrower
-//!   rule changes nothing for them and keeps a page from starting a program.
+//!   rule changes nothing for them and keeps a page from starting a program;
+//! - [`windows_settings`] is Scribe's own, for the pages of Windows' Settings
+//!   it names.
 //!
 //! The plugin also installed a click handler in every page that sent
 //! `target="_blank"`, `mailto:` and `tel:` links to the system. That is gone
@@ -97,6 +99,30 @@ fn select_argument(path: &Path) -> Result<std::ffi::OsString, String> {
 pub fn link(link: &str) -> Result<(), String> {
     check_link(link)?;
     ::open::that_detached(link).map_err(|error| error.to_string())
+}
+
+/// A page of Windows' own Settings that Scribe sends the user to. A list, not
+/// an address, so that nobody can hand over one of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsSettings {
+    /// Device encryption, or BitLocker where Windows has that instead.
+    DriveEncryption,
+}
+
+impl WindowsSettings {
+    fn address(self) -> &'static str {
+        match self {
+            Self::DriveEncryption => "ms-settings:deviceencryption",
+        }
+    }
+}
+
+/// Opens a page of Windows' Settings; refused on every other system.
+pub fn windows_settings(page: WindowsSettings) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err(format!("There is no {} here.", page.address()));
+    }
+    ::open::that_detached(page.address()).map_err(|error| error.to_string())
 }
 
 /// Why `link` is not one [`link`] opens, in a sentence for the log.
@@ -187,6 +213,14 @@ mod tests {
                 Some(format!("/select,\"{start}{argument}\"").as_str())
             );
         }
+    }
+
+    /// Not called on Windows: it would open there.
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_settings_are_only_on_windows() {
+        let refused = windows_settings(WindowsSettings::DriveEncryption).unwrap_err();
+        assert!(refused.contains("ms-settings:deviceencryption"));
     }
 
     /// What cannot be put safely in Explorer's command line is refused before

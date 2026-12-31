@@ -21,6 +21,8 @@
 //!   does what follows from it ([`pc`]).
 //! - "ambient-calls" is told which other apps have the microphone ([`calls`]).
 //! - "ambient-guest" lives for one press of "Someone's here".
+//! - "ambient-room-test" lives for one go at the room test of the setup, the
+//!   one thing that works without an engine ([`room_test`]).
 //! - "ambient-shown" tells the shell what to show ([`watch`]).
 
 mod app;
@@ -29,14 +31,15 @@ pub mod copies;
 pub mod pages;
 pub(crate) mod pc;
 pub(crate) mod reports;
+mod room_test;
 pub mod shown;
 #[cfg(test)]
 mod tests;
 mod watch;
 
 use std::{
-    fs,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard, PoisonError,
@@ -48,11 +51,14 @@ use std::{
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
-    on_a_thread, About, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running,
-    Status, Stay, Turned,
+    on_a_thread,
+    store::Keep,
+    About, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running, Status, Stay,
+    Turned,
 };
 
 pub(crate) use self::app::Devices;
+pub use self::room_test::{RoomState, RoomTest};
 use self::{
     app::Scribe,
     pc::{Following, Pc},
@@ -60,7 +66,10 @@ use self::{
     shown::{Main, Shown},
     watch::{Eyes, Look},
 };
-use crate::{backend::BackendState, core::Core, host::Host, paths::Paths, settings::AppSettings};
+use crate::{
+    backend::BackendState, core::Core, error::CommandError, host::Host, paths::Paths,
+    settings::AppSettings,
+};
 
 /// Set to true by the pull request that brings the Timeline and Listening
 /// pages. Until then the setting alone does nothing, however it got there: a
@@ -78,6 +87,10 @@ pub(crate) const PAGES_EXIST: bool = cfg!(test);
 /// at the next start, as after a crash.
 const CLOSING: Duration = Duration::from_secs(3);
 
+/// How long it may take to close before everything is deleted. The phrase the
+/// speech engine works on may have to be finished first.
+const CLOSING_TO_DELETE: Duration = Duration::from_secs(30);
+
 /// Whether the user completed the setup of all-day listening.
 pub fn is_set_up(settings: &AppSettings) -> bool {
     PAGES_EXIST && settings.listening_set_up
@@ -87,6 +100,13 @@ pub fn is_set_up(settings: &AppSettings) -> bool {
 /// It is made when the engine opens for the first time.
 pub fn folder(paths: &Paths) -> PathBuf {
     paths.cache_dir().join("ambient")
+}
+
+/// What that folder is called while it is deleted. So everything in it is gone
+/// from Scribe at once, and a crash in the middle leaves nothing that could be
+/// taken in again.
+fn deleted_folder(folder: &Path) -> PathBuf {
+    folder.with_file_name("ambient-deleted")
 }
 
 /// What the key for it deletes.
@@ -104,6 +124,8 @@ struct State {
     /// it a settings change opens nothing.
     devices: Option<Devices>,
     open: Option<Open>,
+    /// Everything is being deleted: nothing opens until that is over.
+    deleting: bool,
 }
 
 struct Open {
@@ -116,6 +138,8 @@ struct Open {
     microphone: Option<String>,
     /// As the setting was last, for the same reason.
     asks_when_away: bool,
+    /// What the engine is told is kept.
+    keep: Arc<Mutex<Keep>>,
     /// Closed when all of it has ended.
     ended: Receiver<()>,
 }
@@ -128,7 +152,12 @@ impl Listening {
     }
 
     pub(crate) fn start_with(&self, core: &Core, devices: Devices) {
+        room_test::remove_leftover(&room_test::file(core.paths()));
         lock(&self.0).devices = Some(devices);
+        self.follow_now(core);
+    }
+
+    fn follow_now(&self, core: &Core) {
         match core.backend().db().and_then(|db| db.get_settings()) {
             Ok(settings) => self.follow(core, &settings),
             Err(error) => log::error!(
@@ -139,11 +168,12 @@ impl Listening {
     }
 
     /// The settings are these now. Opens the engine once setup is complete,
-    /// and takes another microphone or away rule.
+    /// and takes another microphone, away rule or Keep setting. (Whether it
+    /// starts with Scribe counts at the next start.)
     pub(crate) fn follow(&self, core: &Core, settings: &AppSettings) {
         let set_up = is_set_up(settings);
         let mut state = lock(&self.0);
-        let Some(devices) = state.devices.clone() else {
+        let Some(devices) = state.devices.clone().filter(|_| !state.deleting) else {
             return;
         };
         match &mut state.open {
@@ -155,13 +185,18 @@ impl Listening {
                 if open.set_up.swap(set_up, Ordering::SeqCst) != set_up {
                     open.look.again();
                 }
-                if open.microphone != settings.selected_mic_id {
-                    open.microphone = settings.selected_mic_id.clone();
+                let microphone = app::chosen_microphone(settings);
+                if open.microphone.as_deref() != microphone {
+                    open.microphone = microphone.map(str::to_string);
                     let _ = open.orders.send(Box::new(|engine| {
                         if let Err(error) = engine.device_changed() {
                             log::error!("All-day listening can't change its microphone: {error}");
                         }
                     }));
+                }
+                let keep = app::keep(settings);
+                if std::mem::replace(&mut *lock(&open.keep), keep) != keep {
+                    let _ = open.orders.send(Box::new(Engine::keep_changed));
                 }
                 let asks = settings.listening_asks_when_away;
                 if open.asks_when_away != asks {
@@ -175,6 +210,22 @@ impl Listening {
                 }
             }
         }
+    }
+
+    /// The switch of the settings page. Off is not paused but not used any
+    /// more. Returns at once.
+    pub fn turn(&self, on: bool) {
+        self.order(move |engine| {
+            let turned = match on {
+                true => engine
+                    .turn_on()
+                    .map(|turned| log::info!("Listening: {turned:?}")),
+                false => engine.turn_off(),
+            };
+            if let Err(error) = turned {
+                log::error!("All-day listening can't be turned on or off: {error}");
+            }
+        });
     }
 
     /// The key: listening on or off. Returns at once.
@@ -305,7 +356,7 @@ impl Listening {
     /// Before the setup there is no engine that could say so.
     fn is_waiting_for_setup(&self) -> bool {
         let state = lock(&self.0);
-        state.devices.is_some() && state.open.is_none()
+        state.devices.is_some() && state.open.is_none() && !state.deleting
     }
 
     /// Has the engine do something that may take a while, after what was
@@ -354,10 +405,133 @@ impl Listening {
             return;
         };
         core.warm_transcriber().end_background();
-        drop(open.orders);
-        if open.ended.recv_timeout(CLOSING) == Err(RecvTimeoutError::Timeout) {
+        if !open.close(CLOSING) {
             log::error!("All-day listening did not close in time");
         }
+    }
+
+    // ---- The setup ----
+
+    /// One go at the room test, with the microphone and the speech model the
+    /// settings name now.
+    pub fn room_test(&self) -> Result<RoomTest, CommandError> {
+        let devices = lock(&self.0).devices.clone();
+        RoomTest::start(devices.ok_or_else(not_ready)?)
+    }
+
+    /// The end of the setup: saves what was chosen in it, and turns listening
+    /// on. The one way it can be set up, and only for somebody who said that
+    /// everyone they record knows and agrees. Blocks.
+    pub fn finish_setup(&self, core: &Core, setup: Setup) -> Result<(), CommandError> {
+        if !setup.everyone_agrees {
+            return Err(CommandError::new(
+                "listening_not_agreed",
+                "Everyone you record has to know and agree first.",
+            ));
+        }
+        // Nothing is saved that a later version would take for a yes.
+        if !PAGES_EXIST {
+            return Err(not_ready());
+        }
+        let patch = serde_json::json!({
+            "listeningSetUp": true,
+            "listeningSavesAudio": setup.saves_audio,
+            "listeningKeepDays": setup.keep_days,
+        });
+        let patch = patch.as_object().expect("it is one");
+        crate::settings_store::patch_settings_now(core, patch)?;
+        self.turn(true);
+        Ok(())
+    }
+
+    // ---- Deleting everything ----
+
+    /// Deletes everything listening ever wrote down: its text, audio, titles
+    /// and what it remembers. History has copies of its own, which stay, and
+    /// so do the settings. Listening is off after this, until it is turned on
+    /// again. Blocks, maybe for many seconds.
+    pub fn delete_everything(&self, core: &Core) -> Result<(), CommandError> {
+        let open = {
+            let mut state = lock(&self.0);
+            if std::mem::replace(&mut state.deleting, true) {
+                return Err(CommandError::new(
+                    "listening_deleting",
+                    "It is being deleted already.",
+                ));
+            }
+            state.open.take()
+        };
+        let closed = open.is_none_or(|open| {
+            core.backend().reports().disconnect();
+            core.warm_transcriber().drop_background_phrase();
+            open.close(CLOSING_TO_DELETE)
+        });
+        let deleted = match closed {
+            true => delete_folder(&folder(core.paths())).map_err(|error| {
+                log::error!("The data of all-day listening can't be deleted: {error}");
+                CommandError::new(
+                    "listening_not_deleted",
+                    "Some of it couldn't be deleted. Close other apps that use Scribe's files, then try again.",
+                )
+            }),
+            false => {
+                log::error!("All-day listening did not close, so nothing was deleted");
+                Err(CommandError::new(
+                    "listening_still_open",
+                    "Listening didn't stop in time, so nothing was deleted. Restart Scribe, then try again.",
+                ))
+            }
+        };
+        if closed {
+            lock(&self.0).deleting = false;
+            self.follow_now(core);
+        }
+        deleted
+    }
+}
+
+/// What the user chose and said in the setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Setup {
+    /// "Everyone I record will know and agree first" is ticked.
+    pub everyone_agrees: bool,
+    /// As `AppSettings::listening_saves_audio`.
+    pub saves_audio: bool,
+    /// As `AppSettings::listening_keep_days`.
+    pub keep_days: Option<u16>,
+}
+
+fn not_ready() -> CommandError {
+    CommandError::new(
+        "listening_not_ready",
+        "All-day listening doesn't work in this version of Scribe yet.",
+    )
+}
+
+impl Open {
+    /// Whether the microphone, the threads and the files are let go of within
+    /// that time. Nothing is reported to it any more by now.
+    fn close(self, within: Duration) -> bool {
+        drop(self.orders);
+        self.ended.recv_timeout(within) != Err(RecvTimeoutError::Timeout)
+    }
+}
+
+/// Everything goes or, on an error, what is left goes at the next start or try.
+fn delete_folder(folder: &Path) -> io::Result<()> {
+    let gone = deleted_folder(folder);
+    remove(&gone)?;
+    match fs::rename(folder, &gone) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        renamed => renamed?,
+    }
+    remove(&gone)
+}
+
+fn remove(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
     }
 }
 
@@ -370,6 +544,7 @@ fn the_key_did(turned: Turned) {
 
 fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
     let asks_when_away = settings.listening_asks_when_away;
+    let keep = Arc::new(Mutex::new(app::keep(settings)));
     let (orders, todo) = unbounded();
     let (end, ended) = unbounded::<()>();
     let place = Arc::new(Mutex::new(None));
@@ -382,6 +557,8 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
         folder: folder(core.paths()),
         set_up: Arc::clone(&set_up),
         asks_when_away,
+        resumes: settings.listening_starts_with_scribe,
+        keep: Arc::clone(&keep),
         // From here on every dictation is written down for it.
         reports: core.backend().reports().connect(),
         orders: todo,
@@ -405,8 +582,9 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
         orders,
         set_up,
         look,
-        microphone: settings.selected_mic_id.clone(),
+        microphone: app::chosen_microphone(settings).map(str::to_string),
         asks_when_away,
+        keep,
         ended,
     })
 }
@@ -424,6 +602,8 @@ struct Work {
     folder: PathBuf,
     set_up: Arc<AtomicBool>,
     asks_when_away: bool,
+    resumes: bool,
+    keep: Arc<Mutex<Keep>>,
     reports: Receiver<Report>,
     orders: Receiver<Order>,
     engine: Arc<Mutex<Option<Arc<Running>>>>,
@@ -503,6 +683,10 @@ impl Work {
         let microphones = &self.devices.microphones;
         let microphone_users = microphones.users()?;
         let voice_detector = (self.devices.load_voice_detector)()?;
+        // Of a "Delete all" that a crash or an open file kept from the end.
+        if let Err(error) = remove(&deleted_folder(&self.folder)) {
+            log::error!("Deleted data of all-day listening is still there: {error}");
+        }
         // Of a phrase that was being transcribed in a crash.
         let _ = fs::remove_file(self.folder.join(app::PHRASE_FILE));
         let app = Arc::new(Scribe {
@@ -513,6 +697,7 @@ impl Work {
             voice_detector,
             look: self.look.clone(),
             pc: Arc::clone(&self.devices.pc),
+            keep: Arc::clone(&self.keep),
         });
         let drive = self.folder.clone();
         let parts = Parts {
@@ -525,13 +710,14 @@ impl Work {
             away,
             microphone_users,
             asks_when_away: self.asks_when_away,
+            resumes: self.resumes,
         };
         let engine = Running::start(parts, on_a_thread()).map_err(|error| error.to_string())?;
         let engine = Arc::new(engine);
         let backend = self.backend.clone();
         let follows_default = move || {
             let settings = backend.db().and_then(|db| db.get_settings());
-            settings.is_ok_and(|settings| settings.selected_mic_id.is_none())
+            settings.is_ok_and(|settings| app::chosen_microphone(&settings).is_none())
         };
         // Without them a locked PC or a call would be listened to, so it is
         // not open.

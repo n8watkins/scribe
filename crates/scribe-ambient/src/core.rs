@@ -833,6 +833,11 @@ impl Core {
         Ok(())
     }
 
+    /// The Keep setting is another one: [`Self::tick`] looks at it next.
+    pub fn keep_is_due(&mut self) {
+        self.keep_due = Duration::ZERO;
+    }
+
     // ---- Deleting ----
 
     pub fn delete(&mut self, what: store::What<'_>) -> store::Result<Option<store::Deletion>> {

@@ -288,6 +288,13 @@ pub fn keep_loaded(settings: &AppSettings, engine: EngineKind) -> bool {
     }
 }
 
+/// The "Keep the speech model loaded" switch for the chosen model's engine.
+/// Without it, all-day listening's text waits for the next dictation
+/// (`background`), which a page has to say.
+pub fn keeps_chosen_model_loaded(settings: &AppSettings) -> bool {
+    Selection::from_settings(settings).keep_loaded
+}
+
 /// What the status shows besides the selection; written only by whoever
 /// holds the slot, read without it.
 #[derive(Default)]
@@ -1765,6 +1772,20 @@ fn cpu_retry_request(request: &WhisperRequest) -> Option<WhisperRequest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_engine_has_its_own_switch_to_stay_loaded() {
+        let mut settings = AppSettings {
+            keep_whisper_loaded: false,
+            keep_parakeet_loaded: true,
+            ..AppSettings::default()
+        };
+        assert!(!keeps_chosen_model_loaded(&settings));
+        settings.selected_model_id = Some(models::PARAKEET_V3_ID.into());
+        assert!(keeps_chosen_model_loaded(&settings));
+        settings.keep_parakeet_loaded = false;
+        assert!(!keeps_chosen_model_loaded(&settings));
+    }
 
     /// The engine status goes to the transcriber's host as
     /// `scribe:engine-status`, once per change. "Keep the speech model

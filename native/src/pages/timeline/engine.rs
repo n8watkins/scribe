@@ -101,7 +101,7 @@ pub trait TimelineEngine: Send + Sync + 'static {
 
 pub struct CoreTimeline(pub Core);
 
-fn failed(error: Error) -> CommandError {
+pub(crate) fn failed(error: Error) -> CommandError {
     use store::Error as Store;
     let (code, words) = match &error {
         Error::Store(Store::NotFound) => ("timeline_gone", "It isn't on the Timeline any more."),

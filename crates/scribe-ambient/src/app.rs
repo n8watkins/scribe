@@ -46,6 +46,12 @@ pub trait App: Send + Sync {
 
     /// Something the user should hear of. The engine holds no lock then.
     fn tell(&self, news: News);
+
+    /// The microphone hears the room from now on, after it was closed: turned
+    /// on, back from a pause or a lock, or at the start. Not when only the
+    /// microphone was changed, or came back after trouble. Everyone in the
+    /// room may be told with a sound. The engine holds no lock then.
+    fn microphone_opened(&self) {}
 }
 
 /// The speech engine that dictation uses.

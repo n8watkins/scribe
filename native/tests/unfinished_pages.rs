@@ -1,11 +1,13 @@
-//! A page still being built (`nav::unfinished`: Timeline) in the main
-//! window on Slint's headless platform. A normal Scribe has no way to it:
-//! no sidebar entry, no search result, no navigation and no proof request,
-//! with developer settings on or off. A test copy started with
-//! `--unfinished-pages` has its entry under Use, after History, and the page
-//! under its title. Which copy may show it is tested in `src/this_copy.rs`,
-//! and that `main` asks there in `tests/start_and_exit.rs`. One test, so the
-//! testing backend is set up once.
+//! The pages still being built (`nav::unfinished`: Timeline and Listening)
+//! in the main window on Slint's headless platform. A normal Scribe has no
+//! way to them: no sidebar entry, no search result, no navigation and no
+//! proof request, with developer settings on or off. A test copy started
+//! with `--unfinished-pages` has their entries, Timeline under Use after
+//! History and Listening under Dictation setup after Microphone, each page
+//! under its title, and Listening's settings in the search. Which copy may
+//! show them is tested in `src/this_copy.rs`, and that `main` asks there in
+//! `tests/start_and_exit.rs`. One test, so the testing backend is set up
+//! once.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -23,6 +25,12 @@ use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model};
 
 type Ui = scribe_native::ui::ScribeWindow;
+
+/// The pages still being built, with their icons.
+const UNFINISHED: [(Page, IconName, PageKind); 2] = [
+    (Page::Timeline, IconName::Timeline, PageKind::Timeline),
+    (Page::Listening, IconName::Clock, PageKind::Listening),
+];
 
 /// The page's sidebar entry.
 fn entry(ui: &Ui, label: &str) -> Option<ElementHandle> {
@@ -93,32 +101,50 @@ fn only_a_test_copy_that_asks_shows_an_unfinished_page() {
         Some(folder.path().into()),
     );
     // Asked for before the window opens, as a route would.
-    main.navigate(Page::Timeline);
-    assert_eq!(main.page(), Page::Home);
+    for (page, ..) in UNFINISHED {
+        main.navigate(page);
+        assert_eq!(main.page(), Page::Home);
+    }
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
     slint::platform::update_timers_and_animations();
     for developer in [false, true] {
         main.apply_settings(&settings(developer));
         assert_eq!(entry(&ui, "Developer").is_some(), developer);
-        assert!(entry(&ui, "Timeline").is_none());
         assert_eq!(
             entries_under(&ui, "USE"),
             ["Home", "History", "Stats", "Transcribe a file"]
         );
-        main.navigate(Page::Timeline);
-        assert_eq!(main.page(), Page::Home, "developer {developer}");
-        request(folder.path(), "page Timeline");
-        assert_eq!(main.page(), Page::Home, "developer {developer}");
-        assert_eq!(ui.get_page_title(), "Home");
-        for query in ["timeline", "listening", "pause"] {
-            assert!(
-                !found(&ui, query).iter().any(|page| page == "Timeline"),
-                "{query}"
-            );
+        assert_eq!(
+            entries_under(&ui, "DICTATION SETUP"),
+            [
+                "Dictation",
+                "Words",
+                "Microphone",
+                "Models & language",
+                "Hotkeys"
+            ]
+        );
+        for (page, ..) in UNFINISHED {
+            let name = page.label();
+            assert!(entry(&ui, name).is_none(), "{name}");
+            main.navigate(page);
+            assert_eq!(main.page(), Page::Home, "{name}, developer {developer}");
+            request(folder.path(), &format!("page {name}"));
+            assert_eq!(main.page(), Page::Home, "{name}, developer {developer}");
+            assert_eq!(ui.get_page_title(), "Home");
+            for query in ["timeline", "listening", "listen all day", "pause"] {
+                assert!(
+                    !found(&ui, query).iter().any(|page| page == name),
+                    "{query}"
+                );
+            }
         }
     }
-    // The request itself works: a finished page opens.
+    // The search itself works, and so does the request: a finished page is
+    // found and opens.
+    let hits = found(&ui, "tray");
+    assert_eq!(hits.first().map(String::as_str), Some("General"));
     request(folder.path(), "page About");
     assert_eq!(main.page(), Page::About);
     main.close();
@@ -139,29 +165,47 @@ fn only_a_test_copy_that_asks_shows_an_unfinished_page() {
         entries_under(&ui, "USE"),
         ["Home", "History", "Timeline", "Stats", "Transcribe a file"]
     );
-    let icon = ui
-        .get_groups()
-        .iter()
-        .flat_map(|group| group.entries.iter().collect::<Vec<_>>())
-        .find(|entry| entry.label == "Timeline")
-        .map(|entry| entry.icon);
-    assert_eq!(icon, Some(IconName::Timeline));
-    entry(&ui, "Timeline")
-        .expect("its entry")
-        .invoke_accessible_default_action();
-    assert_eq!(main.page(), Page::Timeline);
-    assert_eq!(ui.get_page_title(), "Timeline");
-    assert_eq!(ui.get_page_kind(), PageKind::Timeline);
-    // A settings change leaves it open and keeps its entry.
-    for developer in [true, false] {
-        main.apply_settings(&settings(developer));
-        assert_eq!(main.page(), Page::Timeline);
-        assert!(entry(&ui, "Timeline").is_some());
-        assert_eq!(entry(&ui, "Developer").is_some(), developer);
+    assert_eq!(
+        entries_under(&ui, "DICTATION SETUP"),
+        [
+            "Dictation",
+            "Words",
+            "Microphone",
+            "Listening",
+            "Models & language",
+            "Hotkeys"
+        ]
+    );
+    // Before an entry has the focus: it is made anew, and the focus lost,
+    // when the Developer page comes or goes below.
+    let hits = found(&ui, "listen all day");
+    assert_eq!(hits.first().map(String::as_str), Some("Listening"));
+    for (page, icon, kind) in UNFINISHED {
+        let name = page.label();
+        let drawn = ui
+            .get_groups()
+            .iter()
+            .flat_map(|group| group.entries.iter().collect::<Vec<_>>())
+            .find(|entry| entry.label == name)
+            .map(|entry| entry.icon);
+        assert_eq!(drawn, Some(icon), "{name}");
+        entry(&ui, name)
+            .expect("its entry")
+            .invoke_accessible_default_action();
+        assert_eq!(main.page(), page);
+        assert_eq!(ui.get_page_title(), name);
+        assert_eq!(ui.get_page_kind(), kind);
+        // A settings change leaves it open and keeps its entry.
+        for developer in [true, false] {
+            main.apply_settings(&settings(developer));
+            assert_eq!(main.page(), page);
+            assert!(entry(&ui, name).is_some());
+            assert_eq!(entry(&ui, "Developer").is_some(), developer);
+        }
+        request(folder.path(), "page Home");
+        assert_eq!(main.page(), Page::Home);
+        request(folder.path(), &format!("page {name}"));
+        assert_eq!(main.page(), page);
     }
-    request(folder.path(), "page Home");
-    assert_eq!(main.page(), Page::Home);
-    request(folder.path(), "page Timeline");
-    assert_eq!(main.page(), Page::Timeline);
     main.close();
 }

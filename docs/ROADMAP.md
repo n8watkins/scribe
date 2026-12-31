@@ -226,7 +226,7 @@ If that fails, History's delete stands and you are told that the Timeline still 
 Only the entry's own copy goes: a conversation stays, also when the deleted note was made from it.
 **Clear all**, the deletes on Your data and undoing a note that an assistant saved leave the Timeline alone too.
 (Built in the native app and hidden until the rest of all-day listening is in.
-The setting is `deleteFromTimelineToo`; its place is the Listening page.)
+The setting is `deleteFromTimelineToo`, on the Listening page.)
 History's own timers never ask and never touch the Timeline, which has its own **Keep** setting.
 
 Crash recovery checks `deletions` first, so an audio file that was locked during a delete is erased, not transcribed again.
@@ -400,6 +400,7 @@ v 14:02-14:31  "so the article idea is"        29 min   [Write it up]
 | Microphone | Same as dictation |
 | Show the listening mark | On |
 | When I'm not using the PC | Ask, then pause |
+| Sound when the microphone opens | On |
 | Save audio | On |
 | Keep text and audio | Forever |
 | When I delete a dictation or note, delete the Timeline's copy | Ask, with the box not ticked |
@@ -408,6 +409,9 @@ v 14:02-14:31  "so the article idea is"        29 min   [Write it up]
 | Delete all listening data | Asks first |
 
 **First-time setup** has four short steps: what listening does, the notice about other people, what is kept, and a room test. The test asks you to speak from the farthest seat you use and shows the text it heard.
+
+The page and the setup are built and hidden, like the Timeline: only a test copy shows them.
+The two rows about Claude and offers to act are not on the page yet.
 
 The tray menu gains, above dictation's own items:
 
@@ -791,6 +795,8 @@ This order comes from reading the code on December 28, 2026. The later steps may
 - [ ] Build two-way note syncing: [the design](NOTE-SYNC.md) splits it into 9 pull requests, and the Android app follows
 - [x] Build the first Android app for notes: the record widget, text made on the phone, and the list
 - [ ] Time the speech models on the real phone, pick the default one, and go through the widget's checks there
+- [x] Build the Listening page and its four setup steps, hidden until all of all-day listening is in
+- [ ] Try the room test on the owner's PC, from the farthest seat
 - [ ] Run the Windows trial of all-day recording on the owner's PC
 - [ ] Try Earshot's notetaker on one real call
 - [ ] Decide which settings can differ per app

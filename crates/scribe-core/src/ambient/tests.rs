@@ -19,6 +19,7 @@ use scribe_ambient::{
 
 mod copies;
 mod questions;
+mod settings_page;
 mod shown;
 mod still_there;
 
@@ -26,6 +27,7 @@ use super::{
     app::Scribe,
     calls::{Microphones, TellUsers},
     pc::{PcEvent, Tell},
+    room_test::RoomText,
     *,
 };
 use crate::{
@@ -59,6 +61,13 @@ struct Room {
     asked_for_input: AtomicUsize,
     /// What the next phrase says, if it is no words of its own.
     says: Mutex<Option<String>>,
+    /// The microphone can't be opened.
+    unplugged: AtomicBool,
+    /// Why there is no speech model, how often one was asked for, and how
+    /// often it is still not there.
+    no_model: Mutex<Option<String>>,
+    prepared: AtomicUsize,
+    not_now: AtomicUsize,
     /// Which other apps have a microphone open, how often anybody looked, and
     /// who is told.
     apps: Mutex<Vec<MicrophoneUser>>,
@@ -134,6 +143,9 @@ impl Drop for Closer {
 impl Input for RoomMicrophone {
     fn open(&mut self, sink: Sink) -> Result<OpenInput, InputError> {
         self.0.opened.fetch_add(1, Ordering::SeqCst);
+        if self.0.unplugged.load(Ordering::SeqCst) {
+            return Err(InputError("It is unplugged.".into()));
+        }
         *lock(&self.0.open) = Some((sink, Instant::now()));
         Ok(OpenInput {
             rate: RATE as u32,
@@ -182,6 +194,33 @@ impl Speech for RoomSpeech {
     fn step_aside(&self) {}
 }
 
+impl RoomText for RoomSpeech {
+    fn blocker(&self) -> Option<String> {
+        lock(&self.0.no_model).clone()
+    }
+
+    fn prepare(&self) {
+        self.0.prepared.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn text(&self, sentence: &scribe_ambient::audio::Sentence) -> Result<Said, NoText> {
+        assert!(!self.0.is_open(), "the microphone is still open");
+        // Only this one thread counts it down.
+        let not_now = self.0.not_now.load(Ordering::SeqCst);
+        if not_now > 0 {
+            self.0.not_now.store(not_now - 1, Ordering::SeqCst);
+            return Err(NoText::NotNow);
+        }
+        self.transcribe(
+            &Phrase {
+                samples: &sentence.samples,
+                voice: sentence.voice,
+            },
+            &Stop::default(),
+        )
+    }
+}
+
 impl Room {
     fn devices(self: &Arc<Self>) -> Devices {
         let (microphone, detector) = (Arc::clone(self), Arc::clone(self));
@@ -192,6 +231,7 @@ impl Room {
                 Ok(Box::new(|| Box::new(ByLoudness)))
             }),
             speech: Arc::new(RoomSpeech(Arc::clone(self))),
+            room_text: Arc::new(RoomSpeech(Arc::clone(self))),
             pc: Arc::new(RoomPc(Arc::clone(self))),
             microphones: Arc::new(RoomMicrophones(Arc::clone(self))),
         }
@@ -579,6 +619,7 @@ fn scribe(bench: &Bench) -> Scribe {
         voice_detector: Box::new(|| Box::new(ByLoudness)),
         look: watch::look(true).0,
         pc: devices.pc,
+        keep: Arc::new(Mutex::new(app::keep(&AppSettings::default()))),
     }
 }
 

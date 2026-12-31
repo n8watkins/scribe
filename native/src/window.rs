@@ -86,6 +86,11 @@ use crate::pages::{
         engine::{CoreHotkeys, HotkeysEngine},
         fixtures::FixtureHotkeys,
     },
+    listening::{
+        ListeningController, WeakListening,
+        engine::{CoreListening, ListeningEngine},
+        fixtures::FixtureListening,
+    },
     local_ai::{
         Kept as LocalAiKept, LocalAiController, WeakLocalAi,
         engine::{CoreLocalAi, LocalAiEngine},
@@ -170,8 +175,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// (`pages::assistants::show::proof_request` lists them); for the Stats
 /// page `stats <request>` (`pages::stats::show::proof_request` lists
 /// them); for the Timeline `timeline <request>`
-/// (`pages::timeline::show::proof_request` lists them); for the
-/// Transcribe a file page `transcribe <request>`
+/// (`pages::timeline::show::proof_request` lists them); for the Listening
+/// page `listening <request>` (`pages::listening::fixtures::request` lists
+/// them) and `listening-idle`; for the Transcribe a file page `transcribe <request>`
 /// (`pages::transcribe::show::proof_request` lists them); `focus-report`
 /// (the window's own focus and page, [`FOCUS_REPORT_FILE`]); for the
 /// Developer page `developer-fail <message>`, `developer-unregistered
@@ -288,6 +294,10 @@ pub const TRANSCRIBE_CALLS_FILE: &str = "transcribe-calls.txt";
 /// write each command they hear; its requests are `microphone…` lines
 /// (`pages::microphone::fixtures::request`).
 pub const MICROPHONE_CALLS_FILE: &str = "microphone-calls.txt";
+/// Where a proof run's Listening engine ([`FixtureListening`]) writes each
+/// command it hears; its requests are `listening …` lines
+/// (`pages::listening::fixtures::request`).
+pub const LISTENING_CALLS_FILE: &str = "listening-calls.txt";
 /// Where a proof run's Developer engine ([`FixtureDeveloper`]) writes each
 /// command it hears.
 pub const DEVELOPER_CALLS_FILE: &str = "developer-calls.txt";
@@ -446,6 +456,7 @@ fn icon(name: &str) -> IconName {
         "mic" => IconName::Mic,
         "book-open" => IconName::BookOpen,
         "radio" => IconName::Radio,
+        "clock" => IconName::Clock,
         "database" => IconName::Database,
         "keyboard" => IconName::Keyboard,
         "sparkles" => IconName::Sparkles,
@@ -645,13 +656,14 @@ struct Inner {
     github_backup_source: RefCell<Option<Arc<dyn GitHubBackupEngine>>>,
     github_backup_fixture: RefCell<Option<Arc<FixtureGitHubBackup>>>,
     github_backup_network: Arc<Network>,
-    /// The deletes confirmed on History, Your data and the Timeline and the
-    /// undos on Assistants, which go on when the page or the window closes
-    /// and which the quit waits for.
+    /// The deletes confirmed on History, Your data, the Timeline and
+    /// Listening and the undos on Assistants, which go on when the page or
+    /// the window closes and which the quit waits for.
     history_deletes: Outstanding,
     your_data_deletes: Outstanding,
     assistants_deletes: Outstanding,
     timeline_deletes: Outstanding,
+    listening_deletes: Outstanding,
     github_backup_zone: Cell<Option<chrono::FixedOffset>>,
     /// The same four for the Models and language page (`pages::models`).
     models: RefCell<Option<ModelsController>>,
@@ -710,6 +722,11 @@ struct Inner {
     microphone_events: Arc<Mutex<Option<WeakMicrophone>>>,
     microphone_source: RefCell<Option<MicrophoneSource>>,
     microphone_fixture: RefCell<Option<Arc<FixtureMicrophone>>>,
+    /// The same four for the Listening page (`pages::listening`).
+    listening: RefCell<Option<ListeningController>>,
+    listening_events: Arc<Mutex<Option<WeakListening>>>,
+    listening_source: RefCell<Option<Arc<dyn ListeningEngine>>>,
+    listening_fixture: RefCell<Option<Arc<FixtureListening>>>,
     /// The Developer page's controller while the page is open
     /// (`pages::developer`), and the engine a test or a proof run gives it.
     /// It follows no engine event.
@@ -813,6 +830,7 @@ impl MainWindow {
             your_data_deletes: Outstanding::telling(&history_deletes),
             assistants_deletes: Outstanding::telling(&history_deletes),
             timeline_deletes: Outstanding::telling(&history_deletes),
+            listening_deletes: Outstanding::telling(&history_deletes),
             history_deletes,
             github_backup_zone: Cell::new(None),
             models: RefCell::new(None),
@@ -858,6 +876,10 @@ impl MainWindow {
             microphone_events: Arc::default(),
             microphone_source: RefCell::new(None),
             microphone_fixture: RefCell::new(None),
+            listening: RefCell::new(None),
+            listening_events: Arc::default(),
+            listening_source: RefCell::new(None),
+            listening_fixture: RefCell::new(None),
             developer: RefCell::new(None),
             developer_source: RefCell::new(None),
             developer_fixture: RefCell::new(None),
@@ -1024,6 +1046,18 @@ impl MainWindow {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .and_then(WeakMicrophone::upgrade);
+            if let Some(page) = open {
+                page.on_event(event);
+            }
+        });
+        // And Listening.
+        let listening = inner.listening_events.clone();
+        state.on_event(move |event| {
+            let open = listening
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(WeakListening::upgrade);
             if let Some(page) = open {
                 page.on_event(event);
             }
@@ -1315,9 +1349,9 @@ impl MainWindow {
     /// nothing stays on screen, answering no messages, while the quit waits
     /// and the engine stops. Returns what the quit waits for before the
     /// engine stops (`EngineShutdown::run_after`): the GitHub backup page's
-    /// work, and the deletes confirmed on History, Your data and the
-    /// Timeline and the undos on Assistants, which outlive the page and the
-    /// window. Nobody can press Undo any more, so every offer of it ends
+    /// work, and the deletes confirmed on History, Your data, the Timeline
+    /// and Listening and the undos on Assistants, which outlive the page and
+    /// the window. Nobody can press Undo any more, so every offer of it ends
     /// here, and what waited for that end happens.
     pub fn close_for_quit(&self) -> Arc<dyn crate::shutdown::QuitWait> {
         self.inner.destroy();
@@ -1333,7 +1367,10 @@ impl MainWindow {
                 Arc::new(self.inner.your_data_deletes.clone()),
                 (
                     Arc::new(self.inner.assistants_deletes.clone()),
-                    self.inner.timeline_deletes.clone(),
+                    (
+                        Arc::new(self.inner.timeline_deletes.clone()),
+                        self.inner.listening_deletes.clone(),
+                    ),
                 ),
             ),
         );
@@ -1377,6 +1414,17 @@ impl MainWindow {
     /// The Microphone page's controller while the page is open.
     pub fn microphone(&self) -> Option<MicrophoneController> {
         self.inner.microphone.borrow().clone()
+    }
+
+    /// The Listening page runs on `engine` from its next opening on (a
+    /// test's), instead of the real engine.
+    pub fn use_listening(&self, engine: Arc<dyn ListeningEngine>) {
+        *self.inner.listening_source.borrow_mut() = Some(engine);
+    }
+
+    /// The Listening page's controller while the page is open.
+    pub fn listening(&self) -> Option<ListeningController> {
+        self.inner.listening.borrow().clone()
     }
 
     /// The Hotkeys page runs on `engine` from its next opening on (a
@@ -1611,6 +1659,10 @@ impl Inner {
         if let Some(timeline) = self.timeline() {
             timeline.refresh();
         }
+        // Devices come and go without an event.
+        if let Some(listening) = self.listening.borrow().as_ref() {
+            listening.refresh();
+        }
         // It may be another day than the one the page was read on.
         if let Some(stats) = self.stats.borrow().as_ref() {
             stats.refresh();
@@ -1652,6 +1704,7 @@ impl Inner {
         self.sync_timeline(ui);
         self.sync_stats(ui);
         self.sync_microphone(ui);
+        self.sync_listening(ui);
         self.sync_developer(ui);
         self.sync_local_ai(ui);
         let wanted = self.page.get() == Page::History;
@@ -1862,6 +1915,83 @@ impl Inner {
             controller.start();
         } else if !wanted && open {
             self.drop_microphone();
+        }
+    }
+
+    /// The same for Listening.
+    fn sync_listening(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Listening;
+        let open = self.listening.borrow().is_some();
+        if wanted && !open {
+            let Some(engine) = self.listening_engine() else {
+                log::warn!("The Listening page has no engine yet");
+                return;
+            };
+            let controller = ListeningController::keeping(engine, self.listening_deletes.clone());
+            pages::listening::show::bind(ui, &controller, Rc::new(FramePageShell));
+            *self
+                .listening_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(controller.downgrade());
+            *self.listening.borrow_mut() = Some(controller.clone());
+            controller.start();
+        } else if !wanted && open {
+            self.drop_listening();
+        }
+    }
+
+    /// The Listening page closes: a room test ends, which closes the
+    /// microphone, and the window keeps nothing of what was heard.
+    fn drop_listening(&self) {
+        let controller = self.listening.borrow_mut().take();
+        if let Some(controller) = controller {
+            controller.close();
+        }
+        *self
+            .listening_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        if let Ok(window) = self.window.try_borrow()
+            && let Some(ui) = window.as_ref()
+        {
+            pages::listening::show::clear(ui);
+        }
+    }
+
+    /// What the Listening page runs on: a test's engine, a proof run's
+    /// fixture (no microphone, nothing real read, saved or deleted), or the
+    /// real engine once it runs.
+    fn listening_engine(&self) -> Option<Arc<dyn ListeningEngine>> {
+        if let Some(engine) = self.listening_source.borrow().clone() {
+            return Some(engine);
+        }
+        if let Some(fixture) = self.listening_fixture() {
+            return Some(fixture);
+        }
+        Some(Arc::new(CoreListening(self.core()?)))
+    }
+
+    /// A proof run's Listening fixture, made on first use.
+    fn listening_fixture(&self) -> Option<Arc<FixtureListening>> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.listening_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    Arc::new(FixtureListening::new(Some(
+                        requests.with_file_name(LISTENING_CALLS_FILE),
+                    )))
+                })
+                .clone(),
+        )
+    }
+
+    /// The Timeline's "Set up listening": the Listening page with its setup
+    /// open.
+    fn open_listening_setup(&self) {
+        self.navigate(Page::Listening);
+        if let Some(listening) = self.listening.borrow().as_ref() {
+            listening.open_setup();
         }
     }
 
@@ -2134,9 +2264,12 @@ impl Inner {
                 self.timeline_zone.get(),
                 self.timeline_deletes.clone(),
             );
-            let news = pages::timeline::show::bind(ui, &controller, |tab| {
-                with_frame(|inner| inner.open_history(tab));
-            });
+            let news = pages::timeline::show::bind(
+                ui,
+                &controller,
+                |tab| with_frame(|inner| inner.open_history(tab)),
+                || with_frame(|inner| inner.open_listening_setup()),
+            );
             *self.timeline.borrow_mut() = Some((controller.clone(), news));
             controller.start();
         } else if !wanted && open {
@@ -2368,6 +2501,7 @@ impl Inner {
         self.drop_local_ai();
         self.transcribe_shown.set(false);
         self.drop_microphone();
+        self.drop_listening();
         self.developer.borrow_mut().take();
     }
 
@@ -2879,7 +3013,11 @@ impl Inner {
 
     fn search(&self, query: &str) {
         let developer = self.look.borrow().developer;
-        let hits = settings_search::search(query, developer);
+        let hits = if self.unfinished_pages.get() {
+            settings_search::search_with_unfinished(query, developer)
+        } else {
+            settings_search::search(query, developer)
+        };
         if let Some(ui) = self.window.borrow().as_ref() {
             let model: Vec<SearchHit> = hits
                 .iter()
@@ -3896,6 +4034,25 @@ impl Inner {
                     }
                     None => log::warn!("Proof run: no Timeline fixture"),
                 },
+                // Waits until the Listening page's work is done, then
+                // answers: a proof run that counts its calls needs that.
+                ("listening-idle", []) => match self.listening.borrow().clone() {
+                    Some(page) => {
+                        page.wait_idle();
+                        let _ = std::fs::write(path.with_file_name(ANSWER_FILE), "idle");
+                    }
+                    None => log::warn!("Proof run: the Listening page is not open"),
+                },
+                // The Listening page's fixture.
+                ("listening", words) => {
+                    let page = self.listening.borrow().clone();
+                    let known = self.listening_fixture().is_some_and(|fixture| {
+                        pages::listening::fixtures::request(&fixture, page.as_ref(), words)
+                    });
+                    if !known {
+                        log::warn!("Proof run: no such request: {line}");
+                    }
+                }
                 // The same for the Stats page
                 // (`pages::stats::show::proof_request`).
                 ("stats", words) => match self.stats_fixture() {

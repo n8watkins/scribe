@@ -58,6 +58,8 @@ pub struct TestApp {
     /// What it would answer about its dictations.
     pub dictations: Mutex<HashMap<String, Dictated>>,
     pub news: Mutex<Vec<News>>,
+    /// How often it was told that the microphone is open again.
+    pub opened: Mutex<usize>,
     /// When the PC was last used, by the steady clock. `None`: all the time.
     pub used: Mutex<Option<Duration>>,
     /// How often that was asked.
@@ -97,6 +99,10 @@ impl App for TestApp {
 
     fn tell(&self, news: News) {
         self.news.lock().unwrap().push(news);
+    }
+
+    fn microphone_opened(&self) {
+        *self.opened.lock().unwrap() += 1;
     }
 }
 
@@ -234,6 +240,8 @@ pub struct World {
     pub users: Vec<MicrophoneUser>,
     /// The setting of the away rule.
     pub asks: bool,
+    /// The setting "Start listening when Scribe starts".
+    pub resumes: bool,
     tenths: u64,
     count: usize,
 }
@@ -251,6 +259,7 @@ impl World {
             keep: Mutex::new(FOREVER),
             dictations: Mutex::default(),
             news: Mutex::default(),
+            opened: Mutex::default(),
             used: Mutex::default(),
             looks: Mutex::default(),
             room: Arc::clone(&room),
@@ -271,6 +280,7 @@ impl World {
             away: None,
             users: Vec::new(),
             asks: true,
+            resumes: true,
             tenths: 0,
             count: 0,
         };
@@ -296,6 +306,7 @@ impl World {
             away: self.away,
             microphone_users: self.users.clone(),
             asks_when_away: self.asks,
+            resumes: self.resumes,
         }
     }
 

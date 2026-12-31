@@ -21,7 +21,7 @@ impl Bench {
         listening.collect()
     }
 
-    fn shows(&self, mark: Mark, words: &str) -> Shown {
+    pub(super) fn shows(&self, mark: Mark, words: &str) -> Shown {
         let last = || self.told().pop().flatten().unwrap_or_default();
         let patience = Instant::now() + Duration::from_secs(30);
         loop {

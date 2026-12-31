@@ -1,0 +1,819 @@
+// The Listening page: the settings of all-day listening in two cards, and
+// the four steps of its first-time setup in a dialog over the page
+// (docs/ROADMAP.md, "Always-on listening"). Built from the kit.
+//
+// The page draws what `ListeningData` holds and says what the user did
+// through its callbacks; the shell's Rust code
+// (`src/pages/listening/show.rs`, `window.rs`) fills it.
+//
+// A window 880 px wide or less puts the cards one under the other. When they
+// do not fit, the page scrolls with the bar in the frame's 10 px gutter.
+import {
+    Theme, Icon, IconName, Card, SettingRow, Toggle, Checkbox, InlineNotice, NoticeKind, Button,
+    ButtonKind, LinkButton, ScrollArea, Meter, DropDown, Kbd, Label, WrapLabel, FocusReturn,
+} from "../kit/kit.slint";
+
+export global ListeningData {
+    // Every word that changes comes from Rust (`src/pages/listening/model.rs`);
+    // the fixed ones are below, once.
+    //
+    // The settings were read and nothing is being saved or deleted: they can
+    // be changed. A control sets its own value when used; one that is refused
+    // or asks first is set back from Rust.
+    in property <bool> ready;
+    in-out property <bool> on;
+    // What the key does, and in amber what keeps it from listening.
+    in property <string> on-text;
+    in property <string> note;
+    in-out property <bool> starts;
+    // "Microphone", and what each row saves ("" for the one dictation uses).
+    in property <[string]> mics: ["Same as dictation"];
+    in property <[string]> mic-ids: [""];
+    in-out property <int> mic;
+    in property <string> mic-note;
+    // 0 asks, then pauses; 1 keeps listening.
+    in-out property <int> away;
+    in-out property <bool> shows-mark;
+    in-out property <bool> open-sound;
+    in-out property <bool> saves-audio;
+    // "Forever", or 30 days.
+    in property <[string]> keep-options: ["Forever", "30 days"];
+    in-out property <int> keep;
+    // Whether a delete in History goes for the Timeline's copy too.
+    in-out property <int> history;
+    in property <bool> deleting;
+    // The last thing that failed, with Refresh.
+    in property <string> error;
+    callback turn(bool);
+    callback set-starts(bool);
+    callback choose-mic(string);
+    callback set-away(int);
+    callback set-shows-mark(bool);
+    callback set-open-sound(bool);
+    callback set-saves-audio(bool);
+    callback set-keep(int);
+    callback set-history(int);
+    callback delete-all();
+    callback retry();
+    // How listening is doing, asked while the page is open.
+    callback look();
+
+    // The setup: its open step, 1 to 4, or 0.
+    in property <int> step;
+    // The key as its cap shows it ("Ctrl Alt L"), or "".
+    in property <string> key;
+    in-out property <bool> agreed;
+    in-out property <bool> setup-saves-audio;
+    in-out property <int> setup-keep;
+    // The room test: what it does now, what it heard, and why it did not.
+    in property <string> room-text;
+    in property <string> heard;
+    in property <string> room-problem;
+    in-out property <float> level;
+    // Why nothing heard becomes text at once.
+    in property <string> speech-note;
+    in property <bool> finishing;
+    in property <string> setup-error;
+    callback agree(bool);
+    callback setup-save-audio(bool);
+    callback setup-set-keep(int);
+    callback open-encryption();
+    callback next();
+    callback back();
+    callback leave();
+    callback again();
+    callback finish();
+    // Looks at the room test, and says how loud it is.
+    callback look-at-room() -> float;
+}
+
+component SwitchSetting inherits SettingRow {
+    in property <bool> enabled: ListeningData.ready;
+    in-out property <bool> on;
+    callback flipped(bool);
+    Toggle {
+        label: root.label;
+        checked <=> root.on;
+        enabled: root.enabled;
+        toggled(checked) => {
+            root.flipped(checked);
+        }
+    }
+}
+
+component ListeningCard inherits Card {
+    title: "Listening";
+    icon: IconName.clock;
+    SwitchSetting {
+        label: "Listen all day";
+        compact: root.compact;
+        description: ListeningData.on-text;
+        blocked: ListeningData.note;
+        on <=> ListeningData.on;
+        flipped(on) => {
+            ListeningData.turn(on);
+        }
+    }
+    SwitchSetting {
+        label: "Start listening when Scribe starts";
+        compact: root.compact;
+        description: "Unless you paused it.";
+        on <=> ListeningData.starts;
+        flipped(on) => {
+            ListeningData.set-starts(on);
+        }
+    }
+    SettingRow {
+        label: "Microphone";
+        compact: root.compact;
+        DropDown {
+            // A device's name can be long: the setting's own name keeps room.
+            width: min(self.preferred-width, 220px);
+            label: "Microphone";
+            options: ListeningData.mics;
+            current <=> ListeningData.mic;
+            enabled: ListeningData.ready;
+            selected(index) => {
+                ListeningData.choose-mic(ListeningData.mic-ids[index]);
+            }
+        }
+    }
+    if ListeningData.mic-note != "": HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        WrapLabel {
+            text: ListeningData.mic-note;
+            font-size: Theme.text-button;
+            line-height: 1.35;
+            color: Theme.p.warning;
+            accessible-role: text;
+            accessible-label: ListeningData.mic-note;
+        }
+    }
+    SettingRow {
+        label: "When I'm not using the PC";
+        compact: root.compact;
+        description: "Locking the PC always pauses.";
+        DropDown {
+            label: "When I'm not using the PC";
+            options: ["Ask, then pause", "Keep listening"];
+            current <=> ListeningData.away;
+            enabled: ListeningData.ready;
+            selected(index) => {
+                ListeningData.set-away(index);
+            }
+        }
+    }
+    SwitchSetting {
+        label: "Show the listening mark";
+        compact: root.compact;
+        on <=> ListeningData.shows-mark;
+        flipped(on) => {
+            ListeningData.set-shows-mark(on);
+        }
+    }
+    SwitchSetting {
+        label: "Sound when the microphone opens";
+        compact: root.compact;
+        on <=> ListeningData.open-sound;
+        flipped(on) => {
+            ListeningData.set-open-sound(on);
+        }
+    }
+}
+
+component KeptCard inherits Card {
+    title: "What is kept";
+    icon: IconName.shield-check;
+    SwitchSetting {
+        label: "Save audio";
+        compact: root.compact;
+        description: "Off: each recording goes once its text is ready.";
+        on <=> ListeningData.saves-audio;
+        flipped(on) => {
+            ListeningData.set-saves-audio(on);
+        }
+    }
+    SettingRow {
+        label: "Keep text and audio";
+        compact: root.compact;
+        DropDown {
+            label: "Keep text and audio";
+            options: ListeningData.keep-options;
+            current <=> ListeningData.keep;
+            enabled: ListeningData.ready;
+            selected(index) => {
+                ListeningData.set-keep(index);
+            }
+        }
+    }
+    SettingRow {
+        label: "When I delete in History";
+        compact: root.compact;
+        description: "Also delete it from the Timeline?";
+        DropDown {
+            label: "When I delete in History";
+            options: ["Ask", "Never", "Always"];
+            current <=> ListeningData.history;
+            enabled: ListeningData.ready;
+            selected(index) => {
+                ListeningData.set-history(index);
+            }
+        }
+    }
+    SettingRow {
+        label: "All listening data";
+        compact: root.compact;
+        description: "Asks before it deletes.";
+        Button {
+            text: ListeningData.deleting ? "Deleting…" : "Delete all";
+            kind: ButtonKind.danger;
+            enabled: ListeningData.ready;
+            clicked => {
+                ListeningData.delete-all();
+            }
+        }
+    }
+}
+
+export component ListeningPage {
+    // The Compact window's tighter cards (`@media (max-height: 660px)`).
+    in property <bool> compact;
+    // A window 880 px wide or less: one column.
+    in property <bool> narrow;
+    property <length> gap: 8px;
+    // The error line above the cards, with its 8 px under it.
+    property <length> top: ListeningData.error != "" ? notice.preferred-height + 8px : 0px;
+    property <length> column: root.narrow ? root.width : (root.width - root.gap) / 2;
+    property <length> content: root.top + (root.narrow ? listening.preferred-height + root.gap + kept.preferred-height : max(listening.preferred-height, kept.preferred-height));
+
+    Timer {
+        interval: 500ms;
+        running: true;
+        triggered => {
+            ListeningData.look();
+        }
+    }
+
+    // As the Microphone page's: the scroll area reaches the window's edges
+    // past the frame's padding, so the cards' shadows are not cut.
+    property <length> left: 16px;
+    property <length> above: root.compact ? 8px : 10px;
+    property <length> below: root.compact ? 10px : 14px;
+    ScrollArea {
+        x: -root.left;
+        y: -root.above;
+        width: root.width + 2 * root.left;
+        height: root.height + root.above + root.below;
+        content-height: root.above + root.content + root.below;
+        notice := InlineNotice {
+            x: root.left;
+            y: root.above;
+            width: root.width;
+            visible: ListeningData.error != "";
+            kind: NoticeKind.error;
+            text: ListeningData.error;
+            Button {
+                text: "Refresh";
+                kind: ButtonKind.compact;
+                clicked => {
+                    ListeningData.retry();
+                }
+            }
+        }
+        listening := ListeningCard {
+            x: root.left;
+            y: root.above + root.top;
+            width: root.column;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+        kept := KeptCard {
+            x: root.left + (root.narrow ? 0px : root.column + root.gap);
+            y: root.above + root.top + (root.narrow ? listening.preferred-height + root.gap : 0px);
+            width: root.column;
+            height: self.preferred-height;
+            compact: root.compact;
+        }
+    }
+}
+
+// ---- the setup ----
+
+// Words that wrap in the width they are given: a layout measures a text's
+// height at its preferred width, so they are placed by hand.
+component Words {
+    in property <string> text;
+    in property <length> font-size: Theme.text-body;
+    in property <int> font-weight: 400;
+    in property <brush> color: Theme.p.text-secondary;
+    min-height: label.height;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    horizontal-stretch: 1;
+    min-width: 40px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    label := WrapLabel {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: self.preferred-height;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.color;
+    }
+}
+
+// One step's frame, as the frame's own dialog draws it: Tab and Shift+Tab
+// stay inside; Escape and a click beside it leave the setup. Every step is as
+// tall as the tallest usually is, so that the buttons stay where they are.
+component SetupStep {
+    in property <string> title;
+    in property <IconName> icon;
+    in property <int> number;
+    callback tab(bool);
+    // Before it takes the focus: only the first step was opened by a control
+    // of the page, and that one gets the focus back.
+    protected function remember() {
+        if FocusReturn.opener-overlay < 0 {
+            FocusReturn.remember(FocusReturn.overlay);
+        }
+    }
+    width: 100%;
+    height: 100%;
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim;
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            if !ListeningData.finishing {
+                FocusReturn.by-key = false;
+                ListeningData.leave();
+            }
+        }
+        scroll-event(event) => {
+            return accept;
+        }
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(520px, root.width - 48px);
+        height: max(264px, layout.preferred-height);
+        accessible-role: groupbox;
+        accessible-label: root.title + ", step " + root.number + " of 4";
+        Rectangle {
+            border-radius: Theme.radius-dialog;
+            background: Theme.p.bg-elevated;
+            drop-shadow-offset-y: 24px;
+            drop-shadow-blur: 60px;
+            drop-shadow-color: rgba(0, 0, 0, 0.5);
+        }
+        Rectangle {
+            border-radius: Theme.radius-dialog;
+            border-width: Theme.hairline;
+            border-color: Theme.p.accent-soft;
+            background: Theme.card-gradient;
+        }
+        // A click on the panel is the panel's.
+        TouchArea { }
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    if !ListeningData.finishing {
+                        FocusReturn.by-key = true;
+                        ListeningData.leave();
+                    }
+                    return accept;
+                }
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    root.tab(event.text == Key.Backtab || event.modifiers.shift);
+                    return accept;
+                }
+                return reject;
+            }
+            layout := VerticalLayout {
+                padding: 16px + Theme.hairline;
+                spacing: 12px;
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: 9px;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 7px;
+                        border-width: Theme.hairline;
+                        border-color: Theme.p.accent-soft;
+                        background: Theme.p.accent-ring;
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: root.icon;
+                            size: 16px;
+                            colorize: Theme.p.accent-bright;
+                        }
+                    }
+                    Label {
+                        y: (parent.height - self.height) / 2;
+                        horizontal-stretch: 1;
+                        text: root.title;
+                        font-size: 14px;
+                        font-weight: Theme.weight-strong;
+                        line-height: 1.25;
+                    }
+                    Label {
+                        y: (parent.height - self.height) / 2;
+                        text: root.number + " of 4";
+                        font-size: Theme.text-small;
+                        color: Theme.p.text-muted;
+                    }
+                }
+                @children
+            }
+        }
+    }
+}
+
+// Takes what is left, so that the buttons are at the bottom.
+component Rest inherits Rectangle {
+    vertical-stretch: 1;
+    min-height: 0px;
+    preferred-height: 0px;
+}
+
+component SetupError inherits Words {
+    text: ListeningData.setup-error;
+    font-size: Theme.text-small;
+    color: Theme.p.danger;
+    accessible-live-region: assertive;
+}
+
+export component ListeningSetupWhat inherits SetupStep {
+    title: "Listen all day";
+    icon: IconName.clock;
+    number: 1;
+    init => {
+        root.remember();
+        next.focus();
+    }
+    tab(back) => {
+        if next.has-focus {
+            leave.focus();
+        } else {
+            next.focus();
+        }
+    }
+    Words {
+        text: "Scribe writes down what is said in the room and shows it on the Timeline page. Your dictation keys work as before.";
+    }
+    Words {
+        text: "The sound and the text stay on this PC.";
+    }
+    if ListeningData.key == "": Words {
+        text: "You can give it a key on the Hotkeys page.";
+    }
+    if ListeningData.key != "": HorizontalLayout {
+        vertical-stretch: 0;
+        alignment: start;
+        spacing: 8px;
+        Kbd {
+            text: ListeningData.key;
+        }
+        VerticalLayout {
+            alignment: center;
+            Label {
+                text: "turns listening off and on.";
+                color: Theme.p.text-secondary;
+                accessible-role: text;
+                accessible-label: ListeningData.key + " " + self.text;
+            }
+        }
+    }
+    Rest { }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        alignment: end;
+        spacing: 8px;
+        leave := Button {
+            text: "Not now";
+            kind: ButtonKind.ghost;
+            clicked => {
+                ListeningData.leave();
+            }
+        }
+        next := Button {
+            text: "Next";
+            kind: ButtonKind.primary;
+            clicked => {
+                ListeningData.next();
+            }
+        }
+    }
+}
+
+export component ListeningSetupPeople inherits SetupStep {
+    title: "Other people";
+    icon: IconName.alert;
+    number: 2;
+    init => {
+        root.remember();
+        everyone.focus();
+    }
+    // The check box, Back, Next while it can be used.
+    tab(step-back) => {
+        let stops = next.enabled ? 3 : 2;
+        let at = back.has-focus ? 1 : next.has-focus ? 2 : 0;
+        let to = step-back ? Math.mod(at + stops - 1, stops) : Math.mod(at + 1, stops);
+        if to == 0 {
+            everyone.focus();
+        } else if to == 1 {
+            back.focus();
+        } else {
+            next.focus();
+        }
+    }
+    Words {
+        text: "This records everyone in the room, not only you. In many places every person has to say yes first.";
+    }
+    Words {
+        text: "When a guest comes in, press Pause for a guest. Scribe stops until you confirm that everyone said yes.";
+    }
+    Rectangle {
+        vertical-stretch: 0;
+        height: 20px;
+        everyone := Checkbox {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            label: "Everyone I record will know and agree first";
+            checked <=> ListeningData.agreed;
+            toggled(on) => {
+                ListeningData.agree(on);
+            }
+        }
+        words := Label {
+            x: 26px;
+            y: (parent.height - self.height) / 2;
+            width: min(self.preferred-width, parent.width - self.x);
+            text: everyone.label;
+            font-weight: Theme.weight-strong;
+        }
+        // A click on the words ticks the box, as anywhere else.
+        TouchArea {
+            x: 15px;
+            width: words.x + words.width - self.x;
+            height: 100%;
+            clicked => {
+                ListeningData.agreed = !ListeningData.agreed;
+                ListeningData.agree(ListeningData.agreed);
+            }
+        }
+    }
+    Rest { }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        alignment: end;
+        spacing: 8px;
+        back := Button {
+            text: "Back";
+            kind: ButtonKind.ghost;
+            clicked => {
+                ListeningData.back();
+            }
+        }
+        next := Button {
+            text: "Next";
+            kind: ButtonKind.primary;
+            enabled: ListeningData.agreed;
+            clicked => {
+                ListeningData.next();
+            }
+        }
+    }
+}
+
+export component ListeningSetupKept inherits SetupStep {
+    title: "What is kept";
+    icon: IconName.shield-check;
+    number: 3;
+    init => {
+        root.remember();
+        next.focus();
+    }
+    // The switch, the drop-down, the way to Windows, Back, Next. The switch
+    // and the link do not say that they have the focus, so what comes after
+    // them is kept here.
+    property <int> at: 4;
+    function go(to: int) {
+        root.at = to;
+        if to == 0 {
+            audio.focus();
+        } else if to == 1 {
+            keep.focus();
+        } else if to == 2 {
+            encryption.focus();
+        } else if to == 3 {
+            back.focus();
+        } else {
+            next.focus();
+        }
+    }
+    tab(step-back) => {
+        // A click may have moved it.
+        let from = keep.has-focus ? 1 : back.has-focus ? 3 : next.has-focus ? 4 : root.at == 2 ? 2 : 0;
+        root.go(step-back ? Math.mod(from + 4, 5) : Math.mod(from + 1, 5));
+    }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: 6px;
+        SettingRow {
+            label: "Save audio";
+            description: "About 85 MB for eight hours of talk.";
+            audio := Toggle {
+                label: "Save audio";
+                checked <=> ListeningData.setup-saves-audio;
+                toggled(on) => {
+                    root.at = 0;
+                    ListeningData.setup-save-audio(on);
+                }
+            }
+        }
+        SettingRow {
+            label: "Keep text and audio";
+            keep := DropDown {
+                label: "Keep text and audio";
+                options: ListeningData.keep-options;
+                current <=> ListeningData.setup-keep;
+                selected(index) => {
+                    ListeningData.setup-set-keep(index);
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: 2px;
+        Words {
+            text: "Turn on drive encryption in Windows, so a lost drive can't be read.";
+        }
+        HorizontalLayout {
+            alignment: start;
+            encryption := LinkButton {
+                text: "Open Windows settings";
+                font-size: Theme.text-body;
+                clicked => {
+                    root.at = 2;
+                    ListeningData.open-encryption();
+                }
+            }
+        }
+    }
+    if ListeningData.setup-error != "": SetupError { }
+    Rest { }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        alignment: end;
+        spacing: 8px;
+        back := Button {
+            text: "Back";
+            kind: ButtonKind.ghost;
+            clicked => {
+                ListeningData.back();
+            }
+        }
+        next := Button {
+            text: "Next";
+            kind: ButtonKind.primary;
+            clicked => {
+                ListeningData.next();
+            }
+        }
+    }
+}
+
+export component ListeningSetupRoom inherits SetupStep {
+    title: "Room test";
+    icon: IconName.mic;
+    number: 4;
+    property <bool> finishing: ListeningData.finishing;
+    // Not on "Start listening": a second Enter on Next must not start it.
+    init => {
+        root.remember();
+        ListeningData.level = 0;
+        again.focus();
+    }
+    // It was refused: the buttons can be used again.
+    changed finishing => {
+        if !root.finishing {
+            start.focus();
+        }
+    }
+    tab(step-back) => {
+        let at = back.has-focus ? 0 : start.has-focus ? 2 : 1;
+        let to = step-back ? Math.mod(at + 2, 3) : Math.mod(at + 1, 3);
+        if to == 0 {
+            back.focus();
+        } else if to == 1 {
+            again.focus();
+        } else {
+            start.focus();
+        }
+    }
+    Timer {
+        interval: 50ms;
+        running: true;
+        triggered => {
+            ListeningData.level = ListeningData.look-at-room();
+        }
+    }
+    Words {
+        text: "Sit in the farthest seat you use and say a sentence.";
+    }
+    Meter {
+        vertical-stretch: 0;
+        level: ListeningData.level;
+    }
+    // What was heard, or how it goes.
+    if ListeningData.heard != "": Rectangle {
+        vertical-stretch: 0;
+        background: Theme.p.accent-ring;
+        accessible-role: text;
+        accessible-label: "Scribe heard: " + ListeningData.heard;
+        accessible-live-region: polite;
+        Rectangle {
+            x: 0px;
+            width: 2px;
+            height: 100%;
+            background: Theme.p.accent;
+        }
+        VerticalLayout {
+            padding: 8px;
+            padding-left: 13px;
+            spacing: 2px;
+            Label {
+                text: "Scribe heard";
+                font-size: Theme.text-small;
+                // On a light theme the accent on its own tint is too faint
+                // for small words.
+                color: Theme.p.light ? Theme.p.text-secondary : Theme.p.accent-bright;
+            }
+            Words {
+                text: ListeningData.heard;
+                color: Theme.p.text;
+                accessible-role: none;
+            }
+        }
+    }
+    if ListeningData.room-text != "": Words {
+        text: ListeningData.room-text;
+        accessible-live-region: polite;
+    }
+    if ListeningData.room-problem != "": Words {
+        text: ListeningData.room-problem;
+        color: Theme.p.warning;
+        accessible-live-region: polite;
+    }
+    if ListeningData.speech-note != "": Words {
+        text: ListeningData.speech-note;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+    if ListeningData.setup-error != "": SetupError { }
+    Rest { }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        alignment: end;
+        spacing: 8px;
+        back := Button {
+            text: "Back";
+            kind: ButtonKind.ghost;
+            enabled: !root.finishing;
+            clicked => {
+                ListeningData.back();
+            }
+        }
+        again := Button {
+            text: "Try again";
+            kind: ButtonKind.secondary;
+            enabled: !root.finishing;
+            clicked => {
+                ListeningData.again();
+            }
+        }
+        start := Button {
+            text: root.finishing ? "Starting…" : "Start listening";
+            kind: ButtonKind.primary;
+            enabled: !root.finishing;
+            clicked => {
+                ListeningData.finish();
+            }
+        }
+    }
+}

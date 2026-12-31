@@ -39,8 +39,8 @@ use crate::ui::{
 };
 
 /// The pages in the demo's sidebar, in the shell's order. The others are
-/// left out (`docs/WEB-DEMO.md`): Timeline (still being built, and it
-/// listens to the room), Transcribe a file (opens files),
+/// left out (`docs/WEB-DEMO.md`): Timeline and Listening (still being
+/// built, and they listen to the room), Transcribe a file (opens files),
 /// Microphone (records), Local AI and GitHub backup (the network and a
 /// sign-in), Assistants (other programs on the PC), Your data (the user's
 /// files and folders), About (the release notes and diagnostics come from
@@ -558,6 +558,7 @@ fn kind(page: Page) -> PageKind {
         Page::ModelsLanguage => PageKind::Models,
         Page::YourData => PageKind::YourData,
         Page::Microphone => PageKind::Microphone,
+        Page::Listening => PageKind::Listening,
         Page::Developer => PageKind::Developer,
         Page::LocalAi => PageKind::LocalAi,
         Page::Stats => PageKind::Stats,
@@ -572,6 +573,7 @@ fn icon(name: &str) -> IconName {
         "mic" => IconName::Mic,
         "book-open" => IconName::BookOpen,
         "radio" => IconName::Radio,
+        "clock" => IconName::Clock,
         "database" => IconName::Database,
         "keyboard" => IconName::Keyboard,
         "sparkles" => IconName::Sparkles,

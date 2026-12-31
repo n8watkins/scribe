@@ -14,6 +14,8 @@
 //! - [`recover`] finds what a crash left behind, before listening starts.
 //! - [`read_phrase`] gives a phrase's sound back, for the speech engine or to
 //!   play, and [`export_wav`] joins phrases.
+//! - [`OneSentence`] hears one sentence and keeps it in memory, for the room
+//!   test of the setup.
 //! - [`Call`] records both sides of a PC call: two listeners with one clock,
 //!   for the microphone and [`call_sound`]. The design is in `docs/CALLS.md`.
 
@@ -31,6 +33,7 @@ mod ogg;
 mod opus_file;
 mod phrase;
 mod resample;
+mod sentence;
 mod service;
 mod time;
 
@@ -44,6 +47,7 @@ pub use input::{Input, InputError, OpenInput, Sink};
 pub use listener::{Event, Gap, Listener, Reason, State};
 pub use opus_file::{read_phrase, For, Sound};
 pub use phrase::{recover, voice_in, EndedBy, Phrase};
+pub use sentence::{OneSentence, Sentence};
 pub use service::{Service, ServiceError};
 pub use time::{Clock, Now, SystemClock, Time};
 

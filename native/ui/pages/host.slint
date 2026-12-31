@@ -44,6 +44,10 @@ import { DeveloperPage, DeveloperData } from "developer.slint";
 export { DeveloperData }
 import { MicrophonePage, MicrophoneData, MicSwitch } from "microphone.slint";
 export { MicrophoneData, MicSwitch }
+import {
+    ListeningPage, ListeningSetupWhat, ListeningSetupPeople, ListeningSetupKept, ListeningSetupRoom, ListeningData,
+} from "listening.slint";
+export { ListeningData }
 import { HomePage, HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy, HomeHeat } from "home.slint";
 export { HomeData, HomeCard, HomeCell, HomeStat, HomeHotkey, HomeTarget, HomeDot, HomeTone, HomeBusy, HomeHeat }
 import { LocalAiPage, LocalAiData, LocalAiField, LocalAiMore, LocalAiHead, LocalAiPill } from "local_ai.slint";
@@ -62,7 +66,7 @@ export {
 }
 
 // The pages that exist, by what the frame shows for them.
-export enum PageKind { none, history, general, appearance, about, hotkeys, github-backup, your-data, words, transcribe, dictation, developer, microphone, home, models, local-ai, assistants, stats, timeline }
+export enum PageKind { none, history, general, appearance, about, hotkeys, github-backup, your-data, words, transcribe, dictation, developer, microphone, home, models, local-ai, assistants, stats, timeline, listening }
 
 export component PageHost {
     in property <PageKind> kind;
@@ -163,6 +167,12 @@ export component PageHost {
         compact: root.compact;
         narrow: root.narrow;
     }
+    if root.kind == PageKind.listening: ListeningPage {
+        width: 100%;
+        height: 100%;
+        compact: root.compact;
+        narrow: root.narrow;
+    }
     if root.kind == PageKind.local-ai: LocalAiPage {
         width: 100%;
         height: 100%;
@@ -191,7 +201,7 @@ export component PageOverlays {
     // An overlay keeps the control that had the focus as it opens
     // (`FocusReturn.remember` in its `init`) and gives it back as it closes;
     // a new overlay joins this line.
-    property <bool> open: (root.kind == PageKind.history && (HistoryData.combine-open || root.fixing || HistoryData.space-open || HistoryData.removal-open)) || (root.kind == PageKind.words && WordsData.format-open) || (root.kind == PageKind.your-data && YourDataData.restore-open) || (root.kind == PageKind.assistants && AssistantsData.dialog-open) || (root.kind == PageKind.timeline && (TimelineData.menu-open || TimelineData.edit-open || TimelineData.last-open));
+    property <bool> open: (root.kind == PageKind.history && (HistoryData.combine-open || root.fixing || HistoryData.space-open || HistoryData.removal-open)) || (root.kind == PageKind.words && WordsData.format-open) || (root.kind == PageKind.your-data && YourDataData.restore-open) || (root.kind == PageKind.assistants && AssistantsData.dialog-open) || (root.kind == PageKind.timeline && (TimelineData.menu-open || TimelineData.edit-open || TimelineData.last-open)) || (root.kind == PageKind.listening && ListeningData.step > 0);
     property <bool> fixing: HistoryData.fix-stage > 0 && HistoryData.fix-placed;
     changed open => {
         if !root.open {
@@ -239,6 +249,23 @@ export component PageOverlays {
         height: 100%;
     }
     if root.kind == PageKind.timeline && TimelineData.last-open: TimelineDeleteLast {
+        width: 100%;
+        height: 100%;
+    }
+    // One step at a time; `open` stays true from the first to the last.
+    if root.kind == PageKind.listening && ListeningData.step == 1: ListeningSetupWhat {
+        width: 100%;
+        height: 100%;
+    }
+    if root.kind == PageKind.listening && ListeningData.step == 2: ListeningSetupPeople {
+        width: 100%;
+        height: 100%;
+    }
+    if root.kind == PageKind.listening && ListeningData.step == 3: ListeningSetupKept {
+        width: 100%;
+        height: 100%;
+    }
+    if root.kind == PageKind.listening && ListeningData.step == 4: ListeningSetupRoom {
         width: 100%;
         height: 100%;
     }

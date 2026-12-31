@@ -176,25 +176,67 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 ### All-day listening is set up (`listeningSetUp`)
 
 - Connects to: the all-day listening engine (`crates/scribe-core/src/ambient/`), which the native app opens at start when this is on.
-- Off by default, and no page can turn it on yet.
-  Until its pages exist the engine stays closed whatever is stored: no folder, database, thread, microphone or hotkey comes from it.
+- Off by default.
+  Only the end of the setup on the Listening page turns it on, after "Everyone I record will know and agree first" was ticked (`Listening::finish_setup`).
+  Leaving the setup before its end stores nothing.
+- The Listening page is hidden: only a test copy started with `--unfinished-pages` shows it, and there too the end of the setup is refused.
+  Until its pages exist (`PAGES_EXIST`) the engine stays closed whatever is stored: no folder, database, thread, microphone or hotkey comes from it.
 - Implications:
   - Listening uses the model that is loaded for dictation. It never loads another one, and it never keeps one loaded longer than "Unload the model after" says.
-  - It uses the microphone chosen for dictation (`selectedMicId`), through a stream of its own.
+    With "Keep the speech model loaded" off, the text waits for the next dictation, and the Listening page says so.
+  - It uses the microphone chosen for dictation (`selectedMicId`) or one of its own (`listeningMicId`), through a stream of its own.
     When Windows chooses (`selectedMicId` is `null`), it takes a new default microphone at once.
   - While the engine is open, Windows tells it of the lock, other users, sleep, the screen and the default microphone (`ambient/pc.rs`, `platform/windows/pc_state.rs`).
     A locked PC, another user and sleep close the microphone; when that is over it opens again only if listening was on, so Paused stays paused.
-    The screen going off pauses nothing by itself, but Scribe asks whether anybody is still there (next section).
+    The screen going off pauses nothing by itself, but Scribe asks whether anybody is still there (`listeningAsksWhenAway`, below).
   - Another app that has the microphone closes it too, until everyone agreed or the app is done (`ambient/calls.rs`, `platform/windows/mic_users.rs`).
     What was heard since the app opened it is erased unless everyone agreed.
     Scribe's own dictation is never such an app.
   - "Pause for a guest" closes it until everyone said yes, also over a restart.
+- The setup's room test hears one sentence with the microphone listening will use (`ambient/room_test.rs`).
+  Its sound stays in memory and is thrown away, and its text is only shown: neither is saved or logged.
+- "Delete all" on the Listening page closes the engine and deletes its folder, text and audio.
+  It turns listening off.
+  History, the settings and the finished setup stay.
 - The old Tauri app never opens it.
+
+### Start listening when Scribe starts (`listeningStartsWithScribe`)
+
+- Connects to: the start of the all-day listening engine.
+- On by default, on the Listening page.
+- On: listening goes on after a restart if it was on.
+- Off: it stays off after a restart until the user turns it on.
+- A pause of the user's own stays over a restart either way.
+
+### The microphone of all-day listening (`listeningMicId`)
+
+- Connects to: the stream of all-day listening, never dictation's.
+- `null` by default: "Same as dictation", which follows `selectedMicId`.
+  Otherwise a microphone's id, in the form of `selectedMicId`.
+- While the chosen one isn't connected, Scribe uses the default microphone, and the page says so.
+- A change works at once.
+
+### Sound when the microphone opens (`listeningOpenSound`)
+
+- Connects to: the moment the engine opens the microphone, on its own or by the user.
+- On by default, on the Listening page.
+- It is for the people in the room, so it does not follow the switch of dictation's sounds (`soundsEnabled`).
+
+### Save audio (`listeningSavesAudio`) and Keep text and audio (`listeningKeepDays`)
+
+- Connects to: the folder of all-day listening, never History's clips or timers.
+- Both are on the Listening page and in the setup.
+- Save audio is on by default.
+  Off, each recording is deleted once its text exists, and those from before go too.
+- Keep text and audio is "Forever" by default (`null`), or 30 days (`30`).
+  With 30 days, older text and audio go at once and every day from then on.
+- After the setup, turning audio off and choosing 30 days ask first, because they delete what is there.
 
 ### Show the listening mark (`showListeningMark`), its place (`listeningMarkX`, `listeningMarkY`)
 
 - Connects to: the mark on the screen (`native/src/mark_window.rs`).
-- Not there yet: the switch has no page until the settings page of all-day listening exists, and nothing shows the mark while `PAGES_EXIST` is off.
+- On by default, on the Listening page.
+  Nothing shows the mark while `PAGES_EXIST` is off.
 - Off or unavailable: without listening set up there is no mark, whatever this says.
   Off hides only the mark on the screen; the tray icon's own mark and words stay.
 - Implications:
@@ -204,7 +246,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 ### All-day listening asks when you're away (`listeningAsksWhenAway`)
 
 - Connects to: the away rule of the all-day listening engine (`crates/scribe-ambient/src/still_there.rs`).
-- On by default, and no page has it yet.
+- On by default: "When I'm not using the PC" on the Listening page, with "Ask, then pause" (on) and "Keep listening" (off).
   Like everything of all-day listening it does nothing until the pages exist.
 - On:
   - After 20 minutes without keyboard or mouse, or when the screen goes off, Scribe asks whether anybody is still there.
@@ -212,7 +254,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   - A key, the mouse, a dictation or a button in Scribe is an answer.
     Saying exactly "keep listening" is one too, three times in a row at most; it needs the speech model that is loaded for dictation.
   - A game controller and a video that plays are not counted as using the PC.
-  - "I'm staying" and a call everyone agreed to hold the question back.
+  - "Don't ask if I'm still here" and a call everyone agreed to hold the question back.
   - What nobody confirmed is labeled "Not at the PC" on the Timeline.
   - Scribe asks Windows for the time of the last input, and only when somebody may have to be asked, while a question waits, or while the user is away.
 - Off: listening rests only while the PC is locked, another user is at it, or it sleeps.
@@ -223,7 +265,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 
 - Connects to: the delete questions on the native History page (`native/src/pages/history/space.rs`) and the Timeline's store (`crates/scribe-core/src/ambient/copies.rs`).
 - Values: `ask` (the default), `never` and `always`.
-  No page has it yet; its place is the Listening page.
+  It is "When I delete in History" on the Listening page.
   Like everything of all-day listening it does nothing until the pages exist and listening is set up: until then History asks as it always did.
 - `ask`: when the Timeline has a copy of what is deleted, the question shows a box, "Also delete it from the Timeline", which is not ticked.
 - `always`: the copy goes too, and the question says so.
