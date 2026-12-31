@@ -36,6 +36,10 @@ export global ListeningData {
     in-out property <bool> shows-mark;
     in-out property <bool> open-sound;
     in-out property <bool> saves-audio;
+    // What "Save audio" means as it stands.
+    public pure function audio-line(on: bool) -> string {
+        return on ? "About 85 MB for eight hours of talk." : "Each recording is deleted once its text is ready.";
+    }
     // "Forever", or 30 days.
     in property <[string]> keep-options: ["Forever", "30 days"];
     in-out property <int> keep;
@@ -188,7 +192,7 @@ component KeptCard inherits Card {
     SwitchSetting {
         label: "Save audio";
         compact: root.compact;
-        description: "Off: each recording goes once its text is ready.";
+        description: ListeningData.audio-line(ListeningData.saves-audio);
         on <=> ListeningData.saves-audio;
         flipped(on) => {
             ListeningData.set-saves-audio(on);
@@ -635,7 +639,7 @@ export component ListeningSetupKept inherits SetupStep {
         spacing: 6px;
         SettingRow {
             label: "Save audio";
-            description: "About 85 MB for eight hours of talk.";
+            description: ListeningData.audio-line(ListeningData.setup-saves-audio);
             audio := Toggle {
                 label: "Save audio";
                 checked <=> ListeningData.setup-saves-audio;
