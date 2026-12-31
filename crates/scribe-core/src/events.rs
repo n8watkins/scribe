@@ -714,6 +714,7 @@ mod tests {
                     main: Main::Answer,
                     hears: false,
                     asks_when_away: true,
+                    just_over: None,
                     question: Some(Asking {
                         number: 3,
                         question: Question {
@@ -731,6 +732,7 @@ mod tests {
                     "main": "answer",
                     "hears": false,
                     "asksWhenAway": true,
+                    "justOver": null,
                     "question": {
                         "number": 3,
                         "question": {

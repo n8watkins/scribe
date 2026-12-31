@@ -26,8 +26,9 @@ pub fn set_monitors(monitors: Vec<Rect>) {
     MONITORS.with(|m| *m.borrow_mut() = Some(monitors));
 }
 
-/// The seam of the headless tests: says where the next press or move a
-/// window handles took place (physical screen pixels).
+/// The seam of the headless tests: says where the pointer is from now on, so
+/// also where the next press or move a window handles takes place (physical
+/// screen pixels).
 pub fn set_pointer(at: (i32, i32)) {
     POINTER.with(|p| p.set(Some(at)));
 }
@@ -41,6 +42,16 @@ pub fn pointer() -> (i32, i32) {
     let test = POINTER.with(Cell::get);
     #[cfg(windows)]
     let at = test.unwrap_or_else(crate::win::message_pos);
+    #[cfg(not(windows))]
+    let at = test.unwrap_or_default();
+    at
+}
+
+/// Where the pointer is now, whichever window it is over.
+pub fn cursor() -> (i32, i32) {
+    let test = POINTER.with(Cell::get);
+    #[cfg(windows)]
+    let at = test.unwrap_or_else(crate::win::cursor);
     #[cfg(not(windows))]
     let at = test.unwrap_or_default();
     at

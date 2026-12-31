@@ -12,6 +12,10 @@
 //!
 //! - It goes as soon as the engine asks nothing any more, whoever answered,
 //!   and comes up again for the next question. Nothing in it moves meanwhile.
+//!   One exception: "Are you still here?" is answered by any key or the mouse,
+//!   so also by the hand that is on its way to "Pause now". Ended like that
+//!   (`Shown::just_over`), its card stays a moment more ([`STAYS_FOR`]), and
+//!   as long as the pointer is on it, with both buttons working.
 //! - A click names the question it answers, so a late one answers nothing
 //!   (`Listening::answer_asking`). One that comes right after the card did
 //!   was meant for what was there before, and does nothing.
@@ -44,6 +48,11 @@ pub const SETTLES_IN: Duration = Duration::from_millis(500);
 /// A question that still waits this long after a click comes back: the answer
 /// could not be saved.
 pub const COMES_BACK_AFTER: Duration = Duration::from_secs(5);
+/// For so long the card of "Are you still here?" stays after a touch of the
+/// PC answered it: enough to reach a button from anywhere on the screen.
+pub const STAYS_FOR: Duration = Duration::from_secs(5);
+/// If the pointer is on it then, how often to look whether it still is.
+pub const LOOKS_AGAIN: Duration = Duration::from_secs(1);
 
 thread_local! {
     static CARD: RefCell<Option<Controller>> = const { RefCell::new(None) };
@@ -64,6 +73,8 @@ pub fn start(settings: &AppSettings, answer: impl Fn(u64, bool) + 'static) {
         answer: Rc::new(answer),
         look: Look::from_settings(settings),
         asking: None,
+        over: None,
+        leaves: Timer::default(),
         answered: None,
         comes_back: Timer::default(),
         settling: false,
@@ -179,6 +190,9 @@ pub struct Controller {
     look: Look,
     /// What the engine asks now.
     asking: Option<Asking>,
+    /// The question whose card stays though a touch answered it.
+    over: Option<Asking>,
+    leaves: Timer,
     /// The question that was clicked: its card is gone before the engine has
     /// taken the answer.
     answered: Option<u64>,
@@ -225,10 +239,23 @@ impl Controller {
             }
             CoreEvent::Listening(state) => {
                 let asking = state.as_ref().and_then(|state| state.question.as_ref());
-                if asking == self.asking.as_ref() {
+                let over = state.as_ref().and_then(|state| state.just_over);
+                let ends = self.over.as_ref().is_some_and(|o| Some(o.number) != over);
+                if asking == self.asking.as_ref() && !ends {
                     return;
                 }
-                self.asking = asking.cloned();
+                if ends {
+                    self.over = None;
+                }
+                let last = std::mem::replace(&mut self.asking, asking.cloned());
+                let stays = |last: &Asking| {
+                    // Not when it was answered on the card, or is not there.
+                    Some(last.number) == over && Some(last.number) == self.shown
+                };
+                if let Some(last) = last.filter(stays) {
+                    self.over = Some(last);
+                    self.leaves_after(STAYS_FOR);
+                }
             }
             _ => return,
         }
@@ -237,12 +264,35 @@ impl Controller {
 
     /// The question to show, unless it was just answered here.
     fn waits(&self) -> Option<&Asking> {
-        let asking = self.asking.as_ref()?;
+        let asking = self.asking.as_ref().or(self.over.as_ref())?;
         (self.answered != Some(asking.number)).then_some(asking)
+    }
+
+    /// Takes the card of a question that is over away after `time`, or once
+    /// the pointer has left it.
+    fn leaves_after(&self, time: Duration) {
+        self.leaves.start(TimerMode::SingleShot, time, || {
+            with(|card| {
+                if card.over.is_none() {
+                    return;
+                }
+                let (x, y) = floating::cursor();
+                if card.shown() && place::on_screen(&[card.bounds()], x, y) {
+                    card.leaves_after(LOOKS_AGAIN);
+                } else {
+                    card.over = None;
+                    card.refresh();
+                }
+            });
+        });
     }
 
     /// Brings the window in line with the state.
     fn refresh(&mut self) {
+        if self.full_screen {
+            // Nothing waits any more that could come up after the game.
+            self.over = None;
+        }
         let waits = self.waits().map(|asking| asking.number);
         if waits.is_some() != self.followed {
             self.follow_app_in_front(waits.is_some());
@@ -377,6 +427,11 @@ impl Controller {
             "Question {number} was answered on its card: {}",
             if yes { question.yes } else { question.no }
         );
+        if self.over.take().is_some() && yes {
+            // The touch said so already.
+            self.refresh();
+            return;
+        }
         self.answered = Some(number);
         self.comes_back
             .start(TimerMode::SingleShot, COMES_BACK_AFTER, || {

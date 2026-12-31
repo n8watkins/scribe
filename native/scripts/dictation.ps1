@@ -10,17 +10,17 @@
 #      waveform and the live text while recording, "Transcribed" with the
 #      words and Copy after it, gone once the confirmation is over; a click
 #      stops a dictation, Copy copies, a drag moves it and saves the spot.
-#   L  all-day listening's marks and questions, with made-up states: nothing listens on a
-#      runner, and no shipped build shows any of this yet (scribe-core's
-#      PAGES_EXIST), so the test-only `e2e-audio` build is told what to show
-#      (`--show-listening=paused`). The on-screen mark takes no focus, says
+#   L  all-day listening's marks and questions, with made-up states: nothing
+#      listens on a runner, so the test-only `e2e-audio` build is told what to
+#      show (`--show-listening=paused`). The on-screen mark takes no focus, says
 #      "Recording room" for ten seconds, takes a click and a drag, goes while
 #      a full-screen app is in front and is back in its place on the next
 #      start; the tray icon has a mark, its tooltip the words and its menu
 #      the lines for each state; and all of it goes when it is not set up.
 #      Each of the three questions stands on a card beside the mark, is
 #      answered by a click, and is not shown over a full-screen app; the
-#      window in front never changes meanwhile.
+#      window in front never changes meanwhile. "Are you still here?" stays a
+#      moment after a touch of the PC answered it, for the click on its way.
 #   D  the dictation itself: the default speech model (Whisper Small, from
 #      SCRIBE_MODEL_DIR) transcribes a WAV clip that stands in for the
 #      microphone (the test-only `e2e-audio` build) and the words are pasted
@@ -979,6 +979,50 @@ try {
       Wait-Until "the card to go again" { -not (Card-Shown) } 10 | Out-Null
     } finally { $seen = Stop-Watch }
     Check "L" "question-elsewhere" "A question answered elsewhere takes its card away, and the next one comes up by itself" (Verdict (-not $old -and $seen.Count -eq 0)) "gone when nothing was asked any more, up again for the next one, and the guest check took the call question's place (its answers gone: $(-not $old)); other windows seen in front: $($seen.Count)"
+  }
+  Try-Check "L" "question-touched" "The card of 'Are you still here?' stays a moment after a touch, takes the click that was on its way, and then goes by itself" {
+    [void](Target-Front)
+    $s = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $said = "was answered on its card: Pause now"
+    Watch-Foreground $form
+    try {
+      # Asks, is touched with the pointer far from the card, and is still there.
+      $ask = {
+        [K]::MouseTo(($s.X + 5), ($s.Y + 5))
+        Show-Listening "ask-still-here"
+        Wait-Until "the card" { Card-Shown } 15 | Out-Null
+        Start-Sleep -Milliseconds 1200
+        Show-Listening "touched"
+      }
+      & $ask
+      Start-Sleep -Seconds 1
+      $stays = Card-Shown
+      Shot-Card "question-touched"
+      $before = Count-In (Shell-Log) $said
+      $b = (Card-El "Pause now").Current.BoundingRectangle
+      Click-At ([int]($b.X + $b.Width / 2)) ([int]($b.Y + $b.Height / 2))
+      Wait-Until "the card to go after the click" { -not (Card-Shown) } 3 | Out-Null
+      $answers = (Count-In (Shell-Log) $said) - $before
+      Show-Listening "paused"
+      # The pointer rests on it: it waits as long.
+      & $ask
+      $c = Card-Rect
+      [K]::MouseTo(($c.x + 12), ($c.y + 12))
+      Start-Sleep -Seconds 9
+      $rests = Card-Shown
+      [K]::MouseTo(($s.X + 5), ($s.Y + 5))
+      Wait-Until "the card to go once the pointer left it" { -not (Card-Shown) } 5 | Out-Null
+      # Nobody comes.
+      & $ask
+      Wait-Until "the card to go by itself" { -not (Card-Shown) } 9 | Out-Null
+      # A pause meanwhile takes it away at once.
+      & $ask
+      $there = Card-Shown
+      Show-Listening "paused"
+      Wait-Until "the card to go with a pause" { -not (Card-Shown) } 3 | Out-Null
+      Show-Listening "listening"
+    } finally { $seen = Stop-Watch }
+    Check "L" "question-touched" "The card of 'Are you still here?' stays a moment after a touch, takes the click that was on its way, and then goes by itself" (Verdict ($stays -and $answers -eq 1 -and $rests -and $there -and $seen.Count -eq 0)) "there two seconds after the touch: $stays; 'Pause now' clicked then, answers in the log: $answers; still there after nine seconds with the pointer on it: $rests, and gone once it left; gone by itself with nobody near; there again: $there, and gone with a pause; other windows seen in front: $($seen.Count) (picture: question-touched.png)"
   }
   Try-Check "L" "question-full-screen" "No question comes up over a full-screen app, and one that still waits is there afterwards" {
     [void](Target-Front)

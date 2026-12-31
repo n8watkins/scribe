@@ -68,6 +68,11 @@ pub struct Shown {
     /// What Scribe asks right now, for the card on the screen. A guest check
     /// that was put away is not asked, though it still waits.
     pub question: Option<Asking>,
+    /// The number of an "Are you still here?" that is over because the PC was
+    /// touched (or the two words were said), while listening goes on. `None`
+    /// again once the user answered in Scribe or anything else changed. The
+    /// hand that touched the mouse may be on its way to a button.
+    pub just_over: Option<u64>,
 }
 
 /// One time a question is asked. An answer names it
@@ -164,6 +169,8 @@ impl Asked<'_> {
 pub struct Known<'a> {
     pub status: Status,
     pub asked: Option<Asked<'a>>,
+    /// As [`Shown::just_over`], if that is what the status allows.
+    pub just_over: Option<u64>,
     /// The other apps that have the microphone open, as the user calls them.
     pub apps: &'a [String],
     /// Since when it is like this, if that is known.
@@ -253,6 +260,9 @@ pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
             number: asked.number,
             question: question(asked.about, asked.since, clock),
         }),
+        just_over: known
+            .just_over
+            .filter(|_| asked.is_none() && known.status == Status::Listening),
     }
 }
 
@@ -292,6 +302,7 @@ mod tests {
                 about,
                 since: NINE,
             }),
+            just_over: Some(6),
             apps: &apps,
             since: Some(NINE),
             asks_when_away: false,
@@ -419,6 +430,24 @@ mod tests {
         assert_eq!(asks(muted, still_there()), None);
     }
 
+    /// Only while there is something "Pause now" could still pause.
+    #[test]
+    fn a_question_is_just_over_only_while_listening_goes_on() {
+        let over = |status, about| look(status, about, &[]).just_over;
+        let still_there = Some(About::StillThere { by_voice: true });
+        assert_eq!(over(Status::Listening, None), Some(6));
+        assert_eq!(over(Status::Listening, still_there), None);
+        for status in [
+            Status::Off,
+            Status::Starting,
+            Status::Paused { until: None },
+            Status::Away(Away::Locked),
+            Status::Problem(Problem::Died),
+        ] {
+            assert_eq!(over(status, None), None, "{status:?}");
+        }
+    }
+
     #[test]
     fn it_hears_only_when_sound_arrives() {
         for (status, hears) in [
@@ -448,6 +477,7 @@ mod tests {
             let known = Known {
                 status,
                 asked: None,
+                just_over: None,
                 apps: &[],
                 since: None,
                 asks_when_away: false,

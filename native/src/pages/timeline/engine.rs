@@ -251,6 +251,7 @@ impl TimelineEngine for CoreTimeline {
         let engine = self.engine()?;
         match engine.question() {
             Some(question) if question.about == asked.about && question.since == asked.since => {
+                self.0.listening().is_answered();
                 engine.answer(question.id, answer).map(drop).map_err(failed)
             }
             _ => Ok(()),
@@ -258,7 +259,9 @@ impl TimelineEngine for CoreTimeline {
     }
 
     fn stay(&self, stay: Stay) -> Result<(), CommandError> {
-        self.engine()?.stay(Some(stay)).map_err(failed)
+        let engine = self.engine()?;
+        self.0.listening().is_answered();
+        engine.stay(Some(stay)).map_err(failed)
     }
 
     fn delete(&self, items: &[Item]) -> Result<Option<Deletion>, CommandError> {

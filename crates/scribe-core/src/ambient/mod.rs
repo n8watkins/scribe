@@ -250,7 +250,7 @@ impl Listening {
     /// "Someone's here": closes the microphone until everyone said yes.
     /// Returns at once, and waits for nothing that was asked before.
     pub fn someone_is_here(&self) {
-        let look = lock(&self.0).open.as_ref().map(|open| open.look.clone());
+        let look = self.look();
         let ask = move |engine: &Engine| {
             if let Err(error) = engine.someone_is_here() {
                 log::error!("The guest check: {error}");
@@ -277,7 +277,11 @@ impl Listening {
     /// `main` ([`shown::Shown`]). What changed since is respected: the key may
     /// have been faster. Returns at once.
     pub fn click(&self, main: Main) {
+        let look = self.look();
         self.order(move |engine| {
+            if let Some(look) = look.filter(|_| main == Main::KeepListening) {
+                look.answered();
+            }
             let status = engine.status();
             let done = match main {
                 Main::Pause if matches!(status, Status::Off | Status::Paused { .. }) => Ok(()),
@@ -325,9 +329,22 @@ impl Listening {
         self.engine()?.question()
     }
 
+    /// The user answers what is asked, or was a moment ago. For a page that
+    /// tells the engine itself, before it does.
+    pub fn is_answered(&self) {
+        if let Some(look) = self.look() {
+            look.answered();
+        }
+    }
+
+    fn look(&self) -> Option<Look> {
+        lock(&self.0).open.as_ref().map(|open| open.look.clone())
+    }
+
     /// The answer to that question. One that is not asked any more is left
     /// alone. Returns at once.
     pub fn answer(&self, question: QuestionId, answer: Answer) {
+        self.is_answered();
         self.order(move |engine| match engine.answer(question, answer) {
             Ok(true) => log::info!("All-day listening was answered: {answer:?}"),
             Ok(false) => log::info!("An answer to all-day listening came too late"),
@@ -339,17 +356,20 @@ impl Listening {
     /// ([`shown::Asking`]). One that comes too late, or meets another question
     /// by now, answers nothing. Returns at once.
     pub fn answer_asking(&self, number: u64, yes: bool) {
-        let Some(look) = lock(&self.0).open.as_ref().map(|open| open.look.clone()) else {
+        let Some(look) = self.look() else {
             return;
         };
         self.order(move |engine| {
             let Some(asked) = look.asked(number) else {
                 return log::info!("A click on a question of all-day listening came too late");
             };
+            look.answered();
             let answered = match shown::answer(&asked.about, yes) {
                 Some(answer) => engine.answer(asked.id, answer),
                 // "Pause now". The mouse on its way there may have been an
-                // answer already, and still it has to pause. Any other
+                // answer already, and still it has to pause, however long
+                // the card stays after that ([`Shown::just_over`]). Only what
+                // listens is paused, so this never turns it on. Any other
                 // question has closed the microphone by itself.
                 None if engine.status() == Status::Listening
                     && engine.question().is_none_or(|now| now.id == asked.id) =>
@@ -369,6 +389,7 @@ impl Listening {
     /// "I'm staying", without having been asked: nobody is asked for so long
     /// whether they are still there. `None` takes it back. Returns at once.
     pub fn stay(&self, stay: Option<Stay>) {
+        self.is_answered();
         self.order(move |engine| {
             if let Err(error) = engine.stay(stay) {
                 log::error!("All-day listening can't be told who stays: {error}");

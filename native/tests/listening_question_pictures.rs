@@ -178,6 +178,7 @@ fn draw_all() -> Vec<(String, Picture)> {
                     main: Main::Answer,
                     hears: false,
                     asks_when_away: true,
+                    just_over: None,
                     question: Some(Asking {
                         number,
                         question: shown::question(&about, Time(0), |_| "3:07 PM".into()),

@@ -309,6 +309,7 @@ You can drag it anywhere and it remembers its place, and it goes away while a fu
 
 **A question comes up on the screen,** also with Scribe's window closed: a small card beside the mark with the guest check, the call question or "Are you still here?".
 It has the Timeline's words and its two answers, and for "Are you still here?" it says when Scribe pauses if nobody answers.
+Any key or the mouse answers that one, so its card stays about five seconds after it was answered that way, and as long as the pointer is on it: "Pause now" still works when the hand on its way there was the answer.
 
 - It never takes the focus, not by a click either.
 - It waits while a full-screen app is in front, and comes up afterwards if the question is still open.
