@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
 use scribe_core::{
-    ambient::shown::{Known, shown},
+    ambient::shown::{self, Known, shown},
     error::CommandError,
 };
 
@@ -92,7 +92,11 @@ pub fn now_named(name: &str) -> Option<Now> {
     };
     let known = Known {
         status,
-        asked: about.as_ref(),
+        asked: about.as_ref().map(|about| shown::Asked {
+            number: 1,
+            about,
+            since,
+        }),
         apps: match status {
             Status::Away(Away::Call) => &["Discord".into()],
             _ => &[],

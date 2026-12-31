@@ -158,7 +158,7 @@ pub fn is_foreground(window: Hwnd) -> bool {
     unsafe { GetForegroundWindow() == window.raw() }
 }
 
-/// The two small windows over other apps.
+/// The small windows over other apps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Small {
     /// The dictation pill (`pill_window`).
@@ -166,6 +166,18 @@ pub enum Small {
     /// The mark of all-day listening (`mark_window`). It is gone while a
     /// full-screen app is in front, so it always takes clicks.
     Mark = 1,
+    /// The card with listening's question (`question_window`), as the mark.
+    Question = 2,
+}
+
+impl Small {
+    /// Which one a window's subclass was given as its data.
+    fn of(data: usize) -> Self {
+        [Self::Mark, Self::Question]
+            .into_iter()
+            .find(|small| *small as usize == data)
+            .unwrap_or(Self::Pill)
+    }
 }
 
 /// The extended style bits the pill always has, and the one it never has.
@@ -197,6 +209,8 @@ static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
 static PILL: AtomicIsize = AtomicIsize::new(0);
 /// Whether the mark of all-day listening follows the app in front now.
 static MARK_WATCHES: AtomicBool = AtomicBool::new(false);
+/// The same for the card with its question.
+static QUESTION_WATCHES: AtomicBool = AtomicBool::new(false);
 /// Whether the foreground watch is installed (once, for the process).
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
@@ -430,8 +444,8 @@ unsafe extern "system" fn on_foreground_change(
     }
 }
 
-/// Has the pill, while it is shown, and the mark decide again for the app in
-/// front. `false` when neither of them follows it now.
+/// Has the pill, while it is shown, the mark and the question's card decide
+/// again for the app in front. `false` when none of them follows it now.
 fn follow_app_in_front(only_on: bool) -> bool {
     let pill = PILL.load(Ordering::Relaxed) as HWND;
     // SAFETY: a handle of this process's UI thread, which this runs on (an
@@ -442,19 +456,26 @@ fn follow_app_in_front(only_on: bool) -> bool {
         set_click_through(pill, false, only_on);
     }
     let mark = MARK_WATCHES.load(Ordering::Relaxed);
-    if mark {
-        crate::mark_window::app_in_front(full_screen_in_front(), only_on);
+    let question = QUESTION_WATCHES.load(Ordering::Relaxed);
+    if mark || question {
+        let full_screen = full_screen_in_front();
+        if mark {
+            crate::mark_window::app_in_front(full_screen, only_on);
+        }
+        if question {
+            crate::question_window::app_in_front(full_screen, only_on);
+        }
     }
-    pill.is_some() || mark
+    pill.is_some() || mark || question
 }
 
-/// When, after a foreground change, the pill and the mark look again.
+/// When, after a foreground change, those windows look again.
 const SETTLE: [std::time::Duration; 2] = [
     std::time::Duration::from_millis(400),
     std::time::Duration::from_millis(1500),
 ];
 
-/// A settle pass: it may make the pill click-through, or hide the mark,
+/// A settle pass: it may make the pill click-through, or hide the others,
 /// never the other way (`next_out_of_the_way`).
 fn settle_pass() {
     follow_app_in_front(true);
@@ -515,16 +536,26 @@ pub fn show_pill(window: Hwnd) {
 /// now on (`mark_window::app_in_front`), and whether that one is in full
 /// screen now.
 pub fn watch_for_mark(on: bool) -> bool {
-    MARK_WATCHES.store(on, Ordering::Relaxed);
+    watch(&MARK_WATCHES, on)
+}
+
+/// The same for the card with its question (`question_window::app_in_front`),
+/// which is there with the mark switched off too.
+pub fn watch_for_question(on: bool) -> bool {
+    watch(&QUESTION_WATCHES, on)
+}
+
+fn watch(watches: &AtomicBool, on: bool) -> bool {
+    watches.store(on, Ordering::Relaxed);
     if on {
         watch_foreground();
     }
     on && full_screen_in_front()
 }
 
-/// Shows the mark where it is, on top of the topmost windows, without
-/// activating it.
-pub fn show_mark(window: Hwnd) {
+/// Shows the mark or the question's card where it is, on top of the topmost
+/// windows, without activating it.
+pub fn show_on_top(window: Hwnd) {
     // SAFETY: as `show_inactive`.
     unsafe {
         SetWindowPos(
@@ -540,12 +571,13 @@ pub fn show_mark(window: Hwnd) {
     show_inactive(window);
 }
 
-/// The id of the pill's and the mark's subclass (`SetWindowSubclass`).
+/// The id of the small windows' subclass (`SetWindowSubclass`).
 const PILL_SUBCLASS: usize = 0x5343_5250;
 
-/// The pill's window procedure, ahead of winit's, and the mark's (`data` says
-/// which, as [`Small`]); what is said of the pill here goes for both, except
-/// that the mark never lets clicks through.
+/// The pill's window procedure, ahead of winit's, and the mark's and the
+/// question card's (`data` says which, as [`Small`]); what is said of the pill
+/// here goes for all three, except that only the pill ever lets clicks
+/// through.
 ///
 /// It keeps the pill's extended style whatever else sets one: winit writes
 /// the whole extended style again from its own flags whenever one of them
@@ -578,7 +610,7 @@ unsafe extern "system" fn pill_proc(
     _id: usize,
     data: usize,
 ) -> LRESULT {
-    let is_mark = data == Small::Mark as usize;
+    let which = Small::of(data);
     if message == WM_MOUSEACTIVATE {
         return MA_NOACTIVATE as LRESULT;
     }
@@ -589,26 +621,29 @@ unsafe extern "system" fn pill_proc(
         // SAFETY: for WM_STYLECHANGING, `lparam` points to the STYLESTRUCT
         // Windows will apply once this returns.
         let change = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
-        let click_through = !is_mark && CLICK_THROUGH.load(Ordering::Relaxed);
+        let click_through = which == Small::Pill && CLICK_THROUGH.load(Ordering::Relaxed);
         let kept = pill_ex_style(change.styleNew, click_through);
         if kept != change.styleNew {
             log::debug!(
-                "Kept the pill's style: {:#x} was asked for, {kept:#x} is set",
+                "Kept the {which:?}'s style: {:#x} was asked for, {kept:#x} is set",
                 change.styleNew
             );
         }
         change.styleNew = kept;
     }
-    let (busy, displays_changed): (fn() -> bool, fn()) = if is_mark {
-        (
-            crate::mark_window::busy,
-            crate::mark_window::displays_changed,
-        )
-    } else {
-        (
+    let (busy, displays_changed): (fn() -> bool, fn()) = match which {
+        Small::Pill => (
             crate::pill_window::busy,
             crate::pill_window::displays_changed,
-        )
+        ),
+        Small::Mark => (
+            crate::mark_window::busy,
+            crate::mark_window::displays_changed,
+        ),
+        Small::Question => (
+            crate::question_window::busy,
+            crate::question_window::displays_changed,
+        ),
     };
     if message == WM_DISPLAYCHANGE || (message == WM_DPICHANGED && !busy()) {
         // Fails only once the event loop is gone.
@@ -628,7 +663,8 @@ unsafe extern "system" fn pill_proc(
 /// and never activated by a press (`MA_NOACTIVATE`), always on top, and no
 /// Windows 11 rounding on top of the pill's own. The style is kept from then
 /// on (`pill_proc`); whether it lets clicks through is decided as it is
-/// shown (`show_pill`). The mark has the same style, and always takes them.
+/// shown (`show_pill`). The mark and the question's card have the same style,
+/// and always take them.
 pub fn style_small(window: Hwnd, which: Small) {
     let click_through = which == Small::Pill && CLICK_THROUGH.load(Ordering::Relaxed);
     let corners: i32 = DWMWCP_DONOTROUND;

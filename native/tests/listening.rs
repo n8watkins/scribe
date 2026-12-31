@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use scribe_core::ambient::pages::SET_UP_ROUTE;
 use scribe_native::{
     nav::Page,
     pages::history::fixtures::FixturePlayer,
@@ -21,7 +22,7 @@ use scribe_native::{
     pages::timeline::fixtures::{FixtureTimeline, Scene},
     state::ShellState,
     ui::ListeningData,
-    window::MainWindow,
+    window::{MainWindow, Way},
 };
 use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -664,4 +665,15 @@ fn from_the_timeline(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     main.close();
     slint::platform::update_timers_and_animations();
     assert_eq!(count(engine, "room test"), count(engine, "room test ends"));
+
+    // The listening key before the setup: the window opens on it.
+    assert!(!main.is_open());
+    main.go(Way::of(Some(SET_UP_ROUTE), chrono::Utc::now()))
+        .unwrap();
+    pump(main);
+    let ui = main.window().expect("the key opened it");
+    assert_eq!(main.page(), Page::Listening);
+    assert_eq!(step(&ui), Some(1));
+    assert!(!engine.stored().set_up);
+    main.close();
 }

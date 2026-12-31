@@ -6,7 +6,7 @@ use scribe_ambient::store::Reason;
 
 use super::*;
 use crate::{
-    ambient::shown::{Main, Mark, Shown},
+    ambient::shown::{Asking, Main, Mark, Shown},
     events::CoreEvent,
 };
 
@@ -193,6 +193,150 @@ fn whether_anybody_is_there_is_asked_and_a_click_answers_it() {
         last.is_some_and(|shown| !shown.asks_when_away)
     });
     assert!(shown.hears);
+    bench.core().shutdown();
+}
+
+impl Bench {
+    /// The question the shell is told to put on the screen, once it is another
+    /// one than `last`.
+    #[track_caller]
+    fn asks_on_the_screen(&self, last: u64) -> Asking {
+        let now = || self.told().pop().flatten()?.question;
+        until("another question", || {
+            now().is_some_and(|asked| asked.number != last)
+        });
+        now().unwrap()
+    }
+
+    #[track_caller]
+    fn asks_nothing_on_the_screen(&self) {
+        until("the question goes", || {
+            let last = self.told().pop().flatten();
+            last.is_some_and(|shown| shown.question.is_none())
+        });
+    }
+}
+
+/// The buttons on the screen, with a second question right behind the first.
+#[test]
+fn a_late_click_never_answers_the_next_question() {
+    let bench = Bench::new();
+    let _quiet = Quiet::in_the_room(&bench);
+    bench.listen();
+    let listening = bench.core().listening();
+    listening.click(Main::TurnOn);
+    bench.shows(Mark::Listening, "Listening since");
+    bench.room.app_opens("Discord");
+    bench.room.app_opens("Zoom");
+    let first = bench.asks_on_the_screen(0);
+    let title = "Call in The Discord app. Has everyone agreed to be recorded?";
+    assert_eq!(first.question.title, title);
+    listening.answer_asking(first.number, true);
+    let second = bench.asks_on_the_screen(first.number);
+    let title = "Call in The Zoom app. Has everyone agreed to be recorded?";
+    assert_eq!(second.question.title, title);
+    // A double click, or one that was on its way.
+    listening.answer_asking(first.number, true);
+    listening.answer_asking(first.number, false);
+    a_moment();
+    assert_eq!(bench.asks_on_the_screen(0), second);
+    assert!(!bench.room.is_open());
+
+    listening.answer_asking(second.number, false);
+    bench.asks_nothing_on_the_screen();
+    // The same question, asked again, is another one.
+    bench.shows(Mark::Paused, "Paused: other apps are using");
+    listening.click(Main::Resume);
+    let third = bench.asks_on_the_screen(second.number);
+    assert_eq!(third.question, second.question);
+    listening.answer_asking(second.number, true);
+    a_moment();
+    assert!(!bench.room.is_open());
+    // Answered on the Timeline.
+    let asked = listening.question().unwrap();
+    listening.answer(asked.id, Answer::KeepListening);
+    bench.asks_nothing_on_the_screen();
+    bench.shows(Mark::Listening, "Listening since");
+    bench.core().shutdown();
+}
+
+#[test]
+fn stay_paused_puts_the_guest_check_away_and_the_key_brings_it_back() {
+    let bench = Bench::with_the_key();
+    let _quiet = Quiet::in_the_room(&bench);
+    let listening = bench.core().listening();
+    listening.click(Main::TurnOn);
+    bench.shows(Mark::Listening, "Listening since");
+    listening.someone_is_here();
+    let first = bench.asks_on_the_screen(0);
+    assert_eq!(first.question.no, "Stay paused");
+    // Pressed while it is there, the key changes nothing.
+    bench.press_the_key();
+    a_moment();
+    assert_eq!(bench.asks_on_the_screen(0), first);
+    listening.answer_asking(first.number, false);
+    bench.asks_nothing_on_the_screen();
+    let waits = "Needs your answer: paused for a guest";
+    assert_eq!(bench.shows(Mark::Answer, waits).main, Main::Answer);
+    bench.press_the_key();
+    let second = bench.asks_on_the_screen(first.number);
+    assert_eq!(second.question, first.question);
+    listening.answer_asking(first.number, true);
+    a_moment();
+    assert!(!bench.room.is_open(), "that one was put away");
+    listening.answer_asking(second.number, true);
+    bench.asks_nothing_on_the_screen();
+    bench.shows(Mark::Listening, "Listening since");
+    bench.core().shutdown();
+}
+
+#[test]
+fn are_you_still_here_goes_with_a_touch_and_can_be_paused_after_it() {
+    let bench = Bench::new();
+    let _quiet = Quiet::in_the_room(&bench);
+    bench.listen();
+    let listening = bench.core().listening();
+    listening.click(Main::TurnOn);
+    let mut last = 0;
+    let mut asks = || {
+        bench.shows(Mark::Listening, "Listening since");
+        // Later than the click or the touch.
+        thread::sleep(Duration::from_millis(300));
+        *lock(&bench.room.left) = Some((Instant::now(), MINUTE));
+        bench.room.tell(PcEvent::ScreenOn);
+        bench.room.tell(PcEvent::ScreenOff);
+        let asked = bench.asks_on_the_screen(last);
+        last = asked.number;
+        asked
+    };
+    let touch = || *lock(&bench.room.left) = None;
+
+    let asked = asks();
+    let two_minutes = chrono::Duration::minutes(2);
+    let since = listening.question().unwrap().since;
+    let since = DateTime::from_timestamp_micros(since.0).unwrap();
+    let until_then = (since + two_minutes).with_timezone(&Local);
+    let words = &asked.question.words;
+    let pauses = format!("Scribe pauses at {} if", until_then.format("%-I:%M %p"));
+    assert!(words.contains(&pauses), "{words}");
+    touch();
+    bench.asks_nothing_on_the_screen();
+    // The mouse on its way to "Pause now" was that touch.
+    listening.answer_asking(asked.number, false);
+    bench.shows(Mark::Paused, "Paused: you paused it at");
+    // And once more is no way to turn it on.
+    listening.answer_asking(asked.number, false);
+    a_moment();
+    assert!(!bench.room.is_open());
+
+    listening.click(Main::Resume);
+    let asked = asks();
+    listening.answer_asking(asked.number, true);
+    bench.asks_nothing_on_the_screen();
+    bench.shows(Mark::Listening, "Listening since");
+    let asked = asks();
+    listening.answer_asking(asked.number, false);
+    bench.shows(Mark::Paused, "Paused: you paused it at");
     bench.core().shutdown();
 }
 

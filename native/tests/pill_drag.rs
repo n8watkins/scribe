@@ -2,10 +2,9 @@
 //! the button went down, even when the press is handled after the pointer
 //! has already moved on, and it ends where the button was released even
 //! when the last moves never reached the pill. Its own test binary with one
-//! test: the testing backend is set up on one thread only. Off Windows only:
-//! there the pill is told where the pointer is (`pill_window::set_pointer`);
-//! on Windows the proofs do it with a real mouse.
-#![cfg(not(windows))]
+//! test: the testing backend is set up on one thread only. The pill is told
+//! where the pointer is (`floating::set_pointer`); the Windows proofs do it
+//! with a real mouse.
 
 use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},

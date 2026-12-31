@@ -18,10 +18,13 @@ use crate::{
 };
 
 /// The route that opens the question "Delete the last 10 minutes?": for the
-/// key and the tray, once a user can see the Timeline
-/// (`Host::open_dashboard`). A shell counts the minutes back from the moment
-/// it is asked for this.
+/// key and the tray (`Host::open_dashboard`). A shell counts the minutes back
+/// from the moment it is asked for this, not from when its window is up.
 pub const DELETE_LAST_ROUTE: &str = "timeline/delete-last-minutes";
+
+/// The route that opens the setup: for the key, which can do nothing else
+/// before the user went through it.
+pub const SET_UP_ROUTE: &str = "listening/setup";
 
 /// Saves `text`, said at `said_at`, as a note in History and gives its id. It
 /// stands there at the time it was said and follows the notes' timer like any

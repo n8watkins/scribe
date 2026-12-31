@@ -34,6 +34,7 @@ use crate::{
     app_state::AppStatus,
     core::test_core::TestCore,
     dictation_worker::{submit, Intent},
+    host::HostCall,
     note_sync::NoteSyncWorker,
     settings::HotkeySettings,
 };
@@ -750,10 +751,10 @@ fn it_listens_beside_dictation_and_closes_with_scribe() {
     core.shutdown();
 }
 
-/// Both keys, from the press Windows reports to the microphone and the
-/// database, during a dictation too.
+/// Both keys, from the press Windows reports to the microphone and the window,
+/// during a dictation too.
 #[test]
-fn the_keys_turn_it_on_and_off_and_delete_the_last_minutes() {
+fn the_keys_open_the_setup_turn_it_on_and_off_and_ask_before_they_delete() {
     let bench = Bench::new();
     let core = bench.core();
     bench.test.host.listen_all_day();
@@ -772,9 +773,19 @@ fn the_keys_turn_it_on_and_off_and_delete_the_last_minutes() {
         }
     };
 
-    // Before the setup the key only says that it comes first.
+    let windows = || {
+        let calls = bench.test.host.calls().into_iter();
+        let routes = calls.filter_map(|call| match call {
+            HostCall::OpenDashboard(route) => Some(route.unwrap_or_default()),
+            _ => None,
+        });
+        routes.collect::<Vec<_>>()
+    };
+
+    // Before the setup the key opens that, and turns nothing on.
     core.listening().start_with(core, bench.room.devices());
     press("Ctrl+Alt+L");
+    assert_eq!(windows(), [pages::SET_UP_ROUTE]);
     assert!(core.listening().status().is_none());
 
     bench.listen();
@@ -788,8 +799,12 @@ fn the_keys_turn_it_on_and_off_and_delete_the_last_minutes() {
         bench.room.sounds(false, 0.05);
         bench.timeline().phrases.len() == 1
     });
+    // Only the window's question can delete.
     press("Ctrl+Alt+Backspace");
-    until("it is deleted", || bench.timeline().phrases.is_empty());
+    let both = [pages::SET_UP_ROUTE, pages::DELETE_LAST_ROUTE];
+    assert_eq!(windows(), both, "no setup once it is done");
+    a_moment();
+    assert_eq!(bench.timeline().phrases.len(), 1);
 
     bench.start(Intent::Toggle);
     press("Ctrl+Alt+L");
@@ -800,6 +815,7 @@ fn the_keys_turn_it_on_and_off_and_delete_the_last_minutes() {
     );
     assert_eq!(bench.status(), AppStatus::Recording, "dictation goes on");
     bench.end(Intent::Cancel);
+    assert_eq!(windows(), both);
     core.shutdown();
 }
 

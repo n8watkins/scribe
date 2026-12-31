@@ -1,0 +1,100 @@
+// What all-day listening asks, over other apps: a small card beside its mark
+// (docs/ROADMAP.md, "Controls and privacy"), with the words and the two
+// answers the Timeline has. The Rust side (src/question_window.rs) says what
+// it asks, sizes the window and gives the answer.
+//
+// Nothing in it moves by itself: a question may wait for hours.
+import { Button, ButtonKind, Theme, WrapLabel } from "kit/kit.slint";
+
+export component QuestionWindow inherits Window {
+    title: "Scribe Question";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    // The Rust side sizes the window; these are only the first size.
+    preferred-width: 340px;
+    preferred-height: 130px;
+
+    // False while the window is hidden: a screen reader is told of each
+    // question as it comes up, also of one it was told of before, and no
+    // button remembers the mouse that was on it.
+    in property <bool> asks;
+    in property <string> question;
+    in property <string> words;
+    in property <string> no;
+    in property <string> yes;
+
+    // How big the window has to be.
+    out property <length> wide: 340px;
+    out property <length> tall: said.height + root.gap + Theme.control-height + 2 * root.pad;
+
+    callback answer(yes: bool);
+
+    default-font-family: Theme.font-family;
+    default-font-size: Theme.text-body;
+
+    property <length> pad: 12px + Theme.hairline;
+    property <length> gap: 12px;
+
+    // The Timeline's box (ui/pages/timeline.slint, `QuestionBox`), on a
+    // ground of its own.
+    Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.p.bg-elevated;
+    }
+    Rectangle {
+        border-width: Theme.hairline;
+        border-radius: Theme.radius-card;
+        border-color: Theme.amber(0.38);
+        background: Theme.amber(0.08);
+    }
+    said := Rectangle {
+        x: root.pad;
+        y: root.pad;
+        // Not from the window: its height depends on it.
+        width: root.wide - 2 * root.pad;
+        height: title.height + 3px + words.height;
+        accessible-role: text;
+        accessible-label: root.asks ? root.question + " " + root.words : "";
+        accessible-live-region: polite;
+        title := WrapLabel {
+            x: 0px;
+            y: 0px;
+            width: said.width;
+            height: self.preferred-height;
+            text: root.question;
+            font-weight: Theme.weight-bold;
+        }
+        words := WrapLabel {
+            x: 0px;
+            y: title.height + 3px;
+            width: said.width;
+            height: self.preferred-height;
+            text: root.words;
+            font-size: Theme.text-small;
+            color: Theme.p.text-secondary;
+        }
+    }
+    if root.asks: HorizontalLayout {
+        x: root.pad;
+        y: root.pad + said.height + root.gap;
+        width: said.width;
+        height: Theme.control-height;
+        alignment: end;
+        spacing: 8px;
+        Button {
+            text: root.no;
+            kind: ButtonKind.secondary;
+            clicked => {
+                root.answer(false);
+            }
+        }
+        Button {
+            text: root.yes;
+            kind: ButtonKind.primary;
+            clicked => {
+                root.answer(true);
+            }
+        }
+    }
+}

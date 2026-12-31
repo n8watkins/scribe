@@ -16,6 +16,7 @@ use global_hotkey::{
 use serde::Serialize;
 
 use crate::{
+    ambient::pages::DELETE_LAST_ROUTE,
     audio,
     core::Core,
     dictation_worker::{self, Intent},
@@ -1773,8 +1774,6 @@ pub(crate) trait ActionTarget {
     fn dashboard_hotkey_toggles(&self) -> bool;
     /// Turns all-day listening on or off, and returns at once.
     fn toggle_listening(&self);
-    /// Deletes the last 10 minutes of all-day listening, and returns at once.
-    fn delete_last_minutes(&self);
 }
 
 impl ActionTarget for Core {
@@ -1804,10 +1803,6 @@ impl ActionTarget for Core {
 
     fn toggle_listening(&self) {
         self.listening().toggle();
-    }
-
-    fn delete_last_minutes(&self) {
-        self.listening().delete_last_minutes();
     }
 }
 
@@ -1876,10 +1871,9 @@ pub(crate) fn run_action(target: &(impl ActionTarget + ?Sized), action: HotkeyAc
             target.toggle_listening();
             Ok(())
         }
-        HotkeyAction::DeleteLastMinutes => {
-            target.delete_last_minutes();
-            Ok(())
-        }
+        // It deletes nothing by itself: the window asks first, about the
+        // minutes before this moment.
+        HotkeyAction::DeleteLastMinutes => target.host().open_dashboard(Some(DELETE_LAST_ROUTE)),
         HotkeyAction::OpenDashboard => {
             target.count(HotkeyUse::OpenDashboard);
             if target.dashboard_hotkey_toggles() {
@@ -2454,8 +2448,8 @@ pub(crate) mod test_target {
         pub(crate) dashboard_toggles: bool,
         submitted: Mutex<Vec<(Intent, usize)>>,
         pub(crate) counted: Mutex<Vec<HotkeyUse>>,
-        /// What all-day listening was asked, oldest first.
-        pub(crate) listening: Mutex<Vec<&'static str>>,
+        /// How often all-day listening was to be turned on or off.
+        pub(crate) listening_toggled: Mutex<usize>,
     }
 
     impl Recorder {
@@ -2469,7 +2463,7 @@ pub(crate) mod test_target {
                 dashboard_toggles: true,
                 submitted: Mutex::new(Vec::new()),
                 counted: Mutex::default(),
-                listening: Mutex::default(),
+                listening_toggled: Mutex::default(),
             }
         }
 
@@ -2516,11 +2510,7 @@ pub(crate) mod test_target {
         }
 
         fn toggle_listening(&self) {
-            self.listening.lock().unwrap().push("toggle");
-        }
-
-        fn delete_last_minutes(&self) {
-            self.listening.lock().unwrap().push("delete");
+            *self.listening_toggled.lock().unwrap() += 1;
         }
     }
 }
@@ -3264,21 +3254,28 @@ mod tests {
     }
 
     /// The two of all-day listening go past the dictation worker, so they work
-    /// during a dictation, and past the counts on Stats.
+    /// during a dictation, and past the counts on Stats. The one that deletes
+    /// only opens the window's question.
     #[test]
     fn the_listening_keys_are_no_dictation_work() {
         let target = Recorder::new();
-        for action in LISTENING {
-            run_action(&target, action);
-        }
-        assert_eq!(*target.listening.lock().unwrap(), ["toggle", "delete"]);
+        run_action(&target, HotkeyAction::ToggleListening);
+        assert!(target.host.calls().is_empty());
+        run_action(&target, HotkeyAction::DeleteLastMinutes);
+        let asks = HostCall::OpenDashboard(Some("timeline/delete-last-minutes".into()));
+        assert_eq!(target.host.calls(), [asks]);
+        assert_eq!(*target.listening_toggled.lock().unwrap(), 1);
         assert_eq!(
             target.event_names(),
-            ["toggle_listening", "delete_last_minutes"]
+            [
+                "toggle_listening",
+                "delete_last_minutes",
+                // This host has no window.
+                "audio://recording-error"
+            ]
         );
         assert!(target.submitted().is_empty());
         assert!(target.counted.lock().unwrap().is_empty());
-        assert!(target.host.calls().is_empty());
     }
 
     /// The toggle clears its pressed mark, so a key that sends no release

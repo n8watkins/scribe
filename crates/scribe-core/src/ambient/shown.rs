@@ -1,13 +1,20 @@
 //! What all-day listening is doing, as one mark, one line of words and one
-//! thing to do about it. **The only place that turns the engine's state into
-//! those**: the tray icon, its tooltip and menu, the mark on the screen and
-//! the Timeline say the same because they all ask here.
+//! thing to do about it, and what it asks. **The only place that turns the
+//! engine's state into those**: the tray icon, its tooltip and menu, the mark
+//! and the question on the screen and the Timeline say the same because they
+//! all ask here.
 //!
 //! A shell doesn't ask: [`super::watch`] sends it a [`Shown`] whenever it is
 //! another one.
 
-use scribe_ambient::{audio::Reason, audio::Time, About, Away, Problem, Status};
+use std::time::Duration;
+
+use scribe_ambient::{audio::Reason, audio::Time, About, Answer, Away, Problem, Status};
 use serde::Serialize;
+
+/// Listening goes on for this long while it asks whether anybody is still
+/// there ([`About::StillThere`]).
+const ANSWER_WITHIN: Duration = Duration::from_secs(2 * 60);
 
 /// The small mark. One for each thing it can mean: that the user paused, that
 /// nobody is there, that a question waits and that something is wrong never
@@ -58,14 +65,105 @@ pub struct Shown {
     /// Scribe asks "Are you still here?", so there is something for "Don't
     /// ask if I'm still here" to turn off.
     pub asks_when_away: bool,
+    /// What Scribe asks right now, for the card on the screen. A guest check
+    /// that was put away is not asked, though it still waits.
+    pub question: Option<Asking>,
+}
+
+/// One time a question is asked. An answer names it
+/// ([`super::Listening::answer_asking`]), so that one given late never
+/// answers the next question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asking {
+    /// No other question has it as long as Scribe runs.
+    pub number: u64,
+    pub question: Question,
+}
+
+/// A question in words, and its two answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub title: String,
+    pub words: String,
+    pub no: &'static str,
+    pub yes: &'static str,
+}
+
+/// `about` as Scribe asks it since `since`. `clock` as for [`shown`].
+pub fn question(about: &About, since: Time, clock: impl Fn(Time) -> String) -> Question {
+    match about {
+        About::Guest => Question {
+            title: "Is everyone all right with recording?".into(),
+            words: "\"This computer can record what we say and turn it into text. \
+                    Is that all right with you?\""
+                .into(),
+            no: "Stay paused",
+            yes: "Everyone said yes",
+        },
+        About::Call { app } => Question {
+            title: format!("Call in {app}. Has everyone agreed to be recorded?"),
+            words: "Scribe doesn't listen until you answer.".into(),
+            no: "Pause for this call",
+            yes: "Yes, keep listening",
+        },
+        About::StillThere { by_voice } => Question {
+            title: "Are you still here?".into(),
+            words: format!(
+                "{} the mouse or keyboard. Scribe pauses at {} if nobody answers.",
+                if *by_voice {
+                    "Say \"keep listening\", or touch"
+                } else {
+                    "Touch"
+                },
+                clock(Time(since.0 + ANSWER_WITHIN.as_micros() as i64))
+            ),
+            no: "Pause now",
+            yes: "Keep listening",
+        },
+    }
+}
+
+/// What the button for `yes` answers. `None` for "Pause now": that pauses, and
+/// the click alone has said that somebody is there.
+pub fn answer(about: &About, yes: bool) -> Option<Answer> {
+    match (about, yes) {
+        (About::Guest, true) => Some(Answer::EveryoneSaidYes),
+        (About::Guest, false) => Some(Answer::StayPaused),
+        (About::Call { .. }, true) => Some(Answer::KeepListening),
+        (About::Call { .. }, false) => Some(Answer::PauseForThisCall),
+        (About::StillThere { .. }, true) => Some(Answer::StillHere),
+        (About::StillThere { .. }, false) => None,
+    }
+}
+
+/// The question that waits.
+#[derive(Debug, Clone, Copy)]
+pub struct Asked<'a> {
+    pub number: u64,
+    pub about: &'a About,
+    pub since: Time,
+}
+
+impl Asked<'_> {
+    /// "Are you still here?" is asked with the microphone open. One that hears
+    /// nothing or can't save says that instead, and once nobody answered it is
+    /// over. Listening that hangs promises nothing about the microphone, so
+    /// that comes before any question.
+    fn is_asked_in(&self, status: Status) -> bool {
+        match self.about {
+            About::StillThere { .. } => status == Status::Listening,
+            _ => status != Status::Problem(Problem::Stuck),
+        }
+    }
 }
 
 /// What is known when somebody looks.
 #[derive(Debug, Clone, Copy)]
 pub struct Known<'a> {
     pub status: Status,
-    /// The question that waits, if any.
-    pub asked: Option<&'a About>,
+    pub asked: Option<Asked<'a>>,
     /// The other apps that have the microphone open, as the user calls them.
     pub apps: &'a [String],
     /// Since when it is like this, if that is known.
@@ -79,13 +177,8 @@ pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
         Some(since) => format!(" {before} {}", clock(since)),
         None => String::new(),
     };
-    let (mark, text, main) = match (known.asked, known.status) {
-        // It promises nothing about the microphone, so it comes first.
-        (_, Status::Problem(Problem::Stuck)) => (
-            Mark::Problem,
-            "Listening doesn't answer: restart Scribe to be sure it's off".into(),
-            Main::Pause,
-        ),
+    let asked = known.asked.filter(|asked| asked.is_asked_in(known.status));
+    let (mark, text, main) = match (asked.map(|asked| asked.about), known.status) {
         (Some(About::Guest), _) => (
             Mark::Answer,
             "Needs your answer: paused for a guest".into(),
@@ -96,9 +189,7 @@ pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
             format!("Needs your answer: {app} is using the microphone"),
             Main::Answer,
         ),
-        // Asked with the microphone open. One that hears nothing or can't
-        // save says that instead, below.
-        (Some(About::StillThere { .. }), Status::Listening) => (
+        (Some(About::StillThere { .. }), _) => (
             Mark::Answer,
             "Needs your answer: are you still here?".into(),
             Main::KeepListening,
@@ -158,6 +249,10 @@ pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
         main,
         hears: hears(known.status),
         asks_when_away: known.asks_when_away,
+        question: asked.map(|asked| Asking {
+            number: asked.number,
+            question: question(asked.about, asked.since, clock),
+        }),
     }
 }
 
@@ -192,7 +287,11 @@ mod tests {
         let apps: Vec<String> = apps.iter().map(|app| app.to_string()).collect();
         let known = Known {
             status,
-            asked: asked.as_ref(),
+            asked: asked.as_ref().map(|about| Asked {
+                number: 7,
+                about,
+                since: NINE,
+            }),
             apps: &apps,
             since: Some(NINE),
             asks_when_away: false,
@@ -252,7 +351,72 @@ mod tests {
     #[test]
     fn a_question_does_not_hide_that_listening_hangs() {
         let stuck = Status::Problem(Problem::Stuck);
-        assert_eq!(look(stuck, Some(About::Guest), &[]).mark, Mark::Problem);
+        let shown = look(stuck, Some(About::Guest), &[]);
+        assert_eq!((shown.mark, shown.question), (Mark::Problem, None));
+    }
+
+    /// The words of the three questions, and what each button answers.
+    #[test]
+    fn each_question_has_its_words_and_its_two_answers() {
+        let call = About::Call {
+            app: "Discord".into(),
+        };
+        let still_there = |by_voice| About::StillThere { by_voice };
+        #[rustfmt::skip]
+        let table = [
+            (
+                About::Guest,
+                "Is everyone all right with recording?",
+                "\"This computer can record what we say and turn it into text. Is that all right with you?\"",
+                ("Stay paused", Some(Answer::StayPaused)),
+                ("Everyone said yes", Some(Answer::EveryoneSaidYes)),
+            ),
+            (
+                call,
+                "Call in Discord. Has everyone agreed to be recorded?",
+                "Scribe doesn't listen until you answer.",
+                ("Pause for this call", Some(Answer::PauseForThisCall)),
+                ("Yes, keep listening", Some(Answer::KeepListening)),
+            ),
+            (
+                still_there(true),
+                "Are you still here?",
+                "Say \"keep listening\", or touch the mouse or keyboard. Scribe pauses at minute 7 if nobody answers.",
+                ("Pause now", None),
+                ("Keep listening", Some(Answer::StillHere)),
+            ),
+            (
+                still_there(false),
+                "Are you still here?",
+                "Touch the mouse or keyboard. Scribe pauses at minute 7 if nobody answers.",
+                ("Pause now", None),
+                ("Keep listening", Some(Answer::StillHere)),
+            ),
+        ];
+        let minute = |time: Time| format!("minute {}", time.0 / 60_000_000);
+        for (about, title, words, no, yes) in table {
+            let asked = question(&about, Time(5 * 60_000_000), minute);
+            assert_eq!((asked.title.as_str(), asked.words.as_str()), (title, words));
+            assert_eq!((asked.no, answer(&about, false)), no);
+            assert_eq!((asked.yes, answer(&about, true)), yes);
+        }
+    }
+
+    /// The card comes with the question and goes with it.
+    #[test]
+    fn a_question_is_asked_only_while_an_answer_counts() {
+        let asks = |status, about| look(status, about, &[]).question.map(|asked| asked.number);
+        let still_there = || Some(About::StillThere { by_voice: true });
+        let guest = Status::Away(Away::Guest);
+        assert_eq!(asks(guest, Some(About::Guest)), Some(7));
+        assert_eq!(asks(guest, None), None, "it was put away");
+        assert_eq!(asks(Status::Listening, still_there()), Some(7));
+        assert_eq!(
+            asks(Status::Away(Away::NobodyAnswered), still_there()),
+            None
+        );
+        let muted = Status::Problem(Problem::NotHearing(Reason::Muted));
+        assert_eq!(asks(muted, still_there()), None);
     }
 
     #[test]

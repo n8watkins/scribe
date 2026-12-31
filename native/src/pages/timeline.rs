@@ -42,11 +42,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use scribe_core::error::CommandError;
+use scribe_core::{ambient::shown, error::CommandError};
 
 use engine::{
-    About, Answer, ConversationId, Deletion, Dictation, Item, NoteText, PhraseId, SavedAs,
-    Timeline, TimelineEngine,
+    ConversationId, Deletion, Dictation, Item, NoteText, PhraseId, SavedAs, Timeline,
+    TimelineEngine,
 };
 use model::{
     Choice, Edit, Editing, FOUND, LastMinutes, MenuOf, SHOWN, TimelineModel, conversation_of,
@@ -549,19 +549,10 @@ impl TimelineController {
         let Some(asked) = self.model().now.question else {
             return;
         };
-        let answer = match (&asked.about, yes) {
-            (About::Guest, true) => Answer::EveryoneSaidYes,
-            (About::Guest, false) => Answer::StayPaused,
-            (About::Call { .. }, true) => Answer::KeepListening,
-            (About::Call { .. }, false) => Answer::PauseForThisCall,
-            (About::StillThere { .. }, true) => Answer::StillHere,
-            // "Pause now". The click alone has answered it: somebody is here.
-            (About::StillThere { .. }, false) => {
-                self.pause();
-                return;
-            }
-        };
-        self.control(move |engine| engine.answer(&asked, answer));
+        match shown::answer(&asked.about, yes) {
+            Some(answer) => self.control(move |engine| engine.answer(&asked, answer)),
+            None => self.pause(),
+        }
     }
 
     // ---- days and the search ----

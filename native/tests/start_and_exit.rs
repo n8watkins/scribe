@@ -117,6 +117,7 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             "EngineShutdown::new(",
             "pill_window::start_on(",
             "mark_window::start_on(",
+            "question_window::start_on(",
             "window.start_updates(core.clone(), updates_on);",
             // A self-test run (the release's install test) keeps the window
             // hidden, and starts after the engine, in place of the launch
