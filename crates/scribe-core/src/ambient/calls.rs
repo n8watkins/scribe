@@ -20,6 +20,9 @@ use scribe_ambient::{audio::Time, MicrophoneUser, Running};
 
 use super::{lock, watch::Look};
 
+#[cfg(any(windows, test))]
+pub(crate) mod process;
+
 /// Every other app that has the microphone open, whenever that may have
 /// changed.
 pub(crate) type TellUsers = Arc<dyn Fn(Vec<MicrophoneUser>) + Send + Sync>;

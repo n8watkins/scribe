@@ -16,7 +16,7 @@ use chrono::FixedOffset;
 use scribe_ambient::{
     audio::{microphone::Microphone, Detector, Input, InputError, Reason, Scorer, Space},
     store::{Keep, KeepFor, NewDictation, SavedAs},
-    App, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop,
+    App, CallApp, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop,
 };
 
 use super::{
@@ -94,6 +94,9 @@ impl Devices {
                 warm: core.warm_transcriber().clone(),
                 file: room_test::file(core.paths()),
             }),
+            #[cfg(windows)]
+            pc: Arc::new(ThisPc::default()),
+            #[cfg(not(windows))]
             pc: Arc::new(ThisPc),
             #[cfg(windows)]
             microphones: Arc::new(TheseMicrophones::default()),
@@ -242,6 +245,12 @@ impl App for Scribe {
         if settings.is_ok_and(|settings| settings.listening_open_sound) {
             sounds::play(&self.backend, Cue::Room);
         }
+    }
+
+    /// Ready for recorded calls, and not asked before `records_calls` says
+    /// yes (docs/CALLS.md).
+    fn call_app(&self, app: &str) -> CallApp {
+        self.pc.call_app(app)
     }
 }
 
