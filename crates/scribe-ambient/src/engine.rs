@@ -5,11 +5,17 @@
 //! The app is asked about dictations and told news with none of them held.
 //! `shown`, `news` and `questions` are held for a moment only, by whoever
 //! reads or changes them, and with no other lock taken while they are.
+//! `call` has the two sides of a recorded call. It is taken where `ears` is,
+//! never together with it (`recording.rs`).
 //!
 //! **Questions.** A guest or a call closes the microphone before `switch` is
 //! taken, which may be held for seconds while something is written. And the
 //! microphone is opened only after `questions` said, with `ears` held, that
 //! it may: so whatever comes first, the last word is that it is closed.
+//!
+//! **The room and a call are never heard at the same time.** `questions`
+//! starts no recording while the room may be heard, and lets nobody open the
+//! room from that yes until both sides of the call are closed.
 //!
 //! Whether anybody is still there is asked, answered and given up in the same
 //! place, by anyone and at once, also by a dictation. When the microphone has
@@ -28,14 +34,16 @@ use scribe_ambient_audio::{
     self as audio, Clock, Disk, Event, Listener, Rules, Scorer, ServiceError, Space,
     State as Hearing, Time,
 };
-use scribe_ambient_store::{self as store, AmbientStore, NewDictation, Reason};
+use scribe_ambient_store::{self as store, AmbientStore, CallEnd, NewDictation, Reason};
 
 use crate::{
     app::{App, Dictated, MayListen, News, Speech, Stop},
-    core::{Core, Shared},
+    calls::recover_calls,
+    core::{worse, Core, FromCall, Shared},
     ears::{Ears, Hire, OnEvent},
     memory::{Memory, Mode},
     questions::{Answer, MicrophoneUser, Question, QuestionId, Questions},
+    recording::{Recorder, ShownCall},
     still_there::{Stay, StillThere},
 };
 
@@ -118,7 +126,9 @@ pub enum Away {
     /// ends it. The engine says so itself.
     NobodyAnswered,
     /// Another app has the microphone and not everyone agreed. The engine
-    /// says so itself, from [`Engine::microphone_users`].
+    /// says so itself, from [`Engine::microphone_users`]. Also while a call is
+    /// recorded, since the room is not heard then: [`Engine::recording`] says
+    /// that one is.
     Call,
     /// Somebody is here who has not said yes. The engine says so itself, from
     /// [`Engine::someone_is_here`].
@@ -162,6 +172,8 @@ pub(crate) struct Shown {
     hearing: Hearing,
     pub space: Space,
     broken: Option<ServiceError>,
+    /// A side of a recorded call was told to close and does not answer.
+    pub call_is_stuck: bool,
     /// The last thing heard could not be written to the database.
     pub not_saved: bool,
     /// The microphone was closed on purpose, so when it hears again somebody
@@ -184,6 +196,9 @@ impl Shown {
 
     fn status(&self) -> Status {
         // Stuck comes before everything: "paused" would be a promise.
+        if self.call_is_stuck {
+            return Status::Problem(Problem::Stuck);
+        }
         match (self.broken, self.mode, self.away, self.hearing) {
             (Some(ServiceError::Stuck), ..) => Status::Problem(Problem::Stuck),
             (_, Mode::Off, ..) => Status::Off,
@@ -245,19 +260,22 @@ impl Switch {
 /// them.
 ///
 /// **Every method may block**, some for seconds: never call one on the thread
-/// that draws the window, except [`Engine::status`], [`Engine::question`] and
-/// [`Engine::space`]. The dictation calls belong on one thread of their own,
-/// in the order things happened.
+/// that draws the window, except [`Engine::status`], [`Engine::question`],
+/// [`Engine::recording`] and [`Engine::space`]. The dictation calls belong on
+/// one thread of their own, in the order things happened.
 pub struct Engine {
     pub(crate) parts: Parts,
-    hire: Hire,
+    pub(crate) hire: Hire,
     pub(crate) stop: Arc<Stop>,
-    shown: Arc<Mutex<Shown>>,
+    pub(crate) shown: Arc<Mutex<Shown>>,
+    pub(crate) shown_call: Arc<Mutex<ShownCall>>,
     news: Arc<Mutex<Vec<News>>>,
-    questions: Arc<Mutex<Questions>>,
+    pub(crate) questions: Arc<Mutex<Questions>>,
     events: Sender<Event>,
+    pub(crate) from_calls: Sender<FromCall>,
     switch: Mutex<Switch>,
     ears: Mutex<Option<Box<dyn Ears>>>,
+    pub(crate) call: Mutex<Option<Recorder>>,
     core: Mutex<Core>,
     /// Reads for the page, so that they never wait for the core.
     pub(crate) reader: Mutex<AmbientStore>,
@@ -272,10 +290,12 @@ impl Engine {
     ///    [`AmbientStore::knows`], which is also true for deleted phrases.
     /// 2. Each is added the way a new phrase is, so one from deleted minutes
     ///    is erased and one from a dictation is held.
-    /// 3. The database finishes deletions and gives up what has no file.
-    /// 4. The app says what became of the dictations.
-    /// 5. What was held for a call nobody had agreed to is erased.
-    /// 6. Only then does a new listener write files.
+    /// 3. The same for a recorded call, which ends with that: it never goes on
+    ///    without a new yes.
+    /// 4. The database finishes deletions and gives up what has no file.
+    /// 5. The app says what became of the dictations.
+    /// 6. What was held for a call nobody had agreed to is erased.
+    /// 7. Only then does a new listener write files.
     pub fn open(parts: Parts, hire: Hire) -> Result<Self, Error> {
         let now = parts.clock.now();
         let writer = AmbientStore::open(&parts.folder)?;
@@ -301,6 +321,7 @@ impl Engine {
         if mode == Mode::Off {
             questions.put_guest_away();
         }
+        questions.set_locked(away.is_some(), now.time);
         questions.microphone_users(&parts.microphone_users, now);
         let questions = Arc::new(Mutex::new(questions));
         let stop = Arc::new(Stop::default());
@@ -311,27 +332,32 @@ impl Engine {
             hearing: Hearing::Starting,
             space: Space::Enough,
             broken: None,
+            call_is_stuck: false,
             not_saved: false,
             rested: true,
             opened: false,
         }));
         let (events, inbox) = unbounded();
+        let (from_calls, calls_inbox) = unbounded();
         let shared = Shared {
             stop: Arc::clone(&stop),
             shown: Arc::clone(&shown),
             news: Arc::clone(&news),
             questions: Arc::clone(&questions),
         };
-        let core = Core::new(writer, memory, &parts, shared, inbox);
+        let core = Core::new(writer, memory, &parts, shared, inbox, calls_inbox);
         let scorer = Mutex::new(parts.app.voice_detector());
         let engine = Self {
             parts,
             hire,
             stop,
             shown,
+            shown_call: Arc::default(),
             news,
             questions,
             events,
+            from_calls,
+            call: Mutex::new(None),
             switch: Mutex::new(Switch {
                 mode,
                 unsaved,
@@ -347,6 +373,8 @@ impl Engine {
             scorer,
         };
         let until = engine.take_in(mode)?;
+        // What it could not do is done at the next start.
+        log_error("A recorded call can't be finished", engine.take_in_calls());
         let recovered = engine.with_core(|core| core.store.recover())?;
         if recovered.lost + recovered.back > 0 {
             log::info!(
@@ -376,6 +404,18 @@ impl Engine {
         let mut scorer = lock(&self.scorer);
         let until = self.with_core(|core| core.take_in(mode, &self.parts.rules, &mut **scorer))?;
         Ok(until)
+    }
+
+    /// Only at the start: later one may be recorded.
+    fn take_in_calls(&self) -> Result<(), Error> {
+        let (clock, rules) = (&*self.parts.clock, &self.parts.rules);
+        let mut scorer = lock(&self.scorer);
+        let found =
+            self.with_core(|core| recover_calls(&mut core.store, clock, rules, &mut **scorer))?;
+        if found > 0 {
+            log::info!("A recorded call was cut off: {found} phrases were found again");
+        }
+        Ok(())
     }
 
     /// Puts a new listener to work. It accounts for the time since `until`.
@@ -417,7 +457,7 @@ impl Engine {
         work(&mut core)
     }
 
-    fn tell(&self) {
+    pub(crate) fn tell(&self) {
         let opened = std::mem::take(&mut lock(&self.shown).opened);
         if opened {
             self.parts.app.microphone_opened();
@@ -436,7 +476,7 @@ impl Engine {
     ///
     /// While the guest check waits it only brings that question back. During
     /// a call it turns listening on, and the question about the call is still
-    /// to be answered.
+    /// to be answered. Turned off, a call is not recorded any more either.
     pub fn toggle(&self) -> Result<Turned, Error> {
         self.user_is_here();
         let mut switch = lock(&self.switch);
@@ -496,8 +536,13 @@ impl Engine {
 
     /// The PC was locked; `None` when that is over. It answers neither a
     /// guest check nor a call. Whether anybody is still there it does answer:
-    /// a lock with no, and unlocking with yes.
+    /// a lock with no, and unlocking with yes. A call that is recorded ends
+    /// with a lock, and is asked about again after it.
     pub fn set_away(&self, away: Option<Away>) -> Result<(), Error> {
+        let now = self.parts.clock.now().time;
+        lock(&self.questions).set_locked(away.is_some(), now);
+        // Before anything that may take long, and `apply` tells if it fails.
+        log_error("A call can't be ended as it should", self.follow_call());
         let locks = away == Some(Away::Locked);
         if locks {
             self.last_look();
@@ -626,7 +671,9 @@ impl Engine {
 
     /// "Someone's here": the microphone is closed when this returns, and only
     /// [`Answer::EveryoneSaidYes`] opens it again, whatever else happens. It
-    /// may be pressed at any time, also again while the check waits.
+    /// may be pressed at any time, also again while the check waits. It ends
+    /// the recording of a call: the guest is heard on it, and nobody asked
+    /// them.
     pub fn someone_is_here(&self) -> Result<(), Error> {
         self.user_is_here();
         lock(&self.questions).someone_is_here(self.parts.clock.now().time);
@@ -645,7 +692,13 @@ impl Engine {
     /// [`Answer::PauseForThisCall`] also takes a yes back while the call goes
     /// on. A pause of the user's own stays, whatever the answer. Every answer
     /// says as well that somebody is there.
+    ///
+    /// [`Answer::RecordThisCall`] records both sides of it from this moment
+    /// on. When that is an error, nothing is recorded and it is still asked.
     pub fn answer(&self, question: QuestionId, answer: Answer) -> Result<bool, Error> {
+        if answer == Answer::RecordThisCall {
+            return self.record(question);
+        }
         let now = self.parts.clock.now();
         if !lock(&self.questions).answer(question, answer, now) {
             return Ok(false);
@@ -668,6 +721,7 @@ impl Engine {
     /// A question has changed: closes the microphone if one keeps it closed,
     /// writes down what is to be written, and opens it if none does.
     fn close_for_question(&self) -> Result<(), Error> {
+        let followed = self.follow_call();
         let open = lock(&self.questions).is_open();
         let reason = self.waits_for().filter(|_| open);
         if let Some(reason) = reason {
@@ -690,6 +744,7 @@ impl Engine {
         let applied = self.apply(&mut switch);
         drop(switch);
         self.tell();
+        followed?;
         applied
     }
 
@@ -723,17 +778,21 @@ impl Engine {
         self.last_look();
         let now = self.parts.clock.now();
         lock(&self.questions).still_there.sleep(now);
+        let call_slept = self.call_sleeps(true);
         let slept = self.command(|ears| ears.sleep());
         lock(&self.shown).rested = true;
         let settled = self.with_core(|core| core.settle_questions());
         log_error("An answer can't be written down yet", settled);
+        call_slept?;
         still_open(slept)
     }
 
     /// The PC woke. It does so by itself as well: when nobody used it for
-    /// long, the microphone stays closed until somebody does.
+    /// long, the microphone stays closed until somebody does. A call that is
+    /// recorded goes on, with a gap, as long as its app is on it.
     pub fn wake(&self) -> Result<(), Error> {
         lock(&self.questions).still_there.wake();
+        log_error("A call can't go on as it should", self.call_sleeps(false));
         self.watch();
         let followed = self.follow();
         still_open(self.command(|ears| ears.wake()))?;
@@ -743,6 +802,7 @@ impl Engine {
     /// Another microphone was chosen, or Windows has a new default one: an
     /// open stream does not follow by itself.
     pub fn device_changed(&self) -> Result<(), Error> {
+        self.call_microphone_changed()?;
         let mut switch = lock(&self.switch);
         if switch.told == Some(Told::Start) {
             let closed = self.command(|ears| self.stop_ears(ears, audio::Reason::NoMicrophone));
@@ -763,7 +823,8 @@ impl Engine {
     }
 
     pub fn space(&self) -> Space {
-        lock(&self.shown).space
+        let of_call = self.space_of_call().unwrap_or(Space::Enough);
+        worse(lock(&self.shown).space, of_call)
     }
 
     fn set_mode(&self, switch: &mut Switch, mode: Mode) -> Result<(), Error> {
@@ -791,7 +852,16 @@ impl Engine {
 
     /// Makes the listener do what the switch says.
     fn apply(&self, switch: &mut Switch) -> Result<(), Error> {
-        lock(&self.questions).set_on(switch.is_on());
+        let is_on = switch.is_on();
+        {
+            let now = self.parts.clock.now().time;
+            let mut questions = lock(&self.questions);
+            questions.set_on(is_on);
+            if !is_on {
+                questions.end_recording(now, CallEnd::Stopped);
+            }
+        }
+        let followed = self.follow_call();
         self.watch();
         let (wants, done) = loop {
             let away = self.away(switch);
@@ -836,6 +906,7 @@ impl Engine {
             lock(&self.shown).away = away;
         }
         still_open(done)?;
+        followed?;
         Ok(saved?)
     }
 
@@ -970,6 +1041,7 @@ impl Engine {
         if works {
             let _ = self.command(|ears| ears.cut());
         }
+        self.cut_call();
     }
 
     // ---- All the time ----
@@ -979,7 +1051,14 @@ impl Engine {
     /// up. Call it a few times a second.
     pub fn work(&self) {
         let now = self.parts.clock.now();
-        let call_over = lock(&self.questions).tick(now.steady);
+        let mut call_over = lock(&self.questions).tick(now.steady);
+        self.watch_call();
+        let known = lock(&self.shown).call_is_stuck;
+        match self.follow_call() {
+            Ok(ended) => call_over |= ended,
+            Err(_) if known => {}
+            Err(error) => log::error!("A call can't be ended as it should: {error}"),
+        }
         self.watch();
         if !self.stop.closing.load(Ordering::SeqCst) {
             log_error("Listening can't do what it should", self.follow());
@@ -1053,6 +1132,7 @@ impl Engine {
     pub(crate) fn close(&self) {
         self.stop.closing.store(true, Ordering::SeqCst);
         self.parts.speech.step_aside();
+        self.close_call();
         self.last_look();
         // Nothing starts another listener from here on.
         let _switch = lock(&self.switch);
@@ -1084,14 +1164,14 @@ impl Drop for Engine {
 }
 
 /// With the thread gone the microphone is closed: it went with it.
-fn still_open(done: Result<(), ServiceError>) -> Result<(), Error> {
+pub(crate) fn still_open(done: Result<(), ServiceError>) -> Result<(), Error> {
     match done {
         Err(ServiceError::Stuck) => Err(Error::StillOpen),
         _ => Ok(()),
     }
 }
 
-fn log_error<E: fmt::Display>(what: &str, result: Result<(), E>) {
+pub(crate) fn log_error<T, E: fmt::Display>(what: &str, result: Result<T, E>) {
     if let Err(error) = result {
         log::error!("{what}: {error}");
     }

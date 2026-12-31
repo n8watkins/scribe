@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use scribe_ambient_audio::Time;
-use scribe_ambient_store::{AmbientStore, GuestChoice, Reason, Result};
+use scribe_ambient_store::{AmbientStore, GuestChoice, Reason, Result, Uuid};
 
 use crate::{
     questions::Held,
@@ -18,6 +18,7 @@ const GAP: &str = "gap";
 const DICTATIONS: &str = "dictations";
 const HELD_FOR_CALLS: &str = "held_for_calls";
 const UNANSWERED: &str = "unanswered";
+const LET_GO: &str = "call_let_go";
 
 /// What the user wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,8 @@ pub(crate) struct Memory {
     pub unanswered: Option<Unanswered>,
     /// The last thing pressed in the guest check. It has a table of its own.
     pub guest: Option<(GuestChoice, Time)>,
+    /// See [`save_let_go`].
+    pub let_go: Option<(Uuid, Time)>,
 }
 
 impl Memory {
@@ -80,6 +83,7 @@ impl Memory {
         let unanswered = store.recall(UNANSWERED)?;
         Ok(Self {
             unanswered: unanswered.and_then(|text| read_unanswered(&text)),
+            let_go: let_go(store)?,
             held: held.lines().filter_map(read_held).collect(),
             guest: guest.map(|(choice, at)| (choice, Time(at.timestamp_micros()))),
             mode: mode.map_or(Mode::Off, |text| read_mode(&text)),
@@ -222,6 +226,22 @@ fn read_unanswered(text: &str) -> Option<Unanswered> {
     })
 }
 
+/// The recorded call whose app has let go of the microphone, and since when,
+/// as long as nobody said that the call goes on.
+pub(crate) fn save_let_go(store: &mut AmbientStore, let_go: Option<(Uuid, Time)>) -> Result<()> {
+    let text = let_go.map(|(call, at)| format!("{call} {}", at.0));
+    store.remember(LET_GO, text.as_deref())
+}
+
+pub(crate) fn let_go(store: &AmbientStore) -> Result<Option<(Uuid, Time)>> {
+    Ok(store.recall(LET_GO)?.and_then(|text| read_let_go(&text)))
+}
+
+fn read_let_go(text: &str) -> Option<(Uuid, Time)> {
+    let (call, at) = text.split_once(' ')?;
+    Some((Uuid::try_parse(call).ok()?, time(at)?))
+}
+
 fn time(text: &str) -> Option<Time> {
     text.parse().ok().map(Time)
 }
@@ -290,6 +310,10 @@ mod tests {
         }
         save_unanswered(&mut store, None).unwrap();
         assert_eq!(Memory::load(&store, now).unwrap().unanswered, None);
+        for left in [Some((Uuid::from_u128(7), Time(12))), None] {
+            save_let_go(&mut store, left).unwrap();
+            assert_eq!(let_go(&store).unwrap(), left);
+        }
     }
 
     #[test]
@@ -301,5 +325,6 @@ mod tests {
         assert_eq!(read_held("5 -"), Some((Time(5), None)));
         assert_eq!(read_held("5 9"), Some((Time(5), Some(Time(9)))));
         assert_eq!(read_held("soon -"), None);
+        assert_eq!(read_let_go("somebody 5"), None);
     }
 }

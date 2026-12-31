@@ -469,7 +469,7 @@ On the PC, Claude or another assistant uses Scribe's own tools, which cover note
 ## PC calls and speaker labels
 
 PC calls are the easy kind: Windows lets Scribe capture what the PC plays, so both sides of Zoom, Discord or Meet can be recorded.
-[`CALLS.md`](CALLS.md) is the design, and says which part is built: the sound and storing it, with no way to start a recording yet.
+[`CALLS.md`](CALLS.md) is the design, and says which part is built: the sound, storing it and the engine that starts and ends a call, with no way for a user to start one yet.
 
 - **Two tracks, never mixed.** Your microphone is **Me** and the PC's sound is **Them**. This needs no speaker recognition, though Them may be several people.
 - **The call prompt gains Record.** You confirm that everyone on the call agreed, and a red dot shows while recording. It asks every time.

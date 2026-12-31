@@ -31,6 +31,20 @@
 //! it. Everything else erases it: a no, an app that left without an answer, a
 //! pause, a guest, and Scribe closing or crashing.
 //!
+//! **A call that is recorded** ([`Questions::record`]) began with the third
+//! answer to the question about it. From that yes to its end the room stays
+//! closed, so nothing is held meanwhile, and what was held before the yes is
+//! erased: a recording begins with the yes. Whatever ends it is noted here
+//! first, at once ([`Questions::end_recording`]), and the sound follows, as it
+//! does for the room. The first end counts.
+//! - Another app that opens the microphone closes both sides until somebody
+//!   answered for it too. That is a gap, not the end.
+//! - A guest, a lock, and turning listening off are the end. After the first
+//!   two the call is asked about again: that yes was for who was there.
+//! - When the app has let go of the microphone and nobody said that the call
+//!   goes on, it was over then, whatever ends it: only Stop and "Pause for
+//!   this call" are about the call itself and count from the click.
+//!
 //! **Scribe's own voice** ([`Questions::prompt_begins`]) comes back through
 //! the microphone, and says the very words that are the answer. So what is
 //! heard while it speaks is held and erased in the same way, before any text
@@ -39,7 +53,7 @@
 use std::time::Duration;
 
 use scribe_ambient_audio::{Now, Time};
-use scribe_ambient_store::GuestChoice;
+use scribe_ambient_store::{CallEnd, GuestChoice, Uuid};
 
 use crate::still_there::{Around, Stay, StillThere};
 
@@ -48,6 +62,9 @@ const ASK_AFTER: Duration = Duration::from_secs(3);
 /// An app that let go of the microphone may take it again for this long. A
 /// guess as well. Listening comes back after it.
 const SAME_CALL: Duration = Duration::from_secs(3);
+/// The app of a recorded call may let go for this long: some do that while
+/// their user is muted. After it, the call was over the moment it let go.
+pub(crate) const LET_GO: Duration = Duration::from_secs(3 * 60);
 /// The app is known to have opened the microphone after the last look at who
 /// has it, give or take this. So a wrong clock never costs a whole day.
 const SINCE_LAST_LOOK: Duration = Duration::from_secs(60);
@@ -96,7 +113,7 @@ pub enum About {
     },
 }
 
-/// What can be clicked. The first two answer [`About::Guest`], the next two
+/// What can be clicked. The first two answer [`About::Guest`], the next three
 /// [`About::Call`], the others [`About::StillThere`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -105,6 +122,11 @@ pub enum Answer {
     KeepListening,
     /// Also after a yes, as long as the call goes on.
     PauseForThisCall,
+    /// Everyone on the call agreed that both sides of it are recorded. The
+    /// only thing that ever starts a recording. It is refused until
+    /// [`crate::App::records_calls`] says yes, so it is not to be offered
+    /// before.
+    RecordThisCall,
     /// What any key or the mouse says as well.
     StillHere,
     Stay(Stay),
@@ -137,8 +159,28 @@ struct Call {
     noticed: Duration,
     asking: bool,
     /// When it let go of the microphone.
-    gone: Option<Duration>,
+    gone: Option<Now>,
     agreed: Option<bool>,
+}
+
+/// The call that is recorded.
+struct Recorded {
+    uuid: Uuid,
+    /// The question that was answered with it, and so its place in the list.
+    id: QuestionId,
+    since: Time,
+    /// "Still on the call" was said since its app let go of the microphone.
+    still_on: bool,
+    /// It is over since then, and its sound may still have to be closed.
+    end: Option<(Time, CallEnd)>,
+}
+
+/// What a page shows of it.
+pub(crate) struct Recording {
+    pub uuid: Uuid,
+    pub app: String,
+    pub since: Time,
+    pub let_go: Option<Time>,
 }
 
 /// What was heard between an app opening the microphone and listening
@@ -171,6 +213,12 @@ pub(crate) struct Questions {
     pressed: Vec<(GuestChoice, Time)>,
     /// In the order the apps came.
     calls: Vec<Call>,
+    recorded: Option<Recorded>,
+    /// The sound of a call that is over was told to close and did not answer.
+    call_is_stuck: bool,
+    /// When the last recording ended. Everyone agreed to what is before.
+    recorded_until: Time,
+    locked: bool,
     held: Vec<Held>,
     pub still_there: StillThere,
     /// Since when Scribe speaks.
@@ -197,6 +245,10 @@ impl Questions {
             guest: None,
             pressed: Vec::new(),
             calls: Vec::new(),
+            recorded: None,
+            call_is_stuck: false,
+            recorded_until: Time(i64::MIN),
+            locked: false,
             held: held
                 .into_iter()
                 .map(|(since, until)| Held {
@@ -237,9 +289,13 @@ impl Questions {
         self.guest.is_some()
     }
 
-    /// An app has the microphone, or had it a moment ago, and not everyone
-    /// agreed.
+    /// A call keeps the room closed: an app has the microphone, or had it a
+    /// moment ago, and not everyone agreed. Or one is recorded.
     pub fn call_waits(&self) -> bool {
+        self.not_agreed() || self.recorded.is_some() || self.call_is_stuck
+    }
+
+    fn not_agreed(&self) -> bool {
         self.calls.iter().any(|call| call.agreed != Some(true))
     }
 
@@ -293,6 +349,7 @@ impl Questions {
             asking: true,
         });
         self.pressed.push((GuestChoice::SomeoneIsHere, now));
+        self.end_recording(now, CallEnd::Stopped);
         self.judge();
     }
 
@@ -359,7 +416,12 @@ impl Questions {
                     return false;
                 }
                 call.agreed = Some(yes);
+                if !yes && self.is_recorded(question) {
+                    self.end_at(now, CallEnd::Stopped);
+                }
             }
+            // That one takes more than an answer: `Self::record`.
+            Answer::RecordThisCall => return false,
             Answer::StillHere | Answer::Stay(_) => return self.asks_if_still_there(question),
         }
         self.judge();
@@ -389,7 +451,7 @@ impl Questions {
         self.drop_ended(now.steady);
         for call in &mut self.calls {
             if users.iter().all(|user| user.app != call.app) {
-                call.gone.get_or_insert(now.steady);
+                call.gone.get_or_insert(now);
             }
         }
         let known = self.calls.len();
@@ -398,6 +460,10 @@ impl Questions {
             if let Some(call) = self.calls.iter_mut().find(|call| call.app == user.app) {
                 call.gone = None;
                 call.name.clone_from(&user.name);
+                let recorded = self.recorded.as_mut();
+                if let Some(recorded) = recorded.filter(|one| one.id == call.id) {
+                    recorded.still_on = false;
+                }
                 continue;
             }
             let since = user.since.min(now.time);
@@ -424,14 +490,190 @@ impl Questions {
         since.is_some()
     }
 
-    /// Time went by. Whether a call ended.
+    /// Time went by. Whether a call ended that nobody records.
     pub fn tick(&mut self, now: Duration) -> bool {
         let ended = self.drop_ended(now);
         for call in &mut self.calls {
             let long = now.saturating_sub(call.noticed) >= ASK_AFTER;
             call.asking |= call.gone.is_none() && long;
         }
+        let too_long = |gone: &Now| now.saturating_sub(gone.steady) >= LET_GO;
+        if let Some(gone) = self.let_go_at().filter(too_long) {
+            self.end_at(gone.time, CallEnd::AppLetGo);
+        }
         ended
+    }
+
+    // ---- The call that is recorded ----
+
+    /// "Record this call", as the answer to that question. From here on this
+    /// call is recorded, though nothing is open yet. Returns its app, as
+    /// Windows names it and as a person does. `None` when it can't be the
+    /// answer: that is not asked any more, the app let go, another call is
+    /// recorded, the PC is locked, or the room may still be heard.
+    pub fn record(
+        &mut self,
+        question: QuestionId,
+        uuid: Uuid,
+        now: Now,
+    ) -> Option<(String, String)> {
+        let is_asked = self.asked().is_some_and(|asked| asked.id == question);
+        let is_busy = self.open || self.recorded.is_some() || self.call_is_stuck;
+        if !is_asked || is_busy || self.locked {
+            return None;
+        }
+        let mut calls = self.calls.iter_mut();
+        let call = calls.find(|call| call.id == question && call.gone.is_none())?;
+        call.agreed = Some(true);
+        let app = (call.app.clone(), call.name.clone());
+        self.recorded = Some(Recorded {
+            uuid,
+            id: question,
+            since: now.time,
+            still_on: false,
+            end: None,
+        });
+        // What was heard before the yes is no part of it.
+        self.give_up_held();
+        self.still_there.user(now);
+        Some(app)
+    }
+
+    /// It could not begin after all. The question is still the same.
+    pub fn is_not_recorded(&mut self) {
+        let Some(recorded) = self.recorded.take() else {
+            return;
+        };
+        if let Some(call) = self.calls.iter_mut().find(|call| call.id == recorded.id) {
+            call.agreed = None;
+        }
+    }
+
+    fn is_recorded(&self, id: QuestionId) -> bool {
+        self.recorded.as_ref().is_some_and(|one| one.id == id)
+    }
+
+    fn recorded_call(&self) -> Option<(&Recorded, &Call)> {
+        let recorded = self.recorded.as_ref()?;
+        let call = self.calls.iter().find(|call| call.id == recorded.id)?;
+        Some((recorded, call))
+    }
+
+    pub fn recording(&self) -> Option<Recording> {
+        let (recorded, call) = self.recorded_call()?;
+        Some(Recording {
+            uuid: recorded.uuid,
+            app: call.name.clone(),
+            since: recorded.since,
+            let_go: self.let_go_at().map(|gone| gone.time),
+        })
+    }
+
+    /// The app it is recorded from, as Windows names it.
+    pub fn recorded_app(&self) -> Option<String> {
+        self.recorded_call().map(|(_, call)| call.app.clone())
+    }
+
+    /// Whether both sides of it may be open now.
+    pub fn may_record(&self) -> bool {
+        let goes_on = self.recorded.as_ref().is_some_and(|one| one.end.is_none());
+        goes_on && self.on && !self.open && !self.guest_waits() && !self.not_agreed()
+    }
+
+    /// Since when its app has not had the microphone, unless the user said
+    /// that the call goes on.
+    fn let_go_at(&self) -> Option<Now> {
+        let (recorded, call) = self.recorded_call()?;
+        call.gone.filter(|_| !recorded.still_on)
+    }
+
+    /// For a crash: up to when it was sure that the call goes on.
+    pub fn let_go(&self) -> Option<(Uuid, Time)> {
+        let gone = self.let_go_at()?;
+        let recorded = self.recorded.as_ref()?;
+        Some((recorded.uuid, gone.time))
+    }
+
+    /// "Still on the call": it goes on though its app let go of the
+    /// microphone, until it takes it again.
+    pub fn still_on_the_call(&mut self, uuid: Uuid, now: Now) -> bool {
+        let has_let_go = self.let_go_at().is_some();
+        let recorded = self.recorded.as_mut();
+        let goes_on = |one: &&mut Recorded| one.uuid == uuid && one.end.is_none();
+        let Some(recorded) = recorded.filter(goes_on).filter(|_| has_let_go) else {
+            return false;
+        };
+        recorded.still_on = true;
+        self.still_there.user(now);
+        true
+    }
+
+    /// "Stop". Whether this call was still recorded.
+    pub fn stop_recording(&mut self, uuid: Uuid, now: Now) -> bool {
+        let recorded = self.recorded.as_ref();
+        let goes_on = recorded.is_some_and(|one| one.uuid == uuid && one.end.is_none());
+        if goes_on {
+            self.end_at(now.time, CallEnd::Stopped);
+            self.still_there.user(now);
+        }
+        goes_on
+    }
+
+    /// Something else ends it. When its app had let go of the microphone
+    /// before, that was the end.
+    pub fn end_recording(&mut self, now: Time, by: CallEnd) {
+        let at = self.let_go_at().map_or(now, |gone| gone.time.min(now));
+        self.end_at(at, by);
+    }
+
+    /// The same, from something that knows only this one.
+    pub fn end_this_recording(&mut self, uuid: Uuid, now: Time, by: CallEnd) {
+        if self.recorded.as_ref().is_some_and(|one| one.uuid == uuid) {
+            self.end_recording(now, by);
+        }
+    }
+
+    /// The PC is locked or not. Nobody can say yes on a locked one.
+    pub fn set_locked(&mut self, locked: bool, now: Time) {
+        self.locked = locked;
+        if locked {
+            self.end_recording(now, CallEnd::Locked);
+        }
+    }
+
+    fn end_at(&mut self, at: Time, by: CallEnd) {
+        if let Some(recorded) = &mut self.recorded {
+            recorded.end.get_or_insert((at.max(recorded.since), by));
+        }
+    }
+
+    pub fn recording_end(&self) -> Option<(Time, CallEnd)> {
+        self.recorded.as_ref()?.end
+    }
+
+    /// Both its sides are closed, or one of them `is_stuck`. When the app
+    /// still has the microphone, nobody hears the rest of the call.
+    pub fn recording_is_over(&mut self, is_stuck: bool, now: Now) {
+        self.call_is_stuck = is_stuck;
+        self.recorded_until = now.time;
+        let Some(recorded) = self.recorded.take() else {
+            return;
+        };
+        let asks_again = self.guest_waits() || matches!(recorded.end, Some((_, CallEnd::Locked)));
+        let id = self.new_id();
+        if let Some(call) = self.calls.iter_mut().find(|call| call.id == recorded.id) {
+            call.agreed = (!asks_again).then_some(false);
+            // The buttons of the recording are no answer any more.
+            call.id = id;
+        }
+        self.drop_ended(now.steady);
+        self.judge();
+    }
+
+    /// The side that did not answer has closed.
+    pub fn call_is_closed(&mut self, now: Time) {
+        self.call_is_stuck = false;
+        self.recorded_until = now;
     }
 
     // ---- Whether anybody is still there ----
@@ -512,9 +754,10 @@ impl Questions {
     }
 
     fn drop_ended(&mut self, now: Duration) -> bool {
+        let recorded = self.recorded.as_ref().map(|recorded| recorded.id);
         let is_over = |call: &Call| {
-            call.gone
-                .is_some_and(|gone| now.saturating_sub(gone) >= SAME_CALL)
+            let gone = call.gone.filter(|_| recorded != Some(call.id));
+            gone.is_some_and(|gone| now.saturating_sub(gone.steady) >= SAME_CALL)
         };
         let ended = self.calls.iter().any(is_over);
         if self.calls.iter().any(|c| is_over(c) && c.agreed.is_none()) {
@@ -561,6 +804,8 @@ impl Questions {
     /// An app has the microphone since then: what was heard since is held, if
     /// anything was.
     fn hold(&mut self, since: Time) {
+        // It is erased by its time, on both sides of a call as well.
+        let since = since.max(self.recorded_until);
         let mut waiting = self.held.iter_mut();
         if let Some(held) = waiting.find(|held| held.fate == Fate::Waits) {
             if since < held.since {
@@ -597,7 +842,7 @@ impl Questions {
         let refused = self.calls.iter().any(|call| call.agreed == Some(false));
         if refused || self.guest.is_some() || !self.on {
             self.give_up_held();
-        } else if !self.call_waits() {
+        } else if !self.not_agreed() {
             for held in &mut self.held {
                 if held.fate == Fate::Waits {
                     held.fate = Fate::Keep;
@@ -830,6 +1075,79 @@ mod tests {
         assert!(questions.held_to_write().is_none());
         let ms = |seconds| at(seconds).time.millis();
         assert!(questions.holds(ms(8), ms(10)) && !questions.holds(ms(2), ms(5)));
+    }
+
+    /// The app "a" is recorded since second 20, and nothing is open yet.
+    fn recorded() -> (Questions, Uuid) {
+        let mut calls = listening();
+        calls.microphone_users(&[user("a", 10)], at(10));
+        calls.closed(at(10).time);
+        calls.tick(at(13).steady);
+        let (id, uuid) = (calls.asked().unwrap().id, Uuid::new_v4());
+        assert!(!calls.may_record());
+        let app = calls.record(id, uuid, at(20)).unwrap();
+        assert_eq!(app, ("a".to_string(), "A".to_string()));
+        assert!(calls.may_record());
+        (calls, uuid)
+    }
+
+    #[test]
+    fn the_room_and_a_call_exclude_each_other() {
+        let (mut calls, uuid) = recorded();
+        assert!(!calls.may_open(at(21).time));
+        // What was heard before the yes goes, and nothing is held after it,
+        // also when another app comes.
+        assert_eq!(fates(&calls), [Fate::Erase]);
+        calls.microphone_users(&[user("a", 10), user("b", 30)], at(30));
+        assert!(!calls.may_record() && !calls.may_open(at(30).time));
+        assert_eq!(calls.held.len(), 1);
+        calls.tick(at(33).steady);
+        let other = calls.asked().unwrap().id;
+        assert!(calls.record(other, Uuid::new_v4(), at(34)).is_none());
+        assert!(calls.answer(other, Answer::KeepListening, at(35)));
+        assert!(calls.may_record() && !calls.may_open(at(35).time));
+        // It ended, and until its sound is closed the room is not opened.
+        calls.end_this_recording(Uuid::new_v4(), at(39).time, CallEnd::Problem);
+        assert!(calls.may_record(), "another one");
+        calls.end_this_recording(uuid, at(40).time, CallEnd::AppClosed);
+        assert!(!calls.may_record() && !calls.may_open(at(40).time));
+        calls.microphone_users(&[], at(41));
+        calls.recording_is_over(true, at(45));
+        assert!(!calls.may_open(at(50).time), "a side does not answer");
+        calls.call_is_closed(at(51).time);
+        assert!(calls.may_open(at(51).time));
+        // The other way around: the room is heard, so nothing is recorded.
+        calls.microphone_users(&[user("c", 60)], at(60));
+        calls.tick(at(63).steady);
+        let third = calls.asked().unwrap().id;
+        assert!(calls.record(third, Uuid::new_v4(), at(64)).is_none());
+    }
+
+    #[test]
+    fn the_first_end_of_a_recording_counts() {
+        let (mut calls, uuid) = recorded();
+        calls.set_locked(true, at(50).time);
+        calls.end_recording(at(40).time, CallEnd::Quit);
+        assert!(!calls.stop_recording(uuid, at(60)));
+        let end = Some((at(50).time, CallEnd::Locked));
+        assert_eq!(calls.recording_end(), end);
+        // Never before its beginning, whatever the clock says.
+        let (mut calls, _) = recorded();
+        calls.end_recording(at(5).time, CallEnd::Stopped);
+        assert_eq!(calls.recording_end().unwrap().0, at(20).time);
+    }
+
+    #[test]
+    fn what_was_agreed_to_in_a_call_is_never_held() {
+        let (mut calls, _) = recorded();
+        calls.end_recording(at(40).time, CallEnd::AppClosed);
+        calls.microphone_users(&[], at(40));
+        calls.recording_is_over(false, at(41));
+        calls.tick(at(43).steady);
+        assert!(calls.may_open(at(44).time));
+        // This one says that it has had the microphone since long before.
+        calls.microphone_users(&[user("b", 25)], at(45));
+        assert_eq!(calls.held.last().unwrap().since, at(41).time);
     }
 
     #[test]

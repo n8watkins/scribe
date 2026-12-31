@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use scribe_ambient_audio::{Input, Scorer, ServiceError, Space};
+use scribe_ambient_audio::{call_sound::Captures, Input, Scorer, ServiceError, Space};
 use scribe_ambient_store::{Keep, NewDictation};
 
 use crate::questions::QuestionId;
@@ -19,9 +19,10 @@ pub trait App: Send + Sync {
     fn may_listen(&self) -> MayListen;
 
     /// The microphone listening uses, as the settings say. Asked once per
-    /// start of the engine, so the device is chosen when the [`Input`] is
-    /// opened: `scribe_ambient_audio::microphone::Microphone` takes one
-    /// function for that and one for the mute state.
+    /// start of the engine and once for every call that is recorded, so the
+    /// device is chosen when the [`Input`] is opened:
+    /// `scribe_ambient_audio::microphone::Microphone` takes one function for
+    /// that and one for the mute state.
     fn microphone(&self) -> Box<dyn Input>;
 
     /// A fresh voice detector. Listening keeps one, and another goes over
@@ -52,6 +53,47 @@ pub trait App: Send + Sync {
     /// microphone was changed, or came back after trouble. Everyone in the
     /// room may be told with a sound. The engine holds no lock then.
     fn microphone_opened(&self) {}
+
+    // ---- Recorded calls (docs/CALLS.md) ----
+
+    /// Whether calls can be recorded: the app asks everyone's yes, shows that
+    /// a call is recorded, and can stop it. Until this says yes,
+    /// [`crate::Answer::RecordThisCall`] is refused. Asked about once a second
+    /// during a call too: a no ends it.
+    fn records_calls(&self) -> bool {
+        false
+    }
+
+    /// Whether this app still runs, and as which process. `app` is what
+    /// [`crate::MicrophoneUser::app`] said. Asked about once a second while a
+    /// call in it is recorded, and each time its sound is opened. It must not
+    /// wait for anything.
+    fn call_app(&self, _app: &str) -> CallApp {
+        CallApp::Unknown
+    }
+
+    /// Another source for what the app plays than Windows, for a test. It
+    /// calls `told` each time it is opened. With `None` the engine takes
+    /// [`CallSound`](scribe_ambient_audio::call_sound::CallSound) with the
+    /// process of [`Self::call_app`].
+    fn call_sound(&self, _app: &str, _told: OnCaptures) -> Option<Box<dyn Input>> {
+        None
+    }
+}
+
+/// Hears what is really captured of a call.
+pub type OnCaptures = Box<dyn FnMut(Captures) + Send>;
+
+/// The app a call is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallApp {
+    /// It runs, and this is the process that all its others come from.
+    Running(u32),
+    /// It has closed, which ends the call.
+    Closed,
+    /// Windows doesn't let Scribe look. Then its sound can't be captured, and
+    /// the call ends when it lets go of the microphone.
+    Unknown,
 }
 
 /// The speech engine that dictation uses.
