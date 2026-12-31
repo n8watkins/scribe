@@ -5,6 +5,7 @@ use scribe_core::{
 };
 
 use super::HotkeysController;
+use super::engine::HotkeysEngine;
 use super::fixtures::FixtureHotkeys;
 use super::model::{
     HotkeysModel, KeyName, Keystroke, Modifier, NOT_REGISTERED, PRESS_KEYS, Recorded, audio_pastes,
