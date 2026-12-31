@@ -64,6 +64,10 @@ pub struct Parts {
     pub microphone_users: Vec<MicrophoneUser>,
     /// As [`Engine::set_asks_when_away`].
     pub asks_when_away: bool,
+    /// Whether it listens again when it did at the last end. A pause of the
+    /// user's own stays either way. Without this it begins turned off, also
+    /// when a pause for a while would have ended by itself.
+    pub resumes: bool,
 }
 
 #[derive(Debug)]
@@ -160,6 +164,11 @@ pub(crate) struct Shown {
     broken: Option<ServiceError>,
     /// The last thing heard could not be written to the database.
     pub not_saved: bool,
+    /// The microphone was closed on purpose, so when it hears again somebody
+    /// has to be told.
+    rested: bool,
+    /// It hears again after that, and nobody was told yet.
+    opened: bool,
 }
 
 impl Shown {
@@ -272,7 +281,11 @@ impl Engine {
         let writer = AmbientStore::open(&parts.folder)?;
         let reader = AmbientStore::open(&parts.folder)?;
         let mut memory = Memory::load(&writer, now.steady)?;
-        let mode = memory.mode;
+        let mode = match memory.mode {
+            Mode::On | Mode::Paused { until: Some(_) } if !parts.resumes => Mode::Off,
+            mode => mode,
+        };
+        let unsaved = mode != memory.mode;
         let may = parts.app.may_listen();
         let away = parts.away;
         let locked = away == Some(Away::Locked);
@@ -299,6 +312,8 @@ impl Engine {
             space: Space::Enough,
             broken: None,
             not_saved: false,
+            rested: true,
+            opened: false,
         }));
         let (events, inbox) = unbounded();
         let shared = Shared {
@@ -319,7 +334,7 @@ impl Engine {
             events,
             switch: Mutex::new(Switch {
                 mode,
-                unsaved: false,
+                unsaved,
                 away,
                 may,
                 told: None,
@@ -378,7 +393,13 @@ impl Engine {
         let (events, shown) = (self.events.clone(), Arc::clone(&self.shown));
         let on_event: OnEvent = Box::new(move |event| {
             match &event {
-                Event::State(state) => lock(&shown).hearing = *state,
+                Event::State(state) => {
+                    let mut shown = lock(&shown);
+                    shown.hearing = *state;
+                    if *state == Hearing::Listening && shown.rested {
+                        (shown.rested, shown.opened) = (false, true);
+                    }
+                }
                 Event::Space(space) => lock(&shown).space = *space,
                 _ => {}
             }
@@ -397,6 +418,10 @@ impl Engine {
     }
 
     fn tell(&self) {
+        let opened = std::mem::take(&mut lock(&self.shown).opened);
+        if opened {
+            self.parts.app.microphone_opened();
+        }
         let news = std::mem::take(&mut *lock(&self.news));
         for one in news {
             self.parts.app.tell(one);
@@ -699,6 +724,7 @@ impl Engine {
         let now = self.parts.clock.now();
         lock(&self.questions).still_there.sleep(now);
         let slept = self.command(|ears| ears.sleep());
+        lock(&self.shown).rested = true;
         let settled = self.with_core(|core| core.settle_questions());
         log_error("An answer can't be written down yet", settled);
         still_open(slept)
@@ -724,6 +750,12 @@ impl Engine {
             still_open(closed)?;
         }
         self.apply(&mut switch)
+    }
+
+    /// [`App::keep`] says something else now. What it keeps no more goes
+    /// within moments, and not only at the next daily look.
+    pub fn keep_changed(&self) {
+        self.with_core(|core| core.keep_is_due());
     }
 
     pub fn status(&self) -> Status {
@@ -834,6 +866,10 @@ impl Engine {
     fn stop_ears(&self, ears: &dyn Ears, reason: audio::Reason) -> Result<(), ServiceError> {
         ears.stop(reason)?;
         self.closed();
+        // Only to be opened again at once, as another one.
+        if reason != audio::Reason::NoMicrophone {
+            lock(&self.shown).rested = true;
+        }
         Ok(())
     }
 

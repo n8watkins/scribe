@@ -283,6 +283,43 @@ fn what_is_older_than_keep_goes_at_the_start_and_daily() {
     assert_eq!(world.audio_files(), 0);
 }
 
+/// The setting works at once, and not only at the next daily look.
+#[test]
+fn another_keep_setting_works_at_once() {
+    let mut world = World::listening();
+    world.say(2.0);
+    world.quiet(5.0);
+    world.sleep(Duration::from_secs(40 * 86_400));
+    world.say(2.0);
+    world.quiet(5.0);
+    assert_eq!(world.audio_files(), 2);
+    let keep = |world: &World, keep| {
+        *world.app.keep.lock().unwrap() = keep;
+        world.engine().keep_changed();
+    };
+    let days = KeepFor::Days(30);
+    keep(
+        &world,
+        Keep {
+            text: days,
+            audio: days,
+        },
+    );
+    world.quiet(3.0);
+    assert_eq!(world.talk(), ["word2"]);
+    assert_eq!(world.audio_files(), 1);
+    keep(
+        &world,
+        Keep {
+            text: days,
+            audio: KeepFor::Days(0),
+        },
+    );
+    world.quiet(3.0);
+    assert_eq!(world.talk(), ["word2"]);
+    assert_eq!(world.audio_files(), 0);
+}
+
 // ---- Text ----
 
 #[test]

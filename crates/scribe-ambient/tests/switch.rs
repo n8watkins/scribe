@@ -9,7 +9,7 @@ use common::World;
 use scribe_ambient::{
     audio::{Reason, ServiceError, Space, Time},
     store::DATABASE_FILE,
-    Away, Error, MayListen, News, Problem, Status, Turned,
+    Answer, Away, Error, MayListen, News, Problem, Status, Turned,
 };
 
 fn paused(seconds: i64) -> (String, i64) {
@@ -165,6 +165,100 @@ fn off_for_a_while_comes_back_by_itself() {
     assert_eq!(world.engine().status(), Status::Listening);
     let stretches = world.stretches();
     assert!(matches!(&stretches[..], [(why, 10..=11)] if why == "paused"));
+}
+
+/// "Start listening when Scribe starts" is off.
+#[test]
+fn a_start_can_leave_it_off() {
+    for (crash, paused_for) in [(false, None), (true, None), (false, Some(4))] {
+        let mut world = World::listening();
+        world.resumes = false;
+        let before = world.say(2.0);
+        world.quiet(3.0);
+        if let Some(seconds) = paused_for {
+            let pause = Duration::from_secs(seconds);
+            world.engine().pause_for(pause).unwrap();
+        }
+        if crash {
+            world.crash();
+        } else {
+            world.close();
+        }
+        world.quiet(5.0);
+        let tries = world.room().tries.len();
+        world.open();
+        world.say(10.0);
+        assert_eq!(world.room().tries.len(), tries, "it turned itself on");
+        assert_eq!(world.engine().status(), Status::Off);
+        // It was turned off with that start, whatever the setting is later.
+        world.close();
+        world.resumes = true;
+        world.open();
+        world.quiet(2.0);
+        assert_eq!(world.engine().status(), Status::Off);
+        assert_eq!(world.engine().turn_on().unwrap(), Turned::On);
+        let after = world.say(2.0);
+        world.quiet(3.0);
+        assert_eq!(world.talk(), [before, after]);
+        // From the last moment the engine wrote down on.
+        let stretches = world.stretches();
+        let paused = matches!(&stretches[..], [(why, 17..=20)] if why == "paused");
+        assert!(paused, "{stretches:?}");
+    }
+    // A pause of the user's own is the same pause as before.
+    let mut world = World::listening();
+    world.resumes = false;
+    world.engine().toggle().unwrap();
+    world.close();
+    world.open();
+    assert_eq!(world.engine().status(), Status::Paused { until: None });
+}
+
+/// For the sound that tells the room.
+#[test]
+fn it_tells_when_the_microphone_hears_the_room_again() {
+    let mut world = World::new();
+    let opened = |world: &World| *world.app.opened.lock().unwrap();
+    world.quiet(2.0);
+    assert_eq!(opened(&world), 0);
+    world.engine().toggle().unwrap();
+    // Not before there is sound.
+    assert_eq!(opened(&world), 0);
+    world.quiet(1.0);
+    assert_eq!(opened(&world), 1);
+    // A dictation closes nothing, and another microphone is no new start.
+    world.start_dictation("one");
+    world.quiet(1.0);
+    world.engine().device_changed().unwrap();
+    world.quiet(2.0);
+    world.break_ears(Some(ServiceError::Gone));
+    world.quiet(5.0);
+    assert_eq!(world.engine().status(), Status::Listening);
+    assert_eq!(opened(&world), 1);
+    // Every way it was closed on purpose.
+    world.engine().set_away(Some(Away::Locked)).unwrap();
+    world.quiet(1.0);
+    assert_eq!(opened(&world), 1);
+    world.engine().set_away(None).unwrap();
+    world.quiet(1.0);
+    assert_eq!(opened(&world), 2);
+    world.engine().toggle().unwrap();
+    world.engine().toggle().unwrap();
+    world.quiet(1.0);
+    assert_eq!(opened(&world), 3);
+    world.engine().someone_is_here().unwrap();
+    world.quiet(1.0);
+    let guest = world.engine().question().unwrap().id;
+    world
+        .engine()
+        .answer(guest, Answer::EveryoneSaidYes)
+        .unwrap();
+    world.quiet(1.0);
+    assert_eq!(opened(&world), 4);
+    world.close();
+    world.open();
+    world.quiet(1.0);
+    assert_eq!(opened(&world), 5);
 }
 
 #[test]
