@@ -337,10 +337,11 @@ impl ListeningModel {
 
     fn keeps_it_from_listening(&self, mark: Mark) -> bool {
         match mark {
-            Mark::None | Mark::Listening => false,
+            // While Scribe asks whether anybody is still there, it listens.
+            Mark::None | Mark::Listening | Mark::Answer => false,
             // Paused by the user it is off, which the switch says.
             Mark::Paused => self.on(),
-            Mark::Away | Mark::Answer | Mark::Problem => true,
+            Mark::Away | Mark::Problem => true,
         }
     }
 

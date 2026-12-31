@@ -11,7 +11,8 @@ use scribe_core::settings::AppSettings;
 
 use super::ListeningController;
 use super::engine::{
-    Away, Change, ListeningEngine, Now, Problem, RoomState, Silence, Speech, Status, Turned,
+    Away, Change, ListeningEngine, Main, Mark, Now, Problem, RoomState, Shown, Silence, Speech,
+    Status, Turned,
 };
 use super::fixtures::{FixtureListening, HEARD, LIST_FAILURE, READ_FAILURE, SCENES, room_named};
 use super::model::{ListeningModel, Step, keep_days, keep_row, key_cap};
@@ -269,6 +270,24 @@ fn turned_on_with_a_guest_here_it_says_who_has_to_agree() {
     engine.set_status(Some(Status::Listening));
     page.look();
     assert_eq!(page.model().note(), "");
+}
+
+/// It still listens then, and a key or the mouse is the answer.
+#[test]
+fn being_asked_whether_anybody_is_there_is_no_note() {
+    let mut model = ListeningModel::default();
+    model.follow(super::fixtures::settings(true));
+    model.look(Now {
+        status: Some(Status::Listening),
+        shown: Some(Shown {
+            mark: Mark::Answer,
+            text: "Needs your answer: are you still here?".into(),
+            main: Main::KeepListening,
+            hears: true,
+            asks_when_away: true,
+        }),
+    });
+    assert_eq!(model.note(), "");
 }
 
 #[test]
