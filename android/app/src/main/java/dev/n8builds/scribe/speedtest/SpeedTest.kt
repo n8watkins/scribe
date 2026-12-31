@@ -1,14 +1,11 @@
 package dev.n8builds.scribe.speedtest
 
-import android.app.ActivityManager
-import android.app.ApplicationExitInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.os.BatteryManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -18,6 +15,7 @@ import android.os.Messenger
 import android.os.PowerManager
 import dev.n8builds.scribe.audio.Clip
 import dev.n8builds.scribe.models.SpeechModel
+import dev.n8builds.scribe.transcribe.whyEnded
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -28,12 +26,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the run is doing now. */
-enum class Stage { STARTING, LOADING, FIRST, SECOND }
+enum class Stage { WAITING, STARTING, LOADING, FIRST, SECOND }
 
 /** Runs a model on a clip in [EngineService]'s process and watches the phone's heat meanwhile. Main thread only. */
 class SpeedTest(private val context: Context) {
     private val power = context.getSystemService(PowerManager::class.java)
-    private val activities = context.getSystemService(ActivityManager::class.java)
 
     suspend fun run(model: SpeechModel, clip: Clip, onStage: (Stage) -> Unit): RunResult = coroutineScope {
         val before = heat()
@@ -123,19 +120,7 @@ class SpeedTest(private val context: Context) {
             context.unbindService(connection)
             if (connected) withContext(NonCancellable) { withTimeoutOrNull(ENDING_MILLIS) { ended.await() } }
         }
-        return result ?: Outcome.Failed(whyEnded(pid))
-    }
-
-    /** Why Android says the engine's process ended. Android 11 and later remember. */
-    private suspend fun whyEnded(pid: Int): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || pid == 0) return exitReason(null)
-        // Android writes the reason down a moment after the process is gone.
-        repeat(10) {
-            val exit = activities.getHistoricalProcessExitReasons(context.packageName, pid, 1).firstOrNull()
-            if (exit != null) return exitReason(exit.reason)
-            delay(200)
-        }
-        return exitReason(null)
+        return result ?: Outcome.Failed(whyEnded(context, pid))
     }
 
     private fun heat(): Heat {
@@ -147,14 +132,4 @@ class SpeedTest(private val context: Context) {
     private companion object {
         const val ENDING_MILLIS = 5_000L
     }
-}
-
-/** [reason] is an [ApplicationExitInfo] reason, or null when Android did not say. */
-internal fun exitReason(reason: Int?): String = when (reason) {
-    ApplicationExitInfo.REASON_LOW_MEMORY -> "Android ended it because the phone ran out of memory"
-    ApplicationExitInfo.REASON_CRASH_NATIVE -> "The speech library crashed"
-    ApplicationExitInfo.REASON_CRASH -> "The engine crashed"
-    ApplicationExitInfo.REASON_SIGNALED -> "The phone ended it, most often because memory ran out"
-    null -> "It ended without an answer, and Android did not say why"
-    else -> "It ended without an answer (Android's reason $reason)"
 }

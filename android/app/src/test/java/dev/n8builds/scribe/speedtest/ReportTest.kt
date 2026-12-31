@@ -3,6 +3,7 @@ package dev.n8builds.scribe.speedtest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import dev.n8builds.scribe.transcribe.exitReason
 import org.junit.Test
 
 private val PHONE = Phone("samsung SM-G781B", "QTI SM8250", "13", 5432, ownRecognizer = true)

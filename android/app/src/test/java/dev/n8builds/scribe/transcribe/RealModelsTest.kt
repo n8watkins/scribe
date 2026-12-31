@@ -1,5 +1,6 @@
 package dev.n8builds.scribe.transcribe
 
+import dev.n8builds.scribe.audio.Samples
 import dev.n8builds.scribe.audio.readWav
 import dev.n8builds.scribe.models.ModelStore
 import dev.n8builds.scribe.models.SPEECH_MODELS
@@ -19,7 +20,7 @@ import org.junit.runners.Parameterized
 @RunWith(Parameterized::class)
 class RealModelsTest(private val model: SpeechModel, @Suppress("unused") private val id: String) {
 
-    private fun clip(name: String) = File("src/main/assets/clips/$name").inputStream().use(::readWav)
+    private fun clip(name: String) = Samples(File("src/main/assets/clips/$name").inputStream().use(::readWav))
 
     @Test
     fun `writes down the bundled clips`() {

@@ -10,12 +10,13 @@
   },
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --local",
     "preview": "node preview/build.mjs",
     "types": "tsc --noEmit && tsc -p tsconfig.page.json",
     "test": "vitest run",
     "mutants": "node test/mutants.mjs",
     "check-page": "node test/check-page.mjs",
+    "check-microphone": "node test/check-microphone.mjs",
     "build": "wrangler deploy --dry-run --outdir dist"
   },
   "cloudflare": {
@@ -28,6 +29,9 @@
       },
       "OAUTH_KV": {
         "description": "Remembers which assistants are signed in. It never holds notes."
+      },
+      "AI": {
+        "description": "Turns what you say into the page's microphone into text. It keeps neither."
       },
       "GATE": {
         "description": "Counts wrong passwords, so that nobody can keep guessing."

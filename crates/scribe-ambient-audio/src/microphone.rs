@@ -199,7 +199,7 @@ fn last_heard_ago(first: Option<Duration>, samples: usize, rate: u32) -> Duratio
 /// Makes one channel of several: the average of those that carry sound. A
 /// microphone on one input of an audio interface leaves the others silent,
 /// and averaging those in would halve its level.
-struct Downmix {
+pub(crate) struct Downmix {
     /// The loudest buffer (RMS) of each channel so far.
     loudest: Vec<f32>,
 }
@@ -209,13 +209,13 @@ struct Downmix {
 const CARRIES_SOUND: f32 = 0.1;
 
 impl Downmix {
-    fn new(channels: usize) -> Self {
+    pub(crate) fn new(channels: usize) -> Self {
         Self {
             loudest: vec![0.0; channels.max(1)],
         }
     }
 
-    fn mix<T: Copy>(&mut self, data: &[T]) -> Vec<f32>
+    pub(crate) fn mix<T: Copy>(&mut self, data: &[T]) -> Vec<f32>
     where
         f32: FromSample<T>,
     {

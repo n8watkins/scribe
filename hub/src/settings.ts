@@ -5,6 +5,8 @@ export interface Env {
   DB: D1Database;
   OAUTH_KV: KVNamespace;
   GATE: DurableObjectNamespace<Gate>;
+  /** Turns speech into text. Without it, the page offers no microphone. */
+  AI?: Pick<Ai, "run">;
   HUB_PASSWORD?: string;
   EXTRA_REDIRECT_URIS?: string;
 }

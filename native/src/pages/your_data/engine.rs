@@ -612,7 +612,7 @@ pub fn write_export(path: &Path, contents: &str) -> Result<(), CommandError> {
 /// `run_dialog`, as today's `on_dialog_thread`), and, as today's, with no
 /// parent window: an owner would be disabled by Windows while the dialog is
 /// open, and its handle would have to cross from the interface thread.
-mod pick {
+pub(crate) mod pick {
     use std::path::{Path, PathBuf};
 
     use scribe_core::error::CommandError;

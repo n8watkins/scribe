@@ -2,7 +2,7 @@
 
 Written on December 28, 2026.
 This is a plan, not a go-ahead: start a piece only when the owner asks for it.
-Built, but not in a release yet: the recording times and hotkey counts, the note key, the assistant tools with their page, the word fix in History, and Home's local day.
+Built, but not in a release yet: the recording times and hotkey counts, the note key, the assistant tools with their page, the word fix in History, Home's local day, and the first [Android app](../android/README.md), without sync.
 [To do](#to-do) says what is left.
 
 Where to look:
@@ -504,11 +504,16 @@ The Android app does two jobs. Notes come first: you speak, the phone turns it i
 
 ### First version: a record widget
 
-The first Android version is a home screen widget you tap to record a note, plus a simple list of notes.
+The first Android version is a home screen widget you tap to record, plus a simple list of what you recorded.
+It is built, in [`android/`](../android/README.md), but has not been tried on a real phone yet.
+The syncing in step 3 is still missing: until then a recording is only on the phone that made it.
+
+A recording can be a few seconds or more than an hour long.
+It is a transcription until you say that it is a note, while you talk or later; its length never decides that.
 
 1. Tap the widget. Recording starts without opening the app, and the widget and a notification show the time.
 2. Tap again to stop. The sound is saved at once, so nothing is lost if the phone is slow or offline.
-3. The phone turns it into text in the background, and the note syncs to the PC.
+3. The phone turns it into text in the background, and the recording's text syncs to the PC.
 
 Tapping a widget is one of the cases where [Android lets an app start the microphone from the background](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start). Open the app once first to allow the microphone and notifications. Check on the real phone that recording carries on with the screen off.
 
@@ -775,7 +780,8 @@ This order comes from reading the code on December 28, 2026. The later steps may
 - [ ] Show in History which notes an assistant saved ("Saved by Claude"): the name is stored, but the badge is not built
 - [ ] Offer Codex in WSL on the Assistants page: its setup text is for Windows only, while Claude Code has one for WSL
 - [ ] Build two-way note syncing: [the design](NOTE-SYNC.md) splits it into 9 pull requests, and the Android app follows
-- [ ] Time both speech models on the real phone, then build the Android app for notes, starting with the record widget
+- [x] Build the first Android app for notes: the record widget, text made on the phone, and the list
+- [ ] Time the speech models on the real phone, pick the default one, and go through the widget's checks there
 - [ ] Run the Windows trial of all-day recording on the owner's PC
 - [ ] Try Earshot's notetaker on one real call
 - [ ] Decide which settings can differ per app
@@ -790,7 +796,7 @@ Paths are from the repository root. Check them against the code, because it move
 - **Assistant connection:** `crates/scribe-core/src/assistants` answers, `crates/scribe-mcp` is the program an assistant starts, and `native/src/pages/assistants` is the page. `integrations/mcp-server` is an older, separate server that only reports dictation status.
 - **Screens:** `native` is the Windows app that ships. `docs/PARITY.md` must be updated with any new feature.
 - **Earshot:** [n8watkins/earshot](https://github.com/n8watkins/earshot). `public/recorder.js` records the computer, `src/notes.js` writes call notes, and `src/attendee.js` runs the notetaker.
-- **Android app:** a new project. Nothing exists yet.
+- **Android app:** `android/`, a Kotlin project of its own; its README says how it is built.
 
 ## Risks and open questions
 

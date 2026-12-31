@@ -503,7 +503,8 @@ impl Listener {
 
         let before = hearing.taken;
         hearing.taken += samples.len() as u64;
-        if samples.iter().all(|s| s.abs() <= DIGITAL_SILENCE) {
+        let silent = samples.iter().all(|s| s.abs() <= DIGITAL_SILENCE);
+        if silent && !self.input.silence_is_real() {
             hearing.silent_from.get_or_insert(before);
         } else {
             hearing.silent_from = None;

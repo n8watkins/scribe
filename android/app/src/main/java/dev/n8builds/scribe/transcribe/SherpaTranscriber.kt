@@ -10,6 +10,7 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import dev.n8builds.scribe.audio.SAMPLE_RATE
+import dev.n8builds.scribe.audio.Sound
 import dev.n8builds.scribe.models.Role
 import dev.n8builds.scribe.models.SpeechModel
 import java.io.File
@@ -61,18 +62,18 @@ private fun smallMemorySettings(folder: File): File =
 private class OfflineTranscriber(config: OfflineModelConfig) : Transcriber {
     private val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig(modelConfig = config))
 
-    override fun transcribe(samples: FloatArray): String {
-        val sound = raiseQuiet(samples)
-        return pieces(sound).map { piece ->
+    override fun transcribe(sound: Sound, from: Int, onPart: (text: String?, to: Int) -> Unit) {
+        val raised = raiseQuiet(sound)
+        for (piece in pieces(raised, from)) {
             val stream = recognizer.createStream()
             try {
-                stream.acceptWaveform(sound.copyOfRange(piece.first, piece.last + 1), SAMPLE_RATE)
+                stream.acceptWaveform(raised.read(piece.first, piece.length), SAMPLE_RATE)
                 recognizer.decode(stream)
-                recognizer.getResult(stream).text.trim()
+                onPart(recognizer.getResult(stream).text, piece.last + 1)
             } finally {
                 stream.release()
             }
-        }.filter(String::isNotEmpty).joinToString(" ")
+        }
     }
 
     override fun close() = recognizer.release()
@@ -82,15 +83,20 @@ private class OfflineTranscriber(config: OfflineModelConfig) : Transcriber {
 private class StreamingTranscriber(config: OnlineModelConfig) : Transcriber {
     private val recognizer = OnlineRecognizer(config = OnlineRecognizerConfig(modelConfig = config, enableEndpoint = false))
 
-    override fun transcribe(samples: FloatArray): String {
+    override fun transcribe(sound: Sound, from: Int, onPart: (text: String?, to: Int) -> Unit) {
+        val raised = raiseQuiet(sound)
         val stream = recognizer.createStream()
         try {
-            stream.acceptWaveform(raiseQuiet(samples), SAMPLE_RATE)
+            for (piece in pieces(raised, from)) {
+                stream.acceptWaveform(raised.read(piece.first, piece.length), SAMPLE_RATE)
+                while (recognizer.isReady(stream)) recognizer.decode(stream)
+                onPart(null, piece.last + 1)
+            }
             // The model looks ahead a little; without this silence it drops the last word.
             stream.acceptWaveform(FloatArray(SAMPLE_RATE * 2 / 3), SAMPLE_RATE)
             stream.inputFinished()
             while (recognizer.isReady(stream)) recognizer.decode(stream)
-            return recognizer.getResult(stream).text.trim()
+            onPart(recognizer.getResult(stream).text, raised.size)
         } finally {
             stream.release()
         }

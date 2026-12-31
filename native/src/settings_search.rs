@@ -523,8 +523,7 @@ mod tests {
         match page {
             Home => &["ui/pages/home.slint"],
             History => &["ui/pages/history.slint"],
-            // Its file goes here with the page (`nav::unfinished`).
-            Timeline => &[],
+            Timeline => &["ui/pages/timeline.slint"],
             Stats => &["ui/pages/stats.slint"],
             TranscribeFile => &["ui/pages/transcribe.slint"],
             Dictation => &["ui/pages/dictation_page.slint"],

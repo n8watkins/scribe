@@ -25,6 +25,13 @@ pub trait Input: Send {
     fn muted(&self) -> Option<bool> {
         None
     }
+
+    /// Whether digital silence is what there really was to hear. A microphone
+    /// is never that quiet, so from one it means that it is muted, and the
+    /// listener reports a gap. A program that plays nothing is.
+    fn silence_is_real(&self) -> bool {
+        false
+    }
 }
 
 /// An open input. Dropping `stream` closes it.

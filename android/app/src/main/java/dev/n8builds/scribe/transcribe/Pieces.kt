@@ -1,6 +1,7 @@
 package dev.n8builds.scribe.transcribe
 
 import dev.n8builds.scribe.audio.SAMPLE_RATE
+import dev.n8builds.scribe.audio.Sound
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -17,29 +18,30 @@ private const val MOST_GAIN = 20f
 /**
  * Cuts sound into pieces of at most [LONGEST_PIECE_SECONDS], each cut in the middle of the quietest 0.3 seconds
  * between 10 and 20 seconds into the piece, so that a cut falls in a pause and not in a word. The pieces
- * together are exactly the sound that came in.
+ * together are exactly the sound that came in, without its first [from] samples.
  */
-fun pieces(samples: FloatArray): List<IntRange> {
+fun pieces(sound: Sound, from: Int = 0): Sequence<IntRange> = sequence {
     val longest = LONGEST_PIECE_SECONDS * SAMPLE_RATE
-    val pieces = mutableListOf<IntRange>()
-    var start = 0
-    while (samples.size - start > longest) {
-        val cut = quietest(samples, start + SHORTEST_PIECE_SECONDS * SAMPLE_RATE, start + longest)
-        pieces += start until cut
+    val shortest = SHORTEST_PIECE_SECONDS * SAMPLE_RATE
+    var start = from
+    while (sound.size - start > longest) {
+        val cut = start + shortest + quietest(sound.read(start + shortest, longest - shortest))
+        yield(start until cut)
         start = cut
     }
-    if (start < samples.size) pieces += start until samples.size
-    return pieces
+    if (start < sound.size) yield(start until sound.size)
 }
 
-/** The middle of the quietest [PAUSE_SAMPLES] between [from] and [until]. */
-private fun quietest(samples: FloatArray, from: Int, until: Int): Int {
+internal val IntRange.length: Int get() = last - first + 1
+
+/** The middle of the quietest [PAUSE_SAMPLES] in [samples]. */
+private fun quietest(samples: FloatArray): Int {
     var energy = 0.0
-    for (i in from until from + PAUSE_SAMPLES) energy += samples[i] * samples[i]
+    for (i in 0 until PAUSE_SAMPLES) energy += samples[i] * samples[i]
     var best = energy
-    var bestAt = from
-    var at = from
-    while (at + STEP_SAMPLES + PAUSE_SAMPLES <= until) {
+    var bestAt = 0
+    var at = 0
+    while (at + STEP_SAMPLES + PAUSE_SAMPLES <= samples.size) {
         for (i in at until at + STEP_SAMPLES) energy -= samples[i] * samples[i]
         for (i in at + PAUSE_SAMPLES until at + PAUSE_SAMPLES + STEP_SAMPLES) energy += samples[i] * samples[i]
         at += STEP_SAMPLES
@@ -55,9 +57,17 @@ private fun quietest(samples: FloatArray, from: Int, until: Int): Int {
  * Raises a quiet recording. Parakeet can return nothing at all for quiet sound
  * (https://github.com/k2-fsa/sherpa-onnx/issues/4024), which would look like a bad model.
  */
-fun raiseQuiet(samples: FloatArray): FloatArray {
-    val peak = samples.maxOfOrNull { abs(it) } ?: 0f
-    if (peak == 0f || peak >= QUIET_PEAK) return samples
+fun raiseQuiet(sound: Sound): Sound {
+    val step = SAMPLE_RATE * 10
+    var peak = 0f
+    for (from in 0 until sound.size step step) {
+        for (sample in sound.read(from, min(step, sound.size - from))) peak = maxOf(peak, abs(sample))
+    }
+    if (peak == 0f || peak >= QUIET_PEAK) return sound
     val gain = min(QUIET_PEAK / peak, MOST_GAIN)
-    return FloatArray(samples.size) { samples[it] * gain }
+    return object : Sound {
+        override val size: Int get() = sound.size
+        override fun read(from: Int, count: Int): FloatArray =
+            sound.read(from, count).also { for (i in it.indices) it[i] *= gain }
+    }
 }

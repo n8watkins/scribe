@@ -1,6 +1,8 @@
 package dev.n8builds.scribe.speedtest
 
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -12,6 +14,7 @@ import dev.n8builds.scribe.audio.Clip
 import dev.n8builds.scribe.audio.Recording
 import dev.n8builds.scribe.models.SPEECH_MODELS
 import dev.n8builds.scribe.models.SpeechModel
+import dev.n8builds.scribe.ui.ScribeTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -38,8 +41,11 @@ class SpeedTestScreenTest {
     private val pressed = mutableListOf<String>()
 
     private fun show(state: SpeedTestState, picture: String) {
-        compose.setContent { MaterialTheme { SpeedTestScreen(state, Presses(pressed)) } }
-        compose.onRoot().captureRoboImage("build/screenshots/$picture.png")
+        var dark by mutableStateOf(true)
+        compose.setContent { ScribeTheme(dark) { SpeedTestScreen(state, Presses(pressed)) {} } }
+        compose.onRoot().captureRoboImage("build/screenshots/speed-test-$picture-dark.png")
+        dark = false
+        compose.onRoot().captureRoboImage("build/screenshots/speed-test-$picture-light.png")
     }
 
     @Test

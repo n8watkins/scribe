@@ -12,8 +12,10 @@ import android.os.Process
 import android.os.RemoteException
 import android.util.Log
 import dev.n8builds.scribe.ScribeApp
+import dev.n8builds.scribe.audio.Samples
 import dev.n8builds.scribe.models.SPEECH_MODELS
 import dev.n8builds.scribe.transcribe.openTranscriber
+import dev.n8builds.scribe.transcribe.transcribe
 import kotlin.concurrent.thread
 
 /**
@@ -50,7 +52,7 @@ class EngineService : Service() {
     private fun measure(modelId: String, clipId: String, reply: Messenger): Measurement {
         val app = application as ScribeApp
         val model = SPEECH_MODELS.single { it.id == modelId }
-        val samples = app.clips.samples(clipId)
+        val samples = Samples(app.clips.samples(clipId))
         val memory = OwnMemoryWatch()
         try {
             reply.tell(LOADING)

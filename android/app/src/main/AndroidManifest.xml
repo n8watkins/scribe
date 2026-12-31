@@ -11,11 +11,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Writing notes down and downloading a model go on when the app is closed and the screen is off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <uses-feature
         android:name="android.hardware.microphone"
         android:required="true" />
 
-    <!-- No backup: recordings must not end up in a Google account, and the models can be downloaded again. -->
+    <!-- No backup: notes and recordings must not end up in a Google account, and the models can be downloaded again. -->
     <application
         android:name=".ScribeApp"
         android:allowBackup="false"
@@ -39,12 +43,30 @@
             </intent-filter>
         </activity>
 
-        <service
-            android:name=".audio.RecorderService"
+        <!-- The home screen widget. Android sends it only the system's own broadcasts. -->
+        <receiver
+            android:name=".widget.RecordWidget"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/record_widget" />
+        </receiver>
 
-        <!-- A process of its own, which lives for one run (see EngineService). -->
+        <!-- Why one service has both types: see ScribeService. -->
+        <service
+            android:name=".ScribeService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|dataSync" />
+
+        <!-- Two processes of their own, for as long as a speech model is needed (see the two classes). -->
+        <service
+            android:name=".transcribe.WriterService"
+            android:exported="false"
+            android:process=":writer" />
         <service
             android:name=".speedtest.EngineService"
             android:exported="false"

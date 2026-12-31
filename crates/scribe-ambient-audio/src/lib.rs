@@ -14,11 +14,16 @@
 //! - [`recover`] finds what a crash left behind, before listening starts.
 //! - [`read_phrase`] gives a phrase's sound back, for the speech engine or to
 //!   play, and [`export_wav`] joins phrases.
+//! - [`Call`] records both sides of a PC call: two listeners with one clock,
+//!   for the microphone and [`call_sound`]. The design is in `docs/CALLS.md`.
 
+mod call;
+pub mod call_sound;
 mod cutter;
 mod detector;
 mod disk;
 mod export;
+mod filler;
 mod input;
 mod listener;
 pub mod microphone;
@@ -29,10 +34,12 @@ mod resample;
 mod service;
 mod time;
 
+pub use call::{recover_call, side_folder, Agreed, Call, Side, Sides, Track};
 pub use cutter::{Cut, Cutter, Ended, Rules, Why};
 pub use detector::{Detector, ModelError, Scorer, WINDOW};
 pub use disk::{Disk, DiskFile, RealDisk, Space};
 pub use export::{export_wav, Exported, Part, LONGEST_SILENCE};
+pub use filler::Filler;
 pub use input::{Input, InputError, OpenInput, Sink};
 pub use listener::{Event, Gap, Listener, Reason, State};
 pub use opus_file::{read_phrase, For, Sound};

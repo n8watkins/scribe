@@ -268,6 +268,11 @@ mod tests {
         }
     }
 
+    /// Long enough for a thread that does answer, on the busiest machine.
+    const PLENTY: Duration = Duration::from_secs(60);
+    /// For a thread that hangs: the wait is meant to run out.
+    const SHORT: Duration = Duration::from_millis(300);
+
     fn service(hangs: Option<Receiver<()>>) -> (Service, tempfile::TempDir) {
         let folder = tempfile::tempdir().unwrap();
         let listener = Listener::new(
@@ -280,17 +285,19 @@ mod tests {
             None,
         );
         let mut service = Service::spawn(listener, |_| {}).unwrap();
-        service.patience = Duration::from_millis(300);
+        service.patience = PLENTY;
         (service, folder)
     }
 
     #[test]
     fn a_driver_that_hangs_is_noticed_and_holds_nobody_up() {
         let (let_go, hangs) = bounded(0);
-        let (service, _folder) = service(Some(hangs));
+        let (mut service, _folder) = service(Some(hangs));
         assert_eq!(service.start(), Ok(()));
         assert_eq!(service.check(), Ok(()));
+        service.patience = SHORT;
         assert_eq!(service.stop(Reason::Paused), Err(ServiceError::Stuck));
+        service.patience = PLENTY;
         assert_eq!(service.check(), Err(ServiceError::Stuck));
         // It is let go after all: the thread catches up, and is closed.
         drop(let_go);
@@ -303,8 +310,9 @@ mod tests {
     #[test]
     fn dropping_a_service_that_hangs_comes_back() {
         let (_let_go, hangs) = bounded(0);
-        let (service, _folder) = service(Some(hangs));
+        let (mut service, _folder) = service(Some(hangs));
         assert_eq!(service.start(), Ok(()));
+        service.patience = SHORT;
         drop(service);
     }
 

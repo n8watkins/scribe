@@ -50,22 +50,76 @@ class WavWriter(file: File) : Closeable {
     override fun close() {
         out.use { save() }
     }
+}
 
-    private fun header(dataBytes: Long): ByteArray =
-        ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray())
-            putInt((dataBytes + HEADER_BYTES - 8).toInt())
-            put("WAVEfmt ".toByteArray())
-            putInt(16)
-            putShort(1) // PCM
-            putShort(1) // one channel
-            putInt(SAMPLE_RATE)
-            putInt(SAMPLE_RATE * 2)
-            putShort(2)
-            putShort(16)
-            put("data".toByteArray())
-            putInt(dataBytes.toInt())
-        }.array()
+private fun header(dataBytes: Long): ByteArray =
+    ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("RIFF".toByteArray())
+        putInt((dataBytes + HEADER_BYTES - 8).toInt())
+        put("WAVEfmt ".toByteArray())
+        putInt(16)
+        putShort(1) // PCM
+        putShort(1) // one channel
+        putInt(SAMPLE_RATE)
+        putInt(SAMPLE_RATE * 2)
+        putShort(2)
+        putShort(16)
+        put("data".toByteArray())
+        putInt(dataBytes.toInt())
+    }.array()
+
+/**
+ * Makes a file whose [WavWriter] was cut off a normal one, which any player opens. Returns how many seconds of
+ * sound it has, 0 when it has none.
+ */
+fun mendWav(file: File): Double {
+    val dataBytes = (file.length() - HEADER_BYTES).coerceAtLeast(0) / 2 * 2
+    if (dataBytes == 0L) return 0.0
+    RandomAccessFile(file, "rw").use {
+        it.write(header(dataBytes))
+        it.channel.force(false)
+    }
+    return dataBytes / 2.0 / SAMPLE_RATE
+}
+
+/** Sound of any length, read in parts, so that an hour of it never has to fit in memory. Samples are from -1 to 1. */
+interface Sound {
+    val size: Int
+    fun read(from: Int, count: Int): FloatArray
+}
+
+class Samples(private val all: FloatArray) : Sound {
+    override val size: Int get() = all.size
+    override fun read(from: Int, count: Int): FloatArray = all.copyOfRange(from, from + count)
+}
+
+/** A file of [WavWriter]'s, finished or not. */
+class WavSound(file: File) : Sound, Closeable {
+    private val input = RandomAccessFile(file, "r")
+
+    override val size: Int = ((input.length() - HEADER_BYTES) / 2).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+
+    init {
+        // All of the header but its two sizes, which a cut-off file has not brought up to date.
+        val expected = header(0)
+        val start = ByteArray(HEADER_BYTES)
+        val ours = input.length() >= HEADER_BYTES && input.read(start) == HEADER_BYTES &&
+            start.indices.all { it in 4..7 || it in 40..43 || start[it] == expected[it] }
+        if (!ours) {
+            input.close()
+            throw IOException("Not a recording of Scribe's")
+        }
+    }
+
+    override fun read(from: Int, count: Int): FloatArray {
+        val bytes = ByteArray(count * 2)
+        input.seek(HEADER_BYTES + from * 2L)
+        input.readFully(bytes)
+        val samples = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        return FloatArray(count) { samples[it] / 32768f }
+    }
+
+    override fun close() = input.close()
 }
 
 /**

@@ -3,7 +3,7 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LIMITS } from "../src/mcp";
 import { apply, setKeepDays } from "../src/store";
-import { ask, Browser, call, DAY, db, emptyHub, message, note, ORIGIN, PASSWORD, playInternet, run, signedIn, type App } from "./helpers";
+import { ask, Browser, call, DAY, db, Device, emptyHub, message, note, ORIGIN, PASSWORD, playInternet, run, signedIn, type App } from "./helpers";
 
 const at = (day: string, time: string) => Date.parse(`${day}T${time}:00Z`);
 const NOTES = [
@@ -88,6 +88,26 @@ describe("search_notes and list_recent", () => {
     expect(texts((await tool("list_recent", { from: "2026-12-01", to: "2026-12-01" })).value)).toEqual([NOTES[2]!.text, NOTES[1]!.text]);
   });
 
+  it("take the page's filters", async () => {
+    await apply(db, [note("tx_5", `The canoe is not yours. ${"More. ".repeat(200)}`, { made: at("2026-12-03", "08:00") })], (await Device.add("Desk", app)).key, Date.now());
+    const search = async (args: object) => (await tool("search_notes", { words: "canoe", ...args })).value.entries.map(({ id }: { id: string }) => id);
+    expect(await search({})).toEqual(["tx_5", "tx_4", "tx_1"]);
+    expect(await search({ order: "oldest" })).toEqual(["tx_1", "tx_4", "tx_5"]);
+    expect(await search({ words: "canoe is yours", exact: true })).toEqual(["tx_4"]);
+    expect(await search({ without: "kim sam" })).toEqual(["tx_5"]);
+    expect(await search({ length: "long" })).toEqual(["tx_5"]);
+    expect(await search({ length: "short", order: "oldest" })).toEqual(["tx_1", "tx_4"]);
+  });
+
+  it("know devices by the names they show", async () => {
+    const desk = await Device.add("Desk", app);
+    desk.write("tx_5", "A canoe on the desk.");
+    await desk.sync();
+    const { value } = await tool("search_notes", { words: "canoe", device: " desk" });
+    expect(value.entries).toMatchObject([{ id: "tx_5", device: "Desk" }]);
+    expect((await tool("search_notes", { words: "canoe", device: "Phone" })).value.error).toEqual({ code: "bad_input", message: "No device has that name. There are: Desk." });
+  });
+
   it("go on with a cursor, and only with the same question", async () => {
     const first = await tool("list_recent", { limit: 3 });
     const { next_cursor: cursor } = first.value;
@@ -100,6 +120,12 @@ describe("search_notes and list_recent", () => {
       expect(value.error).toEqual({ code: "bad_cursor", message: "That page is no longer available. Search again." });
     }
     expect((await tool("search_notes", { words: "canoe", cursor })).value.error.code).toBe("bad_cursor");
+
+    const { next_cursor } = (await tool("search_notes", { words: "canoe", limit: 1 })).value;
+    expect(texts((await tool("search_notes", { words: "canoe", limit: 1, cursor: next_cursor })).value)).toEqual([NOTES[0]!.text]);
+    for (const other of [{ exact: true }, { without: "milk" }, { length: "short" }, { order: "oldest" }]) {
+      expect((await tool("search_notes", { words: "canoe", limit: 1, cursor: next_cursor, ...other })).value.error?.code, JSON.stringify(other)).toBe("bad_cursor");
+    }
   });
 
   it("don't bring back what was deleted between two pages, or is past the age limit", async () => {
