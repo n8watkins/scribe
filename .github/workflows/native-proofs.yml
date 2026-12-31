@@ -203,7 +203,7 @@ jobs:
       # The job that saves the Windows cache: on main it also builds the
       # release profile (the last step), so the one cache holds both.
       - id: rust-cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: native
           workspaces: native
@@ -344,7 +344,7 @@ jobs:
       # repository's source (the shell, the engine and the desktop pieces)
       # compile on every run whatever the cache holds: a fresh checkout makes
       # their files newer than any cached build.
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: ${{ needs.changes.outputs.quick == 'true' && 'native-fast' || 'native' }}
           workspaces: native
@@ -407,7 +407,7 @@ jobs:
 
       # The Linux cache of the native workspace: only this job compiles it
       # on Linux, and it saves on main.
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: native
           workspaces: native
@@ -657,7 +657,7 @@ jobs:
           echo "CARGO_PROFILE_RELEASE_LTO=off" >> "$GITHUB_ENV"
           echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: ${{ needs.changes.outputs.quick == 'true' && 'native-fast' || 'native' }}
           workspaces: native
