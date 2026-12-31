@@ -9,7 +9,9 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::ListeningController;
 use super::engine::{Change, RoomState};
-use super::model::{ListeningModel, delete_confirm, keep_days, keep_row, key_cap};
+use super::model::{
+    ListeningModel, delete_confirm, history_choice, history_row, keep_days, keep_row, key_cap,
+};
 use crate::pages::history::show::PageShell;
 use crate::ui::{ListeningData, ScribeWindow};
 
@@ -44,6 +46,7 @@ pub fn show(ui: &ScribeWindow, model: &ListeningModel) {
     data.set_open_sound(model.settings.open_sound);
     data.set_saves_audio(model.settings.saves_audio);
     data.set_keep(keep_row(model.settings.keep_days));
+    data.set_history(history_row(model.settings.history_deletes));
     data.set_deleting(model.deleting);
     data.set_error(model.error.as_deref().unwrap_or_default().into());
     data.set_key(key_cap(&model.settings.key).into());
@@ -131,6 +134,9 @@ pub fn bind(ui: &ScribeWindow, controller: &ListeningController, shell: Rc<dyn P
         }
     };
     data.on_set_away(row(|page, row| page.set(Change::AsksWhenAway(row == 0))));
+    data.on_set_history(row(|page, row| {
+        page.set(Change::HistoryDeletes(history_choice(row)));
+    }));
     data.on_setup_set_keep(row(|page, row| page.setup_keeps(keep_days(row))));
 
     let weak = controller.downgrade();

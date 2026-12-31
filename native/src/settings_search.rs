@@ -230,6 +230,11 @@ pub const INDEX: &[Entry] = &[
         Listening,
         "listening retention forever 30 days timeline",
     ),
+    e(
+        "When I delete in History",
+        Listening,
+        "listening timeline copy too also ask never always",
+    ),
     t(
         "Delete all listening data",
         Listening,
@@ -719,7 +724,7 @@ mod tests {
     #[test]
     fn a_test_copy_finds_the_settings_of_listening() {
         let names = setting_names(Listening);
-        assert!(names.len() >= 9, "only {names:?} were read");
+        assert!(names.len() >= 10, "only {names:?} were read");
         for name in names {
             assert!(
                 search_with_unfinished(&name, false)

@@ -226,7 +226,7 @@ If that fails, History's delete stands and you are told that the Timeline still 
 Only the entry's own copy goes: a conversation stays, also when the deleted note was made from it.
 **Clear all**, the deletes on Your data and undoing a note that an assistant saved leave the Timeline alone too.
 (Built in the native app and hidden until the rest of all-day listening is in.
-The setting is `deleteFromTimelineToo`; its place is the Listening page.)
+The setting is `deleteFromTimelineToo`, on the Listening page.)
 History's own timers never ask and never touch the Timeline, which has its own **Keep** setting.
 
 Crash recovery checks `deletions` first, so an audio file that was locked during a delete is erased, not transcribed again.
@@ -411,7 +411,7 @@ v 14:02-14:31  "so the article idea is"        29 min   [Write it up]
 **First-time setup** has four short steps: what listening does, the notice about other people, what is kept, and a room test. The test asks you to speak from the farthest seat you use and shows the text it heard.
 
 The page and the setup are built and hidden, like the Timeline: only a test copy shows them.
-The three rows about deleting in History, Claude and offers to act are not on the page yet.
+The two rows about Claude and offers to act are not on the page yet.
 
 The tray menu gains, above dictation's own items:
 

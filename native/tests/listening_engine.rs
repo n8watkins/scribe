@@ -16,7 +16,8 @@ use scribe_native::{
     engine,
     host::{NativeHost, NoWindow},
     pages::listening::engine::{
-        Change, CoreListening, ListeningEngine, ListeningSettings, Now, Setup, Speech,
+        Change, CoreListening, DeleteFromTimelineToo, ListeningEngine, ListeningSettings, Now,
+        Setup, Speech,
     },
     shutdown::EngineShutdown,
     state::ShellState,
@@ -45,6 +46,7 @@ fn the_page_runs_on_the_real_engine() {
     assert!(first.starts_with_scribe && first.asks_when_away);
     assert!(first.shows_mark && first.open_sound && first.saves_audio);
     assert_eq!((first.mic_id, first.keep_days), (None, None));
+    assert_eq!(first.history_deletes, DeleteFromTimelineToo::Ask);
     // Its key is given only in a Scribe that shows these pages
     // (`hotkeys::give_new_keys`).
     assert_eq!(first.key, "");
@@ -63,6 +65,8 @@ fn the_page_runs_on_the_real_engine() {
         Change::SavesAudio(false),
         Change::KeepDays(Some(30)),
         Change::KeepDays(None),
+        Change::HistoryDeletes(DeleteFromTimelineToo::Always),
+        Change::HistoryDeletes(DeleteFromTimelineToo::Never),
     ] {
         expected.apply(&change);
         assert_eq!(page.save(&change).unwrap(), expected, "{change:?}");

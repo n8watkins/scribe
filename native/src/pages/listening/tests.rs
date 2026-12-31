@@ -11,11 +11,13 @@ use scribe_core::settings::AppSettings;
 
 use super::ListeningController;
 use super::engine::{
-    Away, Change, ListeningEngine, Main, Mark, Now, Problem, RoomState, Shown, Silence, Speech,
-    Status, Turned,
+    Away, Change, DeleteFromTimelineToo, ListeningEngine, Main, Mark, Now, Problem, RoomState,
+    Shown, Silence, Speech, Status, Turned,
 };
 use super::fixtures::{FixtureListening, HEARD, LIST_FAILURE, READ_FAILURE, SCENES, room_named};
-use super::model::{ListeningModel, Step, keep_days, keep_row, key_cap};
+use super::model::{
+    ListeningModel, Step, history_choice, history_row, keep_days, keep_row, key_cap,
+};
 use crate::pages::history::outstanding::Outstanding;
 
 fn page(scene: &str) -> (Arc<FixtureListening>, ListeningController) {
@@ -95,6 +97,10 @@ fn each_setting_is_saved_under_its_own_name() {
         (Change::SavesAudio(false), "set listeningSavesAudio=false"),
         (Change::KeepDays(Some(30)), "set listeningKeepDays=30"),
         (Change::KeepDays(None), "set listeningKeepDays=null"),
+        (
+            Change::HistoryDeletes(DeleteFromTimelineToo::Always),
+            "set deleteFromTimelineToo=\"always\"",
+        ),
     ] {
         page.set(change.clone());
         page.wait_idle();
@@ -623,6 +629,13 @@ fn the_words_of_keys_and_rows() {
     assert_eq!(key_cap(""), "");
     for days in [None, Some(30)] {
         assert_eq!(keep_days(keep_row(days)), days);
+    }
+    for (row, choice) in [
+        (0, DeleteFromTimelineToo::Ask),
+        (1, DeleteFromTimelineToo::Never),
+        (2, DeleteFromTimelineToo::Always),
+    ] {
+        assert_eq!((history_row(choice), history_choice(row)), (row, choice));
     }
     let engine = FixtureListening::new(None);
     engine.set_scene("on");

@@ -8,8 +8,8 @@
 use scribe_core::error::CommandError;
 
 use super::engine::{
-    Change, ListeningSettings, Main, Mark, Mic, Now, RoomState, SHORT_KEEP, Setup, Speech, Status,
-    Turned,
+    Change, DeleteFromTimelineToo, ListeningSettings, Main, Mark, Mic, Now, RoomState, SHORT_KEEP,
+    Setup, Speech, Status, Turned,
 };
 use crate::pages::history::model::Confirm;
 pub use crate::pages::microphone::model::error_text;
@@ -30,6 +30,24 @@ pub fn keep_row(days: Option<u16>) -> i32 {
 
 pub fn keep_days(row: i32) -> Option<u16> {
     (row == 1).then_some(SHORT_KEEP)
+}
+
+/// The rows of "When I delete in History", in the order shown.
+const HISTORY_ROWS: [DeleteFromTimelineToo; 3] = [
+    DeleteFromTimelineToo::Ask,
+    DeleteFromTimelineToo::Never,
+    DeleteFromTimelineToo::Always,
+];
+
+pub fn history_row(choice: DeleteFromTimelineToo) -> i32 {
+    let row = HISTORY_ROWS.iter().position(|row| *row == choice);
+    row.and_then(|row| i32::try_from(row).ok()).unwrap_or(0)
+}
+
+pub fn history_choice(row: i32) -> DeleteFromTimelineToo {
+    let row = usize::try_from(row).ok();
+    row.and_then(|row| HISTORY_ROWS.get(row).copied())
+        .unwrap_or_default()
 }
 
 /// What the user pressed, until the engine follows.
@@ -196,6 +214,7 @@ impl ListeningModel {
             Change::OpenSound(_) => Change::OpenSound(self.settings.open_sound),
             Change::SavesAudio(_) => Change::SavesAudio(self.settings.saves_audio),
             Change::KeepDays(_) => Change::KeepDays(self.settings.keep_days),
+            Change::HistoryDeletes(_) => Change::HistoryDeletes(self.settings.history_deletes),
         };
         if undo == change {
             return None;

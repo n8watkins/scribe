@@ -63,12 +63,13 @@ $LS_MARK = "Show the listening mark"
 $LS_SOUND = "Sound when the microphone opens"
 $LS_AUDIO = "Save audio"
 $LS_KEEP = "Keep text and audio"
+$LS_HISTORY = "When I delete in History"
 $LS_DELETE = "Delete all"
 $LS_AGREE = "Everyone I record will know and agree first"
 $LS_STEPS = @("Listen all day, step 1 of 4", "Other people, step 2 of 4", "What is kept, step 3 of 4", "Room test, step 4 of 4")
 $LS_SAY = "Listening. Say a sentence."
 $LS_HEARD = "The kettle is on and the window is still open."
-$LS_TAB_ORDER = @($LS_ON, $LS_START, "Microphone", $LS_AWAY, $LS_MARK, $LS_SOUND, $LS_AUDIO, $LS_KEEP, $LS_DELETE)
+$LS_TAB_ORDER = @($LS_ON, $LS_START, "Microphone", $LS_AWAY, $LS_MARK, $LS_SOUND, $LS_AUDIO, $LS_KEEP, $LS_HISTORY, $LS_DELETE)
 # The memory ceilings, in MB of private working set, as the Timeline's.
 $LS_MEMORY_OPEN_MB = 20
 $LS_MEMORY_CLOSED_MB = 8
@@ -171,12 +172,12 @@ function Run-Proofs {
     $listeningTop = (Rect-Of (Entry $h "Listening")).y
     $modelsTop = (Rect-Of (Entry $h "Models & language")).y
     $switches = "$(Ticked $h $LS_ON), $(Ticked $h $LS_START), $(Ticked $h $LS_MARK), $(Ticked $h $LS_SOUND), $(Ticked $h $LS_AUDIO)"
-    $lists = "$(Chosen $h 'Microphone'), $(Chosen $h $LS_AWAY), $(Chosen $h $LS_KEEP)"
+    $lists = "$(Chosen $h 'Microphone'), $(Chosen $h $LS_AWAY), $(Chosen $h $LS_KEEP), $(Chosen $h $LS_HISTORY)"
     $done = Acts
     Check-All "new" "Before the setup: off, with every setting as it starts out, after Microphone in the sidebar" ([ordered]@{
       "its entry is between Microphone and Models" = @(($microphoneTop -lt $listeningTop -and $listeningTop -lt $modelsTop), "$microphoneTop, $listeningTop, $modelsTop")
       "listening is off, the other four switches on" = @(($switches -eq "Off, On, On, On, On"), $switches)
-      "the lists as they start out" = @(($lists -eq "Same as dictation, Ask, then pause, Forever"), $lists)
+      "the lists as they start out" = @(($lists -eq "Same as dictation, Ask, then pause, Forever, Ask"), $lists)
       "opening it did nothing" = @(($done.Count -eq 0), ($done -join ", "))
     })
   }
@@ -324,8 +325,12 @@ function Run-Proofs {
       Press $row[1]
       $facts["Tab then $($row[1]) on '$($row[0])': $($row[2])"] = @([bool]((Heard-Exactly $row[2] ($n + 1)) -and $at.name -eq $row[0]), (Short $at))
     }
-    $lists = "$(Chosen $h 'Microphone'), $(Chosen $h $LS_AWAY)"
-    $facts["the lists show what was chosen"] = @(($lists -eq "Realtek(R) Audio, Keep listening"), $lists)
+    $n = Call-Count 'set deleteFromTimelineToo="never"'
+    [void](Tab-To $h $LS_HISTORY)
+    Press Down
+    $facts["Down on '$LS_HISTORY' saves it"] = [bool](Heard-Exactly 'set deleteFromTimelineToo="never"' ($n + 1))
+    $lists = "$(Chosen $h 'Microphone'), $(Chosen $h $LS_AWAY), $(Chosen $h $LS_HISTORY)"
+    $facts["the lists show what was chosen"] = @(($lists -eq "Realtek(R) Audio, Keep listening, Never"), $lists)
     Check-All "settings" "Every setting is saved once, by keyboard and by mouse" $facts
   }
 

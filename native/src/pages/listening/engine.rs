@@ -10,6 +10,7 @@ pub use scribe_core::ambient::{
     pages::{Away, Problem, Status, Turned, audio::Reason as Silence},
     shown::{Main, Mark, Shown},
 };
+pub use scribe_core::settings::DeleteFromTimelineToo;
 use scribe_core::{
     ambient::{self, RoomTest},
     core::Core,
@@ -39,6 +40,8 @@ pub struct ListeningSettings {
     pub saves_audio: bool,
     /// For how many days text and audio are kept; none: forever.
     pub keep_days: Option<u16>,
+    /// What a delete in History does to the Timeline's copy.
+    pub history_deletes: DeleteFromTimelineToo,
     /// The key that turns it on and off ("Ctrl+Alt+L"), or "".
     pub key: String,
 }
@@ -54,6 +57,7 @@ impl ListeningSettings {
             open_sound: s.listening_open_sound,
             saves_audio: s.listening_saves_audio,
             keep_days: s.listening_keep_days,
+            history_deletes: s.delete_from_timeline_too,
             key: s.hotkeys.toggle_listening.clone().unwrap_or_default(),
         }
     }
@@ -67,6 +71,7 @@ impl ListeningSettings {
             Change::OpenSound(on) => self.open_sound = *on,
             Change::SavesAudio(on) => self.saves_audio = *on,
             Change::KeepDays(days) => self.keep_days = *days,
+            Change::HistoryDeletes(choice) => self.history_deletes = *choice,
         }
     }
 }
@@ -87,6 +92,7 @@ pub enum Change {
     OpenSound(bool),
     SavesAudio(bool),
     KeepDays(Option<u16>),
+    HistoryDeletes(DeleteFromTimelineToo),
 }
 
 impl Change {
@@ -100,6 +106,7 @@ impl Change {
             Change::OpenSound(_) => "listeningOpenSound",
             Change::SavesAudio(_) => "listeningSavesAudio",
             Change::KeepDays(_) => "listeningKeepDays",
+            Change::HistoryDeletes(_) => "deleteFromTimelineToo",
         }
     }
 
@@ -107,6 +114,7 @@ impl Change {
         match self {
             Change::Mic(id) => id.clone().into(),
             Change::KeepDays(days) => (*days).into(),
+            Change::HistoryDeletes(choice) => serde_json::json!(choice),
             Change::StartsWithScribe(on)
             | Change::AsksWhenAway(on)
             | Change::ShowsMark(on)

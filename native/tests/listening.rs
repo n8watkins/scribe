@@ -231,6 +231,7 @@ fn before_the_setup(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     assert!(is_on(ui, "Sound when the microphone opens"));
     assert!(is_on(ui, "Save audio"));
     assert_eq!(chosen(ui, "Keep text and audio"), "Forever");
+    assert_eq!(chosen(ui, "When I delete in History"), "Ask");
     assert!(usable(ui, "Delete all"));
     assert_eq!(acts(engine), Vec::<String>::new());
 }
@@ -522,6 +523,14 @@ fn what_asks_first(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     pump(main);
     assert_eq!(count(engine, "set listeningKeepDays=30"), 1);
     assert_eq!(chosen(ui, "Keep text and audio"), "30 days");
+
+    // What a later delete in History does erases nothing now.
+    press(ui, Key::Tab);
+    press(ui, Key::DownArrow);
+    pump(main);
+    assert!(!ui.get_dialog_open());
+    assert_eq!(count(engine, "set deleteFromTimelineToo=\"never\""), 1);
+    assert_eq!(chosen(ui, "When I delete in History"), "Never");
 }
 
 fn delete_all(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {

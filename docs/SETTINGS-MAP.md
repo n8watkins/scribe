@@ -265,7 +265,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 
 - Connects to: the delete questions on the native History page (`native/src/pages/history/space.rs`) and the Timeline's store (`crates/scribe-core/src/ambient/copies.rs`).
 - Values: `ask` (the default), `never` and `always`.
-  No page has it yet; its place is the Listening page.
+  It is "When I delete in History" on the Listening page.
   Like everything of all-day listening it does nothing until the pages exist and listening is set up: until then History asks as it always did.
 - `ask`: when the Timeline has a copy of what is deleted, the question shows a box, "Also delete it from the Timeline", which is not ticked.
 - `always`: the copy goes too, and the question says so.

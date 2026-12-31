@@ -39,6 +39,8 @@ export global ListeningData {
     // "Forever", or 30 days.
     in property <[string]> keep-options: ["Forever", "30 days"];
     in-out property <int> keep;
+    // Whether a delete in History goes for the Timeline's copy too.
+    in-out property <int> history;
     in property <bool> deleting;
     // The last thing that failed, with Refresh.
     in property <string> error;
@@ -50,6 +52,7 @@ export global ListeningData {
     callback set-open-sound(bool);
     callback set-saves-audio(bool);
     callback set-keep(int);
+    callback set-history(int);
     callback delete-all();
     callback retry();
     // How listening is doing, asked while the page is open.
@@ -201,6 +204,20 @@ component KeptCard inherits Card {
             enabled: ListeningData.ready;
             selected(index) => {
                 ListeningData.set-keep(index);
+            }
+        }
+    }
+    SettingRow {
+        label: "When I delete in History";
+        compact: root.compact;
+        description: "Also delete it from the Timeline?";
+        DropDown {
+            label: "When I delete in History";
+            options: ["Ask", "Never", "Always"];
+            current <=> ListeningData.history;
+            enabled: ListeningData.ready;
+            selected(index) => {
+                ListeningData.set-history(index);
             }
         }
     }

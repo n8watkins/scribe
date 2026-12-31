@@ -320,8 +320,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub listening_keep_days: Option<u16>,
     /// What becomes of the Timeline's own copy of a dictation or a note that
-    /// the user deletes in History. No page has it yet, and it does nothing
-    /// before all-day listening is set up.
+    /// the user deletes in History. It does nothing before all-day listening
+    /// is set up.
     #[serde(default)]
     pub delete_from_timeline_too: DeleteFromTimelineToo,
     pub hotkeys: HotkeySettings,
