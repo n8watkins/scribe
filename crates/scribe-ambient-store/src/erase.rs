@@ -404,6 +404,8 @@ fn erase_rows(
     }
     write_table_again(conn, "conversations")?;
     if calls_gone {
+        // For the app's name. No test has found a copy left without this, but
+        // SQLite does not promise that there is none.
         write_table_again(conn, "calls")?;
     }
     conn.execute(
