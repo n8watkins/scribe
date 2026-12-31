@@ -24,6 +24,7 @@ use std::time::Duration;
 use scribe_core::{
     ambient::shown::Asking, core::Core, core::CoreCell, events::CoreEvent, settings::AppSettings,
 };
+use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::floating::{self, Floating, phys};
@@ -264,6 +265,14 @@ impl Controller {
             self.hide_window();
             return;
         };
+        if self.shown.is_none()
+            && let Some(window) = self.slint_window()
+        {
+            // A hidden window is not drawn, so Slint still has the last
+            // question's buttons. This ends them: the new ones fade from no
+            // old theme and remember no mouse.
+            window.dispatch_event(WindowEvent::PointerExited);
+        }
         self.write();
         self.place();
         if self.shown != Some(number) {
