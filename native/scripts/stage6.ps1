@@ -78,8 +78,11 @@ $work = Join-Path $env:RUNNER_TEMP ("scribe-native-stage6-" + [guid]::NewGuid().
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
-$PAGES = @("Home", "History", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+$PAGES = @("Home", "History", "Timeline", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
+# The Timeline is still being built: only a test copy started with this
+# shows it (nav.rs, `unfinished`).
+$STAGE6_SWITCH = @("--unfinished-pages")
 $LOG_NAME = "stage6.log"
 $report = [ordered]@{
   machine = [ordered]@{}
@@ -131,6 +134,9 @@ $STAGE6_PAGES = @(
   # levels of each, Copy setup too for the one that waits; Open and Undo of
   # two notes and one Review.
   @{ page = "Assistants"; proof = "assistants"; stops = 19; dialog = "Add assistant"; before = "assistants scene many" }
+  # The Timeline on its closed day: the stops of its own proof's Tab order
+  # (timeline.ps1's $TL_TAB_ORDER). Its dialog has Cancel first.
+  @{ page = "Timeline"; proof = "timeline"; stops = 22; dialog = "Delete last 10 minutes"; before = "timeline scene day" }
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 # The pages this run checks: all, or those -Pages names. A name with no line
@@ -647,7 +653,7 @@ function S6-Mouse-Dialog($h, [string]$s6Page, [string]$s6Opener, $s6O, [string]$
 # ---- the proofs ------------------------------------------------------------------
 function Run-Proofs {
   [S6]::Hook()
-  Start-Shell "stage6"
+  Start-Shell "stage6" "" $STAGE6_SWITCH
   $h = Wait-Window; Start-Sleep -Seconds 3
   Request "size 1120 760"
   [void](Bring-Front $h)
@@ -773,7 +779,7 @@ function Run-Proofs {
   # window's own focus report (`focus-report`, not UI Automation) must say
   # "none" before the keys go. Only Tab keys are judged for loss here.
   S6-Try "K" "lost-keys" "Keys still arrive after Enter into a page with Slint's focus at none, and clicks into two more" {
-    Start-Shell "lost-keys"
+    Start-Shell "lost-keys" "" $STAGE6_SWITCH
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
     [void](Bring-Front $h)
@@ -828,7 +834,7 @@ function Run-Proofs {
   $s6Set = [W]::HighContrast($true); Start-Sleep -Seconds 3
   try {
     Note "High Contrast Black turned on: $([W]::HighContrastOn()) (asked: $s6Set)"
-    Start-Shell "high-contrast"
+    Start-Shell "high-contrast" "" $STAGE6_SWITCH
     $h = Wait-Window; Start-Sleep -Seconds 3
     Request "size 1120 760"
     [void](Bring-Front $h)

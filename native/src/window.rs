@@ -71,7 +71,7 @@ use crate::pages::{
         HistoryController, WeakHistory,
         engine::{CoreHistory, HistoryEngine},
         fixtures::{FixtureHistory, FixturePlayer},
-        model::{Confirm, Zone},
+        model::{Confirm, Tab, Zone},
         outstanding::Outstanding,
         player::{ClipPlayer, SoundPlayer},
         show::{OnConfirm, OnConfirmWith, PageShell},
@@ -104,6 +104,12 @@ use crate::pages::{
         engine::{CoreStats, StatsEngine},
         fixtures::FixtureStats,
     },
+    timeline::{
+        TimelineController,
+        engine::{CoreTimeline, TimelineEngine},
+        fixtures::FixtureTimeline,
+        notices::WindowNotices,
+    },
     transcribe::{
         FileDrag, TranscribeController,
         engine::{CoreTranscribe, TranscribeEngine},
@@ -122,7 +128,7 @@ use crate::pages::{
 };
 use crate::settings_search::{self, Entry};
 use crate::state::ShellState;
-use crate::toasts::{Toasts, engine::CoreToasts};
+use crate::toasts::{Toasts, engine::CoreToasts, model::Action};
 use crate::ui::{
     AssistantsData, CustomColors, DialogSpec, Dictation, FrameSlots, HistoryData, IconName,
     NavEntry, NavGroup, NoteLinks, ScribeWindow, SearchHit, Theme, ThemeName,
@@ -163,7 +169,8 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// Assistants page `assistants <request>`
 /// (`pages::assistants::show::proof_request` lists them); for the Stats
 /// page `stats <request>` (`pages::stats::show::proof_request` lists
-/// them); for the
+/// them); for the Timeline `timeline <request>`
+/// (`pages::timeline::show::proof_request` lists them); for the
 /// Transcribe a file page `transcribe <request>`
 /// (`pages::transcribe::show::proof_request` lists them); `focus-report`
 /// (the window's own focus and page, [`FOCUS_REPORT_FILE`]); for the
@@ -264,6 +271,10 @@ pub const HOME_CALLS_FILE: &str = "home-calls.txt";
 /// Where a proof run's Your data engine ([`FixtureYourData`]) writes each
 /// command it hears.
 pub const YOUR_DATA_CALLS_FILE: &str = "your-data-calls.txt";
+/// Where a proof run's Timeline ([`FixtureTimeline`]) and its player write
+/// each command they get, one per line, in the data folder.
+pub const TIMELINE_CALLS_FILE: &str = "timeline-calls.txt";
+
 /// Where a proof run's Assistants engine ([`FixtureAssistants`]) writes
 /// each command it hears (never a key).
 pub const ASSISTANTS_CALLS_FILE: &str = "assistants-calls.txt";
@@ -519,6 +530,8 @@ type Answer = Box<dyn FnOnce(bool)>;
 
 /// What the History page runs on.
 type HistorySource = (Arc<dyn HistoryEngine>, Arc<dyn ClipPlayer>);
+/// What the Timeline runs on.
+type TimelineSource = (Arc<dyn TimelineEngine>, Arc<dyn ClipPlayer>);
 /// What the Microphone page runs on.
 type MicrophoneSource = (Arc<dyn MicrophoneEngine>, Arc<dyn ClipPlayer>);
 
@@ -632,12 +645,13 @@ struct Inner {
     github_backup_source: RefCell<Option<Arc<dyn GitHubBackupEngine>>>,
     github_backup_fixture: RefCell<Option<Arc<FixtureGitHubBackup>>>,
     github_backup_network: Arc<Network>,
-    /// The deletes confirmed on History and Your data and the undos on
-    /// Assistants, which go on when the page or the window closes and which
-    /// the quit waits for.
+    /// The deletes confirmed on History, Your data and the Timeline and the
+    /// undos on Assistants, which go on when the page or the window closes
+    /// and which the quit waits for.
     history_deletes: Outstanding,
     your_data_deletes: Outstanding,
     assistants_deletes: Outstanding,
+    timeline_deletes: Outstanding,
     github_backup_zone: Cell<Option<chrono::FixedOffset>>,
     /// The same four for the Models and language page (`pages::models`).
     models: RefCell<Option<ModelsController>>,
@@ -677,6 +691,14 @@ struct Inner {
     assistants_source: RefCell<Option<Arc<dyn AssistantsEngine>>>,
     assistants_fixture: RefCell<Option<Arc<FixtureAssistants>>>,
     assistants_zone: Cell<Zone>,
+    /// The same for the Timeline (`pages::timeline`), which hears no engine
+    /// event: the timer it looks for news with while it is open, and its
+    /// notices, which outlive it.
+    timeline: RefCell<Option<(TimelineController, slint::Timer)>>,
+    timeline_source: RefCell<Option<TimelineSource>>,
+    timeline_fixture: RefCell<Option<(Arc<FixtureTimeline>, Arc<FixturePlayer>)>>,
+    timeline_zone: Cell<Zone>,
+    timeline_notices: Arc<WindowNotices>,
     /// The same four for the Stats page (`pages::stats`).
     stats: RefCell<Option<StatsController>>,
     stats_events: Arc<Mutex<Option<WeakStats>>>,
@@ -790,6 +812,7 @@ impl MainWindow {
             github_backup_network: Network::new(),
             your_data_deletes: Outstanding::telling(&history_deletes),
             assistants_deletes: Outstanding::telling(&history_deletes),
+            timeline_deletes: Outstanding::telling(&history_deletes),
             history_deletes,
             github_backup_zone: Cell::new(None),
             models: RefCell::new(None),
@@ -818,6 +841,15 @@ impl MainWindow {
             assistants_source: RefCell::new(None),
             assistants_fixture: RefCell::new(None),
             assistants_zone: Cell::new(Zone::Local),
+            timeline: RefCell::new(None),
+            timeline_source: RefCell::new(None),
+            timeline_fixture: RefCell::new(None),
+            timeline_zone: Cell::new(Zone::Local),
+            timeline_notices: Arc::new(WindowNotices::new(|| {
+                let _ = slint::invoke_from_event_loop(|| {
+                    with_frame(|inner| inner.show_timeline_notices());
+                });
+            })),
             stats: RefCell::new(None),
             stats_events: Arc::default(),
             stats_source: RefCell::new(None),
@@ -1283,15 +1315,26 @@ impl MainWindow {
     /// nothing stays on screen, answering no messages, while the quit waits
     /// and the engine stops. Returns what the quit waits for before the
     /// engine stops (`EngineShutdown::run_after`): the GitHub backup page's
-    /// work, and the deletes confirmed on History and Your data and the
-    /// undos on Assistants, which outlive the page and the window.
+    /// work, and the deletes confirmed on History, Your data and the
+    /// Timeline and the undos on Assistants, which outlive the page and the
+    /// window. Nobody can press Undo any more, so every offer of it ends
+    /// here, and what waited for that end happens.
     pub fn close_for_quit(&self) -> Arc<dyn crate::shutdown::QuitWait> {
         self.inner.destroy();
+        self.inner.timeline_notices.end();
+        for toast in self.inner.toasts.toasts() {
+            if toast.notice.action == Some(Action::Undo) {
+                self.inner.toasts.dismiss(toast.id);
+            }
+        }
         let deletes = (
             Arc::new(self.inner.history_deletes.clone()),
             (
                 Arc::new(self.inner.your_data_deletes.clone()),
-                self.inner.assistants_deletes.clone(),
+                (
+                    Arc::new(self.inner.assistants_deletes.clone()),
+                    self.inner.timeline_deletes.clone(),
+                ),
             ),
         );
         Arc::new((self.inner.github_backup_network.clone(), deletes))
@@ -1399,6 +1442,36 @@ impl MainWindow {
     /// The Assistants page's controller while the page is open.
     pub fn assistants(&self) -> Option<AssistantsController> {
         self.inner.assistants.borrow().clone()
+    }
+
+    /// The Timeline runs on `engine` and `player` from its next opening on
+    /// (a test's), instead of the real engine.
+    pub fn use_timeline(&self, engine: Arc<dyn TimelineEngine>, player: Arc<dyn ClipPlayer>) {
+        *self.inner.timeline_source.borrow_mut() = Some((engine, player));
+    }
+
+    /// The Timeline shows its times in `zone` from its next opening on.
+    pub fn set_timeline_zone(&self, zone: Zone) {
+        self.inner.timeline_zone.set(zone);
+    }
+
+    /// The Timeline's controller while the page is open.
+    pub fn timeline(&self) -> Option<TimelineController> {
+        self.inner.timeline()
+    }
+
+    /// Shows what the Timeline has to say, which waits for the event loop.
+    pub fn show_timeline_notices(&self) {
+        self.inner.show_timeline_notices();
+    }
+
+    /// Opens the Timeline with the question "Delete the last 10 minutes?",
+    /// counted back from `asked`: for the key and the tray
+    /// (`scribe_core::ambient::pages::DELETE_LAST_ROUTE`). While users have
+    /// no Timeline (`nav::unfinished`) it does nothing and says so with
+    /// false.
+    pub fn ask_delete_last_minutes(&self, asked: chrono::DateTime<chrono::Utc>) -> bool {
+        self.inner.ask_delete_last_minutes(asked)
     }
 
     /// The Stats page runs on `engine` from its next opening on (a test's),
@@ -1535,6 +1608,9 @@ impl Inner {
         if let Some(assistants) = self.assistants.borrow().as_ref() {
             assistants.refresh();
         }
+        if let Some(timeline) = self.timeline() {
+            timeline.refresh();
+        }
         // It may be another day than the one the page was read on.
         if let Some(stats) = self.stats.borrow().as_ref() {
             stats.refresh();
@@ -1573,6 +1649,7 @@ impl Inner {
         self.sync_hotkeys(ui);
         self.sync_your_data(ui);
         self.sync_assistants(ui);
+        self.sync_timeline(ui);
         self.sync_stats(ui);
         self.sync_microphone(ui);
         self.sync_developer(ui);
@@ -2036,6 +2113,116 @@ impl Inner {
         )
     }
 
+    fn timeline(&self) -> Option<TimelineController> {
+        let open = self.timeline.borrow();
+        open.as_ref().map(|(controller, _)| controller.clone())
+    }
+
+    /// The same for the Timeline.
+    fn sync_timeline(&self, ui: &ScribeWindow) {
+        let wanted = self.page.get() == Page::Timeline;
+        let open = self.timeline.borrow().is_some();
+        if wanted && !open {
+            let Some((engine, player)) = self.timeline_source() else {
+                log::warn!("The Timeline has no engine yet");
+                return;
+            };
+            let controller = TimelineController::keeping(
+                engine,
+                player,
+                self.timeline_notices.clone(),
+                self.timeline_zone.get(),
+                self.timeline_deletes.clone(),
+            );
+            let news = pages::timeline::show::bind(ui, &controller, |tab| {
+                with_frame(|inner| inner.open_history(tab));
+            });
+            *self.timeline.borrow_mut() = Some((controller.clone(), news));
+            controller.start();
+        } else if !wanted && open {
+            self.drop_timeline();
+        }
+    }
+
+    /// The Timeline closes: its sound stops, and the window keeps nothing of
+    /// what was said.
+    fn drop_timeline(&self) {
+        let open = self.timeline.borrow_mut().take();
+        if let Some((controller, _)) = open {
+            controller.close();
+        }
+        if let Ok(window) = self.window.try_borrow()
+            && let Some(ui) = window.as_ref()
+        {
+            pages::timeline::show::clear(ui);
+        }
+    }
+
+    /// What the Timeline runs on: a test's engine, a proof run's fixture (no
+    /// microphone, nothing real read or deleted, no sound), or the real
+    /// engine once it runs.
+    fn timeline_source(&self) -> Option<TimelineSource> {
+        if let Some(source) = self.timeline_source.borrow().clone() {
+            return Some(source);
+        }
+        if let Some((engine, player)) = self.timeline_fixture() {
+            return Some((engine, player));
+        }
+        let core = self.core()?;
+        let player = self
+            .player
+            .borrow_mut()
+            .get_or_insert_with(|| Arc::new(SoundPlayer::default()))
+            .clone();
+        Some((Arc::new(CoreTimeline(core)), player))
+    }
+
+    /// A proof run's Timeline fixture, made on first use.
+    fn timeline_fixture(&self) -> Option<(Arc<FixtureTimeline>, Arc<FixturePlayer>)> {
+        let requests = self.requests.as_ref()?;
+        let mut fixture = self.timeline_fixture.borrow_mut();
+        Some(
+            fixture
+                .get_or_insert_with(|| {
+                    let journal = Some(requests.with_file_name(TIMELINE_CALLS_FILE));
+                    self.timeline_zone
+                        .set(Zone::Fixed(pages::timeline::model::hours_west(8)));
+                    (
+                        Arc::new(FixtureTimeline::new(journal.clone())),
+                        Arc::new(FixturePlayer::new(journal, false)),
+                    )
+                })
+                .clone(),
+        )
+    }
+
+    fn show_timeline_notices(&self) {
+        self.timeline_notices.show_in(&self.toasts);
+    }
+
+    fn ask_delete_last_minutes(&self, asked: chrono::DateTime<chrono::Utc>) -> bool {
+        if !self.in_sidebar(Page::Timeline) {
+            log::warn!("There is no Timeline page yet to ask about the last minutes");
+            return false;
+        }
+        self.navigate(Page::Timeline);
+        match self.timeline() {
+            Some(timeline) => {
+                timeline.ask_last_minutes(asked);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Opens History at `tab`.
+    fn open_history(&self, tab: Tab) {
+        self.navigate(Page::History);
+        if let Some(history) = self.history.borrow().as_ref() {
+            history.set_tab(tab);
+        }
+    }
+
     /// The same for Stats.
     fn sync_stats(&self, ui: &ScribeWindow) {
         let wanted = self.page.get() == Page::Stats;
@@ -2176,6 +2363,7 @@ impl Inner {
         self.drop_hotkeys();
         self.drop_your_data();
         self.drop_assistants();
+        self.drop_timeline();
         self.drop_stats();
         self.drop_local_ai();
         self.transcribe_shown.set(false);
@@ -3692,6 +3880,21 @@ impl Inner {
                         );
                     }
                     None => log::warn!("Proof run: no Assistants fixture"),
+                },
+                // The question as the key will ask it, and the same for the
+                // Timeline (`pages::timeline::show::proof_request`).
+                ("timeline", ["ask-last"]) => {
+                    let now = self.timeline_fixture().map(|(fixture, _)| fixture.time());
+                    if let Some(now) = now {
+                        self.ask_delete_last_minutes(now);
+                    }
+                }
+                ("timeline", words) => match self.timeline_fixture() {
+                    Some((fixture, _)) => {
+                        let page = self.timeline();
+                        pages::timeline::show::proof_request(&fixture, page.as_ref(), words);
+                    }
+                    None => log::warn!("Proof run: no Timeline fixture"),
                 },
                 // The same for the Stats page
                 // (`pages::stats::show::proof_request`).

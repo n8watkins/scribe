@@ -1,0 +1,1338 @@
+//! What the Timeline page shows, with no toolkit in it: the controller keeps
+//! one [`TimelineModel`], and `show.rs` hands its views to Slint.
+//!
+//! The list is flat: a conversation, then what was said in it while it is
+//! open, then the next entry of the day, the morning first. A row keeps its
+//! id for as long as it is there, so the window can keep its element.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeDelta, Timelike, Utc};
+use scribe_core::error::CommandError;
+
+use super::engine::{
+    About, Asked, Away, Conversation, ConversationId, Deletion, Dictation, Found, Item, Moment,
+    Now, Open, Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, Silence, Status, Stay,
+    Stretch, StretchKind, Time, Timeline,
+};
+use crate::pages::history::model::{Zone, format_count};
+
+/// How many entries of an open conversation show first, and how many more
+/// each time: a long one would otherwise build thousands of elements.
+pub const SHOWN: usize = 50;
+
+/// How many lines a search lists.
+pub const FOUND: usize = 100;
+
+/// What "Delete the last 10 minutes" goes back.
+pub const LAST: TimeDelta = TimeDelta::minutes(10);
+
+/// A phrase that was being said when the question was asked is on the
+/// Timeline by then: listening cuts at 25 seconds. Until then the engine has
+/// to end it for the delete ([`LastMinutes::engine_cuts`]).
+pub const STILL_SAID: TimeDelta = TimeDelta::seconds(30);
+
+/// A shorter gap is not listed: its start and its end are the same minute.
+const SHORT_GAP: TimeDelta = TimeDelta::seconds(30);
+
+/// Talk goes on in a conversation until it was quiet for this long.
+const QUIET: TimeDelta = TimeDelta::minutes(5);
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+pub fn error_text(error: &CommandError) -> String {
+    crate::friendly_error::friendly_message(error)
+}
+
+// ---- times and words ---------------------------------------------------------
+
+pub fn local(at: DateTime<Utc>, zone: Zone) -> Moment {
+    match zone {
+        Zone::Local => at.with_timezone(&Local).fixed_offset(),
+        Zone::Fixed(offset) => at.with_timezone(&offset),
+    }
+}
+
+fn of_time(at: Time, zone: Zone) -> Moment {
+    local(
+        DateTime::from_timestamp_micros(at.0).unwrap_or_default(),
+        zone,
+    )
+}
+
+/// "9:12".
+pub fn clock_short(at: Moment) -> String {
+    format!("{}:{:02}", at.hour12().1, at.minute())
+}
+
+fn half(at: Moment) -> &'static str {
+    if at.hour12().0 { "PM" } else { "AM" }
+}
+
+/// "9:12 AM".
+pub fn clock(at: Moment) -> String {
+    format!("{} {}", clock_short(at), half(at))
+}
+
+/// "9:14 - 9:52 AM", and "11:50 AM - 12:10 PM".
+pub fn range(from: Moment, to: Moment) -> String {
+    if half(from) == half(to) && from.date_naive() == to.date_naive() {
+        format!("{} - {}", clock_short(from), clock(to))
+    } else {
+        format!("{} - {}", clock(from), clock(to))
+    }
+}
+
+/// "Mon, Dec 28".
+pub fn day_text(day: NaiveDate, today: NaiveDate) -> String {
+    let text = format!(
+        "{}, {} {}",
+        day.weekday(),
+        MONTHS[day.month0() as usize],
+        day.day()
+    );
+    if day.year() == today.year() {
+        text
+    } else {
+        format!("{text}, {}", day.year())
+    }
+}
+
+/// "Dec 28".
+fn short_day(day: NaiveDate, today: NaiveDate) -> String {
+    let text = format!("{} {}", MONTHS[day.month0() as usize], day.day());
+    if day.year() == today.year() {
+        text
+    } else {
+        format!("{text}, {}", day.year())
+    }
+}
+
+/// "38 min", "1 h 12 min". Never none: somebody spoke.
+fn length(from: Moment, to: Moment) -> String {
+    minutes_text(((to - from).num_seconds() as f64 / 60.0).round().max(1.0) as i64)
+}
+
+fn minutes_text(minutes: i64) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+/// The text on one line, cut after a word near `most` characters.
+pub fn shorten(text: &str, most: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= most {
+        return line;
+    }
+    let cut: String = line.chars().take(most).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(cut, _)| cut);
+    format!("{}…", cut.trim_end_matches([',', '.', ';', ':']))
+}
+
+/// "3 phrases and 1 dictation".
+fn counts(phrases: usize, dictations: usize) -> String {
+    let phrases = (phrases > 0).then(|| format_count(phrases as u64, "phrase"));
+    let dictations = (dictations > 0).then(|| format_count(dictations as u64, "dictation"));
+    match (phrases, dictations) {
+        (Some(phrases), Some(dictations)) => format!("{phrases} and {dictations}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => "Nothing".into(),
+    }
+}
+
+/// Why nothing was heard, after "Not listening: ".
+fn why(reason: Option<Reason>) -> &'static str {
+    match reason {
+        Some(Reason::Paused) => "you paused it",
+        Some(Reason::Locked) => "PC locked",
+        Some(Reason::Asleep) => "PC asleep",
+        Some(Reason::NobodyAnswered) => "nobody answered",
+        Some(Reason::NotRunning) => "Scribe was closed",
+        Some(Reason::Call) => "another app was using the microphone",
+        Some(Reason::Guest) => "waiting for everyone to say yes",
+        Some(Reason::Unplugged) => "no microphone",
+        Some(Reason::Muted) => "microphone muted",
+        Some(Reason::DiskFull) => "the drive was full",
+        Some(Reason::Problem) | None => "something went wrong",
+    }
+}
+
+fn gap_mark(reason: Option<Reason>) -> Mark {
+    match reason {
+        Some(Reason::Paused | Reason::Call) => Mark::Paused,
+        Some(Reason::Locked | Reason::Asleep | Reason::NobodyAnswered | Reason::NotRunning) => {
+            Mark::Away
+        }
+        Some(Reason::Guest) => Mark::Answer,
+        _ => Mark::Problem,
+    }
+}
+
+/// Whether nothing was heard in it. "Not at the PC" lies over talk, and what
+/// the PC plays is no reason not to listen.
+fn is_gap(stretch: &Stretch) -> bool {
+    match stretch.kind {
+        StretchKind::Gap | StretchKind::Away => true,
+        StretchKind::Playback | StretchKind::Unconfirmed => false,
+    }
+}
+
+/// What a phrase or a conversation is marked with, "" for nothing. That
+/// nobody said they were at the PC hides neither of the others.
+fn badge(private: bool, edited: bool, unconfirmed: bool) -> String {
+    let own = match (private, edited) {
+        (true, _) => "Private",
+        (false, true) => "Edited",
+        (false, false) => "",
+    };
+    match (own, unconfirmed) {
+        (own, false) => own.into(),
+        ("", true) => "Not at the PC".into(),
+        (own, true) => format!("{own}, not at the PC"),
+    }
+}
+
+// ---- the header --------------------------------------------------------------
+
+/// The mark before a status or a gap. One for each thing it can mean: that
+/// the user paused, that nobody is there, that a question waits and that
+/// something is wrong never look the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    #[default]
+    None,
+    Listening,
+    Paused,
+    Away,
+    Answer,
+    Problem,
+}
+
+/// The button beside the status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Main {
+    #[default]
+    None,
+    /// "Pause", with the arrow for the other ways.
+    Pause,
+    Resume,
+    TurnOn,
+    SetUp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Header {
+    pub mark: Mark,
+    pub text: String,
+    pub main: Main,
+}
+
+/// The question that waits, over its two answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionView {
+    pub title: String,
+    pub words: String,
+    pub no: &'static str,
+    pub yes: &'static str,
+}
+
+/// Listening goes on for this long while it asks whether anybody is still
+/// there (`scribe_ambient::About::StillThere`).
+const ANSWER_WITHIN: TimeDelta = TimeDelta::minutes(2);
+
+pub fn question(asked: &Asked, zone: Zone) -> QuestionView {
+    match &asked.about {
+        About::Guest => QuestionView {
+            title: "Is everyone all right with recording?".into(),
+            words: "\"This computer can record what we say and turn it into text. \
+                    Is that all right with you?\""
+                .into(),
+            no: "Stay paused",
+            yes: "Everyone said yes",
+        },
+        About::Call { app } => QuestionView {
+            title: format!("Call in {app}. Has everyone agreed to be recorded?"),
+            words: "Scribe doesn't listen until you answer.".into(),
+            no: "Pause for this call",
+            yes: "Yes, keep listening",
+        },
+        About::StillThere { by_voice } => QuestionView {
+            title: "Are you still here?".into(),
+            words: format!(
+                "{} the mouse or keyboard. Scribe pauses at {} if nobody answers.",
+                if *by_voice {
+                    "Say \"keep listening\", or touch"
+                } else {
+                    "Touch"
+                },
+                clock(of_time(asked.since, zone) + ANSWER_WITHIN)
+            ),
+            no: "Pause now",
+            yes: "Keep listening",
+        },
+    }
+}
+
+// ---- the list ----------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Conversation,
+    Phrase,
+    /// "44 more phrases".
+    More,
+    /// A dictation, a note or pasted audio.
+    Dictation,
+    Gap,
+    /// A line a search found.
+    Found,
+}
+
+/// What a dictation was saved as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tag {
+    #[default]
+    Dictation,
+    Note,
+    Audio,
+}
+
+impl Tag {
+    fn of(saved_as: SavedAs) -> Self {
+        match saved_as {
+            SavedAs::Text => Tag::Dictation,
+            SavedAs::Note => Tag::Note,
+            SavedAs::Audio => Tag::Audio,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tag::Dictation => "Dictation",
+            Tag::Note => "Note",
+            Tag::Audio => "Pasted audio",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub kind: Kind,
+    /// In a conversation's box, and its last row there.
+    pub inside: bool,
+    pub last: bool,
+    pub time: String,
+    pub text: String,
+    pub duration: String,
+    /// "Private", "Edited", "Not at the PC".
+    pub badge: String,
+    pub mark: Mark,
+    pub tag: Tag,
+    /// Open (a conversation) or ticked (a phrase).
+    pub on: bool,
+    /// Its words are Scribe's, not what was said.
+    pub faint: bool,
+    pub has_sound: bool,
+    pub playing: bool,
+    pub can_edit: bool,
+}
+
+pub fn conversation_row(id: ConversationId) -> String {
+    format!("c{}", id.0)
+}
+
+pub fn phrase_row(id: PhraseId) -> String {
+    format!("p{}", id.0)
+}
+
+fn item_row(item: Item) -> String {
+    match item {
+        Item::Phrase(id) => phrase_row(id),
+        Item::Dictation(id) => format!("d{}", id.0),
+    }
+}
+
+/// The number in a row's id, if it begins with `kind`.
+fn number(row: &str, kind: char) -> Option<i64> {
+    row.strip_prefix(kind)?.parse().ok()
+}
+
+pub fn conversation_of(row: &str) -> Option<ConversationId> {
+    number(row, 'c')
+        .or_else(|| number(row, 'm'))
+        .map(ConversationId)
+}
+
+pub fn phrase_of(row: &str) -> Option<PhraseId> {
+    number(row, 'p').map(PhraseId)
+}
+
+/// Whether a phrase is talk to show. What the speech engine made up, and
+/// sound without words, are not.
+fn is_talk(phrase: &Phrase) -> bool {
+    matches!(
+        phrase.state,
+        PhraseState::Done | PhraseState::Pending | PhraseState::Failed
+    )
+}
+
+/// What a phrase reads as, and whether those are Scribe's own words.
+fn reads(phrase: &Phrase) -> (String, bool) {
+    match (&phrase.text, phrase.state) {
+        (Some(text), _) => (text.clone(), false),
+        (None, PhraseState::Pending) => ("Waiting for its text".into(), true),
+        (None, _) => ("No text could be made of this".into(), true),
+    }
+}
+
+// ---- menus and dialogs -------------------------------------------------------
+
+/// Which button opened the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuOf {
+    /// The arrow beside Pause.
+    Pause,
+    Conversation(ConversationId),
+    /// The ticked phrases.
+    Ticked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// Minutes.
+    PauseFor(u32),
+    Guest,
+    Stay(Stay),
+    Note(ConversationId),
+    Rename(ConversationId),
+    /// With the one above, the first of the two.
+    Join(ConversationId, ConversationId),
+    Export(ConversationId),
+    Private(ConversationId, bool),
+    Delete(ConversationId),
+    ExportTicked,
+    TickedPrivate(bool),
+    Split(PhraseId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuItem {
+    /// `None` for a heading.
+    pub choice: Option<Choice>,
+    pub text: &'static str,
+    pub note: &'static str,
+    /// A line above it.
+    pub rule: bool,
+    pub danger: bool,
+}
+
+impl MenuItem {
+    fn new(choice: Choice, text: &'static str) -> Self {
+        Self {
+            choice: Some(choice),
+            text,
+            note: "",
+            rule: false,
+            danger: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Editing {
+    Phrase(PhraseId),
+    Title(ConversationId),
+}
+
+/// The dialog for new words, or for a conversation's title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub what: Editing,
+    pub text: String,
+    /// What was heard, when the phrase reads differently now.
+    pub heard: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+/// "Delete the last 10 minutes?"
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastMinutes {
+    /// The minutes count back from here, whenever Delete is pressed.
+    pub asked: DateTime<Utc>,
+    /// What was said in them, once it was read.
+    pub said: Option<Vec<Said>>,
+    /// "Show what was heard".
+    pub open: bool,
+    /// "Also delete the dictation from History".
+    pub in_history: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub item: Item,
+    pub at: Moment,
+    pub text: String,
+}
+
+impl LastMinutes {
+    pub fn new(asked: DateTime<Utc>) -> Self {
+        Self {
+            asked,
+            said: None,
+            open: false,
+            in_history: false,
+            busy: false,
+            error: None,
+        }
+    }
+
+    pub fn from(&self) -> DateTime<Utc> {
+        self.asked - LAST
+    }
+
+    /// Whether some of it was said in the range: whole phrases go, where the
+    /// range cuts through one.
+    fn has(&self, from: Moment, to: Moment) -> bool {
+        from < self.asked && to > self.from()
+    }
+
+    /// All there is of the range, with the sound that has no words.
+    pub fn items(&self, days: &[Timeline]) -> Vec<Item> {
+        days.iter()
+            .flat_map(|day| {
+                let phrases = day.phrases.iter();
+                let dictations = day.dictations.iter();
+                phrases
+                    .filter(|p| self.has(p.started_at, p.ended_at))
+                    .map(|p| Item::Phrase(p.id))
+                    .chain(
+                        dictations
+                            .filter(|d| self.has(d.started_at, d.ended_at))
+                            .map(|d| Item::Dictation(d.id)),
+                    )
+            })
+            .collect()
+    }
+
+    /// What the question says of the range.
+    pub fn read(&self, days: &[Timeline]) -> Vec<Said> {
+        let inside = |from, to| self.has(from, to);
+        let mut said = Vec::new();
+        for day in days {
+            let talk = day.phrases.iter().filter(|phrase| is_talk(phrase));
+            said.extend(
+                talk.filter(|phrase| inside(phrase.started_at, phrase.ended_at))
+                    .map(|phrase| Said {
+                        item: Item::Phrase(phrase.id),
+                        at: phrase.started_at,
+                        text: reads(phrase).0,
+                    }),
+            );
+            said.extend(
+                day.dictations
+                    .iter()
+                    .filter(|dictation| inside(dictation.started_at, dictation.ended_at))
+                    .map(|dictation| Said {
+                        item: Item::Dictation(dictation.id),
+                        at: dictation.started_at,
+                        text: dictation.text.clone(),
+                    }),
+            );
+        }
+        said.sort_by_key(|said| said.at);
+        said
+    }
+
+    fn count(&self) -> (usize, usize) {
+        let said = self.said.as_deref().unwrap_or_default();
+        let phrases = said
+            .iter()
+            .filter(|said| matches!(said.item, Item::Phrase(_)))
+            .count();
+        (phrases, said.len() - phrases)
+    }
+
+    pub fn dictations(&self) -> usize {
+        self.count().1
+    }
+
+    /// The range and what is in it.
+    pub fn text(&self, zone: Zone) -> String {
+        let when = range(local(self.from(), zone), local(self.asked, zone)).replace(" - ", " to ");
+        if self.said.is_none() {
+            return format!("{when}. Their text and audio go from the Timeline.");
+        }
+        let (phrases, dictations) = self.count();
+        if phrases + dictations == 0 {
+            return format!(
+                "{when}: nothing is on the Timeline yet. What is being said right now goes too."
+            );
+        }
+        let their = if phrases + dictations == 1 {
+            "Its"
+        } else {
+            "Their"
+        };
+        format!(
+            "{when}: {}. {their} text and audio go from the Timeline.",
+            counts(phrases, dictations)
+        )
+    }
+
+    /// Whether a sentence from before the question may still be on its way.
+    /// Then the engine deletes everything up to now; later, exactly what was
+    /// said in the range goes, and nothing after the question.
+    pub fn engine_cuts(&self, now: DateTime<Utc>) -> bool {
+        now - self.asked <= STILL_SAID
+    }
+}
+
+/// The notice after a delete: what went, and what a delete can't recall.
+pub fn deleted_text(what: &str, deletion: &Deletion, zone: Zone, history_goes: bool) -> String {
+    let mut text = format!("{what} deleted.");
+    if !history_goes && !deletion.dictations.is_empty() {
+        text += match deletion.dictations.len() {
+            1 => " History still has its copy of the dictation.",
+            _ => " History still has its copies of the dictations.",
+        };
+    }
+    text += match deletion.notes.len() {
+        0 => "",
+        1 => " A note made from it is still in History.",
+        _ => " Notes made from it are still in History.",
+    };
+    if let Some(sent) = deletion.sent.first() {
+        text += &format!(
+            " Part of this went to {} at {}.",
+            sent.recipient,
+            clock(local(sent.at, zone))
+        );
+    }
+    text
+}
+
+/// What a note, a copy or an export left out; "" when nothing.
+pub fn left_out(private: usize, missing: usize) -> String {
+    let mut text = String::new();
+    if private > 0 {
+        text += &format!(
+            " {} left out.",
+            match private {
+                1 => "1 private phrase was".into(),
+                _ => format!("{} were", format_count(private as u64, "private phrase")),
+            }
+        );
+    }
+    if missing > 0 {
+        text += &format!(
+            " {} no text yet.",
+            match missing {
+                1 => "1 phrase has".into(),
+                _ => format!("{} have", format_count(missing as u64, "phrase")),
+            }
+        );
+    }
+    text
+}
+
+// ---- the page's state --------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct TimelineModel {
+    pub zone: Zone,
+    /// How listening is doing was read, so that `now` says something.
+    pub known: bool,
+    pub now: Now,
+    pub time: DateTime<Utc>,
+    pub day: NaiveDate,
+    /// The day was read, so an empty list means that nothing was said.
+    pub loaded: bool,
+    pub timeline: Timeline,
+    pub open: Option<Open>,
+    /// Since when it is as `now` says, if that is known.
+    pub since: Option<Moment>,
+    pub query: String,
+    /// What the search found; `None` while there is none.
+    pub found: Option<Vec<Found>>,
+    /// The open conversations, and how many entries each shows.
+    pub opened: HashMap<i64, usize>,
+    pub ticked: HashSet<i64>,
+    pub playing: Option<Item>,
+    /// The conversation whose phrases play one after the other.
+    pub playing_all: Option<ConversationId>,
+    pub menu: Option<MenuOf>,
+    pub edit: Option<Edit>,
+    pub last: Option<LastMinutes>,
+    /// The row to bring into view, once.
+    pub reveal: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for TimelineModel {
+    fn default() -> Self {
+        Self::new(Zone::default(), Utc::now())
+    }
+}
+
+/// An entry of the day, by when it began.
+enum Entry<'a> {
+    Conversation(&'a Conversation, Vec<Line<'a>>),
+    /// Outside every conversation.
+    Line(Line<'a>),
+    Gap(Moment, Option<Moment>, Option<Reason>),
+}
+
+#[derive(Clone, Copy)]
+enum Line<'a> {
+    Phrase(&'a Phrase),
+    Dictation(&'a Dictation),
+}
+
+impl Line<'_> {
+    fn at(self) -> Moment {
+        match self {
+            Line::Phrase(phrase) => phrase.started_at,
+            Line::Dictation(dictation) => dictation.started_at,
+        }
+    }
+}
+
+impl TimelineModel {
+    pub fn new(zone: Zone, time: DateTime<Utc>) -> Self {
+        Self {
+            zone,
+            known: false,
+            now: Now::default(),
+            time,
+            day: local(time, zone).date_naive(),
+            loaded: false,
+            timeline: Timeline::default(),
+            open: None,
+            since: None,
+            query: String::new(),
+            found: None,
+            opened: HashMap::new(),
+            ticked: HashSet::new(),
+            playing: None,
+            playing_all: None,
+            menu: None,
+            edit: None,
+            last: None,
+            reveal: None,
+            error: None,
+        }
+    }
+
+    pub fn today(&self) -> NaiveDate {
+        local(self.time, self.zone).date_naive()
+    }
+
+    pub fn is_today(&self) -> bool {
+        self.day >= self.today()
+    }
+
+    pub fn phrase(&self, id: PhraseId) -> Option<&Phrase> {
+        self.timeline.phrases.iter().find(|phrase| phrase.id == id)
+    }
+
+    pub fn dictation(&self, row: &str) -> Option<&Dictation> {
+        let id = number(row, 'd')?;
+        self.timeline.dictations.iter().find(|d| d.id.0 == id)
+    }
+
+    pub fn conversation(&self, id: ConversationId) -> Option<&Conversation> {
+        self.timeline.conversations.iter().find(|c| c.id == id)
+    }
+
+    /// Another day, with nothing of the last one.
+    pub fn go_to(&mut self, day: NaiveDate) {
+        self.day = day.min(self.today());
+        self.loaded = false;
+        self.timeline = Timeline::default();
+        self.open = None;
+        self.opened.clear();
+        self.ticked.clear();
+        self.query.clear();
+        self.found = None;
+    }
+
+    /// The day was read again. What is gone is not ticked any more.
+    pub fn read(&mut self, timeline: Timeline, open: Option<Open>) {
+        self.loaded = true;
+        self.timeline = timeline;
+        self.open = open;
+        let there: HashSet<i64> = self.timeline.phrases.iter().map(|p| p.id.0).collect();
+        self.ticked.retain(|id| there.contains(id));
+    }
+
+    /// Since when it listens, or doesn't: from today's own stretches. While
+    /// it listens that is the end of the last one, and unknown on a day
+    /// without any.
+    pub fn since_when(
+        now: &Now,
+        stretches: &[Stretch],
+        open: Option<Open>,
+        zone: Zone,
+    ) -> Option<Moment> {
+        match now.status? {
+            Status::Listening => stretches
+                .iter()
+                .filter(|stretch| is_gap(stretch))
+                .filter_map(|stretch| stretch.ended_at)
+                .max(),
+            _ => open.map(|open| local(open.since, zone)),
+        }
+    }
+
+    // ---- the header ----
+
+    pub fn header(&self) -> Header {
+        if !self.known {
+            return Header::default();
+        }
+        let Some(status) = self.now.status else {
+            return Header {
+                mark: Mark::None,
+                text: "Listening is off".into(),
+                main: Main::SetUp,
+            };
+        };
+        let header = |mark, text: String, main| Header { mark, text, main };
+        let waits = self.now.question.as_ref().and_then(|asked| {
+            Some(match &asked.about {
+                About::Guest => "paused for a guest".into(),
+                About::Call { app } => format!("{app} is using the microphone"),
+                // The microphone is open while it asks, and the header says
+                // what the microphone does.
+                About::StillThere { .. } => return None,
+            })
+        });
+        if let Some(why) = waits {
+            return header(
+                Mark::Answer,
+                format!("Needs your answer: {why}"),
+                Main::None,
+            );
+        }
+        let at = |before: &str| match self.since {
+            Some(since) => format!("{before} {}", clock(since)),
+            None => String::new(),
+        };
+        match status {
+            Status::Off => header(Mark::None, "Listening is off".into(), Main::TurnOn),
+            Status::Starting => header(Mark::None, "Starting to listen".into(), Main::Pause),
+            Status::Listening => header(
+                Mark::Listening,
+                format!("Listening{}", at(" since")),
+                Main::Pause,
+            ),
+            Status::Paused { until: None } => header(
+                Mark::Paused,
+                format!("Paused: you paused it{}", at(" at")),
+                Main::Resume,
+            ),
+            Status::Paused { until: Some(until) } => header(
+                Mark::Paused,
+                format!(
+                    "Paused: you paused it until {}",
+                    clock(of_time(until, self.zone))
+                ),
+                Main::Resume,
+            ),
+            Status::Away(Away::Call) => header(
+                Mark::Paused,
+                "Paused: another app is using the microphone".into(),
+                Main::Resume,
+            ),
+            // Its question was put away; Resume brings it back.
+            Status::Away(Away::Guest) => header(
+                Mark::Answer,
+                "Needs your answer: paused for a guest".into(),
+                Main::Resume,
+            ),
+            Status::Away(Away::Locked) => header(
+                Mark::Away,
+                format!("Away: PC locked{}", at(" since")),
+                Main::Pause,
+            ),
+            Status::Away(Away::NobodyAnswered) => header(
+                Mark::Away,
+                format!("Away: nobody answered{}", at(" at")),
+                Main::Pause,
+            ),
+            Status::Problem(problem) => {
+                header(Mark::Problem, problem_text(problem).into(), Main::Pause)
+            }
+        }
+    }
+
+    pub fn question(&self) -> Option<QuestionView> {
+        let asked = self.now.question.as_ref()?;
+        Some(question(asked, self.zone))
+    }
+
+    /// "Text is 4 min behind", or "" while it keeps up.
+    pub fn behind_text(&self) -> String {
+        match self.now.behind {
+            ..1 => String::new(),
+            minutes => format!("Text is {} behind", minutes_text(minutes)),
+        }
+    }
+
+    /// The pausing key as its keycap shows it: "Ctrl Alt L".
+    pub fn key_text(&self) -> String {
+        self.now.key.replace("Backquote", "~").replace('+', " ")
+    }
+
+    /// What the list is, for a screen reader; another one begins at its top.
+    pub fn list_label(&self) -> String {
+        match &self.found {
+            Some(_) => format!("Found for {}", self.query),
+            None => format!("Timeline of {}", day_text(self.day, self.today())),
+        }
+    }
+
+    /// Under a search that found more than it lists.
+    pub fn cut_text(&self) -> String {
+        match &self.found {
+            Some(found) if found.len() >= FOUND => {
+                format!("These are the latest {FOUND}. Add a word to find fewer.")
+            }
+            _ => String::new(),
+        }
+    }
+
+    // ---- the list ----
+
+    /// Said while nobody confirmed being at the PC.
+    fn is_unconfirmed(&self, phrase: &Phrase) -> bool {
+        self.timeline.stretches.iter().any(|stretch| {
+            stretch.kind == StretchKind::Unconfirmed
+                && stretch.started_at < phrase.ended_at
+                && stretch.ended_at.is_none_or(|to| to > phrase.started_at)
+        })
+    }
+
+    fn entries(&self) -> Vec<(DateTime<Utc>, Entry<'_>)> {
+        let mut inside: HashMap<i64, Vec<Line<'_>>> = HashMap::new();
+        let mut entries = Vec::new();
+        let known: HashSet<i64> = self.timeline.conversations.iter().map(|c| c.id.0).collect();
+        for phrase in self.timeline.phrases.iter().filter(|p| is_talk(p)) {
+            match phrase.conversation.filter(|id| known.contains(&id.0)) {
+                Some(id) => inside.entry(id.0).or_default().push(Line::Phrase(phrase)),
+                None => entries.push((
+                    phrase.started_at.to_utc(),
+                    Entry::Line(Line::Phrase(phrase)),
+                )),
+            }
+        }
+        for dictation in &self.timeline.dictations {
+            let around = self.timeline.conversations.iter().find(|c| {
+                c.started_at <= dictation.started_at
+                    && dictation.started_at <= c.ended_at
+                    && inside.contains_key(&c.id.0)
+            });
+            let line = Line::Dictation(dictation);
+            match around {
+                Some(c) => inside.entry(c.id.0).or_default().push(line),
+                None => entries.push((dictation.started_at.to_utc(), Entry::Line(line))),
+            }
+        }
+        for conversation in &self.timeline.conversations {
+            // One of which every phrase was deleted, or none is talk.
+            let Some(mut lines) = inside.remove(&conversation.id.0) else {
+                continue;
+            };
+            lines.sort_by_key(|line| line.at());
+            let first = lines[0].at().to_utc();
+            entries.push((first, Entry::Conversation(conversation, lines)));
+        }
+        let gaps = self
+            .timeline
+            .stretches
+            .iter()
+            .filter(|stretch| is_gap(stretch))
+            .map(|stretch| (stretch.started_at, stretch.ended_at, stretch.reason));
+        let open = self
+            .open
+            .map(|open| (local(open.since, self.zone), None, Some(open.reason)));
+        for (from, to, reason) in gaps.chain(open) {
+            let long = to.map_or(self.time, |to| to.to_utc()) - from.to_utc() >= SHORT_GAP;
+            // The open one may have been written down already.
+            let twice = to.is_none()
+                && entries.iter().any(|(at, entry)| {
+                    matches!(entry, Entry::Gap(_, None, _)) && *at == from.to_utc()
+                });
+            if long && !twice {
+                entries.push((from.to_utc(), Entry::Gap(from, to, reason)));
+            }
+        }
+        entries.sort_by_key(|(at, _)| *at);
+        entries
+    }
+
+    pub fn rows(&self) -> Vec<Row> {
+        if let Some(found) = &self.found {
+            return found.iter().map(|found| self.found_row(found)).collect();
+        }
+        let mut rows = Vec::new();
+        for (_, entry) in self.entries() {
+            match entry {
+                Entry::Conversation(conversation, lines) => {
+                    self.conversation_rows(conversation, &lines, &mut rows);
+                }
+                Entry::Line(line) => rows.push(self.line_row(line)),
+                Entry::Gap(from, to, reason) => rows.push(self.gap_row(from, to, reason)),
+            }
+        }
+        rows
+    }
+
+    fn conversation_rows(
+        &self,
+        conversation: &Conversation,
+        lines: &[Line<'_>],
+        rows: &mut Vec<Row>,
+    ) {
+        let shown = self.opened.get(&conversation.id.0).copied();
+        // Somebody may go on talking.
+        let going_on = self.now.status == Some(Status::Listening)
+            && self.time - conversation.ended_at.to_utc() < QUIET;
+        rows.push(Row {
+            id: conversation_row(conversation.id),
+            kind: Kind::Conversation,
+            last: shown.is_none(),
+            time: if going_on {
+                format!("{} - now", clock(conversation.started_at))
+            } else {
+                range(conversation.started_at, conversation.ended_at)
+            },
+            text: self.title(conversation, lines),
+            duration: length(conversation.started_at, conversation.ended_at),
+            // For some of it is enough: open, each phrase says so itself.
+            badge: badge(
+                conversation.private,
+                false,
+                lines.iter().any(|line| match line {
+                    Line::Phrase(phrase) => self.is_unconfirmed(phrase),
+                    Line::Dictation(_) => false,
+                }),
+            ),
+            on: shown.is_some(),
+            has_sound: lines.iter().any(|line| match line {
+                Line::Phrase(phrase) => phrase.audio.is_some(),
+                Line::Dictation(_) => false,
+            }),
+            playing: self.playing_all == Some(conversation.id),
+            ..Row::default()
+        });
+        let Some(shown) = shown else {
+            return;
+        };
+        for line in lines.iter().take(shown) {
+            rows.push(Row {
+                inside: true,
+                last: false,
+                ..self.line_row(*line)
+            });
+        }
+        if lines.len() > shown {
+            let left = lines.len() - shown;
+            rows.push(Row {
+                id: format!("m{}", conversation.id.0),
+                kind: Kind::More,
+                inside: true,
+                text: format_count(left as u64, "more phrase"),
+                ..Row::default()
+            });
+        }
+        if let Some(row) = rows.last_mut() {
+            row.last = true;
+        }
+    }
+
+    /// The conversation's title, or its first words in quotes.
+    fn title(&self, conversation: &Conversation, lines: &[Line<'_>]) -> String {
+        if let Some(title) = &conversation.title {
+            return title.clone();
+        }
+        let words = lines.iter().find_map(|line| match line {
+            Line::Phrase(phrase) => phrase.text.as_deref(),
+            Line::Dictation(_) => None,
+        });
+        match words {
+            Some(words) => format!("\"{}\"", shorten(words, 80)),
+            None => "Waiting for its text".into(),
+        }
+    }
+
+    fn line_row(&self, line: Line<'_>) -> Row {
+        match line {
+            Line::Phrase(phrase) => {
+                let (text, faint) = reads(phrase);
+                Row {
+                    id: phrase_row(phrase.id),
+                    kind: Kind::Phrase,
+                    last: true,
+                    time: format!(
+                        "{}:{:02}",
+                        clock_short(phrase.started_at),
+                        phrase.started_at.second()
+                    ),
+                    text,
+                    badge: badge(phrase.private, phrase.edited, self.is_unconfirmed(phrase)),
+                    on: self.ticked.contains(&phrase.id.0),
+                    faint,
+                    has_sound: phrase.audio.is_some(),
+                    playing: self.playing == Some(Item::Phrase(phrase.id)),
+                    // One that waits would lose what is typed to its text.
+                    can_edit: phrase.state != PhraseState::Pending,
+                    ..Row::default()
+                }
+            }
+            Line::Dictation(dictation) => {
+                let item = Item::Dictation(dictation.id);
+                let no_words = dictation.text.trim().is_empty();
+                Row {
+                    id: item_row(item),
+                    kind: Kind::Dictation,
+                    last: true,
+                    time: clock(dictation.started_at),
+                    text: if no_words {
+                        "No text was saved".into()
+                    } else {
+                        dictation.text.clone()
+                    },
+                    badge: badge(dictation.private, false, false),
+                    tag: Tag::of(dictation.saved_as),
+                    faint: no_words,
+                    has_sound: !dictation.audio.is_empty(),
+                    playing: self.playing == Some(item),
+                    ..Row::default()
+                }
+            }
+        }
+    }
+
+    fn gap_row(&self, from: Moment, to: Option<Moment>, reason: Option<Reason>) -> Row {
+        let begins = (from.date_naive() < self.day).then_some("Midnight");
+        let ends = match to {
+            Some(to) if to.date_naive() > self.day => Some("midnight"),
+            None if !self.is_today() => Some("midnight"),
+            None => Some("now"),
+            Some(_) => None,
+        };
+        let time = match (begins, ends, to) {
+            (None, None, Some(to)) => range(from, to),
+            (begins, ends, to) => format!(
+                "{} - {}",
+                begins.map_or_else(|| clock(from), str::to_string),
+                match (ends, to) {
+                    (None, Some(to)) => clock(to),
+                    (ends, _) => ends.unwrap_or("now").to_string(),
+                }
+            ),
+        };
+        Row {
+            id: format!("g{}", from.timestamp_millis()),
+            kind: Kind::Gap,
+            last: true,
+            time,
+            text: format!("Not listening: {}", why(reason)),
+            mark: gap_mark(reason),
+            ..Row::default()
+        }
+    }
+
+    fn found_row(&self, found: &Found) -> Row {
+        let day = short_day(found.started_at.date_naive(), self.today());
+        Row {
+            id: item_row(found.item),
+            kind: Kind::Found,
+            last: true,
+            time: format!("{day}, {}", clock(found.started_at)),
+            text: found.text.clone(),
+            badge: badge(found.private, false, false),
+            ..Row::default()
+        }
+    }
+
+    /// What the list says when it has no rows.
+    pub fn empty_text(&self) -> Option<String> {
+        if let Some(found) = &self.found {
+            return found
+                .is_empty()
+                .then(|| format!("Nothing found for \"{}\".", shorten(&self.query, 40)));
+        }
+        if !self.loaded || !self.entries().is_empty() {
+            return None;
+        }
+        Some(if self.now.status.is_none() {
+            "Nothing here yet. What is said in the room shows up here once you set up listening."
+                .into()
+        } else if self.is_today() {
+            "Nothing was heard yet today.".into()
+        } else {
+            "Nothing was heard on this day.".into()
+        })
+    }
+
+    /// Opens the conversation a search led to, far enough to show the line.
+    pub fn open_at(&mut self, item: Item) {
+        let row = item_row(item);
+        let place = self.entries().into_iter().find_map(|(_, entry)| {
+            let Entry::Conversation(conversation, lines) = entry else {
+                return None;
+            };
+            let at = lines
+                .iter()
+                .position(|line| self.line_row(*line).id == row)?;
+            Some((conversation.id.0, at))
+        });
+        if let Some((conversation, at)) = place {
+            self.opened
+                .insert(conversation, (at + 1).div_ceil(SHOWN) * SHOWN);
+        }
+        self.reveal = Some(row);
+    }
+
+    // ---- the ticked phrases ----
+
+    /// In the order they were said.
+    pub fn ticked_items(&self) -> Vec<Item> {
+        self.ticked_phrases().map(|p| Item::Phrase(p.id)).collect()
+    }
+
+    fn ticked_phrases(&self) -> impl Iterator<Item = &Phrase> {
+        self.timeline
+            .phrases
+            .iter()
+            .filter(|phrase| self.ticked.contains(&phrase.id.0))
+    }
+
+    /// "2 phrases", or "" with none ticked.
+    pub fn ticked_text(&self) -> String {
+        match self.ticked.len() {
+            0 => String::new(),
+            count => format_count(count as u64, "phrase"),
+        }
+    }
+
+    // ---- the menus ----
+
+    pub fn menu_items(&self) -> Vec<MenuItem> {
+        match self.menu {
+            None => Vec::new(),
+            Some(MenuOf::Pause) => {
+                let mut items = vec![
+                    MenuItem::new(Choice::PauseFor(15), "Pause for 15 minutes"),
+                    MenuItem::new(Choice::PauseFor(60), "Pause for 1 hour"),
+                    MenuItem {
+                        note: "Until everyone has said yes",
+                        rule: true,
+                        ..MenuItem::new(Choice::Guest, "Pause for a guest")
+                    },
+                ];
+                // "Don't ask if I'm still here": only while Scribe asks.
+                if self.now.asks_when_away {
+                    items.extend([
+                        MenuItem {
+                            choice: None,
+                            text: "Don't ask if I'm still here",
+                            note: "",
+                            rule: true,
+                            danger: false,
+                        },
+                        MenuItem::new(Choice::Stay(Stay::OneHour), "For 1 hour"),
+                        MenuItem::new(Choice::Stay(Stay::TwoHours), "For 2 hours"),
+                        MenuItem::new(Choice::Stay(Stay::UntilLocked), "Until I lock the PC"),
+                    ]);
+                }
+                items
+            }
+            Some(MenuOf::Conversation(id)) => {
+                let all = &self.timeline.conversations;
+                let Some(at) = all.iter().position(|c| c.id == id) else {
+                    return Vec::new();
+                };
+                let mut items = vec![
+                    MenuItem::new(Choice::Note(id), "Make a note"),
+                    MenuItem::new(Choice::Rename(id), "Rename"),
+                ];
+                if let Some(above) = at.checked_sub(1).map(|above| all[above].id) {
+                    items.push(MenuItem::new(
+                        Choice::Join(above, id),
+                        "Join with the one above",
+                    ));
+                }
+                let private = all[at].private;
+                items.extend([
+                    MenuItem::new(Choice::Export(id), "Export"),
+                    MenuItem::new(Choice::Private(id, !private), private_text(private)),
+                    MenuItem {
+                        rule: true,
+                        danger: true,
+                        ..MenuItem::new(Choice::Delete(id), "Delete")
+                    },
+                ]);
+                items
+            }
+            Some(MenuOf::Ticked) => {
+                let private = self.ticked_phrases().all(|phrase| phrase.private);
+                let mut items = vec![
+                    MenuItem::new(Choice::ExportTicked, "Export"),
+                    MenuItem::new(Choice::TickedPrivate(!private), private_text(private)),
+                ];
+                if let Some(phrase) = self.can_split() {
+                    items.push(MenuItem::new(
+                        Choice::Split(phrase),
+                        "Split conversation here",
+                    ));
+                }
+                items
+            }
+        }
+    }
+
+    /// The first ticked phrase, unless its conversation begins with it.
+    fn can_split(&self) -> Option<PhraseId> {
+        let first = self.ticked_phrases().next()?;
+        let conversation = first.conversation?;
+        let begins = self.conversation(conversation)?.started_at;
+        (first.started_at > begins).then_some(first.id)
+    }
+}
+
+fn private_text(private: bool) -> &'static str {
+    if private {
+        "Mark as not private"
+    } else {
+        "Mark as private"
+    }
+}
+
+fn problem_text(problem: Problem) -> &'static str {
+    match problem {
+        Problem::NotHearing(Silence::NoMicrophone) => "Not listening: no microphone works",
+        Problem::NotHearing(Silence::Muted) => "Hearing nothing: your microphone is muted",
+        Problem::NotHearing(_) => "Hearing nothing: no sound comes from your microphone",
+        Problem::NotSaved => "Listening, but new text can't be saved right now",
+        Problem::Died => "Listening stopped: Scribe starts it again within a minute",
+        Problem::Stuck => "Listening doesn't answer: restart Scribe to be sure it's off",
+    }
+}
+
+/// An offset, for the fixtures and the tests.
+pub fn hours_west(hours: i32) -> FixedOffset {
+    FixedOffset::west_opt(hours * 3600).expect("an offset")
+}
