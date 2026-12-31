@@ -220,7 +220,7 @@ fn show_last(data: &TimelineData<'_>, model: &TimelineModel) {
     if let Some(list) = anew(&data.get_last_said(), said) {
         data.set_last_said(list);
     }
-    data.set_last_text(last.map_or_else(SharedString::new, |last| last.text(model.zone).into()));
+    data.set_last_text(model.last_text().into());
     // Until the range was read the question can't say what goes; when that
     // failed it says so, and Delete still deletes.
     data.set_last_ready(last.is_some_and(|last| last.said.is_some() || last.error.is_some()));

@@ -1089,6 +1089,26 @@ fn an_export_without_a_title_is_named_by_its_time() {
     );
 }
 
+/// The key works before the setup too. Nothing is being heard then, and the
+/// question must not say so.
+#[test]
+fn before_the_setup_the_question_says_that_scribe_is_not_listening() {
+    let open = open(Scene::Off);
+    open.page.ask_last_minutes_now();
+    open.page.wait_idle();
+    assert_eq!(
+        open.page.model().last_text(),
+        "Nothing to delete. Scribe is not listening."
+    );
+    let open = self::open(Scene::Quiet);
+    open.page.ask_last_minutes_now();
+    open.page.wait_idle();
+    assert_eq!(
+        open.page.model().last_text(),
+        "2:56 to 3:06 PM: nothing is on the Timeline yet. What is being said right now goes too."
+    );
+}
+
 #[test]
 fn a_question_reaches_over_midnight() {
     let open = open(Scene::Quiet);

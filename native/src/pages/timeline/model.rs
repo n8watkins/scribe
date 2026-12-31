@@ -1053,6 +1053,19 @@ impl TimelineModel {
         }
     }
 
+    /// What "Delete the last 10 minutes?" says. Its key works before the setup
+    /// too, and then nobody must read that they are being heard right now.
+    pub fn last_text(&self) -> String {
+        let Some(last) = &self.last else {
+            return String::new();
+        };
+        let nothing = last.said.is_some() && last.count() == (0, 0);
+        if nothing && self.known && matches!(self.now.status, None | Some(Status::Off)) {
+            return "Nothing to delete. Scribe is not listening.".into();
+        }
+        last.text(self.zone)
+    }
+
     /// What the list says when it has no rows.
     pub fn empty_text(&self) -> Option<String> {
         if let Some(found) = &self.found {
