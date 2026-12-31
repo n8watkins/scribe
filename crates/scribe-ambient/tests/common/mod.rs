@@ -5,22 +5,23 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    mem,
+    fs, mem,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
 use scribe_ambient::{
     audio::{
-        Clock, Disk, Input, InputError, Listener, Reason as Heard, Rules, Scorer, ServiceError,
-        Time,
+        call_sound::Captures, Clock, Disk, Input, InputError, Listener, OpenInput, Reason as Heard,
+        Rules, Scorer, ServiceError, Sink, Time,
     },
     store::{
-        AmbientStore, Item, Keep, KeepFor, Moment, NewDictation, Phrase as Stored, SavedAs,
+        AmbientStore, Item, Keep, KeepFor, Moment, NewDictation, Phrase as Stored, SavedAs, Side,
         StretchKind, Timeline,
     },
-    About, App, Away, Dictated, Ears, Engine, Hire, MayListen, MicrophoneUser, News, NoText,
-    OnEvent, Parts, Phrase, Said, Speech, Stop,
+    About, App, Away, CallApp, Dictated, Ears, Engine, Hire, MayListen, MicrophoneUser, News,
+    NoText, OnCaptures, OnEvent, Parts, Phrase, Said, Speech, Stop,
 };
 
 #[path = "../../../scribe-ambient-audio/tests/common/mod.rs"]
@@ -64,8 +65,39 @@ pub struct TestApp {
     pub used: Mutex<Option<Duration>>,
     /// How often that was asked.
     pub looks: Mutex<usize>,
+    /// Whether it can record calls, as no Scribe does yet.
+    pub records: Mutex<bool>,
+    /// Whether the app of a call runs.
+    pub call_app: Mutex<CallApp>,
+    /// What Windows gives as the sound of a call.
+    pub captures: Mutex<Captures>,
+    /// Copies listening's folder there when a call was written down and
+    /// nothing of it is open yet.
+    pub copy_at_the_yes: Mutex<Option<(PathBuf, PathBuf)>>,
+    /// The next listeners are Me and Them of a call.
+    sides_to_come: Mutex<usize>,
     room: Arc<Mutex<Room>>,
+    them: Arc<Mutex<Room>>,
     clock: Arc<TestClock>,
+}
+
+/// What the call app plays.
+struct CallInput {
+    line: TestInput,
+    captures: Captures,
+    told: OnCaptures,
+}
+
+impl Input for CallInput {
+    fn open(&mut self, sink: Sink) -> Result<OpenInput, InputError> {
+        let open = self.line.open(sink)?;
+        (self.told)(self.captures);
+        Ok(open)
+    }
+
+    fn silence_is_real(&self) -> bool {
+        true
+    }
 }
 
 impl App for TestApp {
@@ -104,6 +136,26 @@ impl App for TestApp {
     fn microphone_opened(&self) {
         *self.opened.lock().unwrap() += 1;
     }
+
+    fn records_calls(&self) -> bool {
+        *self.records.lock().unwrap()
+    }
+
+    fn call_app(&self, _: &str) -> CallApp {
+        *self.call_app.lock().unwrap()
+    }
+
+    fn call_sound(&self, _: &str, told: OnCaptures) -> Option<Box<dyn Input>> {
+        *self.sides_to_come.lock().unwrap() = 2;
+        if let Some((from, to)) = &*self.copy_at_the_yes.lock().unwrap() {
+            copy_folder(from, to);
+        }
+        Some(Box::new(CallInput {
+            line: TestInput(Arc::clone(&self.them), Arc::clone(&self.clock)),
+            captures: *self.captures.lock().unwrap(),
+            told,
+        }))
+    }
 }
 
 /// A speech engine that knows what was said when. The test tells it which
@@ -111,7 +163,11 @@ impl App for TestApp {
 #[derive(Default)]
 pub struct TestSpeech {
     pub said: Mutex<Vec<Word>>,
+    /// What the others on a call said.
+    pub them_said: Mutex<Vec<Word>>,
     pub next: Mutex<Option<(Time, Time)>>,
+    /// The next one is a phrase of theirs.
+    pub next_is_them: Mutex<bool>,
     /// Answers to give instead, first one first.
     pub instead: Mutex<VecDeque<Result<Said, NoText>>>,
     /// Works on a phrase until it is told to stop.
@@ -140,7 +196,11 @@ impl Speech for TestSpeech {
         let (from, to) = self.next.lock().unwrap().expect("which phrase?");
         let seconds = phrase.samples.len() as f64 / RATE as f64;
         assert!((seconds - (to.0 - from.0) as f64 / 1e6).abs() < 0.01);
-        Ok(match words_in(&self.said.lock().unwrap(), from, to) {
+        let said = match *self.next_is_them.lock().unwrap() {
+            true => &self.them_said,
+            false => &self.said,
+        };
+        Ok(match words_in(&said.lock().unwrap(), from, to) {
             words if words.is_empty() => Said::Nothing,
             words => Said::Text(words),
         })
@@ -228,6 +288,12 @@ pub struct World {
     pub app: Arc<TestApp>,
     pub speech: Arc<TestSpeech>,
     pub bench: Arc<Mutex<Option<Arc<Mutex<Bench>>>>>,
+    /// What the app of a call plays goes here.
+    pub them: Arc<Mutex<Room>>,
+    /// Me and Them of the last call that was recorded.
+    pub sides: Arc<Mutex<Vec<Arc<Mutex<Bench>>>>>,
+    /// No listener can be made for a call.
+    pub no_sides: Arc<Mutex<bool>>,
     engine: Option<Engine>,
     pub dice: Dice,
     /// Every tenth of a second that no microphone heard.
@@ -249,11 +315,32 @@ pub struct World {
 impl World {
     /// Scribe is open and listening was never used.
     pub fn new() -> Self {
+        let mut world = Self::closed();
+        world.open();
+        world
+    }
+
+    /// Scribe starts from this folder, as a crash at this moment leaves it.
+    pub fn after_a_crash(&self, folder: &Path) -> Self {
+        let mut world = Self::closed();
+        copy_folder(folder, world.folder.path());
+        let ago = Duration::from_micros((self.now().0 - world.now().0) as u64);
+        world.clock.forward(ago + Duration::from_secs(1));
+        *world.app.records.lock().unwrap() = true;
+        world.users.clone_from(&self.users);
+        world.open();
+        world
+    }
+
+    fn closed() -> Self {
         let clock = TestClock::new(OFFSET);
-        let room = Arc::new(Mutex::new(Room {
-            rate: RATE as u32,
-            ..Room::default()
-        }));
+        let room = || {
+            Arc::new(Mutex::new(Room {
+                rate: RATE as u32,
+                ..Room::default()
+            }))
+        };
+        let (room, them) = (room(), room());
         let app = Arc::new(TestApp {
             may: Mutex::new(MayListen::Yes),
             keep: Mutex::new(FOREVER),
@@ -262,10 +349,16 @@ impl World {
             opened: Mutex::default(),
             used: Mutex::default(),
             looks: Mutex::default(),
+            records: Mutex::default(),
+            call_app: Mutex::new(CallApp::Running(7)),
+            captures: Mutex::new(Captures::App),
+            copy_at_the_yes: Mutex::default(),
+            sides_to_come: Mutex::default(),
             room: Arc::clone(&room),
+            them: Arc::clone(&them),
             clock: Arc::clone(&clock),
         });
-        let mut world = Self {
+        Self {
             folder: tempfile::tempdir().unwrap(),
             clock,
             room,
@@ -273,6 +366,9 @@ impl World {
             app,
             speech: Arc::default(),
             bench: Arc::default(),
+            them,
+            sides: Arc::default(),
+            no_sides: Arc::default(),
             engine: None,
             dice: Dice(7),
             deaf: Vec::new(),
@@ -283,9 +379,7 @@ impl World {
             resumes: true,
             tenths: 0,
             count: 0,
-        };
-        world.open();
-        world
+        }
     }
 
     /// Listening was turned on.
@@ -312,13 +406,28 @@ impl World {
 
     fn hire(&self) -> Hire {
         let place = Arc::clone(&self.bench);
+        let (app, sides) = (Arc::clone(&self.app), Arc::clone(&self.sides));
+        let no_sides = Arc::clone(&self.no_sides);
         Box::new(move |listener, on_event| {
             let bench = Arc::new(Mutex::new(Bench {
                 listener: Some(listener),
                 on_event,
                 broken: None,
             }));
-            *place.lock().unwrap() = Some(Arc::clone(&bench));
+            let to_come = std::mem::take(&mut *app.sides_to_come.lock().unwrap());
+            if to_come > 0 {
+                if *no_sides.lock().unwrap() {
+                    return Err(std::io::Error::other("no thread"));
+                }
+                let mut sides = sides.lock().unwrap();
+                if to_come == 2 {
+                    sides.clear();
+                }
+                sides.push(Arc::clone(&bench));
+                *app.sides_to_come.lock().unwrap() = to_come - 1;
+            } else {
+                *place.lock().unwrap() = Some(Arc::clone(&bench));
+            }
             Ok(Box::new(TestEars(bench)) as Box<dyn Ears>)
         })
     }
@@ -340,6 +449,7 @@ impl World {
     pub fn close(&mut self) {
         self.engine = None;
         assert!(self.room().open.is_none(), "the microphone is still open");
+        assert!(self.them().open.is_none(), "the call is still captured");
     }
 
     /// Scribe is gone from one moment to the next: nothing is closed,
@@ -350,7 +460,11 @@ impl World {
         if let Some(bench) = self.bench.lock().unwrap().take() {
             mem::forget(bench.lock().unwrap().listener.take());
         }
+        for side in self.sides.lock().unwrap().drain(..) {
+            mem::forget(side.lock().unwrap().listener.take());
+        }
         self.room().open = None;
+        self.them().open = None;
         for dictation in self.app.dictations.lock().unwrap().values_mut() {
             if matches!(dictation, Dictated::Underway) {
                 *dictation = Dictated::Gone;
@@ -372,15 +486,39 @@ impl World {
         self.room.lock().unwrap()
     }
 
+    /// What the app of a call plays, and whether it is captured.
+    pub fn them(&self) -> MutexGuard<'_, Room> {
+        self.them.lock().unwrap()
+    }
+
+    /// One side of a call dies or hangs.
+    pub fn break_side(&self, side: Side, how: Option<ServiceError>) {
+        let bench = Arc::clone(&self.sides.lock().unwrap()[side as usize]);
+        let mut bench = bench.lock().unwrap();
+        bench.broken = how;
+        if how == Some(ServiceError::Gone) {
+            bench.listener = None;
+        }
+    }
+
     pub fn now(&self) -> Time {
         self.clock.now().time
     }
 
     // ---- Time goes by ----
 
+    /// Sound in the room, while the app of a call plays nothing.
     pub fn play(&mut self, sound: &[f32]) {
+        self.play_both(sound, &[]);
+    }
+
+    /// `them` is what the app of a call plays meanwhile. Where it ends comes
+    /// the silence that `CallSound` puts in when Windows hands out nothing.
+    pub fn play_both(&mut self, sound: &[f32], them: &[f32]) {
+        let mut them = them.chunks(RATE / 100);
         for tenth in sound.chunks(RATE / 10) {
             let sink = self.room().open.clone();
+            let line = self.them().open.clone();
             if sink.is_none() {
                 self.deaf.push(self.now());
             }
@@ -390,6 +528,11 @@ impl World {
                 if let Some(sink) = &sink {
                     sink.sound(piece.to_vec(), Duration::ZERO);
                 }
+                let played = them.next().map(<[f32]>::to_vec);
+                if let Some(line) = &line {
+                    let played = played.unwrap_or_else(|| vec![0.0; piece.len()]);
+                    line.sound(played, Duration::ZERO);
+                }
             }
             self.step();
         }
@@ -398,6 +541,9 @@ impl World {
     fn step(&mut self) {
         if let Some(bench) = &*self.bench.lock().unwrap() {
             let _ = bench.lock().unwrap().with(Listener::step);
+        }
+        for side in &*self.sides.lock().unwrap() {
+            let _ = side.lock().unwrap().with(Listener::step);
         }
         self.tenths += 1;
         if self.engine.is_some() && self.tenths.is_multiple_of(3) {
@@ -433,6 +579,30 @@ impl World {
         });
         let sound = noise(&mut self.dice, VOICE, seconds);
         self.play(&sound);
+    }
+
+    /// Someone else on the call says a word, and nobody at the PC does.
+    pub fn they_say(&mut self, seconds: f64) -> String {
+        self.count += 1;
+        let word = format!("word{}", self.count);
+        let from = self.now();
+        let to = Time(from.0 + (seconds * 1e6) as i64);
+        self.speech.them_said.lock().unwrap().push(Word {
+            word: word.clone(),
+            from,
+            to,
+        });
+        let room = noise(&mut self.dice, ROOM, seconds);
+        let them = noise(&mut self.dice, VOICE, seconds);
+        self.play_both(&room, &them);
+        word
+    }
+
+    /// Nobody speaks, and the call app plays the others' quiet rooms.
+    pub fn quiet_call(&mut self, seconds: f64) {
+        let room = noise(&mut self.dice, ROOM, seconds);
+        let them = noise(&mut self.dice, ROOM, seconds);
+        self.play_both(&room, &them);
     }
 
     /// A key or the mouse. From the first one on, the PC is not in use all
@@ -492,6 +662,9 @@ impl World {
             store.next_pending_since(since).unwrap()
         });
         let next = answer.or_else(|| store.next_pending().unwrap());
+        let side = |phrase: &Stored| store.side_of(phrase.id).unwrap();
+        let is_them = next.as_ref().and_then(side).map(|(_, side)| side) == Some(Side::Them);
+        *self.speech.next_is_them.lock().unwrap() = is_them;
         *self.speech.next.lock().unwrap() = next.map(|phrase| span(&phrase));
         self.engine().make_text()
     }
@@ -595,7 +768,16 @@ impl World {
         Item::Phrase(phrases.iter().find(has).unwrap().id)
     }
 
+    /// The files of all recorded calls.
+    pub fn call_files(&self) -> usize {
+        self.files_in("calls")
+    }
+
     pub fn audio_files(&self) -> usize {
+        self.files_in("audio")
+    }
+
+    fn files_in(&self, folder: &str) -> usize {
         fn count(folder: &std::path::Path) -> usize {
             let Ok(entries) = std::fs::read_dir(folder) else {
                 return 0;
@@ -605,7 +787,21 @@ impl World {
                 .map(|path| if path.is_dir() { count(&path) } else { 1 })
                 .sum()
         }
-        count(&self.folder.path().join("audio"))
+        count(&self.folder.path().join(folder))
+    }
+}
+
+/// All but what every start of the database makes new.
+pub fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let to = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_folder(&path, &to);
+        } else if path.extension().is_none_or(|end| end != "sqlite3-shm") {
+            fs::copy(&path, &to).unwrap();
+        }
     }
 }
 

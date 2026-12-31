@@ -14,7 +14,10 @@ use std::{
 
 use common::{moment, noise, Dice, World, ROOM, VOICE};
 use scribe_ambient::{
-    audio::SystemClock, on_a_thread, NoText, Phrase, Running, Said, Speech, Status, Stop, Turned,
+    audio::SystemClock,
+    on_a_thread,
+    store::{CallEnd, Side},
+    Answer, Heard, MicrophoneUser, NoText, Phrase, Running, Said, Speech, Status, Stop, Turned,
 };
 
 /// Says how long the phrase is, and stops when it is told to.
@@ -114,4 +117,77 @@ fn it_listens_writes_and_makes_way_with_real_threads() {
     assert!(world.audio_files() >= before);
     let store = world.other_store();
     assert!(store.next_pending().unwrap().is_some());
+}
+
+/// Sound on both sides of a call, as fast as it is made.
+fn play_a_call(world: &World, seconds: f64) {
+    let sound = noise(&mut Dice(5), VOICE, seconds);
+    for piece in sound.chunks(160) {
+        for line in [&world.room, &world.them] {
+            let sink = line.lock().unwrap().open.clone();
+            if let Some(sink) = sink {
+                sink.sound(piece.to_vec(), Duration::ZERO);
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_call_is_recorded_with_real_threads() {
+    let mut world = World::new();
+    world.close();
+    let mut parts = world.parts();
+    parts.clock = Arc::new(SystemClock::default());
+    parts.speech = Arc::new(Slow::default());
+    *world.app.records.lock().unwrap() = true;
+    let engine = Running::start(parts.clone(), on_a_thread()).unwrap();
+    assert_eq!(engine.toggle().unwrap(), Turned::On);
+    let call = |name: &str| MicrophoneUser {
+        app: name.into(),
+        name: name.into(),
+        since: parts.clock.now().time,
+    };
+    let both_closed = || world.room().open.is_none() && world.them().open.is_none();
+    let yes = || {
+        until("it is asked", || engine.question().is_some());
+        assert!(both_closed());
+        let question = engine.question().unwrap().id;
+        assert!(engine.answer(question, Answer::RecordThisCall).unwrap());
+        assert!(world.room().open.is_some() && world.them().open.is_some());
+    };
+    engine.microphone_users(&[call("Talk")]).unwrap();
+    yes();
+    play_a_call(&world, 1.0);
+    let shown = engine.recording().unwrap();
+    assert_eq!((shown.me, shown.them), (Heard::Yes, Heard::Yes));
+    assert!(engine.stop_recording(shown.id).unwrap());
+    assert!(both_closed());
+    assert_eq!(engine.recording(), None);
+    let sides = |call| {
+        let whole = engine.whole_call(call).unwrap().unwrap();
+        assert_eq!(whole.call.ended_by, Some(CallEnd::Stopped));
+        let sides = whole.phrases.iter().map(|line| line.side);
+        sides.collect::<Vec<_>>()
+    };
+    let mut heard = sides(shown.id);
+    heard.sort();
+    assert_eq!(heard, [Side::Me, Side::Them]);
+
+    // The room is back once the app is gone, and the next call is closed
+    // together with Scribe.
+    engine.microphone_users(&[]).unwrap();
+    until("the room is back", || world.room().open.is_some());
+    play(&world, ROOM, 0.5);
+    until("it listens", || engine.status() == Status::Listening);
+    assert!(world.them().open.is_none());
+    engine.microphone_users(&[call("Other")]).unwrap();
+    yes();
+    play_a_call(&world, 0.8);
+    let second = engine.recording().unwrap().id;
+    drop(engine);
+    assert!(both_closed());
+    let whole = world.other_store().whole_call(second).unwrap().unwrap();
+    assert_eq!(whole.call.ended_by, Some(CallEnd::Quit));
+    assert_eq!(whole.phrases.len(), 2);
 }

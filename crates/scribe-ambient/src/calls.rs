@@ -1,17 +1,17 @@
-//! Joins the files of recorded calls and the database after a crash. The
-//! design is in docs/CALLS.md. Nothing here starts, ends or watches a call,
-//! and the engine does not use it yet.
+//! Joins the files of recorded calls and the database, above all after a
+//! crash. The design is in docs/CALLS.md, and `recording.rs` runs a call.
 
 use crate::{
     audio::{self, Clock, Rules, Scorer, Track},
     core::{moment, utc},
-    store::{self, Added, AmbientStore, Arrival, NewPhrase, PhraseId, Side, Source, Uuid},
+    memory,
+    store::{self, Added, AmbientStore, Arrival, CallEnd, NewPhrase, PhraseId, Side, Source, Uuid},
 };
 
 /// Finishes the calls that a crash cut off: their files, their phrases and
 /// their rows. Returns how many phrases it found.
 ///
-/// For [`Engine::open`](crate::Engine::open), before [`AmbientStore::recover`]:
+/// [`Engine::open`](crate::Engine::open) does it before [`AmbientStore::recover`]:
 /// that one erases files of deleted calls and gives up phrases without a file.
 /// Nothing may be recording a call. Doing it again finds nothing new.
 ///
@@ -24,6 +24,7 @@ pub fn recover_calls(
     scorer: &mut dyn Scorer,
 ) -> store::Result<usize> {
     let folder = store.folder().to_path_buf();
+    let let_go = memory::let_go(store)?;
     let mut stored = 0;
     for call in store.calls_to_recover()? {
         let known = |uuid| {
@@ -49,11 +50,17 @@ pub fn recover_calls(
                 Err(error) => log::error!("A call's phrase can't be stored: {error}"),
             }
         }
+        // Its app had let go of the microphone, and nobody had said yet that
+        // the call goes on. A crash is no yes.
+        if let Some((_, at)) = let_go.filter(|(uuid, _)| *uuid == call.uuid) {
+            store.end_call(call.uuid, utc(at), CallEnd::AppLetGo)?;
+        }
         store.end_crashed_call(call.uuid)?;
     }
     Ok(stored)
 }
 
+/// Stores a phrase that belongs to nothing but its call.
 fn add_phrase(
     store: &mut AmbientStore,
     call: Uuid,
@@ -61,30 +68,32 @@ fn add_phrase(
     phrase: &audio::Phrase,
 ) -> store::Result<Added<PhraseId>> {
     let side = side(track);
-    store.add_call_phrase(
-        call,
-        side,
-        &NewPhrase {
-            uuid: phrase.id,
-            source: Source::Call,
-            started_at: moment(phrase.start, phrase.utc_offset),
-            ended_at: utc(phrase.end),
-            arrives: if phrase.worth_text {
-                Arrival::Pending
-            } else {
-                Arrival::Faint
-            },
-            // The audio side knows only the folder of its own track.
-            audio: Some(format!(
-                "{}/{}",
-                store::call_folder(call, side),
-                phrase.path
-            )),
-        },
-    )
+    let arrives = match phrase.worth_text {
+        true => Arrival::Pending,
+        false => Arrival::Faint,
+    };
+    store.add_call_phrase(call, side, &new_phrase(call, side, phrase, arrives))
 }
 
-fn side(track: Track) -> Side {
+pub(crate) fn new_phrase(
+    call: Uuid,
+    side: Side,
+    phrase: &audio::Phrase,
+    arrives: Arrival,
+) -> NewPhrase {
+    // The audio side knows only the folder of its own track.
+    let folder = store::call_folder(call, side);
+    NewPhrase {
+        uuid: phrase.id,
+        source: Source::Call,
+        started_at: moment(phrase.start, phrase.utc_offset),
+        ended_at: utc(phrase.end),
+        arrives,
+        audio: Some(format!("{folder}/{}", phrase.path)),
+    }
+}
+
+pub(crate) fn side(track: Track) -> Side {
     match track {
         Track::Me => Side::Me,
         Track::Them => Side::Them,

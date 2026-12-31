@@ -21,6 +21,12 @@
 //! is to be held is written down before anything else is, so no text is made
 //! of it, and a crash finds what to erase. The same goes for what is heard
 //! while Scribe itself speaks, and that is always erased.
+//!
+//! **A recorded call** has a line of its own ([`FromCall`]): what both sides
+//! told, and behind it the end of the call. So the end is stored after all
+//! that came before it, also when the database did not work for a while. It
+//! never touches what the room accounts for. A phrase of Me belongs to a
+//! dictation as one of the room does; one of Them belongs to nobody.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -31,15 +37,18 @@ use std::{
 use chrono::{DateTime, FixedOffset, Utc};
 use crossbeam_channel::Receiver;
 use scribe_ambient_audio::{
-    self as audio, Clock, Event, Gap, Rules, Scorer, Space, State as Hearing, Time,
+    self as audio, call_sound, Clock, Event, Gap, Rules, Scorer, Space, State as Hearing, Time,
+    Track,
 };
 use scribe_ambient_store::{
-    self as store, Added, AmbientStore, Arrival, DeletionId, DictationId, Item, KeepFor, Moment,
-    NewDictation, NewPhrase, PhraseId, Reason, Source, StretchKind, LONGEST_PHRASE,
+    self as store, Added, AmbientStore, Arrival, CallEnd, Captures, DeletionId, DictationId, Item,
+    KeepFor, Moment, NewCall, NewDictation, NewPhrase, PhraseId, Reason, Source, StretchKind, Uuid,
+    LONGEST_PHRASE,
 };
 
 use crate::{
     app::{App, Dictated, News, Stop},
+    calls,
     engine::{lock, Parts, Shown},
     memory::{self, Memory, Mode, OpenGap, Session},
     questions::{Fate, Held, Questions},
@@ -60,6 +69,38 @@ const ASK: Duration = Duration::from_secs(60);
 /// A dictation that takes this long to be saved no longer keeps text waiting.
 /// Its phrases stay held.
 const SAVING: Duration = Duration::from_secs(10 * 60);
+/// A gap in a call is written down once it is this long, for a crash. To
+/// change the microphone takes no time worth a row.
+const GAP_IS_REAL: Duration = Duration::from_secs(1);
+
+/// What a recorded call told, in the order it happened.
+#[derive(Clone)]
+pub(crate) struct FromCall {
+    pub call: Uuid,
+    pub what: OfCall,
+}
+
+#[derive(Clone)]
+pub(crate) enum OfCall {
+    Heard(Track, Event),
+    Captures(call_sound::Captures),
+    /// Both sides were closed before this was told.
+    End(Time, CallEnd),
+}
+
+/// The call that is recorded, as far as the database is concerned.
+struct Recorded {
+    call: Uuid,
+    /// Of Me and Them: what is not over, and whether it is written down.
+    gaps: [Option<CallGap>; 2],
+    space: Space,
+}
+
+struct CallGap {
+    reason: Reason,
+    since: Time,
+    written: bool,
+}
 
 pub(crate) struct Core {
     pub store: AmbientStore,
@@ -72,6 +113,12 @@ pub(crate) struct Core {
     /// What the listener told and is not stored yet.
     inbox: Receiver<Event>,
     waiting: VecDeque<Event>,
+    /// The same for the sides of a call.
+    from_calls: Receiver<FromCall>,
+    calls_wait: VecDeque<FromCall>,
+    recorded: Option<Recorded>,
+    /// What [`Questions::let_go`] says, as it was written down last.
+    let_go: Option<(Uuid, Time)>,
     /// Everything before this was heard or is in a gap.
     heard_until: Option<Time>,
     gap: Option<OpenGap>,
@@ -83,8 +130,8 @@ pub(crate) struct Core {
     sessions: Vec<Session>,
     /// Whether listening is on and not kept from it by an away reason.
     wanted: bool,
-    pub space: Space,
-    /// The end of the last phrase.
+    space: Space,
+    /// The end of the last phrase, in the room or on either side of a call.
     last_phrase: Time,
     /// Deletions that can still be undone, and until when.
     open_deletions: Vec<(DeletionId, Duration)>,
@@ -136,6 +183,7 @@ impl Core {
         parts: &Parts,
         shared: Shared,
         inbox: Receiver<Event>,
+        from_calls: Receiver<FromCall>,
     ) -> Self {
         let clock = Arc::clone(&parts.clock);
         let now = clock.now().steady;
@@ -149,6 +197,10 @@ impl Core {
             questions: shared.questions,
             inbox,
             waiting: VecDeque::new(),
+            from_calls,
+            calls_wait: VecDeque::new(),
+            recorded: None,
+            let_go: memory.let_go,
             heard_until: memory.heard_until,
             gap: memory.gap,
             unconfirmed: memory.unanswered.and_then(|left| left.unconfirmed),
@@ -259,6 +311,7 @@ impl Core {
     /// stored now stays in line, in order.
     pub fn drain(&mut self) {
         self.waiting.extend(self.inbox.try_iter());
+        self.calls_wait.extend(self.from_calls.try_iter());
         if let Err(error) = self.hold_for_calls() {
             log::error!("What was heard during a call can't be held yet: {error}");
             lock(&self.shown).not_saved = true;
@@ -279,8 +332,178 @@ impl Core {
             }
             self.waiting.pop_front();
         }
+        while let Some(told) = self.calls_wait.front().cloned() {
+            match self.handle_call(told) {
+                Ok(()) => {}
+                Err(
+                    error @ (store::Error::BadTimes
+                    | store::Error::BadAudioPath(_)
+                    | store::Error::NotFound),
+                ) => log::error!("A call told nonsense: {error}"),
+                Err(error) => {
+                    log::error!("What a call told can't be stored: {error}");
+                    stored = false;
+                    break;
+                }
+            }
+            self.calls_wait.pop_front();
+        }
         lock(&self.shown).not_saved = !stored;
     }
+
+    // ---- A recorded call ----
+
+    /// Writes a call down, before anything of it is recorded. What was heard
+    /// before the yes is erased first: no such stretch is open during a call.
+    pub fn begin_call(&mut self, call: &NewCall<'_>) -> store::Result<()> {
+        self.settle_questions()?;
+        self.store.begin_call(call)?;
+        self.recorded = Some(Recorded {
+            call: call.uuid,
+            gaps: [None, None],
+            space: Space::Enough,
+        });
+        self.sessions_are_heard()
+    }
+
+    fn handle_call(&mut self, told: FromCall) -> store::Result<()> {
+        let call = told.call;
+        match told.what {
+            OfCall::Captures(captures) => {
+                let captures = match captures {
+                    call_sound::Captures::App => Captures::App,
+                    call_sound::Captures::Everything => Captures::Everything,
+                };
+                self.store.set_captures(call, captures)
+            }
+            OfCall::Heard(track, event) => self.handle_side(call, track, event),
+            OfCall::End(at, by) => {
+                match self.write_call_gaps(Duration::ZERO) {
+                    // The end matters more than a gap with a wrong time.
+                    Err(store::Error::BadTimes) => log::error!("A call told a wrong gap"),
+                    written => written?,
+                }
+                // Otherwise it ended already, or it is deleted.
+                let _ = self.store.end_call(call, utc(at), by)?;
+                self.recorded.take_if(|recorded| recorded.call == call);
+                Ok(())
+            }
+        }
+    }
+
+    fn handle_side(&mut self, call: Uuid, track: Track, event: Event) -> store::Result<()> {
+        match event {
+            Event::Phrase(phrase) => self.add_call_phrase(call, track, &phrase),
+            // From the moment it was made to its first sound.
+            Event::Gap(gap) if gap.reason == audio::Reason::Off => Ok(()),
+            Event::Gap(gap) => {
+                let reason = reason_for(gap.reason, Reason::Call);
+                let (from, to) = (self.moment(gap.start), Some(utc(gap.end)));
+                let side = calls::side(track);
+                self.store.add_call_gap(call, side, reason, from, to)?;
+                self.set_call_gap(call, track, None);
+                Ok(())
+            }
+            Event::State(Hearing::NotHearing { reason, since }) => {
+                self.end_call_gap(call, track)?;
+                let gap = (reason != audio::Reason::Off).then_some(CallGap {
+                    reason: reason_for(reason, Reason::Call),
+                    since,
+                    written: false,
+                });
+                self.set_call_gap(call, track, gap);
+                Ok(())
+            }
+            Event::State(Hearing::Listening) => self.end_call_gap(call, track),
+            Event::State(Hearing::Starting) | Event::StillNotHearing(_) | Event::HeardUntil(_) => {
+                Ok(())
+            }
+            Event::Space(space) => {
+                let before = self.space();
+                if let Some(recorded) = self.recorded.as_mut().filter(|one| one.call == call) {
+                    recorded.space = space;
+                }
+                self.tell_space(before);
+                Ok(())
+            }
+        }
+    }
+
+    fn set_call_gap(&mut self, call: Uuid, track: Track, gap: Option<CallGap>) {
+        if let Some(recorded) = self.recorded.as_mut().filter(|one| one.call == call) {
+            recorded.gaps[track as usize] = gap;
+        }
+    }
+
+    /// A side tells no gap that took no time at all.
+    fn end_call_gap(&mut self, call: Uuid, track: Track) -> store::Result<()> {
+        let recorded = self.recorded.as_ref().filter(|one| one.call == call);
+        let gap = recorded.and_then(|one| one.gaps[track as usize].as_ref());
+        if let Some(gap) = gap.filter(|gap| gap.written) {
+            let (reason, from, to) = (gap.reason, self.moment(gap.since), utc(gap.since));
+            let side = calls::side(track);
+            self.store
+                .add_call_gap(call, side, reason, from, Some(to))?;
+        }
+        self.set_call_gap(call, track, None);
+        Ok(())
+    }
+
+    /// Writes down the gaps that are not over and at least this long.
+    fn write_call_gaps(&mut self, at_least: Duration) -> store::Result<()> {
+        let now = self.clock.now().time;
+        for track in Track::BOTH {
+            let Some(recorded) = &self.recorded else {
+                return Ok(());
+            };
+            let Some(gap) = &recorded.gaps[track as usize] else {
+                continue;
+            };
+            if gap.written || now.since(gap.since) < at_least {
+                continue;
+            }
+            let (call, reason, from) = (recorded.call, gap.reason, self.moment(gap.since));
+            let side = calls::side(track);
+            self.store.add_call_gap(call, side, reason, from, None)?;
+            let recorded = self.recorded.as_mut();
+            if let Some(gap) = recorded.and_then(|one| one.gaps[track as usize].as_mut()) {
+                gap.written = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn add_call_phrase(
+        &mut self,
+        call: Uuid,
+        track: Track,
+        phrase: &audio::Phrase,
+    ) -> store::Result<()> {
+        self.last_phrase = self.last_phrase.max(phrase.end);
+        let owner = match track {
+            Track::Me => self.owner(phrase.start.millis(), phrase.end.millis(), None)?,
+            Track::Them => None,
+        };
+        let side = calls::side(track);
+        let new = calls::new_phrase(call, side, phrase, arrives(owner, phrase));
+        let added = self.store.add_call_phrase(call, side, &new)?;
+        self.join_if_stored(added, owner)
+    }
+
+    /// The room and a call look at the same drive.
+    fn space(&self) -> Space {
+        let of_call = self.recorded.as_ref().map(|one| one.space);
+        worse(self.space, of_call.unwrap_or(Space::Enough))
+    }
+
+    fn tell_space(&self, before: Space) {
+        let space = self.space();
+        if level(space) > level(before) {
+            lock(&self.news).push(News::Space(space));
+        }
+    }
+
+    // ---- The room ----
 
     fn handle(&mut self, event: Event) -> store::Result<()> {
         match event {
@@ -313,10 +536,9 @@ impl Core {
             Event::StillNotHearing(reason) => lock(&self.news).push(News::NotHearing(reason)),
             Event::HeardUntil(until) => self.mark(until)?,
             Event::Space(space) => {
-                if level(space) > level(self.space) {
-                    lock(&self.news).push(News::Space(space));
-                }
+                let before = self.space();
                 self.space = space;
+                self.tell_space(before);
             }
         }
         Ok(())
@@ -352,17 +574,7 @@ impl Core {
     }
 
     fn reason(&self, reason: audio::Reason) -> Reason {
-        use audio::Reason as Heard;
-        match reason {
-            Heard::Off | Heard::Paused => Reason::Paused,
-            Heard::Away => lock(&self.shown).away_reason(),
-            Heard::NotRunning => Reason::NotRunning,
-            Heard::Asleep => Reason::Asleep,
-            Heard::NoMicrophone => Reason::Unplugged,
-            Heard::Muted => Reason::Muted,
-            Heard::DiskFull => Reason::DiskFull,
-            Heard::NoSound | Heard::Lost | Heard::NotSaved => Reason::Problem,
-        }
+        reason_for(reason, lock(&self.shown).away_reason())
     }
 
     fn add_stretch(&mut self, reason: Reason, from: Time, to: Time) -> store::Result<()> {
@@ -415,14 +627,17 @@ impl Core {
             source: Source::Room,
             started_at: moment(phrase.start, phrase.utc_offset),
             ended_at: utc(phrase.end),
-            arrives: match (owner.is_some(), phrase.worth_text) {
-                (false, true) => Arrival::Pending,
-                (false, false) => Arrival::Faint,
-                (true, true) => Arrival::Held,
-                (true, false) => Arrival::HeldFaint,
-            },
+            arrives: arrives(owner, phrase),
             audio: Some(phrase.path.clone()),
         })?;
+        self.join_if_stored(added, owner)
+    }
+
+    fn join_if_stored(
+        &mut self,
+        added: Added<PhraseId>,
+        owner: Option<Owner>,
+    ) -> store::Result<()> {
         if let (Added::Kept(id), Some(Owner::Stored(dictation))) = (added, owner) {
             self.join(dictation, id)?;
         }
@@ -510,6 +725,14 @@ impl Core {
             let mut questions = lock(&self.questions);
             questions.still_there.is_remembered(unanswered);
         }
+        let let_go = lock(&self.questions).let_go();
+        // Until its end is stored, a crash must still find it. The end is told
+        // before `questions` forgets the call.
+        let waits = !self.calls_wait.is_empty() || !self.from_calls.is_empty();
+        if let_go != self.let_go && (let_go.is_some() || !waits) {
+            memory::save_let_go(&mut self.store, let_go)?;
+            self.let_go = let_go;
+        }
         Ok(())
     }
 
@@ -556,7 +779,7 @@ impl Core {
                 id,
                 start,
                 end: None,
-                heard: self.wanted,
+                heard: self.wanted || self.recorded.is_some(),
                 asked: self.clock.now().steady,
                 over: None,
             });
@@ -681,7 +904,7 @@ impl Core {
     /// Erases the audio of phrases that got text, if it is not to be kept.
     /// The others keep theirs.
     pub fn audio_may_go(&mut self, phrases: &[PhraseId]) -> store::Result<()> {
-        let full = level(self.space) >= level(Space::TextOnly);
+        let full = level(self.space()) >= level(Space::TextOnly);
         if full || self.app.keep().audio == KeepFor::Days(0) {
             self.store.drop_audio(phrases)?;
         }
@@ -774,14 +997,21 @@ impl Core {
 
     pub fn set_wanted(&mut self, wanted: bool) -> store::Result<()> {
         self.wanted = wanted;
+        match wanted {
+            true => self.sessions_are_heard(),
+            false => Ok(()),
+        }
+    }
+
+    /// The dictations under way are heard from now on, in the room or in a
+    /// call.
+    fn sessions_are_heard(&mut self) -> store::Result<()> {
         // One that is over and still being saved was not heard.
         let unheard = |session: &&mut Session| !session.heard && session.end.is_none();
         let mut changed = false;
-        if wanted {
-            for session in self.sessions.iter_mut().filter(unheard) {
-                session.heard = true;
-                changed = true;
-            }
+        for session in self.sessions.iter_mut().filter(unheard) {
+            session.heard = true;
+            changed = true;
         }
         if changed {
             memory::save_sessions(&mut self.store, &self.sessions)?;
@@ -794,6 +1024,9 @@ impl Core {
         self.check_stop();
         if let Err(error) = self.settle_questions() {
             log::error!("An answer can't be written down yet: {error}");
+        }
+        if let Err(error) = self.write_call_gaps(GAP_IS_REAL) {
+            log::error!("A gap in a call can't be written down yet: {error}");
         }
         if let Err(error) = self.do_due() {
             log::error!("All-day listening can't tidy up: {error}");
@@ -919,6 +1152,38 @@ fn span(phrase: &store::Phrase) -> (i64, i64) {
         phrase.started_at.timestamp_millis(),
         phrase.ended_at.timestamp_millis(),
     )
+}
+
+fn arrives(owner: Option<Owner>, phrase: &audio::Phrase) -> Arrival {
+    match (owner.is_some(), phrase.worth_text) {
+        (false, true) => Arrival::Pending,
+        (false, false) => Arrival::Faint,
+        (true, true) => Arrival::Held,
+        (true, false) => Arrival::HeldFaint,
+    }
+}
+
+/// `away` is what kept it closed when the listener was only told to rest.
+pub(crate) fn reason_for(reason: audio::Reason, away: Reason) -> Reason {
+    use audio::Reason as Heard;
+    match reason {
+        Heard::Off | Heard::Paused => Reason::Paused,
+        Heard::Away => away,
+        Heard::NotRunning => Reason::NotRunning,
+        Heard::Asleep => Reason::Asleep,
+        Heard::NoMicrophone => Reason::Unplugged,
+        Heard::Muted => Reason::Muted,
+        Heard::DiskFull => Reason::DiskFull,
+        Heard::NoSound | Heard::Lost | Heard::NotSaved => Reason::Problem,
+    }
+}
+
+/// The one with less room.
+pub(crate) fn worse(one: Space, other: Space) -> Space {
+    match level(one) >= level(other) {
+        true => one,
+        false => other,
+    }
 }
 
 fn level(space: Space) -> u8 {

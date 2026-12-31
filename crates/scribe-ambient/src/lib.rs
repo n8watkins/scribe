@@ -22,10 +22,19 @@
 //! [`Engine::question`] says which is asked. `questions.rs` and
 //! `still_there.rs` have the rules.
 //!
+//! **Recording a call** (docs/CALLS.md) is one more answer to the question
+//! about it, [`Answer::RecordThisCall`]. It is refused until
+//! [`App::records_calls`] says yes, and no app says so yet. From then on
+//! [`Engine::recording`] has what must be shown, [`Engine::stop_recording`]
+//! and [`Engine::still_on_the_call`] are its buttons, and
+//! [`Engine::delete_call`] deletes one. `recording.rs` has the sound of both
+//! sides.
+//!
 //! **Threads.** Nearly every call may block: the listening thread answers
 //! within ten seconds or not at all, and erasing a phrase holds the database
 //! for up to five. So no call belongs on the thread that draws the window,
-//! except [`Engine::status`], [`Engine::question`] and [`Engine::space`]. The
+//! except [`Engine::status`], [`Engine::question`], [`Engine::recording`] and
+//! [`Engine::space`]. The
 //! dictation calls belong on one thread of their own, in the order things
 //! happened; the background text stops at the very beginning of
 //! [`Engine::dictation_started`], before anything that waits. The listening
@@ -46,16 +55,20 @@ mod ears;
 mod engine;
 mod memory;
 mod questions;
+mod recording;
 mod running;
 mod still_there;
 mod text;
 mod timeline;
 
-pub use app::{App, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop};
+pub use app::{
+    App, CallApp, Dictated, MayListen, News, NoText, OnCaptures, Phrase, Said, Speech, Stop,
+};
 pub use calls::recover_calls;
 pub use ears::{on_a_thread, Ears, Hire, OnEvent};
 pub use engine::{Away, Engine, Error, Parts, Problem, Status, Turned};
 pub use questions::{About, Answer, MicrophoneUser, Question, QuestionId};
+pub use recording::{Heard, LetGo, RecordedCall};
 pub use running::Running;
 pub use still_there::Stay;
 pub use timeline::{Day, Open};

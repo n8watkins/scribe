@@ -787,6 +787,7 @@ impl TimelineEngine for FixtureTimeline {
             Answer::KeepListening => self.listen("answer keep-listening", "listening"),
             Answer::StayPaused => self.listen("answer stay-paused", "paused"),
             Answer::PauseForThisCall => self.listen("answer pause-for-this-call", "call-paused"),
+            Answer::RecordThisCall => self.record("answer record-this-call".into()),
             Answer::StillHere => self.listen("answer still-here", "listening"),
             Answer::Stay(stay) => self.stay(stay),
         }
