@@ -14,10 +14,11 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
+use uuid::Uuid;
 
 use crate::{
-    ms, records, talk, words, AmbientStore, DeletionId, Disclosure, Error, Item, PhraseId, Result,
-    SavedAs, LONGEST_PHRASE,
+    calls, ms, records, recover, talk, words, AmbientStore, DeletionId, Disclosure, Error, Item,
+    PhraseId, Result, SavedAs, LONGEST_PHRASE,
 };
 
 /// How long to wait for a reader before the log is left for later.
@@ -31,8 +32,13 @@ pub enum What<'a> {
     Items(&'a [Item]),
     /// Everything said in a stretch of time, whole phrases where it cuts
     /// through one, and what is still being transcribed or not yet added.
-    /// Never later than now.
+    /// Never later than now. Of a call it takes both sides, and the call too
+    /// when that is over and nothing of it is left.
     Range(DateTime<Utc>, DateTime<Utc>),
+    /// A recorded call: both sides, what each missed, the call itself and its
+    /// folder. A dictation made during it stays, without the call's sound of
+    /// it. End its recording first: what still comes of it is erased.
+    Call(Uuid),
 }
 
 /// A deletion that can still be undone.
@@ -65,7 +71,7 @@ pub struct HistoryCopy {
 pub struct Erased {
     /// Nothing deleted is left in the folder.
     pub finished: bool,
-    /// Audio files another program holds.
+    /// Audio files another program holds, or folders of calls with one in it.
     pub files_held: usize,
     /// Another connection is reading, so the write-ahead log still has old
     /// pages.
@@ -92,7 +98,8 @@ pub(crate) enum Fate {
     Free,
     /// Deleted, and it can still be undone.
     Hidden(DeletionId),
-    Erased(DeletionId),
+    /// `None` when no deletion says so: it was said after its call ended.
+    Erased(Option<DeletionId>),
 }
 
 /// The key of a dictation in `deleted_items`, which no uuid can be.
@@ -106,7 +113,7 @@ pub(crate) fn fate(conn: &Connection, item: &str, started_at: i64, ended_at: i64
         .query_row([item], |row| row.get(0))
         .optional()?;
     if let Some(deletion) = alone {
-        return Ok(Fate::Erased(DeletionId(deletion)));
+        return Ok(Fate::Erased(Some(DeletionId(deletion))));
     }
     // An erased time comes before one that can be undone.
     let range: Option<(i64, bool)> = conn
@@ -119,7 +126,7 @@ pub(crate) fn fate(conn: &Connection, item: &str, started_at: i64, ended_at: i64
     Ok(match range {
         None => Fate::Free,
         Some((id, true)) => Fate::Hidden(DeletionId(id)),
-        Some((id, false)) => Fate::Erased(DeletionId(id)),
+        Some((id, false)) => Fate::Erased(Some(DeletionId(id))),
     })
 }
 
@@ -129,9 +136,14 @@ pub(crate) fn doom_file(conn: &Connection, path: &str, by: Option<DeletionId>) -
     Ok(())
 }
 
+/// A deletion that is past undoing from the start.
+pub(crate) fn begin_doomed(conn: &Connection) -> Result<DeletionId> {
+    begin(conn, "items", None, "doomed")
+}
+
 /// A deletion of its own for held phrases, past undoing.
 pub(crate) fn doom_phrases(conn: &Connection, phrases: &[PhraseId]) -> Result<DeletionId> {
-    let deletion = begin(conn, "items", None, "doomed")?;
+    let deletion = begin_doomed(conn)?;
     for phrase in phrases {
         conn.prepare_cached(
             "UPDATE segments SET deletion_id = ?2 WHERE id = ?1 AND state = 'held'",
@@ -184,6 +196,26 @@ fn hide_range(conn: &Connection, deletion: DeletionId, from: i64, to: i64) -> Re
     hide_whole_dictations(conn, deletion)
 }
 
+/// Hides a call and all that was said on it. `false` when there is none.
+fn hide_call(conn: &Connection, deletion: DeletionId, call: Uuid) -> Result<bool> {
+    let id: Option<i64> = conn
+        .query_row(
+            "UPDATE calls SET deletion_id = ?2 WHERE uuid = ?1 AND deletion_id IS NULL
+             RETURNING id",
+            params![call.to_string(), deletion.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(id) = id else {
+        return Ok(false);
+    };
+    conn.execute(
+        "UPDATE segments SET deletion_id = ?2 WHERE call_id = ?1 AND deletion_id IS NULL",
+        [id, deletion.0],
+    )?;
+    Ok(true)
+}
+
 /// A dictation is one thing: part of it takes all of it.
 fn hide_whole_dictations(conn: &Connection, deletion: DeletionId) -> Result<()> {
     conn.execute(
@@ -199,7 +231,7 @@ fn hide_whole_dictations(conn: &Connection, deletion: DeletionId) -> Result<()> 
     Ok(())
 }
 
-fn conversations_of(conn: &Connection, deletion: DeletionId) -> Result<Vec<i64>> {
+pub(crate) fn conversations_of(conn: &Connection, deletion: DeletionId) -> Result<Vec<i64>> {
     let conversations = conn
         .prepare_cached(
             "SELECT DISTINCT conversation_id FROM segments
@@ -210,12 +242,24 @@ fn conversations_of(conn: &Connection, deletion: DeletionId) -> Result<Vec<i64>>
     Ok(conversations)
 }
 
-fn refresh_all(conn: &Connection, conversations: &[i64]) -> Result<()> {
+pub(crate) fn refresh_all(conn: &Connection, conversations: &[i64]) -> Result<()> {
     for conversation in conversations {
         talk::refresh(conn, *conversation)?;
     }
     Ok(())
 }
+
+/// What the Keep setting looks for. A call goes with its last phrase; one
+/// without any is only left when its sound could not be read.
+const OLD: [(&str, &str); 3] = [
+    ("segments", ""),
+    ("spans", "AND kind = 'dictation'"),
+    (
+        "calls",
+        "AND ended_at IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM segments WHERE call_id = calls.id)",
+    ),
+];
 
 /// Dooms what is left of the oldest week that has something from before
 /// `before`. `None` when nothing is that old.
@@ -225,7 +269,7 @@ fn doom_oldest_week(conn: &Connection, before: i64) -> Result<Option<DeletionId>
         [before],
     )?;
     let mut oldest = None;
-    for (table, only) in [("segments", ""), ("spans", "AND kind = 'dictation'")] {
+    for (table, only) in OLD {
         let first: Option<i64> = conn
             .query_row(
                 &format!(
@@ -244,7 +288,7 @@ fn doom_oldest_week(conn: &Connection, before: i64) -> Result<Option<DeletionId>
     };
     let until = before.min(words::week_end(oldest));
     let deletion = begin(conn, "keep", None, "doomed")?;
-    for (table, only) in [("segments", ""), ("spans", "AND kind = 'dictation'")] {
+    for (table, only) in OLD {
         conn.execute(
             &format!(
                 "UPDATE {table} SET deletion_id = ?1
@@ -287,7 +331,14 @@ fn erase_rows(
         return Ok(());
     };
     let id = deletion.0;
+    // Of a call that goes whole, also what another deletion hides.
+    conn.execute(
+        "UPDATE segments SET deletion_id = ?1
+         WHERE call_id IN (SELECT id FROM calls WHERE deletion_id = ?1)",
+        [id],
+    )?;
     let conversations = conversations_of(conn, deletion)?;
+    let calls = calls::touched_by(conn, deletion)?;
     let mut weeks = BTreeSet::new();
     for table in ["segments", "spans"] {
         let mut statement = conn.prepare(&format!(
@@ -345,12 +396,16 @@ fn erase_rows(
     conn.execute("DELETE FROM segments WHERE deletion_id = ?1", [id])?;
     conn.execute("DELETE FROM spans WHERE deletion_id = ?1", [id])?;
     refresh_all(conn, &conversations)?;
+    let calls_gone = calls::forget(conn, &calls, deletion)?;
     step("rows gone");
 
     for week in weeks {
         words::write_again(conn, week)?;
     }
     write_table_again(conn, "conversations")?;
+    if calls_gone {
+        write_table_again(conn, "calls")?;
+    }
     conn.execute(
         "UPDATE deletions SET state = 'clearing' WHERE id = ?1",
         [id],
@@ -388,6 +443,14 @@ impl AmbientStore {
                         .execute([row, id.0])?;
                     }
                     hide_whole_dictations(conn, id)?;
+                    id
+                }
+                What::Call(call) => {
+                    let id = begin(conn, "items", None, "open")?;
+                    if !hide_call(conn, id, call)? {
+                        conn.execute("DELETE FROM deletions WHERE id = ?1", [id.0])?;
+                        return Ok(None);
+                    }
                     id
                 }
             };
@@ -449,7 +512,7 @@ impl AmbientStore {
                 .prepare("SELECT id FROM segments WHERE deletion_id = ?1 ORDER BY started_at, id")?
                 .query_map([id.0], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            for table in ["segments", "spans"] {
+            for table in ["segments", "spans", "calls"] {
                 conn.execute(
                     &format!("UPDATE {table} SET deletion_id = NULL WHERE deletion_id = ?1"),
                     [id.0],
@@ -486,6 +549,15 @@ impl AmbientStore {
                 }
             }
 
+            // And one of these may be from a call that was deleted since.
+            conn.execute(
+                "UPDATE segments SET deletion_id =
+                   (SELECT deletion_id FROM calls WHERE id = segments.call_id)
+                 WHERE deletion_id IS NULL AND call_id IN
+                   (SELECT id FROM calls WHERE deletion_id IS NOT NULL)",
+                [],
+            )?;
+
             refresh_all(conn, &conversations)?;
             for phrase in phrases {
                 let alone = conn
@@ -496,6 +568,18 @@ impl AmbientStore {
                     .exists([phrase])?;
                 if alone {
                     talk::place(conn, phrase)?;
+                }
+                // A sound that arrived while its call was being deleted.
+                let sound: Option<i64> = conn
+                    .prepare_cached(
+                        "SELECT started_at FROM segments
+                         WHERE id = ?1 AND conversation_id IS NULL AND call_id IS NOT NULL
+                           AND deletion_id IS NULL AND state IN ('no_text', 'filtered')",
+                    )?
+                    .query_row([phrase], |row| row.get(0))
+                    .optional()?;
+                if let Some(started_at) = sound {
+                    talk::attach(conn, phrase, started_at)?;
                 }
             }
             for conversation in conversations {
@@ -554,7 +638,14 @@ impl AmbientStore {
         self.step("log empty");
         let mut gone = Vec::new();
         for path in &doomed {
-            match std::fs::remove_file(self.folder.join(path)) {
+            let file = self.folder.join(path);
+            // A call's folder goes whole: it holds nothing but the call.
+            let removed = if recover::is_call_folder(path) {
+                std::fs::remove_dir_all(file)
+            } else {
+                std::fs::remove_file(file)
+            };
+            match removed {
                 Ok(()) => gone.push(path),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => gone.push(path),
                 // Held by a player, a virus scanner or a backup: next time.

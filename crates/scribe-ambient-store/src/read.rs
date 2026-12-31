@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Params};
 
 use crate::{
-    ms, phrases::moment_at, words, AmbientStore, ConversationId, DictationId, Item, Moment,
+    calls, ms, phrases::moment_at, words, AmbientStore, ConversationId, DictationId, Item, Moment,
     PhraseId, Reason, Result, SavedAs, Source, State, StretchId, StretchKind, TitleBy,
 };
 
@@ -134,8 +134,9 @@ impl Dictation {
             }
             dictation.audio = conn
                 .prepare_cached(
-                    "SELECT audio_path FROM segments
-                     WHERE dictation = ?1 AND audio_path IS NOT NULL ORDER BY started_at, id",
+                    "SELECT audio_path FROM segments WHERE dictation = ?1
+                       AND audio_path IS NOT NULL AND deletion_id IS NULL
+                     ORDER BY started_at, id",
                 )?
                 .query_map([dictation.id.0], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -187,7 +188,7 @@ impl Conversation {
         })
     }
 
-    fn load(conn: &Connection, id: ConversationId) -> Result<Option<Self>> {
+    pub(crate) fn load(conn: &Connection, id: ConversationId) -> Result<Option<Self>> {
         Ok(conn
             .prepare_cached(&format!(
                 "{CONVERSATION} WHERE c.id = ?1 AND c.started_at IS NOT NULL"
@@ -243,6 +244,8 @@ pub struct Timeline {
     pub conversations: Vec<Conversation>,
     pub phrases: Vec<Phrase>,
     pub dictations: Vec<Dictation>,
+    /// Those of the room. What one side of a call missed is no time in which
+    /// nothing was heard: [`AmbientStore::whole_call`] has it.
     pub stretches: Vec<Stretch>,
 }
 
@@ -290,6 +293,10 @@ impl AmbientStore {
     /// into it. For a day, ask for the first instants of the local day and
     /// the next (scribe-core's `local_day`): a phrase belongs to the day it
     /// began.
+    ///
+    /// What was said on a call is among it, both sides in the order they began,
+    /// so one phrase may begin before the one above it ends.
+    /// [`AmbientStore::calls`] says which conversations are calls.
     pub fn read(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Timeline> {
         let (from, to) = (ms(from), ms(to));
         self.snapshot(|conn| {
@@ -320,7 +327,7 @@ impl AmbientStore {
                 )?,
                 stretches: Stretch::list(
                     conn,
-                    "started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1)
+                    "started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1) AND call_id IS NULL
                      ORDER BY started_at, id",
                     [from, to],
                 )?,
@@ -418,7 +425,8 @@ impl AmbientStore {
     }
 
     /// The text for a note of `items`, as it reads now. Private ones are left
-    /// out and counted; sounds without words add nothing.
+    /// out and counted; sounds without words add nothing. A line from a call
+    /// begins with "Me: " or "Them: ".
     pub fn note_text(&self, items: &[Item]) -> Result<NoteText> {
         self.snapshot(|conn| {
             let mut items = items.to_vec();
@@ -447,7 +455,17 @@ impl AmbientStore {
                 match (private, state, text) {
                     (true, State::Pending | State::Done | State::Failed, _) => note.private += 1,
                     (false, State::Pending | State::Failed, _) => note.missing += 1,
-                    (false, _, Some(text)) => lines.push((at, item, text)),
+                    (false, _, Some(text)) => {
+                        let side = match item {
+                            Item::Phrase(id) => calls::place_of(conn, id)?,
+                            Item::Dictation(_) => None,
+                        };
+                        let line = match side {
+                            Some((_, side)) => format!("{}: {text}", side.label()),
+                            None => text,
+                        };
+                        lines.push((at, item, line));
+                    }
                     _ => {}
                 }
             }
