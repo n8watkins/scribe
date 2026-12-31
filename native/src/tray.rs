@@ -1,8 +1,9 @@
 //! The tray icon and its menu on Windows (`tray-icon`, the crate the Tauri
-//! tray is built on), as `app/src-tauri/src/tray.rs` has them: the app's
-//! icon, the tooltip with the status and the speech model, a left click
-//! that opens Scribe, and the eight items of [`MENU`] on a right click,
-//! each doing what [`perform`] says.
+//! tray is built on), as `app/src-tauri/src/tray.rs` has them, but with a
+//! plain microphone for a picture (`tray_picture.rs`), white or dark as the
+//! taskbar needs: the tooltip with the status and the speech model, a left
+//! click that opens Scribe, and the eight items of [`MENU`] on a right
+//! click, each doing what [`perform`] says.
 //!
 //! The icon lives on the UI thread, whose event loop also pumps the tray's
 //! messages. It must be removed with [`stop`] before the process ends,
@@ -20,14 +21,16 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use crate::host::NativeHost;
 use crate::state::View;
 use crate::tray_menu::{Entry, MENU, TrayAction, follow_windows_switch, perform, tooltip_text};
-
-/// The app's own icon, the one the Tauri tray shows (its window icon).
-const ICON_PNG: &[u8] = include_bytes!("../../app/src-tauri/icons/32x32.png");
+use crate::tray_picture::{self, Look};
+use crate::win::{self, Hwnd};
 
 struct Tray {
     icon: TrayIcon,
     launch_at_startup: CheckMenuItem,
     app_name: &'static str,
+    /// What the picture was last drawn for, so it is drawn again only when
+    /// the taskbar needs another.
+    look: Look,
     /// The tooltip as last set, so an unchanged one is not set again.
     tooltip: String,
 }
@@ -144,13 +147,16 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
 
     let app_name = host.flavor().display_name();
     let tooltip = tooltip_for(app_name, &view);
+    let look = win::taskbar_look();
     let icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_tooltip(&tooltip)
-        .with_icon(icon()?)
+        .with_icon(picture(look)?)
         .build()
         .map_err(|error| error.to_string())?;
+    log::info!("{}", drawn_for(look));
+    win::watch_taskbar(Hwnd(icon.window_handle() as isize));
     // `tray-icon` goes on without an error when Windows refuses the icon (it
     // adds it again when a taskbar starts), so ask Windows where it is. For
     // an icon under "Show hidden icons" (where Windows 11 puts a new app's
@@ -172,6 +178,7 @@ pub fn start(host: &Arc<NativeHost>) -> Result<(), String> {
             icon,
             launch_at_startup,
             app_name,
+            look,
             tooltip,
         });
     });
@@ -221,20 +228,40 @@ fn tooltip_for(app_name: &str, view: &View) -> String {
     tooltip_text(app_name, &view.status, engine)
 }
 
-/// The icon's picture from the app's 32 px PNG.
-fn icon() -> Result<Icon, String> {
-    let decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
-    let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
-    let size = reader
-        .output_buffer_size()
-        .ok_or("the tray icon is too large")?;
-    let mut rgba = vec![0; size];
-    let info = reader
-        .next_frame(&mut rgba)
-        .map_err(|error| error.to_string())?;
-    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
-        return Err("the tray icon is not 8-bit RGBA".into());
-    }
-    rgba.truncate(info.buffer_size());
-    Icon::from_rgba(rgba, info.width, info.height).map_err(|error| error.to_string())
+/// Draws the icon again when the taskbar's theme or scale changed
+/// (`win::watch_taskbar`).
+pub fn taskbar_changed() {
+    TRAY.with(|tray| {
+        let mut tray = tray.borrow_mut();
+        let Some(tray) = tray.as_mut() else { return };
+        let look = win::taskbar_look();
+        if look == tray.look {
+            return;
+        }
+        // Refused while there is no taskbar: the look stays the old one, so
+        // the new taskbar's own message brings this back here.
+        let set = picture(look)
+            .and_then(|icon| tray.icon.set_icon(Some(icon)).map_err(|e| e.to_string()));
+        match set {
+            Ok(()) => {
+                tray.look = look;
+                log::info!("{}", drawn_for(look));
+            }
+            Err(error) => log::warn!("The tray icon could not be drawn again. {error}"),
+        }
+    });
+}
+
+/// The log's line for a drawn icon, which CI's dictation run reads.
+fn drawn_for(look: Look) -> String {
+    let taskbar = if look.light_taskbar { "light" } else { "dark" };
+    format!(
+        "Drew the tray icon for a {taskbar} taskbar, {} pixels",
+        look.size
+    )
+}
+
+fn picture(look: Look) -> Result<Icon, String> {
+    Icon::from_rgba(tray_picture::draw(look), look.size, look.size)
+        .map_err(|error| error.to_string())
 }

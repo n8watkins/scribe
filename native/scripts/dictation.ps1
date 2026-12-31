@@ -2,9 +2,10 @@
 # dictation through the native shell, with no web view, on a hosted Windows
 # runner, read back from the outside the way a person would see it.
 #
-#   T  the tray: the icon is registered with Windows, its right-click menu
-#      has the eight items, and its items start and stop a dictation and
-#      open the window; Quit ends the shell and takes the icon away.
+#   T  the tray: the icon is registered with Windows, it is drawn again when
+#      the taskbar turns light or dark, its right-click menu has the eight
+#      items, and its items start and stop a dictation and open the window;
+#      Quit ends the shell and takes the icon away.
 #   P  the pill: shown for a dictation, a never-activated tool window, the
 #      waveform and the live text while recording, "Transcribed" with the
 #      words and Copy after it, gone once the confirmation is over; a click
@@ -84,6 +85,10 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, StringBuilder l);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, string l, uint flags, uint ms, out IntPtr result);
+  // What Windows' own Settings sends every window once it wrote a new theme
+  // (WM_SETTINGCHANGE to HWND_BROADCAST, passing over a window that hangs).
+  public static void ThemeChanged() { IntPtr r; SendMessageTimeout(new IntPtr(0xffff), 0x001A, IntPtr.Zero, "ImmersiveColorSet", 2, 2000, out r); }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int index);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
@@ -597,6 +602,37 @@ try {
     } else { $evidence += "; no button named '$($script:appName) - ...' on the taskbar or under Show Hidden Icons" }
     Close-Overflow
     Check "T" "icon" "The tray icon is registered with Windows and shown in the notification area" (Verdict ($r -and $button -and $script:trayLine.StartsWith("The tray icon is in the notification area"))) "$evidence; the shell's log: '$($script:trayLine)' (picture: tray-icon.png)"
+  }
+  Try-Check "T" "theme" "The tray icon is dark on a light taskbar and white on a dark one, while Scribe runs" {
+    $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+    if (-not (Test-Path $key)) { New-Item -Force $key | Out-Null }
+    $was = (Get-ItemProperty $key).SystemUsesLightTheme
+    $lightBefore = [bool]$was
+    $ok = $true
+    $evidence = @("SystemUsesLightTheme at the start: $(if ($null -eq $was) { 'not there' } else { $was })")
+    # The other theme first, then this one, so each is a change.
+    foreach ($light in @((-not $lightBefore), $lightBefore)) {
+      $word = if ($light) { "light" } else { "dark" }
+      $drawn = "Drew the tray icon for a $word taskbar"
+      $had = Count-In (Shell-Log) $drawn
+      Set-ItemProperty $key -Name SystemUsesLightTheme -Value ([int]$light) -Type DWord
+      [W]::ThemeChanged()
+      Wait-Until "the shell to log '$drawn'" { (Count-In (Shell-Log) $drawn) -gt $had } 10 | Out-Null
+      Start-Sleep -Milliseconds 1500
+      $b = Tray-Button
+      if (-not $b) { $ok = $false; $evidence += "${word}: the icon was not found on the taskbar"; continue }
+      $bmp = [Px]::Grab($b.x, $b.y, $b.w, $b.h)
+      $bmp.Save((Join-Path $out "tray-icon-$word.png"), [Drawing.Imaging.ImageFormat]::Png)
+      $ink = if ($light) { [Px]::CountNear($bmp, 0x1b, 0x24, 0x30, 6) } else { [Px]::CountNear($bmp, 255, 255, 255, 2) }
+      $all = $bmp.Width * $bmp.Height
+      $bmp.Dispose()
+      Close-Overflow
+      # At 100 percent the microphone fills some 70 pixels whole. Its color
+      # over most of the button would be the background, not the icon.
+      if ($ink -lt 40 -or $ink -gt $all / 2) { $ok = $false }
+      $evidence += "${word}: $ink of the button's $all pixels have the microphone's color (tray-icon-$word.png)"
+    }
+    Check "T" "theme" "The tray icon is dark on a light taskbar and white on a dark one, while Scribe runs" (Verdict $ok) ($evidence -join "; ")
   }
   Try-Check "T" "menu" "A right-click on the icon opens the menu with the eight items, Launch at startup unticked" {
     $menu = Open-TrayMenu $false

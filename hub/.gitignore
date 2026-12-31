@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.wrangler/
+# Your real password, if you run the hub on your own PC.
+.dev.vars*
+.env*
