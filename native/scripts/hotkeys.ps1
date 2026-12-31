@@ -333,6 +333,16 @@ function Run-Proofs {
     Click-El (Bind-El $h "Open Scribe"); $facts["a click starts recording"] = [bool](Is-Recording $h "Open Scribe")
     Click-El (Bind-El $h "Open Scribe"); $facts["a second click on the button ends it"] = [bool](Is-Bound $h "Open Scribe" "Ctrl + Alt + F")
     $facts["it registered the hotkeys again"] = [bool](Heard "resume" ($n + 1))
+    # As a hand clicks, with the button held a moment: the page can scroll, so
+    # it keeps a press back for 100 ms.
+    $n = Times "suspend"
+    Click-El (Bind-El $h "Open Scribe"); [void](Is-Recording $h "Open Scribe")
+    $p = Center (Bind-El $h "Open Scribe")
+    [K]::MouseTo($p[0], $p[1]); Start-Sleep -Milliseconds 60
+    [K]::MouseButton($true); Start-Sleep -Milliseconds 250; [K]::MouseButton($false)
+    $facts["a slow second click ends it too"] = [bool](Is-Bound $h "Open Scribe" "Ctrl + Alt + F")
+    Start-Sleep -Milliseconds 400
+    $facts["and starts no other"] = @([bool]((Times "suspend") -eq $n + 1 -and (Bind-Name $h "Open Scribe") -eq (Bound-Name "Open Scribe" "Ctrl + Alt + F")), "released for a recording $((Times 'suspend') - $n) time(s)")
     $n = Times "resume"
     Click-El (Bind-El $h "Open Scribe")
     [void](Is-Recording $h "Open Scribe")
@@ -613,6 +623,7 @@ function Run-Real {
     Press Back @("Ctrl", "Shift", "Alt")
     $asked = [bool](Wait-Shown $h { param($w) [bool](Find-El $w "Delete the last 10 minutes?" "Group") } "the question" 10)
     $timeline = Page-Title $h
+    $quiet = [bool](Wait-Shown $h { param($w) [bool](Find-El $w "Nothing to delete. Scribe is not listening." "Text") } "that nothing is heard" 10)
     Shot-Client $h "listening-key-delete-before-setup" | ForEach-Object { $_.Dispose() }
     Press Escape
     Start-Sleep -Seconds 2
@@ -620,6 +631,7 @@ function Run-Real {
     Check-All "listening-keys" "Before the setup the two keys of all-day listening only open its pages" ([ordered]@{
       "Ctrl+Alt+Shift+L opens Listening with the first step of the setup" = @([bool]($setup -and $listening -eq "Listening"), "$listening, step 1: $setup")
       "Escape closes it" = $closed
+      "the question says that Scribe is not listening" = $quiet
       "Ctrl+Alt+Shift+Backspace opens the Timeline with its question" = @([bool]($asked -and $timeline -eq "Timeline"), "$timeline, asked: $asked")
       "nothing of all-day listening was made in the data folder" = @([bool]($made.Count -eq 0), $(if ($made.Count) { $made -join "; " } else { "nothing" }))
     }) "" "R"

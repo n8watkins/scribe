@@ -33,6 +33,12 @@ use crate::ui::{HotkeyRow, HotkeysData, ScribeWindow};
 /// What the page shows while the status is read.
 pub const PENDING: &str = "Loading hotkey registration status...";
 
+/// When the item under a pointer press has had it. A page that can scroll
+/// keeps a press back for 100 ms first, in case it is a drag (Slint's
+/// `Flickable`); a look before that would end the recording under a click on
+/// its own button, and the click would then start another.
+const PRESS_HAS_LANDED: Duration = Duration::from_millis(150);
+
 thread_local! {
     /// The place of the key whose press the window is handling (winit's
     /// `PhysicalKey`, as a W3C code name), until the next release.
@@ -87,8 +93,7 @@ pub fn observe(event: &WindowEvent) {
             ..
         } if recording() => {
             BIND_PRESSED.with(|b| b.set(false));
-            // After Slint has handed the press to what is under it.
-            slint::Timer::single_shot(Duration::ZERO, || {
+            slint::Timer::single_shot(PRESS_HAS_LANDED, || {
                 if !BIND_PRESSED.with(Cell::get) {
                     end_recording();
                 }
