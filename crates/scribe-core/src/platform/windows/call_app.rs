@@ -26,8 +26,9 @@ use windows::{
     Win32::{
         Foundation::{ERROR_INVALID_PARAMETER, FILETIME, HANDLE, STILL_ACTIVE},
         Media::Audio::{
-            eCapture, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
-            IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+            eCapture, AudioSessionStateActive, IAudioSessionControl, IAudioSessionControl2,
+            IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+            DEVICE_STATE_ACTIVE,
         },
         System::{
             Com::{
@@ -196,19 +197,27 @@ fn microphones() -> windows::core::Result<Vec<IMMDevice>> {
 }
 
 fn hear(microphone: &IMMDevice) -> windows::core::Result<Vec<u32>> {
-    let mut pids = Vec::new();
     // SAFETY: COM runs on this thread.
     unsafe {
         let manager: IAudioSessionManager2 = microphone.Activate(CLSCTX_ALL, None)?;
         let sessions = manager.GetSessionEnumerator()?;
-        for at in 0..sessions.GetCount()? {
-            let session: IAudioSessionControl2 = sessions.GetSession(at)?.cast()?;
-            if session.GetState()? == AudioSessionStateActive {
-                pids.push(session.GetProcessId()?);
-            }
+        // One that can't be read says nothing about the others.
+        let hears = |at| hears(&sessions.GetSession(at).ok()?).ok()?;
+        Ok((0..sessions.GetCount()?).filter_map(hears).collect())
+    }
+}
+
+/// The process of a session, while it has the microphone open.
+fn hears(session: &IAudioSessionControl) -> windows::core::Result<Option<u32>> {
+    let session: IAudioSessionControl2 = session.cast()?;
+    // SAFETY: COM runs on this thread.
+    unsafe {
+        match session.GetState()? == AudioSessionStateActive {
+            // Of several processes it is the one that began the session.
+            true => session.GetProcessId().map(Some),
+            false => Ok(None),
         }
     }
-    Ok(pids)
 }
 
 #[cfg(test)]
@@ -348,6 +357,19 @@ mod tests {
         ask(found, &program.app(), nobody)
     }
 
+    /// The first answer that is one. While a process is on its way out it is
+    /// not known what it leaves, and then nothing else may be said.
+    fn settled(found: &mut Found, program: &Program) -> CallApp {
+        let from = Instant::now();
+        loop {
+            let answer = call_app(found, program);
+            if answer != Unknown || from.elapsed() > Duration::from_secs(20) {
+                return answer;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Past the test harness, which hides what a passing test prints.
     fn say(what: &str) {
         let _ = writeln!(std::io::stderr(), "\ncall app: {what}");
@@ -372,12 +394,12 @@ mod tests {
         // The first ends, and what it started goes on.
         app.end_first();
         program.until_running(2);
-        assert_eq!(call_app(&mut found, &program), Running(child));
+        assert_eq!(settled(&mut found, &program), Running(child));
 
         // All end, and Windows still knows the first.
         app.commands = None;
         program.until_running(0);
-        assert_eq!(call_app(&mut found, &program), Closed);
+        assert_eq!(settled(&mut found, &program), Closed);
 
         let again = program.start();
         program.until_running(1);
@@ -385,7 +407,7 @@ mod tests {
         assert_eq!(call_app(&mut found, &program), Running(again.pid()));
         drop(again);
         program.until_running(0);
-        assert_eq!(call_app(&mut found, &program), Closed);
+        assert_eq!(settled(&mut found, &program), Closed);
     }
 
     #[test]
@@ -404,7 +426,7 @@ mod tests {
         assert_eq!(call_app(&mut found, &program), Running(second.pid()));
         drop(second);
         program.until_running(1);
-        assert_eq!(call_app(&mut found, &program), Running(first.pid()));
+        assert_eq!(settled(&mut found, &program), Running(first.pid()));
     }
 
     #[test]
@@ -432,12 +454,16 @@ mod tests {
             .collect();
         packages.sort_unstable();
         packages.dedup();
-        say(&format!("{} apps with a package run here", packages.len()));
-        for package in packages {
+        let is_found = |package: &&String| {
             // One may end meanwhile, or belong to another user.
-            let answer = ask(&mut Found::default(), &package, nobody);
+            let answer = ask(&mut Found::default(), package, nobody);
             assert_ne!(answer, Closed);
-        }
+            answer != Unknown
+        };
+        let (all, found) = (packages.len(), packages.iter().filter(is_found).count());
+        say(&format!(
+            "{all} apps with a package run here, {found} found"
+        ));
         let nothing = ask(&mut Found::default(), "Example.Nothing_x", nobody);
         assert_eq!(nothing, Unknown);
     }

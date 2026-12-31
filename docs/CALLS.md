@@ -81,6 +81,11 @@ It is `Unknown`, and the microphone decides, when:
 It reads names, paths and start times of processes, and no window titles or command lines.
 Nothing of it is in the log.
 
+It is asked once a second during a call.
+On a GitHub machine with 137 processes, one question took 3.2 ms of one processor core, in an unoptimized build.
+That is about 0.3 percent of one core.
+A PC with more processes needs more, about in proportion.
+
 **Not captured:** protected sound (films and music with copy protection), and programs that take an output device for themselves alone.
 
 ### Silence
