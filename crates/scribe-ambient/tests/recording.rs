@@ -987,21 +987,28 @@ fn a_side_that_does_not_close_keeps_the_room_closed() {
     let stuck = Status::Problem(Problem::Stuck);
     assert_eq!(world.engine().status(), stuck);
     assert!(world.them().open.is_none(), "the other one is closed");
+    // Nothing that promises a closed microphone may say that it is.
+    let stopped = world.engine().stop_recording(id);
+    assert!(matches!(stopped, Err(Error::StillOpen)));
+    let paused = world.engine().toggle();
+    assert!(matches!(paused, Err(Error::StillOpen)));
+    assert_eq!(world.engine().status(), stuck);
+    let _ = world.engine().toggle();
     world.app_closes("Talk");
-    world.tell_users();
+    let _ = world.engine().microphone_users(&world.users);
     world.quiet(10.0);
     // The made-up microphone would refuse a second one.
     assert_eq!(world.engine().status(), stuck);
     assert_eq!(world.engine().recording(), None);
     // The next call can't be recorded either.
     world.app_opens("Other");
-    world.tell_users();
+    let _ = world.engine().microphone_users(&world.users);
     world.quiet(4.0);
     let question = asked(&world);
     let answered = world.engine().answer(question, Answer::RecordThisCall);
     assert!(!answered.unwrap());
     world.app_closes("Other");
-    world.tell_users();
+    let _ = world.engine().microphone_users(&world.users);
     // It answers again, and has closed with that.
     world.break_side(Side::Me, None);
     {

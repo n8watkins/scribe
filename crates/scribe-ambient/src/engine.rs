@@ -1053,8 +1053,10 @@ impl Engine {
         let now = self.parts.clock.now();
         let mut call_over = lock(&self.questions).tick(now.steady);
         self.watch_call();
+        let known = lock(&self.shown).call_is_stuck;
         match self.follow_call() {
             Ok(ended) => call_over |= ended,
+            Err(_) if known => {}
             Err(error) => log::error!("A call can't be ended as it should: {error}"),
         }
         self.watch();

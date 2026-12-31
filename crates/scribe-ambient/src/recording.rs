@@ -406,15 +406,20 @@ impl Engine {
 
     /// Opens or closes both sides as `questions` says now, and ends the call
     /// if it is over. What had to be closed is closed when this returns, or
-    /// it is [`Error::StillOpen`]. Returns whether the call ended.
+    /// it is [`Error::StillOpen`], for as long as that is so. Returns whether
+    /// the call ended.
     ///
     /// Call it after `questions` was told, and with neither `ears` nor `core`
     /// held.
     pub(crate) fn follow_call(&self) -> Result<bool, Error> {
         let mut call = lock(&self.call);
-        let Some(recorder) = call.as_mut().filter(|recorder| !recorder.over) else {
+        let Some(recorder) = call.as_mut() else {
             return Ok(false);
         };
+        if recorder.over {
+            // `watch_call` notices when it answers.
+            return Err(Error::StillOpen);
+        }
         let (end, may) = {
             let questions = lock(&self.questions);
             (questions.recording_end(), questions.may_record())
