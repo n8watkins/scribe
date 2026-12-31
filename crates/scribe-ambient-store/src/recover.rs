@@ -10,6 +10,11 @@
 //! 2. [`AmbientStore::add_phrase`] for each. One from deleted minutes is
 //!    erased there.
 //! 3. [`AmbientStore::recover`].
+//!
+//! The same goes for recorded calls, which the audio crate looks through one by
+//! one (`recover_call`): [`AmbientStore::calls_to_recover`] says which, and
+//! [`AmbientStore::end_crashed_call`] comes after the phrases of each. All of it
+//! before the third step.
 
 use std::path::Path;
 
@@ -17,8 +22,8 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use uuid::Uuid;
 
 use crate::{
-    erase, erase::Fate, ms, AmbientStore, Erased, Error, Moment, Phrase, PhraseId, Result,
-    AUDIO_FOLDER,
+    calls, erase, erase::Fate, ms, AmbientStore, Erased, Error, Moment, Phrase, PhraseId, Result,
+    Side, AUDIO_FOLDER, CALLS_FOLDER,
 };
 
 /// `20261228T220210123Z`: UTC, so that names sort in the order things were
@@ -59,20 +64,38 @@ pub struct Recovered {
     pub erased: bool,
 }
 
-/// Only `audio/<folder>/<file>`, so nothing outside is ever removed.
-pub(crate) fn check_path(path: &str) -> Result<()> {
-    let bad = |part: &str| {
-        part.is_empty()
-            || part == "."
-            || part == ".."
-            || part.contains(['\\', ':'])
-            || part.contains('\0')
+/// Only `audio/<folder>/<file>`, or the same in the folder of one side of a
+/// call: `calls/<uuid>/<me or them>/audio/<folder>/<file>`. So nothing outside is
+/// ever removed. Says which call and side it is, `None` for the room.
+pub(crate) fn check_path(path: &str) -> Result<Option<(Uuid, Side)>> {
+    // Windows drops the dots and spaces at the end of a name, so more than
+    // ".." could lead out of a folder.
+    let good = |part: &str| {
+        !part.is_empty() && !part.ends_with(['.', ' ']) && !part.contains(['\\', ':', '\0'])
     };
     let parts: Vec<&str> = path.split('/').collect();
-    match parts[..] {
-        [AUDIO_FOLDER, folder, file] if !bad(folder) && !bad(file) => Ok(()),
-        _ => Err(Error::BadAudioPath(path.to_string())),
-    }
+    let place = match parts[..] {
+        [AUDIO_FOLDER, folder, file] if good(folder) && good(file) => Some(None),
+        [CALLS_FOLDER, call, side, AUDIO_FOLDER, folder, file] if good(folder) && good(file) => {
+            let side = Side::BOTH.into_iter().find(|own| own.as_str() == side);
+            call_name(call).zip(side).map(Some)
+        }
+        _ => None,
+    };
+    place.ok_or_else(|| Error::BadAudioPath(path.to_string()))
+}
+
+/// The call whose folder has this name. Only the one way Scribe writes a uuid:
+/// others would be a second name for the same call.
+fn call_name(name: &str) -> Option<Uuid> {
+    let uuid = Uuid::try_parse(name).ok()?;
+    (uuid.to_string() == name).then_some(uuid)
+}
+
+/// Whether a path that is to be erased is a call's whole folder.
+pub(crate) fn is_call_folder(path: &str) -> bool {
+    path.split_once('/')
+        .is_some_and(|(folder, call)| folder == CALLS_FOLDER && call_name(call).is_some())
 }
 
 /// When the phrase of a file began, and which it is. `None` for a file that
@@ -138,26 +161,21 @@ impl AmbientStore {
     /// Lists the files of deleted phrases for erasing: from a backup that was
     /// put back, or damaged ones, which nobody could take in.
     fn doom_deleted_audio(&mut self) -> Result<usize> {
-        let root = self.folder.join(AUDIO_FOLDER);
-        let mut folders = names(&root, true)?;
-        folders.retain(|name| NaiveDate::parse_from_str(name, "%Y-%m-%d").is_ok());
-        folders.sort_unstable();
         let mut deleted = Vec::new();
-        for folder in folders.iter().rev().take(DAYS_BACK) {
-            for file in names(&root.join(folder), false)? {
-                let Some((started_at, uuid)) = parse(&file) else {
-                    continue;
-                };
-                let uuid = uuid.to_string();
-                let stored = self
-                    .conn
-                    .prepare_cached("SELECT 1 FROM segments WHERE uuid = ?1")?
-                    .exists([&uuid])?;
-                // The end is not known here. What reaches into deleted
-                // minutes from before them is found when it is added.
-                let at = ms(started_at);
-                if !stored && !matches!(erase::fate(&self.conn, &uuid, at, at + 1)?, Fate::Free) {
-                    deleted.push(format!("{AUDIO_FOLDER}/{folder}/{file}"));
+        for (started_at, uuid, path) in self.files_in(AUDIO_FOLDER)? {
+            if self.is_deleted_audio(started_at, uuid)? {
+                deleted.push(path);
+            }
+        }
+        for folder in names(&self.folder.join(CALLS_FOLDER), true)? {
+            if call_name(&folder).is_some() && calls::is_deleted(&self.conn, &folder)? {
+                deleted.push(format!("{CALLS_FOLDER}/{folder}"));
+            }
+        }
+        for call in self.calls_to_recover()? {
+            for (started_at, uuid, path) in self.call_files(call.uuid)? {
+                if self.is_deleted_audio(started_at, uuid)? {
+                    deleted.push(path);
                 }
             }
         }
@@ -169,6 +187,47 @@ impl AmbientStore {
             })?;
         }
         Ok(deleted.len())
+    }
+
+    /// Whether this file is of a phrase that is not stored since it was
+    /// deleted, or its minutes were.
+    fn is_deleted_audio(&self, started_at: DateTime<Utc>, uuid: Uuid) -> Result<bool> {
+        let uuid = uuid.to_string();
+        let stored = self
+            .conn
+            .prepare_cached("SELECT 1 FROM segments WHERE uuid = ?1")?
+            .exists([&uuid])?;
+        // The end is not known here. What reaches into deleted minutes from
+        // before them is found when it is added.
+        let at = ms(started_at);
+        Ok(!stored && !matches!(erase::fate(&self.conn, &uuid, at, at + 1)?, Fate::Free))
+    }
+
+    /// The files of phrases in the newest day folders of `root`, a folder
+    /// relative to the store's: when each began, which it is, and its path.
+    fn files_in(&self, root: &str) -> Result<Vec<(DateTime<Utc>, Uuid, String)>> {
+        let mut folders = names(&self.folder.join(root), true)?;
+        folders.retain(|name| NaiveDate::parse_from_str(name, "%Y-%m-%d").is_ok());
+        folders.sort_unstable();
+        let mut files = Vec::new();
+        for folder in folders.iter().rev().take(DAYS_BACK) {
+            for file in names(&self.folder.join(root).join(folder), false)? {
+                if let Some((started_at, uuid)) = parse(&file) {
+                    files.push((started_at, uuid, format!("{root}/{folder}/{file}")));
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// Those of both sides of a call.
+    pub(crate) fn call_files(&self, call: Uuid) -> Result<Vec<(DateTime<Utc>, Uuid, String)>> {
+        let mut files = Vec::new();
+        for side in Side::BOTH {
+            let folder = calls::call_folder(call, side);
+            files.extend(self.files_in(&format!("{folder}/{AUDIO_FOLDER}"))?);
+        }
+        Ok(files)
     }
 
     /// The other way round of [`Self::give_up_lost_audio`].
@@ -185,7 +244,10 @@ impl AmbientStore {
             let Ok(uuid) = Uuid::try_parse(&phrase.uuid) else {
                 continue;
             };
-            let path = audio_path(phrase.started_at, uuid);
+            let path = match calls::place_of(&self.conn, phrase.id)? {
+                Some((call, side)) => calls::call_audio_path(call, side, phrase.started_at, uuid),
+                None => audio_path(phrase.started_at, uuid),
+            };
             let doomed = self
                 .conn
                 .prepare_cached("SELECT 1 FROM doomed_files WHERE path = ?1")?
@@ -238,9 +300,14 @@ impl AmbientStore {
 }
 
 /// The names in a folder: of folders, or of plain files. Links are neither.
+/// None when there is no such folder.
 fn names(folder: &Path, folders: bool) -> Result<Vec<String>> {
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(folder)? {
+    let entries = match std::fs::read_dir(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(names),
+        entries => entries?,
+    };
+    for entry in entries {
         let entry = entry?;
         let kind = entry.file_type()?;
         let wanted = if folders {
@@ -281,6 +348,85 @@ mod tests {
     }
 
     #[test]
+    fn a_path_in_a_call_says_which_call_and_side() {
+        let (call, uuid) = (Uuid::from_u128(5), Uuid::from_u128(7));
+        let at: Moment = "2026-12-28T14:02:10.123-08:00".parse().unwrap();
+        for side in Side::BOTH {
+            let path = calls::call_audio_path(call, side, at, uuid);
+            assert_eq!(check_path(&path).unwrap(), Some((call, side)));
+        }
+        assert_eq!(
+            calls::call_audio_path(call, Side::Them, at, uuid),
+            "calls/00000000-0000-0000-0000-000000000005/them/audio/2026-12-28/\
+             20261228T220210123Z-00000000-0000-0000-0000-000000000007.opus"
+        );
+        assert_eq!(check_path(&audio_path(at, uuid)).unwrap(), None);
+    }
+
+    #[test]
+    fn nothing_else_of_a_call_is_a_path() {
+        let call = "3f2b8a10-55aa-4c1e-9d7e-0123456789ab";
+        check_path(&format!("calls/{call}/me/audio/day/a.opus")).unwrap();
+        let bad = [
+            "calls/CALL",
+            "calls/CALL/me",
+            "calls/CALL/me/a.opus",
+            "calls/CALL/me/audio",
+            "calls/CALL/me/audio/a.opus",
+            "calls/CALL/me/audio/day/more/a.opus",
+            "calls/CALL/me/audio/../a.opus",
+            "calls/CALL/me/audio/day/..",
+            "calls/CALL/me/audio/day/",
+            "calls/CALL/me/audio//a.opus",
+            "calls/CALL/me/audio/day/C:a.opus",
+            "calls/CALL/me/audio/day/a\\..\\..\\b",
+            "calls/CALL/me/../audio/day/a.opus",
+            "calls/CALL/me/other/day/a.opus",
+            "calls/CALL/us/audio/day/a.opus",
+            "calls/CALL/Me/audio/day/a.opus",
+            "calls/CALL//audio/day/a.opus",
+            "calls/CALL/audio/day/a.opus",
+            "Calls/CALL/me/audio/day/a.opus",
+            "/calls/CALL/me/audio/day/a.opus",
+            "audio/calls/CALL/me/audio/day/a.opus",
+            "calls/../me/audio/day/a.opus",
+            "calls/notes/me/audio/day/a.opus",
+        ];
+        for bad in bad.map(|bad| bad.replace("CALL", call)) {
+            assert!(
+                matches!(check_path(&bad), Err(Error::BadAudioPath(_))),
+                "{bad}"
+            );
+        }
+        // Other ways to write the same uuid.
+        for name in [
+            call.to_uppercase(),
+            call.replace('-', ""),
+            format!("{{{call}}}"),
+            format!("urn:uuid:{call}"),
+        ] {
+            assert!(
+                check_path(&format!("calls/{name}/me/audio/day/a.opus")).is_err(),
+                "{name}"
+            );
+            assert!(!is_call_folder(&format!("calls/{name}")), "{name}");
+        }
+        // The only folder that is ever erased whole.
+        assert!(is_call_folder(&format!("calls/{call}")));
+        for other in ["calls", "calls/", "calls/..", "calls/.", "audio", ""] {
+            assert!(!is_call_folder(other), "{other}");
+        }
+        for other in [
+            "calls/CALL/me",
+            "calls/CALL/",
+            "audio/CALL",
+            "calls/CALL/..",
+        ] {
+            assert!(!is_call_folder(&other.replace("CALL", call)), "{other}");
+        }
+    }
+
+    #[test]
     fn only_files_of_the_audio_folder_are_paths() {
         for bad in [
             "",
@@ -293,6 +439,8 @@ mod tests {
             "audio/2026-12-28/C:a.opus",
             "audio/2026-12-28\\..\\..\\x",
             "audio//a.opus",
+            "audio/2026-12-28/...",
+            "audio/.. /a.opus",
         ] {
             assert!(
                 matches!(check_path(bad), Err(Error::BadAudioPath(_))),

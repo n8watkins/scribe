@@ -129,7 +129,8 @@ impl AmbientStore {
         self.write(|conn| {
             let known: Option<(i64, Option<i64>)> = conn
                 .query_row(
-                    "SELECT id, ended_at FROM spans WHERE kind = ?1 AND started_at = ?2 LIMIT 1",
+                    "SELECT id, ended_at FROM spans
+                     WHERE kind = ?1 AND started_at = ?2 AND call_id IS NULL LIMIT 1",
                     params![kind, started_at],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -240,10 +241,14 @@ impl AmbientStore {
         Ok(found)
     }
 
-    /// The stretches that have not ended: after a crash, the app ends them or
-    /// lets them go on.
+    /// The room's stretches that have not ended: after a crash, the app ends
+    /// them or lets them go on. Those of a call end with it.
     pub fn open_stretches(&self) -> Result<Vec<Stretch>> {
-        Stretch::list(&self.conn, "ended_at IS NULL ORDER BY started_at, id", [])
+        Stretch::list(
+            &self.conn,
+            "ended_at IS NULL AND call_id IS NULL ORDER BY started_at, id",
+            [],
+        )
     }
 
     /// Remembers a file Scribe wrote, and what was sent to make it.

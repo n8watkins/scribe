@@ -4,6 +4,12 @@
 //! get it. Sounds without words (`no_text`, `filtered`) lie inside a
 //! conversation but never begin one or keep one going, and a dictation is no
 //! part of any.
+//!
+//! A recorded call is one conversation of its own (`call_id`), whatever its
+//! pauses and its length. Its two sides overlap, so nothing here looks for the
+//! phrase before or after one of a call. Talk in the room goes on around a call
+//! as it does around a dictation, and never into it: what looks for a
+//! neighbor passes calls by.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -67,23 +73,24 @@ fn quiet() -> i64 {
     QUIET.num_milliseconds()
 }
 
-/// The conversation that was going on, or had last ended, at `at`.
+/// The conversation in the room that was going on, or had last ended, at `at`.
 fn before(conn: &Connection, at: i64) -> Result<Option<Bounds>> {
     Ok(conn
         .prepare_cached(
             "SELECT id, started_at, ended_at FROM conversations
-             WHERE started_at <= ?1 ORDER BY started_at DESC, id DESC LIMIT 1",
+             WHERE started_at <= ?1 AND call_id IS NULL
+             ORDER BY started_at DESC, id DESC LIMIT 1",
         )?
         .query_row([at], bounds)
         .optional()?)
 }
 
-/// The first conversation to begin after `at`.
+/// The first conversation in the room to begin after `at`.
 fn after(conn: &Connection, at: i64) -> Result<Option<Bounds>> {
     Ok(conn
         .prepare_cached(
             "SELECT id, started_at, ended_at FROM conversations
-             WHERE started_at > ?1 ORDER BY started_at, id LIMIT 1",
+             WHERE started_at > ?1 AND call_id IS NULL ORDER BY started_at, id LIMIT 1",
         )?
         .query_row([at], bounds)
         .optional()?)
@@ -106,9 +113,9 @@ fn split_by_hand_before(conn: &Connection, conversation: i64) -> Result<bool> {
 /// Puts a phrase that is talk into the conversation it belongs to, or a new
 /// one.
 pub(crate) fn place(conn: &Connection, phrase: i64) -> Result<()> {
-    let (started_at, ended_at, offset, seam) = conn
+    let (started_at, ended_at, offset, seam, call) = conn
         .prepare_cached(
-            "SELECT started_at, ended_at, utc_offset, seam FROM segments WHERE id = ?1",
+            "SELECT started_at, ended_at, utc_offset, seam, call_id FROM segments WHERE id = ?1",
         )?
         .query_row([phrase], |row| {
             Ok((
@@ -116,8 +123,12 @@ pub(crate) fn place(conn: &Connection, phrase: i64) -> Result<()> {
                 row.get::<_, i64>(1)?,
                 row.get::<_, i32>(2)?,
                 row.get::<_, Option<Seam>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
             ))
         })?;
+    if let Some(call) = call {
+        return place_in_call(conn, call, offset);
+    }
     let before = before(conn, started_at)?
         .filter(|before| started_at - before.ended_at < quiet() && seam != Some(Seam::Split));
     let conversation = match before {
@@ -146,10 +157,54 @@ pub(crate) fn place(conn: &Connection, phrase: i64) -> Result<()> {
     split_when_long(conn, conversation, ended_at)
 }
 
-/// Puts a sound without words into the conversation around it, if there is
-/// one. It changes nothing about the conversation.
+/// Puts everything of a call that is shown into its one conversation, also the
+/// sounds without words that came before its first talk.
+fn place_in_call(conn: &Connection, call: i64, offset: i32) -> Result<()> {
+    let conversation = match conversation_of_call(conn, call)? {
+        Some(conversation) => conversation.id,
+        None => {
+            conn.prepare_cached("INSERT INTO conversations (utc_offset, call_id) VALUES (?1, ?2)")?
+                .execute(params![offset, call])?;
+            conn.last_insert_rowid()
+        }
+    };
+    conn.prepare_cached(
+        "UPDATE segments SET conversation_id = ?2, private = max(private,
+           (SELECT private FROM conversations WHERE id = ?2))
+         WHERE call_id = ?1 AND conversation_id IS NULL AND deletion_id IS NULL
+           AND state NOT IN ('held', 'covered')",
+    )?
+    .execute([call, conversation])?;
+    refresh(conn, conversation)
+}
+
+/// Its start and end are 0 while all of it is being deleted.
+fn conversation_of_call(conn: &Connection, call: i64) -> Result<Option<Bounds>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT id, coalesce(started_at, 0), coalesce(ended_at, 0) FROM conversations
+             WHERE call_id = ?1",
+        )?
+        .query_row([call], bounds)
+        .optional()?)
+}
+
+fn is_call(conn: &Connection, conversation: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM conversations WHERE id = ?1 AND call_id IS NOT NULL")?
+        .exists([conversation])?)
+}
+
+/// Puts a sound without words into the conversation around it, or that of its
+/// call, if there is one. It changes nothing about the conversation.
 pub(crate) fn attach(conn: &Connection, phrase: i64, started_at: i64) -> Result<()> {
-    let around = before(conn, started_at)?.filter(|before| started_at - before.ended_at < quiet());
+    let call: Option<i64> = conn
+        .prepare_cached("SELECT call_id FROM segments WHERE id = ?1")?
+        .query_row([phrase], |row| row.get(0))?;
+    let around = match call {
+        Some(call) => conversation_of_call(conn, call)?,
+        None => before(conn, started_at)?.filter(|before| started_at - before.ended_at < quiet()),
+    };
     if let Some(around) = around {
         conn.prepare_cached(
             "UPDATE segments SET conversation_id = ?2, private = max(private,
@@ -200,12 +255,12 @@ pub(crate) fn refresh(conn: &Connection, conversation: i64) -> Result<()> {
 }
 
 /// Joins `conversation` with the next one when the pause between them is no
-/// longer one: a phrase came back that was said in it.
+/// longer one: a phrase came back that was said in it. Never a call.
 pub(crate) fn bridge(conn: &Connection, conversation: i64) -> Result<()> {
     let Some(this) = conn
         .prepare_cached(
             "SELECT id, started_at, ended_at FROM conversations
-             WHERE id = ?1 AND started_at IS NOT NULL",
+             WHERE id = ?1 AND started_at IS NOT NULL AND call_id IS NULL",
         )?
         .query_row([conversation], bounds)
         .optional()?
@@ -263,7 +318,7 @@ fn cut(conn: &Connection, conversation: i64, from: &Talk) -> Result<i64> {
 }
 
 /// A phrase turned out to be no talk: its conversation may have ended before
-/// it, and begun again after it.
+/// it, and begun again after it. A call goes on.
 pub(crate) fn hushed(conn: &Connection, phrase: i64) -> Result<()> {
     let (conversation, started_at): (Option<i64>, i64) = conn
         .prepare_cached("SELECT conversation_id, started_at FROM segments WHERE id = ?1")?
@@ -271,6 +326,9 @@ pub(crate) fn hushed(conn: &Connection, phrase: i64) -> Result<()> {
     let Some(conversation) = conversation else {
         return Ok(());
     };
+    if is_call(conn, conversation)? {
+        return refresh(conn, conversation);
+    }
     let last: Option<i64> = conn
         .prepare_cached(&format!(
             "SELECT max(ended_at) FROM segments
@@ -327,7 +385,7 @@ fn split_when_long(conn: &Connection, conversation: i64, ended_at: i64) -> Resul
 
 impl AmbientStore {
     /// Begins a new conversation at `phrase`, which must not be the first of
-    /// its own. The part before it keeps the title.
+    /// its own. The part before it keeps the title. A call can't be split.
     pub fn split_at(&mut self, phrase: PhraseId) -> Result<ConversationId> {
         self.write(|conn| {
             let (conversation, from) = conn
@@ -341,6 +399,9 @@ impl AmbientStore {
                 )
                 .optional()?
                 .ok_or(Error::NotFound)?;
+            if is_call(conn, conversation)? {
+                return Err(Error::IsACall);
+            }
             if first_talk(conn, conversation)?.is_none_or(|first| first.id == from.id) {
                 return Err(Error::NotFound);
             }
@@ -354,7 +415,8 @@ impl AmbientStore {
 
     /// Joins a conversation and the next one, whatever the pause between
     /// them. The earlier one's title stays, or the later one's when it has
-    /// none; when one was private, what joins later is private.
+    /// none; when one was private, what joins later is private. A call that was
+    /// recorded between them doesn't matter, and can't be joined itself.
     pub fn join(&mut self, one: ConversationId, other: ConversationId) -> Result<ConversationId> {
         self.write(|conn| {
             let find = |id: ConversationId| -> Result<Bounds> {
@@ -368,12 +430,16 @@ impl AmbientStore {
                 .ok_or(Error::NotFound)
             };
             let (mut first, mut second) = (find(one)?, find(other)?);
+            if is_call(conn, first.id)? || is_call(conn, second.id)? {
+                return Err(Error::IsACall);
+            }
             if (second.started_at, second.id) < (first.started_at, first.id) {
                 std::mem::swap(&mut first, &mut second);
             }
             let next: Option<i64> = conn
                 .query_row(
-                    "SELECT id FROM conversations WHERE (started_at, id) > (?1, ?2)
+                    "SELECT id FROM conversations
+                     WHERE (started_at, id) > (?1, ?2) AND call_id IS NULL
                      ORDER BY started_at, id LIMIT 1",
                     [first.started_at, first.id],
                     |row| row.get(0),
