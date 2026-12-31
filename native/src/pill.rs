@@ -141,7 +141,8 @@ pub struct PillView {
     /// The status line ("Transcribing...", "Done", an error's message).
     pub label: String,
     /// The live text, or "Listening..." before the first words ("Speak
-    /// now..." while all-day listening is set up). While the recording itself will be pasted, how to get its text instead.
+    /// now..." while all-day listening is set up). While the recording itself
+    /// will be pasted, how to get its text instead.
     pub live_text: String,
     pub confirm_text: String,
     /// What the confirmation says: "Transcribed", what became of a voice, or

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use scribe_core::{
     ambient::{
-        Stay,
+        pages::{DELETE_LAST_ROUTE, Stay},
         shown::{Main, Shown},
     },
     core::Core,
@@ -105,7 +105,7 @@ pub fn listening_menu(shown: &Shown) -> Vec<Line> {
         Line::Words(shown.text.clone()),
         item(TrayAction::Listening(shown.main), true),
         Line::More {
-            words: "More Listening",
+            words: "Listening Options",
             lines: more,
         },
         item(TrayAction::DeleteLastMinutes, true),
@@ -117,9 +117,7 @@ pub fn listening_menu(shown: &Shown) -> Vec<Line> {
 /// Above the three choices of how long.
 const DONT_ASK: &str = "Don't ask if I'm still here";
 
-/// The Timeline, and its question about the last 10 minutes.
 const TIMELINE: &str = "timeline";
-const DELETE_LAST_MINUTES: &str = "timeline/delete-last-minutes";
 
 /// The same words as the switch in Settings > General.
 pub const LAUNCH_AT_STARTUP_LABEL: &str = "Launch at startup";
@@ -214,7 +212,7 @@ pub fn perform(
                 core.listening().stay(Some(stay));
             }
         }
-        TrayAction::DeleteLastMinutes => open(host, Some(DELETE_LAST_MINUTES)),
+        TrayAction::DeleteLastMinutes => open(host, Some(DELETE_LAST_ROUTE)),
         TrayAction::OpenTimeline => open(host, Some(TIMELINE)),
     }
     None
@@ -412,7 +410,7 @@ mod tests {
             [
                 "(Listening since 9:12 AM)",
                 "Pause Listening",
-                "More Listening >",
+                "Listening Options >",
                 "  Pause for 15 minutes",
                 "  Pause for 1 hour",
                 "  Pause for a guest",

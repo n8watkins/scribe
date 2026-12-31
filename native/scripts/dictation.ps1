@@ -923,9 +923,9 @@ try {
     Start-Sleep -Milliseconds 400
     $items = Menu-Items $menu
     $names = @($items | ForEach-Object { $_.name })
-    $want = @("Paused: Discord is using the microphone", "Resume Listening", "More Listening", "Delete the last 10 minutes...", "Open Timeline") + $TRAY_ITEMS
+    $want = @("Paused: Discord is using the microphone", "Resume Listening", "Listening Options", "Delete the last 10 minutes...", "Open Timeline") + $TRAY_ITEMS
     # The menu with its submenu open, as a hand resting on the line opens it.
-    $more = $items | Where-Object { $_.name -eq "More Listening" } | Select-Object -First 1
+    $more = $items | Where-Object { $_.name -eq "Listening Options" } | Select-Object -First 1
     if ($more) { [K]::MouseTo($more.x + 20, $more.y + [int]($more.h / 2)); Start-Sleep -Milliseconds 1200 }
     Shot-Screen "tray-menu-listening"
     # Esc closes the submenu first.

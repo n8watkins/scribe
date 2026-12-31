@@ -404,7 +404,7 @@ The tray menu gains, above dictation's own items:
 
 - the current state in words
 - **Pause Listening**, **Resume Listening**, **Turn On Listening**, **Keep Listening** or **Answer in Scribe**, whichever the state calls for
-- **More Listening**, with **Pause for 15 minutes**, **Pause for 1 hour**, **Pause for a guest** and, unless the away setting is not to ask, **Don't ask if I'm still here** (**For 1 hour**, **For 2 hours**, **Until I lock the PC**)
+- **Listening Options**, with **Pause for 15 minutes**, **Pause for 1 hour**, **Pause for a guest** and, unless the away setting is not to ask, **Don't ask if I'm still here** (**For 1 hour**, **For 2 hours**, **Until I lock the PC**)
 - **Delete the last 10 minutes...**
 - **Open Timeline**
 
