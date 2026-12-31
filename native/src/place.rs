@@ -58,6 +58,26 @@ pub fn position(
         ))
 }
 
+/// Where the mark of all-day listening goes until the user moves it: `gap`
+/// left of a pill of `pill` in its own first place, halfway up it.
+pub fn beside_pill(monitor: Rect, pill: (i32, i32), gap: i32, size: (i32, i32)) -> (i32, i32) {
+    let (x, y) = position(&[], None, monitor, pill);
+    ((x - gap - size.0).max(monitor.x), y + (pill.1 - size.1) / 2)
+}
+
+/// A window `width` wide that keeps the right edge of `small`: it grows to
+/// the left, and stops at the edge of the monitor `small` is on.
+pub fn grown_left(monitors: &[Rect], small: Rect, width: i32) -> Rect {
+    let x = small.x + small.w - width;
+    let (middle, y) = (small.x + small.w / 2, small.y + small.h / 2);
+    let monitor = monitors.iter().find(|m| on_screen(&[**m], middle, y));
+    Rect {
+        x: monitor.map_or(x, |m| x.max(m.x)),
+        w: width,
+        ..small
+    }
+}
+
 /// Keeps the bottom edge where it was when the height changes (grows upward).
 pub fn anchored_y(y: i32, old_h: i32, new_h: i32) -> i32 {
     y + (old_h - new_h)
@@ -117,6 +137,31 @@ mod tests {
         assert_eq!(place((-150, -60)), (0, 0));
         // Nothing of it shows.
         assert_eq!(place((-200, 700)), (1180, 1270));
+    }
+
+    #[test]
+    fn the_mark_starts_beside_the_pill() {
+        // The pill is at 1201,1294; the mark 8 px left of it, halfway up.
+        let at = beside_pill(PRIMARY, (158, 56), 8, (32, 32));
+        assert_eq!(at, (1201 - 8 - 32, 1294 + 12));
+        let narrow = Rect { w: 200, ..PRIMARY };
+        assert_eq!(beside_pill(narrow, (320, 80), 8, (32, 32)).0, 0);
+    }
+
+    #[test]
+    fn words_grow_to_the_left_and_never_past_the_monitor() {
+        let small = |x| Rect {
+            x,
+            y: 700,
+            w: 32,
+            h: 32,
+        };
+        let wide = |x| grown_left(&[PRIMARY, SECOND], small(x), 130);
+        assert_eq!((wide(1000).x, wide(1000).w), (902, 130));
+        assert_eq!(wide(1000).y, 700);
+        assert_eq!(wide(20).x, 0);
+        // On the second monitor it stops at that one's edge.
+        assert_eq!(wide(2570).x, 2560);
     }
 
     #[test]

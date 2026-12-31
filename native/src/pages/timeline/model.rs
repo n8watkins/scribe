@@ -8,12 +8,13 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeDelta, Timelike, Utc};
-use scribe_core::error::CommandError;
+pub use scribe_core::ambient::shown::Mark;
+use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
-    About, Asked, Away, Conversation, ConversationId, Deletion, Dictation, Found, Item, Moment,
-    Now, Open, Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, Silence, Status, Stay,
-    Stretch, StretchKind, Time, Timeline,
+    About, Asked, Conversation, ConversationId, Deletion, Dictation, Found, Item, Moment, Now,
+    Open, Phrase, PhraseId, PhraseState, Reason, SavedAs, Status, Stay, Stretch, StretchKind, Time,
+    Timeline,
 };
 use crate::pages::history::model::{Zone, format_count};
 
@@ -55,7 +56,7 @@ pub fn local(at: DateTime<Utc>, zone: Zone) -> Moment {
     }
 }
 
-fn of_time(at: Time, zone: Zone) -> Moment {
+pub fn of_time(at: Time, zone: Zone) -> Moment {
     local(
         DateTime::from_timestamp_micros(at.0).unwrap_or_default(),
         zone,
@@ -198,20 +199,6 @@ fn badge(private: bool, edited: bool, unconfirmed: bool) -> String {
 }
 
 // ---- the header --------------------------------------------------------------
-
-/// The mark before a status or a gap. One for each thing it can mean: that
-/// the user paused, that nobody is there, that a question waits and that
-/// something is wrong never look the same.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mark {
-    #[default]
-    None,
-    Listening,
-    Paused,
-    Away,
-    Answer,
-    Problem,
-}
 
 /// The button beside the status.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -566,6 +553,18 @@ impl LastMinutes {
         self.count().1
     }
 
+    /// History's names of the dictations in the range: what "Also delete the
+    /// dictation from History" is about. One that began after the question is
+    /// none of them, even if the engine deletes it here
+    /// ([`Self::engine_cuts`]).
+    pub fn history_ids(&self, days: &[Timeline]) -> Vec<String> {
+        days.iter()
+            .flat_map(|day| &day.dictations)
+            .filter(|dictation| self.has(dictation.started_at, dictation.ended_at))
+            .map(|dictation| dictation.history_id.clone())
+            .collect()
+    }
+
     /// The range and what is in it.
     pub fn text(&self, zone: Zone) -> String {
         let when = range(local(self.from(), zone), local(self.asked, zone)).replace(" - ", " to ");
@@ -598,14 +597,16 @@ impl LastMinutes {
 }
 
 /// The notice after a delete: what went, and what a delete can't recall.
-pub fn deleted_text(what: &str, deletion: &Deletion, zone: Zone, history_goes: bool) -> String {
+/// `kept` of its dictations stay in History, the newest ones.
+pub fn deleted_text(what: &str, deletion: &Deletion, zone: Zone, kept: usize) -> String {
     let mut text = format!("{what} deleted.");
-    if !history_goes && !deletion.dictations.is_empty() {
-        text += match deletion.dictations.len() {
-            1 => " History still has its copy of the dictation.",
-            _ => " History still has its copies of the dictations.",
-        };
-    }
+    text += &match (kept, deletion.dictations.len()) {
+        (0, _) => String::new(),
+        (1, 1) => " History still has its copy of the dictation.".into(),
+        (1, _) => " History still has its copy of the newest dictation.".into(),
+        (_, all) if kept == all => " History still has its copies of the dictations.".into(),
+        _ => format!(" History still has its copies of the {kept} newest dictations."),
+    };
     text += match deletion.notes.len() {
         0 => "",
         1 => " A note made from it is still in History.",
@@ -659,8 +660,6 @@ pub struct TimelineModel {
     pub loaded: bool,
     pub timeline: Timeline,
     pub open: Option<Open>,
-    /// Since when it is as `now` says, if that is known.
-    pub since: Option<Moment>,
     pub query: String,
     /// What the search found; `None` while there is none.
     pub found: Option<Vec<Found>>,
@@ -718,7 +717,6 @@ impl TimelineModel {
             loaded: false,
             timeline: Timeline::default(),
             open: None,
-            since: None,
             query: String::new(),
             found: None,
             opened: HashMap::new(),
@@ -775,104 +773,36 @@ impl TimelineModel {
         self.ticked.retain(|id| there.contains(id));
     }
 
-    /// Since when it listens, or doesn't: from today's own stretches. While
-    /// it listens that is the end of the last one, and unknown on a day
-    /// without any.
-    pub fn since_when(
-        now: &Now,
-        stretches: &[Stretch],
-        open: Option<Open>,
-        zone: Zone,
-    ) -> Option<Moment> {
-        match now.status? {
-            Status::Listening => stretches
-                .iter()
-                .filter(|stretch| is_gap(stretch))
-                .filter_map(|stretch| stretch.ended_at)
-                .max(),
-            _ => open.map(|open| local(open.since, zone)),
-        }
-    }
-
     // ---- the header ----
 
+    /// The words and the mark are the tray's and the mark's on the screen
+    /// (`scribe_core::ambient::shown`), and so is what the button does, but
+    /// for two things: a question has its own two answers right below, and
+    /// this page is where the others lead to.
     pub fn header(&self) -> Header {
         if !self.known {
             return Header::default();
         }
-        let Some(status) = self.now.status else {
+        let Some(shown) = &self.now.shown else {
             return Header {
                 mark: Mark::None,
                 text: "Listening is off".into(),
                 main: Main::SetUp,
             };
         };
-        let header = |mark, text: String, main| Header { mark, text, main };
-        let waits = self.now.question.as_ref().and_then(|asked| {
-            Some(match &asked.about {
-                About::Guest => "paused for a guest".into(),
-                About::Call { app } => format!("{app} is using the microphone"),
-                // The microphone is open while it asks, and the header says
-                // what the microphone does.
-                About::StillThere { .. } => return None,
-            })
-        });
-        if let Some(why) = waits {
-            return header(
-                Mark::Answer,
-                format!("Needs your answer: {why}"),
-                Main::None,
-            );
-        }
-        let at = |before: &str| match self.since {
-            Some(since) => format!("{before} {}", clock(since)),
-            None => String::new(),
+        let asked = self.now.question.as_ref().map(|asked| &asked.about);
+        let main = match (asked, shown.main) {
+            (Some(About::Guest | About::Call { .. }), _) => Main::None,
+            (_, shown::Main::TurnOn) => Main::TurnOn,
+            // "Are you still here?" can be answered below, or with a pause.
+            (_, shown::Main::Pause | shown::Main::KeepListening) => Main::Pause,
+            // The question was put away; Resume brings it back.
+            (_, shown::Main::Resume | shown::Main::Answer) => Main::Resume,
         };
-        match status {
-            Status::Off => header(Mark::None, "Listening is off".into(), Main::TurnOn),
-            Status::Starting => header(Mark::None, "Starting to listen".into(), Main::Pause),
-            Status::Listening => header(
-                Mark::Listening,
-                format!("Listening{}", at(" since")),
-                Main::Pause,
-            ),
-            Status::Paused { until: None } => header(
-                Mark::Paused,
-                format!("Paused: you paused it{}", at(" at")),
-                Main::Resume,
-            ),
-            Status::Paused { until: Some(until) } => header(
-                Mark::Paused,
-                format!(
-                    "Paused: you paused it until {}",
-                    clock(of_time(until, self.zone))
-                ),
-                Main::Resume,
-            ),
-            Status::Away(Away::Call) => header(
-                Mark::Paused,
-                "Paused: another app is using the microphone".into(),
-                Main::Resume,
-            ),
-            // Its question was put away; Resume brings it back.
-            Status::Away(Away::Guest) => header(
-                Mark::Answer,
-                "Needs your answer: paused for a guest".into(),
-                Main::Resume,
-            ),
-            Status::Away(Away::Locked) => header(
-                Mark::Away,
-                format!("Away: PC locked{}", at(" since")),
-                Main::Pause,
-            ),
-            Status::Away(Away::NobodyAnswered) => header(
-                Mark::Away,
-                format!("Away: nobody answered{}", at(" at")),
-                Main::Pause,
-            ),
-            Status::Problem(problem) => {
-                header(Mark::Problem, problem_text(problem).into(), Main::Pause)
-            }
+        Header {
+            mark: shown.mark,
+            text: shown.text.clone(),
+            main,
         }
     }
 
@@ -1244,7 +1174,12 @@ impl TimelineModel {
                     },
                 ];
                 // "Don't ask if I'm still here": only while Scribe asks.
-                if self.now.asks_when_away {
+                if self
+                    .now
+                    .shown
+                    .as_ref()
+                    .is_some_and(|shown| shown.asks_when_away)
+                {
                     items.extend([
                         MenuItem {
                             choice: None,
@@ -1318,17 +1253,6 @@ fn private_text(private: bool) -> &'static str {
         "Mark as not private"
     } else {
         "Mark as private"
-    }
-}
-
-fn problem_text(problem: Problem) -> &'static str {
-    match problem {
-        Problem::NotHearing(Silence::NoMicrophone) => "Not listening: no microphone works",
-        Problem::NotHearing(Silence::Muted) => "Hearing nothing: your microphone is muted",
-        Problem::NotHearing(_) => "Hearing nothing: no sound comes from your microphone",
-        Problem::NotSaved => "Listening, but new text can't be saved right now",
-        Problem::Died => "Listening stopped: Scribe starts it again within a minute",
-        Problem::Stuck => "Listening doesn't answer: restart Scribe to be sure it's off",
     }
 }
 

@@ -21,6 +21,7 @@
 //!   does what follows from it ([`pc`]).
 //! - "ambient-calls" is told which other apps have the microphone ([`calls`]).
 //! - "ambient-guest" lives for one press of "Someone's here".
+//! - "ambient-shown" tells the shell what to show ([`watch`]).
 
 mod app;
 pub(crate) mod calls;
@@ -28,8 +29,10 @@ pub mod copies;
 pub mod pages;
 pub(crate) mod pc;
 pub(crate) mod reports;
+pub mod shown;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 use std::{
     fs,
@@ -45,8 +48,8 @@ use std::{
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
-    on_a_thread, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running, Status,
-    Stay, Turned,
+    on_a_thread, About, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running,
+    Status, Stay, Turned,
 };
 
 pub(crate) use self::app::Devices;
@@ -54,6 +57,8 @@ use self::{
     app::Scribe,
     pc::{Following, Pc},
     reports::Report,
+    shown::{Main, Shown},
+    watch::{Eyes, Look},
 };
 use crate::{backend::BackendState, core::Core, host::Host, paths::Paths, settings::AppSettings};
 
@@ -106,6 +111,7 @@ struct Open {
     engine: Arc<Mutex<Option<Arc<Running>>>>,
     orders: Sender<Order>,
     set_up: Arc<AtomicBool>,
+    look: Look,
     /// The microphone chosen in Settings, to notice another choice.
     microphone: Option<String>,
     /// As the setting was last, for the same reason.
@@ -146,7 +152,9 @@ impl Listening {
             }
             None => {}
             Some(open) => {
-                open.set_up.store(set_up, Ordering::SeqCst);
+                if open.set_up.swap(set_up, Ordering::SeqCst) != set_up {
+                    open.look.again();
+                }
                 if open.microphone != settings.selected_mic_id {
                     open.microphone = settings.selected_mic_id.clone();
                     let _ = open.orders.send(Box::new(|engine| {
@@ -158,6 +166,7 @@ impl Listening {
                 let asks = settings.listening_asks_when_away;
                 if open.asks_when_away != asks {
                     open.asks_when_away = asks;
+                    open.look.asks_when_away(asks);
                     let _ = open.orders.send(Box::new(move |engine| {
                         if let Err(error) = engine.set_asks_when_away(asks) {
                             log::error!("All-day listening can't follow a setting: {error}");
@@ -198,22 +207,74 @@ impl Listening {
     /// "Someone's here": closes the microphone until everyone said yes.
     /// Returns at once, and waits for nothing that was asked before.
     pub fn someone_is_here(&self) {
-        let ask = |engine: &Engine| {
+        let look = lock(&self.0).open.as_ref().map(|open| open.look.clone());
+        let ask = move |engine: &Engine| {
             if let Err(error) = engine.someone_is_here() {
                 log::error!("The guest check: {error}");
+            }
+            if let Some(look) = &look {
+                look.again();
             }
         };
         let Some(engine) = self.engine() else {
             // It is still being opened, or there is none.
             return self.order(ask);
         };
-        let asked = thread::Builder::new()
-            .name("ambient-guest".into())
-            .spawn(move || ask(&engine));
+        let asked = thread::Builder::new().name("ambient-guest".into()).spawn({
+            let ask = ask.clone();
+            move || ask(&engine)
+        });
         if let Err(error) = asked {
             log::error!("The guest check has no thread of its own: {error}");
             self.order(ask);
         }
+    }
+
+    /// A click on the mark, or on the first item of the tray menu, which said
+    /// `main` ([`shown::Shown`]). What changed since is respected: the key may
+    /// have been faster. Returns at once.
+    pub fn click(&self, main: Main) {
+        self.order(move |engine| {
+            let status = engine.status();
+            let done = match main {
+                Main::Pause if matches!(status, Status::Off | Status::Paused { .. }) => Ok(()),
+                Main::Pause => engine.toggle().map(drop),
+                Main::TurnOn => engine.turn_on().map(drop),
+                // Paused for a call it is still turned on. Off and on again,
+                // it asks about that call once more, and the microphone stays
+                // closed until the answer.
+                Main::Resume => engine.toggle().and_then(|turned| match turned {
+                    Turned::Off => engine.toggle().map(drop),
+                    _ => Ok(()),
+                }),
+                // Brings back a guest check that was put away. One that is
+                // still there needs nothing.
+                Main::Answer if engine.question().is_some() => Ok(()),
+                Main::Answer if status == Status::Away(Away::Guest) => engine.toggle().map(drop),
+                Main::Answer => Ok(()),
+                Main::KeepListening => match engine.question() {
+                    Some(Question {
+                        id,
+                        about: About::StillThere { .. },
+                        ..
+                    }) => engine.answer(id, Answer::StillHere).map(drop),
+                    // The mouse on its way here was an answer already.
+                    _ => Ok(()),
+                },
+            };
+            if let Err(error) = done {
+                log::error!("All-day listening can't {main:?}: {error}");
+            }
+        });
+    }
+
+    /// Off for a while; it comes back by itself. Returns at once.
+    pub fn pause_for(&self, length: Duration) {
+        self.order(move |engine| {
+            if let Err(error) = engine.pause_for(length) {
+                log::error!("All-day listening can't pause for a while: {error}");
+            }
+        });
     }
 
     /// What waits for an answer. Never waits itself, like [`Self::status`].
@@ -261,6 +322,17 @@ impl Listening {
         self.engine().map(|engine| engine.status())
     }
 
+    /// What the tray and the mark show, as it is right now, for the Timeline;
+    /// `None` before the setup. Never waits either.
+    pub fn shown(&self) -> Option<Shown> {
+        let (look, set_up) = {
+            let state = lock(&self.0);
+            let open = state.open.as_ref()?;
+            (open.look.clone(), Arc::clone(&open.set_up))
+        };
+        look.now(self.engine().as_deref(), &set_up)
+    }
+
     /// The engine, for the pages. Let go of it soon: closing Scribe waits for
     /// that.
     pub fn engine(&self) -> Option<Arc<Running>> {
@@ -302,6 +374,7 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
     let (end, ended) = unbounded::<()>();
     let place = Arc::new(Mutex::new(None));
     let set_up = Arc::new(AtomicBool::new(true));
+    let (look, eyes) = watch::look(asks_when_away);
     let work = Work {
         host: core.host().clone(),
         backend: core.backend().clone(),
@@ -313,6 +386,8 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
         reports: core.backend().reports().connect(),
         orders: todo,
         engine: Arc::clone(&place),
+        look: look.clone(),
+        eyes,
     };
     let started = thread::Builder::new()
         .name("ambient-dictations".into())
@@ -329,6 +404,7 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
         engine: place,
         orders,
         set_up,
+        look,
         microphone: settings.selected_mic_id.clone(),
         asks_when_away,
         ended,
@@ -351,6 +427,8 @@ struct Work {
     reports: Receiver<Report>,
     orders: Receiver<Order>,
     engine: Arc<Mutex<Option<Arc<Running>>>>,
+    look: Look,
+    eyes: Eyes,
 }
 
 impl Work {
@@ -368,12 +446,21 @@ impl Work {
                 return;
             }
         };
+        self.look.opened(&engine);
         *lock(&self.engine) = Some(Arc::clone(&engine));
+        let eyes = self
+            .eyes
+            .watch(&engine, Arc::clone(&self.set_up), Arc::clone(&self.host));
         let orders = {
-            let (engine, orders) = (Arc::clone(&engine), self.orders);
+            let (engine, orders, look) = (Arc::clone(&engine), self.orders, self.look.clone());
             thread::Builder::new()
                 .name("ambient-orders".into())
-                .spawn(move || orders.iter().for_each(|order| order(&engine)))
+                .spawn(move || {
+                    for order in orders {
+                        order(&engine);
+                        look.again();
+                    }
+                })
         };
         for report in self.reports {
             tell(&engine, &app, report);
@@ -393,10 +480,20 @@ impl Work {
         let mut engine = engine;
         loop {
             match Arc::try_unwrap(engine) {
-                Ok(last) => return drop(last),
+                Ok(last) => break drop(last),
                 Err(shared) => engine = shared,
             }
             thread::sleep(Duration::from_millis(5));
+        }
+        // The microphone is closed, and that is shown before the end.
+        self.look.again();
+        match eyes {
+            Ok(eyes) => {
+                if eyes.join().is_err() {
+                    log::error!("What shows all-day listening panicked");
+                }
+            }
+            Err(error) => log::error!("All-day listening can't be shown: {error}"),
         }
     }
 
@@ -414,6 +511,7 @@ impl Work {
             set_up: Arc::clone(&self.set_up),
             microphone: Arc::clone(&self.devices.microphone),
             voice_detector,
+            look: self.look.clone(),
             pc: Arc::clone(&self.devices.pc),
         });
         let drive = self.folder.clone();
@@ -438,7 +536,7 @@ impl Work {
         // Without them a locked PC or a call would be listened to, so it is
         // not open.
         let pc = pc::follow(pc, &engine, away, follows_default)?;
-        let calls = calls::follow(microphones, &engine)?;
+        let calls = calls::follow(microphones, &engine, self.look.clone())?;
         Ok((engine, app, (pc, calls)))
     }
 }

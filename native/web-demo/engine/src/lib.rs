@@ -68,6 +68,7 @@ pub mod events {
     use serde::Serialize;
 
     use crate::{
+        ambient::shown::Shown,
         app_state::AppStateSnapshot,
         assistants::Activity,
         audio::{AudioLevelEvent, RecordingErrorEvent, RecordingResult, RecordingSessionInfo},
@@ -90,6 +91,11 @@ pub mod events {
 pub mod ambient {
     use crate::settings::AppSettings;
     include!(concat!(env!("OUT_DIR"), "/ambient.rs"));
+
+    pub mod shown {
+        use serde::Serialize;
+        include!(concat!(env!("OUT_DIR"), "/shown.rs"));
+    }
 }
 
 pub mod hotkeys {

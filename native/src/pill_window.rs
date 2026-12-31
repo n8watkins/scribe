@@ -9,7 +9,7 @@
 //! it is shown and hidden only with Windows calls (`win`), with a
 //! never-activate tool-window style (`spikes/slint-trial/RESULTS.md`,
 //! surprises 1 and 2; N8 Tray's D39), and a click or a drag on it never
-//! activates it either (`win::style_pill` answers `WM_MOUSEACTIVATE` with
+//! activates it either (`win::style_small` answers `WM_MOUSEACTIVATE` with
 //! `MA_NOACTIVATE`).
 //!
 //! While a full-screen app is in front the pill takes no mouse input at all,
@@ -42,14 +42,19 @@ use scribe_core::{
 };
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
+use crate::floating::{self, Floating, Press, phys};
 use crate::pill::{
-    COPIED_RESET, DRAG_THRESHOLD_PX, EffectKey, Layout, MOVE_PERSIST_DEBOUNCE, PillModel,
-    PillSettings, PillView, TEXT_MAX_HEIGHT, Tone, browser_text_height, hex_rgb,
+    COPIED_RESET, EffectKey, Layout, MOVE_PERSIST_DEBOUNCE, PillModel, PillSettings, PillView,
+    TEXT_MAX_HEIGHT, Tone, browser_text_height, hex_rgb,
 };
 use crate::place::{self, Rect};
 use crate::state::ShellState;
 use crate::ui::{PillLayout, PillTone, PillWindow};
 use crate::wave::{BAR_COUNT, Wave};
+
+/// The seams of the headless tests: the monitors, and the pointer.
+#[cfg(not(windows))]
+pub use crate::floating::{set_monitors, set_pointer};
 
 /// One animation frame of the waveform (`requestAnimationFrame`).
 const FRAME: Duration = Duration::from_millis(16);
@@ -59,59 +64,11 @@ thread_local! {
     /// Set while the pill's window is being made, for the backend's window
     /// attributes hook (`window::select_backend`).
     static CREATING: Cell<bool> = const { Cell::new(false) };
-    /// Off Windows (the headless tests) there is no mouse: the test says
-    /// where the pointer is.
-    #[cfg(not(windows))]
-    static POINTER: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
-    /// Off Windows the headless window keeps no position: this is where the
-    /// pill was last put.
-    #[cfg(not(windows))]
-    static PLACED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
-    /// Off Windows the test says which monitors there are, the main one
-    /// first (none: unknown).
-    #[cfg(not(windows))]
-    static MONITORS: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
-}
-
-/// The seam of the headless tests: the monitors there are from now on, the
-/// main one first.
-#[cfg(not(windows))]
-pub fn set_monitors(monitors: Vec<Rect>) {
-    MONITORS.with(|m| *m.borrow_mut() = monitors);
-}
-
-/// The seam of the headless tests: says where the next press or move the
-/// pill handles took place (physical screen pixels).
-#[cfg(not(windows))]
-pub fn set_pointer(at: (i32, i32)) {
-    POINTER.with(|p| p.set(at));
 }
 
 /// Whether the window being made now is the pill's.
 pub fn creating() -> bool {
     CREATING.with(Cell::get)
-}
-
-/// The pill's first window attributes: inactive, frameless, see-through,
-/// on top, off every screen and out of the taskbar until it is styled.
-pub fn window_attributes(
-    attributes: slint::winit_030::winit::window::WindowAttributes,
-) -> slint::winit_030::winit::window::WindowAttributes {
-    use slint::winit_030::winit::dpi::PhysicalPosition;
-    use slint::winit_030::winit::window::WindowLevel;
-    let attributes = attributes
-        .with_active(false)
-        .with_resizable(false)
-        .with_decorations(false)
-        .with_transparent(true)
-        .with_window_level(WindowLevel::AlwaysOnTop)
-        .with_position(PhysicalPosition::new(-32000, -32000));
-    #[cfg(windows)]
-    let attributes = {
-        use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
-        attributes.with_skip_taskbar(true)
-    };
-    attributes
 }
 
 /// Starts the pill on the UI thread, with the stored settings and the
@@ -157,6 +114,9 @@ pub fn start_on(core: &scribe_core::core::Core, cell: CoreCell, state: &ShellSta
         }
     };
     start(cell, settings, app_state);
+    // It may have been told before the pill followed.
+    let listening = state.view().listening;
+    with(|pill| pill.on_event(&CoreEvent::Listening(listening)));
 }
 
 /// Has every engine event the pill follows posted to the UI thread.
@@ -251,35 +211,8 @@ fn matters(event: &CoreEvent) -> bool {
             | CoreEvent::VoiceSend(_)
             | CoreEvent::RecordingNote(_)
             | CoreEvent::LetterKeys(_)
+            | CoreEvent::Listening(_)
     )
-}
-
-/// A press on the pill, which becomes a drag once it moves far enough.
-struct Press {
-    /// Where the button went down, not where the cursor was when the press
-    /// was handled.
-    anchor: (i32, i32),
-    origin: (i32, i32),
-    dragging: bool,
-    /// The moves the pill handled during the press (for the log: winit
-    /// drops a move whose spot inside the pill is the one it saw last).
-    moves: u32,
-}
-
-impl Press {
-    /// Where the pill goes for the pointer at `pointer`, once the press is
-    /// a drag: the press's origin moved as far as the pointer went. Becomes
-    /// a drag when the pointer is past the threshold (React compares CSS,
-    /// logical, pixels).
-    fn follow(&mut self, pointer: (i32, i32), scale: f32) -> Option<(i32, i32)> {
-        let (dx, dy) = (pointer.0 - self.anchor.0, pointer.1 - self.anchor.1);
-        if !self.dragging {
-            let (lx, ly) = (dx as f32 / scale, dy as f32 / scale);
-            self.dragging = lx * lx + ly * ly >= DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX;
-        }
-        self.dragging
-            .then_some((self.origin.0 + dx, self.origin.1 + dy))
-    }
 }
 
 /// The pill, on the UI thread.
@@ -289,8 +222,7 @@ pub struct Controller {
     ui: Option<PillWindow>,
     /// The window exists and has its style; until then it is not touched.
     made: bool,
-    #[cfg(windows)]
-    hwnd: Option<crate::win::Hwnd>,
+    native: Floating,
     wave: Wave,
     bars: Rc<VecModel<f32>>,
     bars_running: bool,
@@ -323,8 +255,7 @@ impl Controller {
             model,
             ui: None,
             made: false,
-            #[cfg(windows)]
-            hwnd: None,
+            native: Floating::default(),
             wave: Wave::default(),
             bars: Rc::new(VecModel::from(vec![0.0f32; BAR_COUNT])),
             bars_running: false,
@@ -481,13 +412,8 @@ impl Controller {
     /// scale there. The own place is kept, so the pill goes back to it once
     /// its monitor is back. A pill already where it belongs is not touched.
     fn place(&self) {
-        let monitors = self.monitors();
-        let fallback = self.primary().unwrap_or(Rect {
-            x: 0,
-            y: 0,
-            w: 1920,
-            h: 1080,
-        });
+        let monitors = floating::monitors();
+        let fallback = floating::primary();
         let width = self.sized.unwrap_or(Layout::Bar).size().0;
         // Twice at most: a move to a monitor with another scale changes the
         // pill's size.
@@ -629,17 +555,11 @@ impl Controller {
     // ----- the user's hand on the pill -----
 
     fn on_press(&mut self) {
-        let origin = self.bounds();
-        self.press = Some(Press {
-            anchor: self.pointer(),
-            origin: (origin.x, origin.y),
-            dragging: false,
-            moves: 0,
-        });
+        self.press = Some(Press::on(self.bounds()));
     }
 
     fn on_move(&mut self) {
-        let pointer = self.pointer();
+        let pointer = floating::pointer();
         let scale = self.scale();
         let Some(press) = self.press.as_mut() else {
             return;
@@ -658,7 +578,7 @@ impl Controller {
         let Some(mut press) = self.press.take() else {
             return;
         };
-        let released = self.pointer();
+        let released = floating::pointer();
         if let Some((x, y)) = press.follow(released, self.scale()) {
             self.move_to(x, y);
             let bounds = self.bounds();
@@ -700,7 +620,8 @@ impl Controller {
     /// stored already. Only the position is written, off the UI thread, as
     /// `updateSettings` does.
     fn save_position(&mut self, at: Rect) {
-        let Some((x, y)) = place::own_place(&self.monitors(), (at.x, at.y), (at.w, at.h)) else {
+        let Some((x, y)) = place::own_place(&floating::monitors(), (at.x, at.y), (at.w, at.h))
+        else {
             return;
         };
         let Some(settings) = self.model.settings() else {
@@ -777,7 +698,12 @@ impl Controller {
     /// exists; [`Controller::refresh`] runs again then.
     fn make_window(&mut self) -> Result<(), slint::PlatformError> {
         log::debug!("Making the pill's window");
-        let ui = PillWindow::new()?;
+        // Slint asks for the window's attributes as soon as the component is
+        // made, and may make the native window only after `show` returns:
+        // from here until it exists, the hook gives the pill's. Set any
+        // later, the pill flashed at the spot Windows picks for a new window.
+        CREATING.set(crate::window::on_winit());
+        let ui = PillWindow::new().inspect_err(|_| CREATING.set(false))?;
         ui.set_bars(ModelRc::from(self.bars.clone()));
         ui.on_press(|| {
             with(Controller::on_press);
@@ -804,11 +730,8 @@ impl Controller {
         // on Slint's headless platform (the tests) on Windows too.
         #[cfg(windows)]
         if crate::window::on_winit() {
-            // Slint may make the native window after `show` returns: the
-            // hook keeps giving the pill's attributes until it exists.
-            CREATING.with(|creating| creating.set(true));
             if let Err(error) = ui.show() {
-                CREATING.with(|creating| creating.set(false));
+                CREATING.set(false);
                 return Err(error);
             }
             self.ui = Some(ui);
@@ -836,133 +759,45 @@ impl Controller {
             return;
         };
         self.made_poll.stop();
-        CREATING.with(|creating| creating.set(false));
+        CREATING.set(false);
         log::debug!("The pill's window exists; hiding and styling it");
         crate::win::hide(hwnd);
-        crate::win::style_pill(hwnd);
-        self.hwnd = Some(hwnd);
+        crate::win::style_small(hwnd, crate::win::Small::Pill);
+        self.native.adopt(hwnd);
         self.made = true;
+        let first = self.bounds();
         log::info!(
-            "The pill's window {:#x} was made (extended style {:#x})",
+            "The pill's window {:#x} was made at {},{} (extended style {:#x})",
             hwnd.0,
+            first.x,
+            first.y,
             crate::win::ex_style(hwnd)
         );
         self.refresh();
     }
 
-    fn scale(&self) -> f32 {
-        #[cfg(windows)]
-        if let Some(hwnd) = self.hwnd {
-            return crate::win::scale(hwnd);
-        }
-        self.ui
-            .as_ref()
-            .map_or(1.0, |ui| ui.window().scale_factor())
+    fn slint_window(&self) -> Option<&slint::Window> {
+        self.ui.as_ref().map(|ui| ui.window())
     }
 
-    /// The scale of the monitor a point is on (the nearest one's when it is
-    /// on none).
+    fn scale(&self) -> f32 {
+        self.native.scale(self.slint_window())
+    }
+
     fn scale_at(&self, point: (i32, i32)) -> f32 {
-        #[cfg(windows)]
-        if self.hwnd.is_some() {
-            return crate::win::scale_at(point);
-        }
-        let _ = point;
-        self.scale()
+        self.native.scale_at(self.slint_window(), point)
     }
 
     fn bounds(&self) -> Rect {
-        #[cfg(windows)]
-        if let Some(hwnd) = self.hwnd {
-            return crate::win::bounds(hwnd);
-        }
-        let Some(ui) = &self.ui else {
-            return Rect {
-                x: 0,
-                y: 0,
-                w: 0,
-                h: 0,
-            };
-        };
-        #[cfg(windows)]
-        let position = ui.window().position();
-        #[cfg(not(windows))]
-        let position = {
-            let (x, y) = PLACED.with(Cell::get);
-            slint::PhysicalPosition::new(x, y)
-        };
-        let size = ui.window().size();
-        Rect {
-            x: position.x,
-            y: position.y,
-            w: size.width as i32,
-            h: size.height as i32,
-        }
+        self.native.bounds(self.slint_window())
     }
 
     fn set_bounds(&self, r: Rect) {
-        #[cfg(windows)]
-        if let Some(hwnd) = self.hwnd {
-            crate::win::set_bounds(hwnd, r);
-            return;
-        }
-        #[cfg(not(windows))]
-        PLACED.with(|placed| placed.set((r.x, r.y)));
-        if let Some(ui) = &self.ui {
-            let window = ui.window();
-            window.set_size(slint::PhysicalSize::new(
-                r.w.max(1) as u32,
-                r.h.max(1) as u32,
-            ));
-            window.set_position(slint::PhysicalPosition::new(r.x, r.y));
-        }
+        self.native.set_bounds(self.slint_window(), r);
     }
 
     fn move_to(&self, x: i32, y: i32) {
-        #[cfg(windows)]
-        if let Some(hwnd) = self.hwnd {
-            crate::win::move_to(hwnd, x, y);
-            return;
-        }
-        #[cfg(not(windows))]
-        PLACED.with(|placed| placed.set((x, y)));
-        if let Some(ui) = &self.ui {
-            ui.window().set_position(slint::PhysicalPosition::new(x, y));
-        }
-    }
-
-    /// Where the press, move or release being handled took place.
-    fn pointer(&self) -> (i32, i32) {
-        #[cfg(windows)]
-        {
-            crate::win::message_pos()
-        }
-        #[cfg(not(windows))]
-        {
-            POINTER.with(Cell::get)
-        }
-    }
-
-    fn monitors(&self) -> Vec<Rect> {
-        #[cfg(windows)]
-        {
-            crate::win::monitors()
-        }
-        #[cfg(not(windows))]
-        {
-            MONITORS.with(|m| m.borrow().clone())
-        }
-    }
-
-    fn primary(&self) -> Option<Rect> {
-        #[cfg(windows)]
-        {
-            crate::win::primary_monitor()
-        }
-        #[cfg(not(windows))]
-        {
-            self.monitors().first().copied()
-        }
+        self.native.move_to(self.slint_window(), x, y);
     }
 
     fn show_window(&mut self) {
@@ -972,7 +807,7 @@ impl Controller {
         self.shown = true;
         log::info!("The pill is shown");
         #[cfg(windows)]
-        if let Some(hwnd) = self.hwnd {
+        if let Some(hwnd) = self.native.hwnd() {
             // The style again before every show, in case anything changed
             // it while the pill was hidden, click-through over a full-screen
             // app or not, decided now and at each foreground change while it
@@ -1000,7 +835,7 @@ impl Controller {
         self.shown = false;
         log::info!("The pill is hidden");
         #[cfg(windows)]
-        if let Some(hwnd) = self.hwnd {
+        if let Some(hwnd) = self.native.hwnd() {
             crate::win::hide(hwnd);
             return;
         }
@@ -1012,10 +847,6 @@ impl Controller {
     }
 }
 
-fn phys(logical: f32, scale: f32) -> i32 {
-    (logical * scale).round() as i32
-}
-
 /// A stored `#rrggbb` color, or the pill's default when it is not one.
 fn color(hex: &str, default: (u8, u8, u8)) -> slint::Color {
     let (r, g, b) = hex_rgb(hex).unwrap_or(default);
@@ -1025,13 +856,6 @@ fn color(hex: &str, default: (u8, u8, u8)) -> slint::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn physical_pixels_round_as_the_react_pill_does() {
-        assert_eq!(phys(56.0, 1.0), 56);
-        assert_eq!(phys(56.0, 1.25), 70);
-        assert_eq!(phys(158.0, 1.5), 237);
-    }
 
     #[test]
     fn a_color_that_is_not_hex_falls_back_to_the_default() {

@@ -218,7 +218,8 @@ function Run-Proofs {
         @("nobody", "Away: nobody answered at 3:05 PM", "Pause"),
         @("call", "Needs your answer: Discord is using the microphone", "Yes, keep listening"),
         @("guest", "Needs your answer: paused for a guest", "Everyone said yes"),
-        @("still-here", "Listening since 2:50 PM", "Pause now"),
+        @("still-here", "Needs your answer: are you still here?", "Pause now"),
+        @("call-paused", "Paused: Discord is using the microphone", "Resume"),
         @("no-microphone", "Not listening: no microphone works", "Pause"))) {
       Request "timeline now $($state[0])"
       $facts["$($state[0]): '$($state[1])'"] = [bool](Wait-Shown $h { param($w) (Says $w $state[1]) } $state[1])

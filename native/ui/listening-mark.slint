@@ -1,0 +1,128 @@
+// The mark of all-day listening: a small round window over other apps that
+// always says what the microphone is doing (docs/ROADMAP.md, "Controls and
+// privacy"). The Rust side (src/mark_window.rs) decides what it shows, sizes
+// the window and takes the clicks.
+//
+// Nothing in it moves by itself: it is on the screen all day, and a still
+// mark costs nothing.
+import { Theme } from "kit/kit.slint";
+
+// scribe-core's `ambient::shown::Mark`.
+export enum MarkShape { none, listening, paused, away, answer, problem }
+
+// The mark itself, 12 px, in the tray icon's colors for a dark taskbar
+// (src/tray_picture.rs).
+component Shape {
+    in property <MarkShape> shape;
+    width: 12px;
+    height: 12px;
+
+    // Listening: a blue dot. Off, or not open yet: a small gray one.
+    if root.shape == MarkShape.listening || root.shape == MarkShape.none: Rectangle {
+        width: root.shape == MarkShape.none ? 6px : 10px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.shape == MarkShape.none ? #94a3b8 : #22d3ee;
+    }
+    if root.shape == MarkShape.paused: Rectangle {
+        for x in [2px, 7px]: Rectangle {
+            x: x;
+            y: 1px;
+            width: 3px;
+            height: 10px;
+            border-radius: 1px;
+            background: #cbd5e1;
+        }
+    }
+    if root.shape == MarkShape.away: Rectangle {
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        border-width: 2px;
+        border-color: #94a3b8;
+    }
+    if root.shape == MarkShape.answer || root.shape == MarkShape.problem: Text {
+        text: root.shape == MarkShape.answer ? "?" : "!";
+        font-size: 15px;
+        font-weight: 900;
+        color: #fcd34d;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+export component MarkWindow inherits Window {
+    title: "Scribe Listening";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    // The Rust side sizes the window; these are only the first size.
+    preferred-width: 32px;
+    preferred-height: 32px;
+
+    in property <MarkShape> shape;
+    // Beside the mark for a moment ("Recording room"), or empty.
+    in property <string> words;
+    // The state in words, and what a click does, for a screen reader.
+    in property <string> state;
+    in property <string> hint;
+
+    // How wide the window has to be to show the words.
+    out property <length> wide: 10px + 12px + 8px + label.preferred-width + 10px;
+
+    callback press();
+    callback drag-moved();
+    callback release();
+    // A screen reader's "click" on the mark: the same as a click.
+    callback activate();
+
+    default-font-family: Theme.font-family;
+    default-font-size: 11.5px;
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: self.height / 2;
+        border-color: rgba(56, 189, 248, area.has-hover ? 0.6 : 0.3);
+        background: rgba(15, 30, 56, 0.92);
+        accessible-role: button;
+        accessible-label: root.state;
+        accessible-description: root.hint;
+        accessible-action-default => {
+            root.activate();
+        }
+
+        area := TouchArea {
+            mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.pointer;
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    root.press();
+                } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                    root.release();
+                }
+            }
+            moved => {
+                root.drag-moved();
+            }
+        }
+
+        Shape {
+            x: 10px;
+            y: 10px;
+            shape: root.shape;
+        }
+
+        label := Text {
+            x: 30px;
+            // Slint sets a line 1 px lower than the drawings (ui/pill.slint).
+            y: -1px;
+            height: parent.height;
+            vertical-alignment: center;
+            text: root.words;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: #e2e8f0;
+            accessible-role: none;
+        }
+    }
+}

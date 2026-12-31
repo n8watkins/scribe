@@ -28,6 +28,45 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// tells it. Read and deleted by the open window, in the data folder.
 pub const DPI_REQUEST_FILE: &str = "proof-dpi.txt";
 
+/// The states `scripts/dictation.ps1` has all-day listening show, by the word
+/// a second launch brings (`--show-listening=paused`), in the test-only build
+/// alone (`e2e-audio`): on CI nothing listens all day. `Some(None)` is not
+/// set up.
+#[cfg(feature = "e2e-audio")]
+pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient::shown::Shown>> {
+    use scribe_core::ambient::shown::{Main, Mark, Shown};
+    let word = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--show-listening="))?;
+    let (mark, text, main) = match word {
+        "listening" => (Mark::Listening, "Listening since 9:00 AM", Main::Pause),
+        "paused" => (
+            Mark::Paused,
+            "Paused: Discord is using the microphone",
+            Main::Resume,
+        ),
+        "away" => (Mark::Away, "Away: PC locked since 9:00 AM", Main::Pause),
+        "answer" => (
+            Mark::Answer,
+            "Needs your answer: Discord is using the microphone",
+            Main::Answer,
+        ),
+        "problem" => (
+            Mark::Problem,
+            "Not listening: no microphone works",
+            Main::Pause,
+        ),
+        _ => return Some(None),
+    };
+    Some(Some(Shown {
+        mark,
+        text: text.into(),
+        main,
+        hears: mark == Mark::Listening,
+        asks_when_away: true,
+    }))
+}
+
 const TEXTS: [&str; 12] = [
     "Can you take a look at the pull request when you get a chance? I think the retry logic in the sync worker is finally right.",
     "Remember to book the dentist for early December, and add a calendar reminder a week before.",

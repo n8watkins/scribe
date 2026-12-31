@@ -11,11 +11,13 @@ pub mod clock;
 pub mod data_folder;
 pub mod demo_text;
 pub mod engine;
+pub mod floating;
 pub mod friendly_error;
 pub mod glyph_warm;
 pub mod heap;
 pub mod host;
 pub mod jobs;
+pub mod mark_window;
 pub mod nav;
 pub mod pages;
 pub mod pill;
@@ -39,8 +41,8 @@ pub mod win;
 pub mod window;
 
 /// Slint's generated code for `ui/shell.slint` (the main window, the
-/// Stage 1c proof screen, the pill and the update screens), in a module of
-/// its own.
+/// Stage 1c proof screen, the pill, the listening mark and the update
+/// screens), in a module of its own.
 pub mod ui {
     slint::include_modules!();
 }
