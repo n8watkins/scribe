@@ -8,8 +8,8 @@
 use scribe_core::error::CommandError;
 
 use super::engine::{
-    Away, Change, ListeningSettings, Mic, Problem, RoomState, SHORT_KEEP, Setup, Silence, Speech,
-    Status, Turned,
+    Change, ListeningSettings, Main, Mark, Mic, Now, RoomState, SHORT_KEEP, Setup, Speech, Status,
+    Turned,
 };
 use crate::pages::history::model::Confirm;
 pub use crate::pages::microphone::model::error_text;
@@ -154,10 +154,8 @@ pub struct ListeningModel {
     pub mics: Option<Vec<Mic>>,
     pub mics_error: Option<String>,
     pub speech: Speech,
-    pub status: Option<Status>,
+    pub now: Now,
     wanted: Option<Wanted>,
-    /// It was turned on, and a guest has to agree first.
-    guest_waits: bool,
     pub setup: Option<SetupModel>,
 }
 
@@ -173,23 +171,6 @@ fn is_on(status: Option<Status>) -> bool {
         ) => true,
     }
 }
-
-fn problem_text(problem: Problem) -> &'static str {
-    match problem {
-        Problem::NotHearing(Silence::NoMicrophone) => {
-            "No microphone works. Connect one, or choose another."
-        }
-        Problem::NotHearing(Silence::Muted) => "Your microphone is muted, so nothing is heard.",
-        Problem::NotHearing(_) => "No sound comes from your microphone.",
-        Problem::NotSaved => "New text can't be saved right now.",
-        Problem::Died => "Listening stopped. Scribe starts it again within a minute.",
-        Problem::Stuck => {
-            "Listening doesn't answer. Restart Scribe to be sure your microphone is off."
-        }
-    }
-}
-
-const GUEST: &str = "Paused for a guest. Say on the Timeline when everyone has agreed.";
 
 impl ListeningModel {
     // ---- the settings ----
@@ -211,6 +192,7 @@ impl ListeningModel {
             }
             Change::Mic(_) => Change::Mic(self.settings.mic_id.clone()),
             Change::AsksWhenAway(_) => Change::AsksWhenAway(self.settings.asks_when_away),
+            Change::ShowsMark(_) => Change::ShowsMark(self.settings.shows_mark),
             Change::OpenSound(_) => Change::OpenSound(self.settings.open_sound),
             Change::SavesAudio(_) => Change::SavesAudio(self.settings.saves_audio),
             Change::KeepDays(_) => Change::KeepDays(self.settings.keep_days),
@@ -277,13 +259,12 @@ impl ListeningModel {
     /// follows.
     pub fn on(&self) -> bool {
         self.wanted
-            .map_or_else(|| is_on(self.status), |wanted| wanted.on)
+            .map_or_else(|| is_on(self.now.status), |wanted| wanted.on)
     }
 
     /// The user pressed the switch.
     pub fn turning(&mut self, on: bool) {
         self.wanted = Some(Wanted { on, left: None });
-        self.guest_waits = false;
         self.error = None;
     }
 
@@ -293,19 +274,19 @@ impl ListeningModel {
         if self.wanted.is_some_and(|wanted| wanted.on == on) {
             self.wanted = None;
         }
-        match answer {
-            Ok(turned) => self.guest_waits = turned == Turned::GuestCheck,
-            Err(error) => self.error = Some(error_text(&error)),
+        // A guest who has to agree first is among what `note` says.
+        if let Err(error) = answer {
+            self.error = Some(error_text(&error));
         }
     }
 
-    /// The status, asked again. Whether anything shown may have changed.
-    pub fn look(&mut self, status: Option<Status>) -> bool {
-        let before = (self.status, self.wanted, self.guest_waits);
-        self.status = status;
-        if is_on(status) && !matches!(status, Some(Status::Away(Away::Guest))) {
-            self.guest_waits = false;
-        }
+    /// How listening is doing, asked again. Whether anything shown may have
+    /// changed.
+    pub fn look(&mut self, now: Now) -> bool {
+        let wanted = self.wanted;
+        let status = now.status;
+        let news = self.now != now;
+        self.now = now;
         if let Some(Wanted {
             on,
             left: Some(left),
@@ -319,7 +300,7 @@ impl ListeningModel {
                 _ => None,
             };
         }
-        before != (self.status, self.wanted, self.guest_waits)
+        news || self.wanted != wanted
     }
 
     /// The line under "Listen all day".
@@ -339,25 +320,28 @@ impl ListeningModel {
 
     /// The amber line under it: what keeps it from listening or from writing,
     /// or "".
-    pub fn note(&self) -> &'static str {
+    pub fn note(&self) -> String {
         if self.deleting || !self.loaded {
-            return "";
+            return String::new();
         }
-        if self.settings.set_up && self.wanted.is_none() {
-            match self.status {
-                Some(Status::Problem(problem)) => return problem_text(problem),
-                Some(Status::Away(Away::Guest)) => return GUEST,
-                _ if self.guest_waits => return GUEST,
-                Some(Status::Away(Away::Call)) => {
-                    return "Paused while another app uses your microphone.";
-                }
-                Some(Status::Paused { until: Some(_) }) => {
-                    return "Paused for a while. It goes on by itself.";
-                }
-                _ => {}
+        let shown = self.now.shown.as_ref();
+        let state = shown.filter(|_| self.settings.set_up && self.wanted.is_none());
+        match state {
+            Some(shown) if shown.main == Main::Answer => {
+                format!("{}. The question is on the Timeline.", shown.text)
             }
+            Some(shown) if self.keeps_it_from_listening(shown.mark) => format!("{}.", shown.text),
+            _ => self.speech_note().into(),
         }
-        self.speech_note()
+    }
+
+    fn keeps_it_from_listening(&self, mark: Mark) -> bool {
+        match mark {
+            Mark::None | Mark::Listening => false,
+            // Paused by the user it is off, which the switch says.
+            Mark::Paused => self.on(),
+            Mark::Away | Mark::Answer | Mark::Problem => true,
+        }
     }
 
     /// Why nothing heard becomes text at once, or "".

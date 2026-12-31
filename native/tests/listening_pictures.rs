@@ -462,8 +462,12 @@ fn bring_to(
         _ => {}
     }
     settle();
-    // The step looks at the room test by its timer, and that is drawn next.
-    settle();
+    if steps == 4 {
+        // The step does this by its timer, which runs from when it is first
+        // drawn.
+        page.look_at_room();
+        settle();
+    }
 }
 
 fn goldens() -> PathBuf {

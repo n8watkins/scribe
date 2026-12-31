@@ -227,6 +227,7 @@ fn before_the_setup(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     assert!(is_on(ui, "Start listening when Scribe starts"));
     assert_eq!(chosen(ui, "Microphone"), "Same as dictation");
     assert_eq!(chosen(ui, "When I'm not using the PC"), "Ask, then pause");
+    assert!(is_on(ui, "Show the listening mark"));
     assert!(is_on(ui, "Sound when the microphone opens"));
     assert!(is_on(ui, "Save audio"));
     assert_eq!(chosen(ui, "Keep text and audio"), "Forever");
@@ -453,6 +454,12 @@ fn every_row(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     press(ui, Key::Tab);
     press(ui, " ");
     pump(main);
+    assert_eq!(count(engine, "set showListeningMark=false"), 1);
+    assert!(!is_on(ui, "Show the listening mark"));
+
+    press(ui, Key::Tab);
+    press(ui, " ");
+    pump(main);
     assert_eq!(count(engine, "set listeningOpenSound=false"), 1);
 
     // The second card goes on from there.
@@ -558,10 +565,10 @@ fn delete_all(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
 
 fn what_it_says(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     for (scene, note) in [
-        ("muted", "Your microphone is muted, so nothing is heard."),
+        ("muted", "Hearing nothing: your microphone is muted."),
         (
             "guest",
-            "Paused for a guest. Say on the Timeline when everyone has agreed.",
+            "Needs your answer: paused for a guest. The question is on the Timeline.",
         ),
         (
             "no-model",

@@ -33,6 +33,7 @@ export global ListeningData {
     in property <string> mic-note;
     // 0 asks, then pauses; 1 keeps listening.
     in-out property <int> away;
+    in-out property <bool> shows-mark;
     in-out property <bool> open-sound;
     in-out property <bool> saves-audio;
     // "Forever", or 30 days.
@@ -45,6 +46,7 @@ export global ListeningData {
     callback set-starts(bool);
     callback choose-mic(string);
     callback set-away(int);
+    callback set-shows-mark(bool);
     callback set-open-sound(bool);
     callback set-saves-audio(bool);
     callback set-keep(int);
@@ -157,6 +159,14 @@ component ListeningCard inherits Card {
             selected(index) => {
                 ListeningData.set-away(index);
             }
+        }
+    }
+    SwitchSetting {
+        label: "Show the listening mark";
+        compact: root.compact;
+        on <=> ListeningData.shows-mark;
+        flipped(on) => {
+            ListeningData.set-shows-mark(on);
         }
     }
     SwitchSetting {

@@ -40,6 +40,7 @@ pub fn show(ui: &ScribeWindow, model: &ListeningModel) {
     data.set_mic(i32::try_from(model.mic_row()).unwrap_or(0));
     data.set_mic_note(model.mic_note().into());
     data.set_away(i32::from(!model.settings.asks_when_away));
+    data.set_shows_mark(model.settings.shows_mark);
     data.set_open_sound(model.settings.open_sound);
     data.set_saves_audio(model.settings.saves_audio);
     data.set_keep(keep_row(model.settings.keep_days));
@@ -116,6 +117,7 @@ pub fn bind(ui: &ScribeWindow, controller: &ListeningController, shell: Rc<dyn P
     };
     data.on_turn(on(ListeningController::turn));
     data.on_set_starts(on(|page, on| page.set(Change::StartsWithScribe(on))));
+    data.on_set_shows_mark(on(|page, on| page.set(Change::ShowsMark(on))));
     data.on_set_open_sound(on(|page, on| page.set(Change::OpenSound(on))));
     data.on_agree(on(ListeningController::agree));
     data.on_setup_save_audio(on(ListeningController::setup_saves_audio));

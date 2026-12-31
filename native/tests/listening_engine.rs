@@ -16,7 +16,7 @@ use scribe_native::{
     engine,
     host::{NativeHost, NoWindow},
     pages::listening::engine::{
-        Change, CoreListening, ListeningEngine, ListeningSettings, Setup, Speech,
+        Change, CoreListening, ListeningEngine, ListeningSettings, Now, Setup, Speech,
     },
     shutdown::EngineShutdown,
     state::ShellState,
@@ -43,13 +43,13 @@ fn the_page_runs_on_the_real_engine() {
     assert_eq!(first, ListeningSettings::default());
     assert!(!first.set_up);
     assert!(first.starts_with_scribe && first.asks_when_away);
-    assert!(first.open_sound && first.saves_audio);
+    assert!(first.shows_mark && first.open_sound && first.saves_audio);
     assert_eq!((first.mic_id, first.keep_days), (None, None));
     // Its key is given only in a Scribe that shows these pages
     // (`hotkeys::give_new_keys`).
     assert_eq!(first.key, "");
     assert_eq!(page.speech(), Speech::NoModel, "a new folder has none");
-    assert_eq!(page.status(), None);
+    assert_eq!(page.now(), Now::default());
 
     // Each setting is saved, answered as stored, and read back.
     let mut expected = ListeningSettings::default();
@@ -58,6 +58,7 @@ fn the_page_runs_on_the_real_engine() {
         Change::Mic(Some("a microphone that is not here".into())),
         Change::Mic(None),
         Change::AsksWhenAway(false),
+        Change::ShowsMark(false),
         Change::OpenSound(false),
         Change::SavesAudio(false),
         Change::KeepDays(Some(30)),
@@ -81,7 +82,7 @@ fn the_page_runs_on_the_real_engine() {
     assert_eq!(refused.code, "listening_not_ready");
     assert_eq!(page.turn(true).unwrap_err().code, "listening_not_open");
     assert_eq!(page.settings().unwrap(), expected);
-    assert_eq!(page.status(), None);
+    assert_eq!(page.now(), Now::default());
 
     // Nothing to delete is no error.
     page.delete_everything().unwrap();

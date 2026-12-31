@@ -8,12 +8,18 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use scribe_core::error::CommandError;
+use scribe_core::{
+    ambient::{
+        pages::About,
+        shown::{Known, shown},
+    },
+    error::CommandError,
+};
 
 use super::ListeningController;
 use super::engine::{
-    Away, Change, Ear, ListeningEngine, ListeningSettings, Mic, Problem, RoomState, Setup, Silence,
-    Speech, Status, Turned,
+    Away, Change, Ear, ListeningEngine, ListeningSettings, Mic, Now, Problem, RoomState, Setup,
+    Silence, Speech, Status, Turned,
 };
 use crate::pages::microphone::fixtures::{devices, write_journal};
 
@@ -117,6 +123,8 @@ struct State {
     status: Option<Status>,
     /// A guest is here: turning it on asks about them.
     guest: bool,
+    /// That question waits.
+    asked: bool,
     /// The next command fails with this message.
     fail_next: Option<String>,
     /// The stored settings cannot be read.
@@ -148,6 +156,7 @@ fn scene(name: &str) -> Option<State> {
         speech: Speech::Ready,
         status: Some(Status::Listening),
         guest: false,
+        asked: false,
         fail_next: None,
         unreadable: false,
     };
@@ -169,6 +178,7 @@ fn scene(name: &str) -> Option<State> {
         "guest" => State {
             status: Some(Status::Away(Away::Guest)),
             guest: true,
+            asked: true,
             ..listens
         },
         "no-model" => State {
@@ -229,7 +239,9 @@ impl FixtureListening {
     }
 
     pub fn set_status(&self, status: Option<Status>) {
-        lock(&self.state).status = status;
+        let mut state = lock(&self.state);
+        state.status = status;
+        state.asked = false;
     }
 
     pub fn set_speech(&self, speech: Speech) {
@@ -305,14 +317,29 @@ impl ListeningEngine for FixtureListening {
         lock(&self.state).speech
     }
 
-    fn status(&self) -> Option<Status> {
-        lock(&self.state).status
+    fn now(&self) -> Now {
+        let state = lock(&self.state);
+        let shown = state.status.map(|status| {
+            let known = Known {
+                status,
+                asked: state.asked.then_some(&About::Guest),
+                apps: &["Discord".to_string()],
+                since: None,
+                asks_when_away: state.settings.asks_when_away,
+            };
+            shown(&known, |_| "3:30 PM".into())
+        });
+        Now {
+            status: state.status,
+            shown,
+        }
     }
 
     fn turn(&self, on: bool) -> Result<Turned, CommandError> {
         self.hear(&format!("turn {}", on_off(on)))?;
         let mut state = lock(&self.state);
         if on && state.guest {
+            state.asked = true;
             return Ok(Turned::GuestCheck);
         }
         state.status = Some(match on {

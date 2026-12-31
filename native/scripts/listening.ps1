@@ -59,6 +59,7 @@ $LS_SWITCH = @("--unfinished-pages")
 $LS_ON = "Listen all day"
 $LS_START = "Start listening when Scribe starts"
 $LS_AWAY = "When I'm not using the PC"
+$LS_MARK = "Show the listening mark"
 $LS_SOUND = "Sound when the microphone opens"
 $LS_AUDIO = "Save audio"
 $LS_KEEP = "Keep text and audio"
@@ -67,7 +68,7 @@ $LS_AGREE = "Everyone I record will know and agree first"
 $LS_STEPS = @("Listen all day, step 1 of 4", "Other people, step 2 of 4", "What is kept, step 3 of 4", "Room test, step 4 of 4")
 $LS_SAY = "Listening. Say a sentence."
 $LS_HEARD = "The kettle is on and the window is still open."
-$LS_TAB_ORDER = @($LS_ON, $LS_START, "Microphone", $LS_AWAY, $LS_SOUND, $LS_AUDIO, $LS_KEEP, $LS_DELETE)
+$LS_TAB_ORDER = @($LS_ON, $LS_START, "Microphone", $LS_AWAY, $LS_MARK, $LS_SOUND, $LS_AUDIO, $LS_KEEP, $LS_DELETE)
 # The memory ceilings, in MB of private working set, as the Timeline's.
 $LS_MEMORY_OPEN_MB = 20
 $LS_MEMORY_CLOSED_MB = 8
@@ -169,12 +170,12 @@ function Run-Proofs {
     $microphoneTop = (Rect-Of (Entry $h "Microphone")).y
     $listeningTop = (Rect-Of (Entry $h "Listening")).y
     $modelsTop = (Rect-Of (Entry $h "Models & language")).y
-    $switches = "$(Ticked $h $LS_ON), $(Ticked $h $LS_START), $(Ticked $h $LS_SOUND), $(Ticked $h $LS_AUDIO)"
+    $switches = "$(Ticked $h $LS_ON), $(Ticked $h $LS_START), $(Ticked $h $LS_MARK), $(Ticked $h $LS_SOUND), $(Ticked $h $LS_AUDIO)"
     $lists = "$(Chosen $h 'Microphone'), $(Chosen $h $LS_AWAY), $(Chosen $h $LS_KEEP)"
     $done = Acts
     Check-All "new" "Before the setup: off, with every setting as it starts out, after Microphone in the sidebar" ([ordered]@{
       "its entry is between Microphone and Models" = @(($microphoneTop -lt $listeningTop -and $listeningTop -lt $modelsTop), "$microphoneTop, $listeningTop, $modelsTop")
-      "listening is off, the other three switches on" = @(($switches -eq "Off, On, On, On"), $switches)
+      "listening is off, the other four switches on" = @(($switches -eq "Off, On, On, On, On"), $switches)
       "the lists as they start out" = @(($lists -eq "Same as dictation, Ask, then pause, Forever"), $lists)
       "opening it did nothing" = @(($done.Count -eq 0), ($done -join ", "))
     })
@@ -315,6 +316,7 @@ function Run-Proofs {
         @($LS_START, "Space", "set listeningStartsWithScribe=false"),
         @("Microphone", "Down", 'set listeningMicId="default"'),
         @($LS_AWAY, "Down", "set listeningAsksWhenAway=false"),
+        @($LS_MARK, "Space", "set showListeningMark=false"),
         @($LS_SOUND, "Space", "set listeningOpenSound=false"))) {
       $n = Call-Count $row[2]
       Press Tab
@@ -360,8 +362,8 @@ function Run-Proofs {
   Try-Check "H" "says" "The page says why nothing is heard or written down" {
     $facts = [ordered]@{}
     foreach ($state in @(
-        @("muted", "Your microphone is muted, so nothing is heard."),
-        @("guest", "Paused for a guest. Say on the Timeline when everyone has agreed."),
+        @("muted", "Hearing nothing: your microphone is muted."),
+        @("guest", "Needs your answer: paused for a guest. The question is on the Timeline."),
         @("no-model", "There is no speech model yet, so no text appears. Get one on Models & language."),
         @("waits", 'The text waits for your next dictation, because "Keep the speech model loaded" is off on Models & language.'),
         @("unplugged", "The one you chose isn't connected. Until it is, Scribe uses your default microphone."))) {

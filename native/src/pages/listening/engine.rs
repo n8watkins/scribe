@@ -8,6 +8,7 @@
 pub use scribe_core::ambient::{
     RoomState, Setup,
     pages::{Away, Problem, Status, Turned, audio::Reason as Silence},
+    shown::{Main, Mark, Shown},
 };
 use scribe_core::{
     ambient::{self, RoomTest},
@@ -33,6 +34,7 @@ pub struct ListeningSettings {
     /// Its own microphone, or none for the one dictation uses.
     pub mic_id: Option<String>,
     pub asks_when_away: bool,
+    pub shows_mark: bool,
     pub open_sound: bool,
     pub saves_audio: bool,
     /// For how many days text and audio are kept; none: forever.
@@ -48,6 +50,7 @@ impl ListeningSettings {
             starts_with_scribe: s.listening_starts_with_scribe,
             mic_id: s.listening_mic_id.clone(),
             asks_when_away: s.listening_asks_when_away,
+            shows_mark: s.show_listening_mark,
             open_sound: s.listening_open_sound,
             saves_audio: s.listening_saves_audio,
             keep_days: s.listening_keep_days,
@@ -60,6 +63,7 @@ impl ListeningSettings {
             Change::StartsWithScribe(on) => self.starts_with_scribe = *on,
             Change::Mic(id) => self.mic_id.clone_from(id),
             Change::AsksWhenAway(on) => self.asks_when_away = *on,
+            Change::ShowsMark(on) => self.shows_mark = *on,
             Change::OpenSound(on) => self.open_sound = *on,
             Change::SavesAudio(on) => self.saves_audio = *on,
             Change::KeepDays(days) => self.keep_days = *days,
@@ -79,6 +83,7 @@ pub enum Change {
     StartsWithScribe(bool),
     Mic(Option<String>),
     AsksWhenAway(bool),
+    ShowsMark(bool),
     OpenSound(bool),
     SavesAudio(bool),
     KeepDays(Option<u16>),
@@ -91,6 +96,7 @@ impl Change {
             Change::StartsWithScribe(_) => "listeningStartsWithScribe",
             Change::Mic(_) => "listeningMicId",
             Change::AsksWhenAway(_) => "listeningAsksWhenAway",
+            Change::ShowsMark(_) => "showListeningMark",
             Change::OpenSound(_) => "listeningOpenSound",
             Change::SavesAudio(_) => "listeningSavesAudio",
             Change::KeepDays(_) => "listeningKeepDays",
@@ -103,6 +109,7 @@ impl Change {
             Change::KeepDays(days) => (*days).into(),
             Change::StartsWithScribe(on)
             | Change::AsksWhenAway(on)
+            | Change::ShowsMark(on)
             | Change::OpenSound(on)
             | Change::SavesAudio(on) => (*on).into(),
         }
@@ -143,7 +150,15 @@ impl Ear for RoomTest {
     }
 }
 
-/// Every call but [`Self::status`] may block: the controller makes them off
+/// How listening is doing, for the switch, and how every part of Scribe says
+/// it. Both none while there is no engine, as before the setup is complete.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Now {
+    pub status: Option<Status>,
+    pub shown: Option<Shown>,
+}
+
+/// Every call but [`Self::now`] may block: the controller makes them off
 /// the interface thread.
 pub trait ListeningEngine: Send + Sync + 'static {
     fn settings(&self) -> Result<ListeningSettings, CommandError>;
@@ -151,9 +166,7 @@ pub trait ListeningEngine: Send + Sync + 'static {
     fn save(&self, change: &Change) -> Result<ListeningSettings, CommandError>;
     fn microphones(&self) -> Result<Vec<Mic>, CommandError>;
     fn speech(&self) -> Speech;
-    /// How listening is doing; none while there is no engine, as before the
-    /// setup is complete.
-    fn status(&self) -> Option<Status>;
+    fn now(&self) -> Now;
     /// The switch, and what came of it: a guest may have to agree first.
     fn turn(&self, on: bool) -> Result<Turned, CommandError>;
     fn room_test(&self) -> Result<Box<dyn Ear>, CommandError>;
@@ -197,8 +210,12 @@ impl ListeningEngine for CoreListening {
         }
     }
 
-    fn status(&self) -> Option<Status> {
-        self.0.listening().status()
+    fn now(&self) -> Now {
+        let listening = self.0.listening();
+        Now {
+            status: listening.status(),
+            shown: listening.shown(),
+        }
     }
 
     fn turn(&self, on: bool) -> Result<Turned, CommandError> {

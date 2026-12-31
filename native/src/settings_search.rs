@@ -211,6 +211,11 @@ pub const INDEX: &[Entry] = &[
         "listening away idle still here ask pause keep lock",
     ),
     e(
+        "Show the listening mark",
+        Listening,
+        "listening dot icon on screen indicator floating hide",
+    ),
+    e(
         "Sound when the microphone opens",
         Listening,
         "listening beep chime tone mute",
@@ -714,7 +719,7 @@ mod tests {
     #[test]
     fn a_test_copy_finds_the_settings_of_listening() {
         let names = setting_names(Listening);
-        assert!(names.len() >= 8, "only {names:?} were read");
+        assert!(names.len() >= 9, "only {names:?} were read");
         for name in names {
             assert!(
                 search_with_unfinished(&name, false)

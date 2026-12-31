@@ -141,7 +141,10 @@ fn only_a_test_copy_that_asks_shows_an_unfinished_page() {
             }
         }
     }
-    // The request itself works: a finished page opens.
+    // The search itself works, and so does the request: a finished page is
+    // found and opens.
+    let hits = found(&ui, "tray");
+    assert_eq!(hits.first().map(String::as_str), Some("General"));
     request(folder.path(), "page About");
     assert_eq!(main.page(), Page::About);
     main.close();
@@ -173,6 +176,10 @@ fn only_a_test_copy_that_asks_shows_an_unfinished_page() {
             "Hotkeys"
         ]
     );
+    // Before an entry has the focus: it is made anew, and the focus lost,
+    // when the Developer page comes or goes below.
+    let hits = found(&ui, "listen all day");
+    assert_eq!(hits.first().map(String::as_str), Some("Listening"));
     for (page, icon, kind) in UNFINISHED {
         let name = page.label();
         let drawn = ui
@@ -200,8 +207,5 @@ fn only_a_test_copy_that_asks_shows_an_unfinished_page() {
         request(folder.path(), &format!("page {name}"));
         assert_eq!(main.page(), page);
     }
-    request(folder.path(), "page Home");
-    let hits = found(&ui, "listen all day");
-    assert_eq!(hits.first().map(String::as_str), Some("Listening"));
     main.close();
 }

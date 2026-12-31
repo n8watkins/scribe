@@ -305,8 +305,8 @@ impl ListeningController {
     /// How listening is doing now. Never waits: the interface asks for it
     /// while the page is open.
     pub fn look(&self) {
-        let status = self.inner.engine.status();
-        let changed = lock(&self.inner.model).look(status);
+        let now = self.inner.engine.now();
+        let changed = lock(&self.inner.model).look(now);
         if changed {
             self.redraw();
         }
@@ -385,10 +385,10 @@ impl ListeningController {
         self.change(|m| m.turning(on));
         self.run(On::Settings, move |task| {
             let answer = contained("switch", || task.engine.turn(on));
-            let status = task.engine.status();
+            let now = task.engine.now();
             task.page(|page| {
                 page.change(|m| {
-                    m.look(status);
+                    m.look(now);
                     m.turned(on, answer);
                 });
             });
@@ -406,12 +406,12 @@ impl ListeningController {
         self.run(On::Settings, move |task| {
             let _running = running;
             let answer = contained("delete", || task.engine.delete_everything());
-            let status = task.engine.status();
+            let now = task.engine.now();
             let error = answer.err().map(|error| error_text(&error));
             match task.page.upgrade() {
                 Some(page) => page.change(|m| {
                     m.deleting = false;
-                    m.look(status);
+                    m.look(now);
                     m.error = error;
                 }),
                 None => deletes.settled(error),
@@ -578,14 +578,14 @@ impl ListeningController {
                 .is_ok()
                 .then(|| contained("settings read", || task.engine.settings()).ok())
                 .flatten();
-            let status = task.engine.status();
+            let now = task.engine.now();
             task.page(|page| {
                 page.change(|m| {
                     if let Some(stored) = stored {
                         m.follow(stored);
                     }
                     m.finished(answer);
-                    m.look(status);
+                    m.look(now);
                 });
             });
         });

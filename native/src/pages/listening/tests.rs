@@ -11,7 +11,7 @@ use scribe_core::settings::AppSettings;
 
 use super::ListeningController;
 use super::engine::{
-    Away, Change, ListeningEngine, Problem, RoomState, Silence, Speech, Status, Turned,
+    Away, Change, ListeningEngine, Now, Problem, RoomState, Silence, Speech, Status, Turned,
 };
 use super::fixtures::{FixtureListening, HEARD, LIST_FAILURE, READ_FAILURE, SCENES, room_named};
 use super::model::{ListeningModel, Step, keep_days, keep_row, key_cap};
@@ -61,7 +61,8 @@ fn the_page_shows_the_stored_settings() {
     let model = page.model();
     assert!(model.ready() && model.on());
     assert!(model.settings.starts_with_scribe && model.settings.asks_when_away);
-    assert!(model.settings.open_sound && model.settings.saves_audio);
+    assert!(model.settings.shows_mark && model.settings.open_sound);
+    assert!(model.settings.saves_audio);
     assert_eq!(model.settings.keep_days, None);
     assert_eq!(model.mic_row(), 0);
     assert_eq!(
@@ -88,6 +89,7 @@ fn each_setting_is_saved_under_its_own_name() {
             Change::AsksWhenAway(false),
             "set listeningAsksWhenAway=false",
         ),
+        (Change::ShowsMark(false), "set showListeningMark=false"),
         (Change::OpenSound(false), "set listeningOpenSound=false"),
         (Change::SavesAudio(false), "set listeningSavesAudio=false"),
         (Change::KeepDays(Some(30)), "set listeningKeepDays=30"),
@@ -253,7 +255,8 @@ fn the_switch_shows_what_was_pressed_until_the_engine_follows() {
 #[test]
 fn turned_on_with_a_guest_here_it_says_who_has_to_agree() {
     let (engine, page) = page("guest");
-    assert!(page.model().note().starts_with("Paused for a guest."));
+    let asks = "Needs your answer: paused for a guest. The question is on the Timeline.";
+    assert_eq!(page.model().note(), asks);
     // Turned off, and on again: the guest is still here.
     engine.set_status(Some(Status::Paused { until: None }));
     page.look();
@@ -262,7 +265,7 @@ fn turned_on_with_a_guest_here_it_says_who_has_to_agree() {
     page.wait_idle();
     let model = page.model();
     assert!(!model.on());
-    assert!(model.note().starts_with("Paused for a guest."));
+    assert_eq!(model.note(), asks);
     engine.set_status(Some(Status::Listening));
     page.look();
     assert_eq!(page.model().note(), "");
@@ -271,10 +274,12 @@ fn turned_on_with_a_guest_here_it_says_who_has_to_agree() {
 #[test]
 fn the_note_says_what_keeps_it_from_listening() {
     let settings = super::fixtures::settings(true);
+    let engine = FixtureListening::new(None);
     let says = |status| {
         let mut model = ListeningModel::default();
         model.follow(settings.clone());
-        model.look(Some(status));
+        engine.set_status(Some(status));
+        model.look(engine.now());
         (model.on(), model.note())
     };
     for (status, on, note) in [
@@ -282,29 +287,29 @@ fn the_note_says_what_keeps_it_from_listening() {
         (Status::Starting, true, ""),
         (Status::Listening, true, ""),
         (Status::Paused { until: None }, false, ""),
-        (Status::Away(Away::Locked), true, ""),
+        (Status::Away(Away::Locked), true, "Away: PC locked."),
         (
             Status::Away(Away::Call),
             true,
-            "Paused while another app uses your microphone.",
+            "Paused: Discord is using the microphone.",
         ),
         (
             Status::Problem(Problem::NotHearing(Silence::Muted)),
             true,
-            "Your microphone is muted, so nothing is heard.",
+            "Hearing nothing: your microphone is muted.",
         ),
         (
             Status::Problem(Problem::NotHearing(Silence::NoMicrophone)),
             true,
-            "No microphone works. Connect one, or choose another.",
+            "Not listening: no microphone works.",
         ),
         (
             Status::Problem(Problem::NotSaved),
             true,
-            "New text can't be saved right now.",
+            "Listening, but new text can't be saved right now.",
         ),
     ] {
-        assert_eq!(says(status), (on, note), "{status:?}");
+        assert_eq!(says(status), (on, note.to_string()), "{status:?}");
     }
 }
 
@@ -629,8 +634,8 @@ fn a_panic_in_the_engine_is_contained() {
         fn speech(&self) -> Speech {
             self.0.speech()
         }
-        fn status(&self) -> Option<Status> {
-            self.0.status()
+        fn now(&self) -> Now {
+            self.0.now()
         }
         fn turn(&self, on: bool) -> Result<Turned, CommandError> {
             self.0.turn(on)
