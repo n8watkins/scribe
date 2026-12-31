@@ -24,6 +24,7 @@ use super::{
     lock,
     reports::Known,
     room_test::{self, RoomText, TextOfThisPc},
+    watch::Look,
     Pc,
 };
 #[cfg(not(windows))]
@@ -147,6 +148,7 @@ pub(super) struct Scribe {
     pub set_up: Arc<AtomicBool>,
     pub microphone: MakeMicrophone,
     pub voice_detector: MakeDetector,
+    pub look: Look,
     pub pc: Arc<dyn Pc>,
     /// As the settings say. It is asked for with the database held, so it is
     /// not read from there.
@@ -154,8 +156,10 @@ pub(super) struct Scribe {
 }
 
 impl App for Scribe {
-    /// The guest check and the calls are the engine's own.
+    /// The guest check and the calls are the engine's own. Asked about once a
+    /// second, which is also when what the engine did by itself is noticed.
     fn may_listen(&self) -> MayListen {
+        self.look.again();
         match self.set_up.load(Ordering::SeqCst) {
             true => MayListen::Yes,
             false => MayListen::SetupFirst,

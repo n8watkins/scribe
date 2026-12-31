@@ -307,17 +307,17 @@ pub const LOCAL_AI_CALLS_FILE: &str = "local-ai-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
 /// links (Traybay's D41). Windows are created without the focus; the pill's
-/// also off screen, frameless and see-through (`pill_window`); a frameless
-/// window (the main one) with Windows' shadow, which also gives it rounded
-/// corners on Windows 11, as today's has.
+/// and the listening mark's also off screen, frameless and see-through
+/// (`floating`); a frameless window (the main one) with Windows' shadow,
+/// which also gives it rounded corners on Windows 11, as today's has.
 pub fn select_backend() -> Result<(), slint::PlatformError> {
     WINIT.store(true, std::sync::atomic::Ordering::SeqCst);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(|attributes| {
-            if crate::pill_window::creating() {
-                crate::pill_window::window_attributes(attributes)
+            if crate::pill_window::creating() || crate::mark_window::creating() {
+                crate::floating::window_attributes(attributes)
             } else if CREATING_FRAME.get() {
                 // The main window: unseen until it has its frame
                 // (`win::frame_window`, which also keeps the shadow).

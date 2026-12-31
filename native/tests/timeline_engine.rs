@@ -41,10 +41,7 @@ fn before_the_setup_the_page_reads_an_empty_timeline() {
     let now = page.now();
     assert_eq!(now.status, None, "not set up");
     assert_eq!(now.question, None);
-    assert!(
-        now.asks_when_away,
-        "the setting is on until it's turned off"
-    );
+    assert_eq!(now.shown, None);
     let day = page.read_day(page.time().date_naive()).unwrap();
     assert!(day.timeline.phrases.is_empty() && day.open.is_none());
     assert!(page.search("anything", 10).unwrap().is_empty());

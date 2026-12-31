@@ -188,7 +188,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
     When Windows chooses (`selectedMicId` is `null`), it takes a new default microphone at once.
   - While the engine is open, Windows tells it of the lock, other users, sleep, the screen and the default microphone (`ambient/pc.rs`, `platform/windows/pc_state.rs`).
     A locked PC, another user and sleep close the microphone; when that is over it opens again only if listening was on, so Paused stays paused.
-    The screen going off pauses nothing by itself, but Scribe asks whether anybody is still there (next section).
+    The screen going off pauses nothing by itself, but Scribe asks whether anybody is still there (`listeningAsksWhenAway`, below).
   - Another app that has the microphone closes it too, until everyone agreed or the app is done (`ambient/calls.rs`, `platform/windows/mic_users.rs`).
     What was heard since the app opened it is erased unless everyone agreed.
     Scribe's own dictation is never such an app.
@@ -231,6 +231,17 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Keep text and audio is "Forever" by default (`null`), or 30 days (`30`).
   With 30 days, older text and audio go at once and every day from then on.
 - After the setup, turning audio off and choosing 30 days ask first, because they delete what is there.
+
+### Show the listening mark (`showListeningMark`), its place (`listeningMarkX`, `listeningMarkY`)
+
+- Connects to: the mark on the screen (`native/src/mark_window.rs`).
+- On by default, on the Listening page.
+  Nothing shows the mark while `PAGES_EXIST` is off.
+- Off or unavailable: without listening set up there is no mark, whatever this says.
+  Off hides only the mark on the screen; the tray icon's own mark and words stay.
+- Implications:
+  - The place is where the user dragged the mark, in physical pixels; without one it is left of the pill's own first place.
+  - A monitor that is gone loses nothing: the mark goes back to its saved place once the monitor is there again.
 
 ### All-day listening asks when you're away (`listeningAsksWhenAway`)
 

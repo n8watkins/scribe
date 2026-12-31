@@ -19,6 +19,7 @@ use scribe_ambient::{
 
 mod questions;
 mod settings_page;
+mod shown;
 mod still_there;
 
 use super::{
@@ -615,6 +616,7 @@ fn scribe(bench: &Bench) -> Scribe {
         set_up: Arc::new(AtomicBool::new(true)),
         microphone: devices.microphone,
         voice_detector: Box::new(|| Box::new(ByLoudness)),
+        look: watch::look(true).0,
         pc: devices.pc,
         keep: Arc::new(Mutex::new(app::keep(&AppSettings::default()))),
     }

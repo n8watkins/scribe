@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use scribe_core::host::Flavor;
+use scribe_core::{ambient::shown::Main, host::Flavor};
 use scribe_native::{
     data_folder::Folders,
     engine,
@@ -65,6 +65,22 @@ fn the_menu_items_reach_the_engine() {
     // them and nothing starts.
     perform(TrayAction::StopDictation, &host, false);
     perform(TrayAction::PasteLastTranscript, &host, false);
+
+    // All-day listening has no pages yet, so there is no engine behind its
+    // items and nothing of it is shown: they do nothing, and never panic.
+    for action in [
+        TrayAction::Listening(Main::TurnOn),
+        TrayAction::Listening(Main::Answer),
+        TrayAction::PauseFor15Minutes,
+        TrayAction::PauseForAnHour,
+        TrayAction::PauseForGuest,
+        TrayAction::DeleteLastMinutes,
+        TrayAction::OpenTimeline,
+    ] {
+        perform(action, &host, false);
+    }
+    assert_eq!(core.listening().status(), None);
+    assert_eq!(host.state().view().listening, None);
 
     // Quit asks the shell to exit, which then stops the engine.
     assert_eq!(host.exit_code(), None);

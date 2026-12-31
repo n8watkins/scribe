@@ -281,11 +281,22 @@ The screen always shows what the microphone is really doing. Paused and Away clo
 
 | State | Meaning | Mark on screen and in the tray |
 | --- | --- | --- |
-| Off | Not set up, or switched off | None |
-| Listening | Sound is arriving | Filled dot |
-| Paused | You paused it | Two bars |
-| Away | Scribe paused itself: PC locked, nobody answered, or a call | Hollow ring |
-| Problem | It should be listening but can't | Exclamation mark and the reason |
+| Off | Not set up, or switched off | None (once it is set up, a small gray dot on screen, so a click can turn it on) |
+| Listening | Sound is arriving | Blue dot |
+| Paused | You paused it, or chose to pause for a call | Two bars |
+| Away | Scribe paused itself: the PC is locked or asleep, or nobody answered | Hollow ring |
+| Needs your answer | A call question or a guest pause waits for you, or Scribe asks whether you are still here | Question mark |
+| Problem | It should be listening but can't | Exclamation mark |
+
+While Scribe asks whether you are still here the microphone is still open: "Needs your answer: are you still here?".
+A click on the mark then keeps it listening, as any key or the mouse does.
+Without an answer it closes: "Away: nobody answered at 3:10 PM".
+
+The exact reason is always in words, in the tray icon's tooltip, at the top of its menu and on the Timeline: "Paused: Discord is using the microphone".
+One place decides the mark and the words for all of them (`crates/scribe-core/src/ambient/shown.rs`).
+
+The mark on screen is a small round window that never takes the focus.
+You can drag it anywhere and it remembers its place, and it goes away while a full-screen app is in front.
 
 ### Your controls
 
@@ -293,9 +304,10 @@ The screen always shows what the microphone is really doing. Paused and Away clo
   - Before setup is finished, the key opens setup and records nothing.
   - While the guest check waits, the key brings its question back. It never answers it.
   - It works during a dictation too, and doesn't touch the dictation.
-- **Off for a while:** the tray also offers 15 minutes or an hour, after which listening comes back by itself.
-- **Someone's here:** starts the guest check from the tray or the Timeline.
+- **Off for a while:** the tray also offers **Pause for 15 minutes** and **Pause for 1 hour**, after which listening comes back by itself.
+- **Pause for a guest:** starts the guest check from the tray or the Timeline.
 - **Delete the last 10 minutes:** `Ctrl+Alt+Backspace`, with a 10-second undo.
+  The tray's **Delete the last 10 minutes...** opens the question in Scribe and never deletes by itself.
 - **Private:** mark a phrase, a selection or a whole conversation. Private text never goes to Claude, workflows or backup, but you can still search and play it.
 - **If a hotkey is already taken,** Scribe leaves it empty and says so in Settings.
 
@@ -307,7 +319,7 @@ A microphone left on while others talk without you is the riskiest case, legally
 2. **After 20 minutes without keyboard or mouse (guess), or when the screen turns off,** Scribe asks out loud: "Scribe is still recording. Say keep listening, or I will pause."
 3. **Saying exactly "keep listening"** adds 20 minutes, up to three times in a row. Touching the PC also counts.
 4. **No answer in 2 minutes** pauses. The next key press or mouse movement resumes.
-5. **I'm staying** (1 hour, 2 hours, or until I lock) skips the question.
+5. **Don't ask if I'm still here** (for 1 hour, for 2 hours, or until I lock the PC) skips the question.
 
 If nobody confirms, that stretch is labelled "Not at the PC". You can keep or delete it, and automatic workflows skip it. A setting limits this rule to locking only.
 
@@ -320,7 +332,7 @@ No answer means paused. Anything heard since the call app opened the microphone 
 ### Other people
 
 - **Setup comes first.** Scribe can't start listening until you have read a notice about recording others and ticked "Everyone I record will know and agree first".
-- **The guest check.** Press **Someone's here** and the microphone closes. Scribe says: "This room's computer can record what we say and turn it into text. Is that all right with you?" Only your click on **Everyone said yes** starts it again; **Stay paused** keeps it off. Scribe saves the time and your choice, not their voices.
+- **The guest check.** Press **Pause for a guest** and the microphone closes. Scribe says: "This room's computer can record what we say and turn it into text. Is that all right with you?" Only your click on **Everyone said yes** starts it again; **Stay paused** keeps it off. Scribe saves the time and your choice, not their voices.
 - **It can't notice a guest by itself.** You have to press the button when someone arrives, and again if another person joins.
 - **The microphone opening makes a sound,** with its own switch, and the words "Recording room" show for 10 seconds.
 - **A printable card** for your door or desk tells guests before they talk.
@@ -353,7 +365,7 @@ Everything is built in Scribe's native Windows app, using its existing pages, bu
 **Timeline** sits after History. It shows one day at a time, with one conversation open:
 
 ```
-(o) Listening since 9:12    [Pause v]  [I'm staying v]  [Delete last 10]
+(o) Listening since 9:12                 [Pause v]  [Delete last 10]
 -----------------------------------------------------------------------
 Waiting for you:  Summarize 42 minutes with Claude?   [Send] [Skip]
 -----------------------------------------------------------------------
@@ -392,7 +404,15 @@ v 14:02-14:31  "so the article idea is"        29 min   [Write it up]
 The page and the setup are built and hidden, like the Timeline: only a test copy shows them.
 The three rows about deleting in History, Claude and offers to act are not on the page yet.
 
-The tray menu gains the current state, the guest check, pause choices, **Don't ask if I'm still here**, **Delete last 10 minutes** and **Open Timeline**. Dictation's pill already says "Listening...", so it changes to "Speak now..." to avoid confusion.
+The tray menu gains, above dictation's own items:
+
+- the current state in words
+- **Pause Listening**, **Resume Listening**, **Turn On Listening**, **Keep Listening** or **Answer in Scribe**, whichever the state calls for
+- **Listening Options**, with **Pause for 15 minutes**, **Pause for 1 hour**, **Pause for a guest** and, unless the away setting is not to ask, **Don't ask if I'm still here** (**For 1 hour**, **For 2 hours**, **Until I lock the PC**)
+- **Delete the last 10 minutes...**
+- **Open Timeline**
+
+Dictation's pill already says "Listening...", so it changes to "Speak now..." once listening is set up, to avoid confusion.
 
 ## Notes on every device
 
@@ -592,7 +612,7 @@ The database, capture, voice detection, text queue, setup notice, states, pause,
 - [ ] Unplugging the microphone shows Problem within 5 seconds, and plugging it in resumes without a click
 - [ ] Say a unique word, delete the last 10 minutes, restart twice: the word is nowhere in the listening folder or Drafts
 - [ ] Pausing a call from its prompt leaves nothing from that call on disk
-- [ ] After **Someone's here**, nothing is recorded until **Everyone said yes** is clicked, and a guest's answer is never saved
+- [ ] After **Pause for a guest**, nothing is recorded until **Everyone said yes** is clicked, and a guest's answer is never saved
 - [ ] Nothing can start listening before the setup notice is accepted
 
 ### Stage 2: write it up

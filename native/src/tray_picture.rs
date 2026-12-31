@@ -6,7 +6,13 @@
 //! picture: every straight edge is put on a whole pixel, so the microphone
 //! is as sharp at 16 pixels (a screen at 100 percent) as at 64 (400
 //! percent). No toolkit and no Windows call, so its tests run everywhere.
+//!
+//! Once all-day listening is set up, a small mark at the bottom right says
+//! what it is doing. Its shape says as much as its color, and the microphone
+//! makes room for it.
 #![forbid(unsafe_code)]
+
+use scribe_core::ambient::shown::Mark;
 
 /// The smallest and the largest picture drawn: the small icon at 100
 /// percent, and at 400 percent.
@@ -19,15 +25,17 @@ pub struct Look {
     pub size: u32,
     /// Whether the taskbar is light, so the microphone is dark.
     pub light_taskbar: bool,
+    pub mark: Mark,
 }
 
 impl Look {
     /// A look within [`SIZES`]: a size outside them is brought to the
     /// nearest, which Windows then scales.
-    pub fn new(size: u32, light_taskbar: bool) -> Self {
+    pub fn new(size: u32, light_taskbar: bool, mark: Mark) -> Self {
         Self {
             size: size.clamp(*SIZES.start(), *SIZES.end()),
             light_taskbar,
+            mark,
         }
     }
 
@@ -39,17 +47,44 @@ impl Look {
             [0xff, 0xff, 0xff]
         }
     }
+
+    fn mark_ink(self) -> [u8; 3] {
+        match (self.mark, self.light_taskbar) {
+            (Mark::None, _) => self.ink(),
+            (Mark::Listening, false) => [0x22, 0xd3, 0xee],
+            (Mark::Listening, true) => [0x08, 0x91, 0xb2],
+            (Mark::Paused, false) => [0xcb, 0xd5, 0xe1],
+            (Mark::Paused, true) => [0x33, 0x41, 0x55],
+            (Mark::Away, false) => [0x94, 0xa3, 0xb8],
+            (Mark::Away, true) => [0x47, 0x55, 0x69],
+            (Mark::Answer | Mark::Problem, false) => [0xfc, 0xd3, 0x4d],
+            (Mark::Answer | Mark::Problem, true) => [0xb4, 0x53, 0x09],
+        }
+    }
 }
 
 /// The picture, as rows of RGBA pixels with straight (not premultiplied)
 /// alpha, `size` by `size`.
 pub fn draw(look: Look) -> Vec<u8> {
     let microphone = Microphone::at(look.size);
-    let [r, g, b] = look.ink();
+    let badge = Badge::at(look);
+    let (ink, mark_ink) = (look.ink(), look.mark_ink());
     let mut rgba = Vec::with_capacity((look.size * look.size * 4) as usize);
     for y in 0..look.size {
         for x in 0..look.size {
-            let cover = microphone.cover(x as f32 + 0.5, y as f32 + 0.5);
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            // The two never share a pixel: the gap between them is wider.
+            let (mark, room) = badge.cover(x, y);
+            let microphone = if badge.is_beside(&microphone, x) {
+                0.0
+            } else {
+                microphone.cover(x, y) * (1.0 - room)
+            };
+            let ([r, g, b], cover) = if mark > 0.0 {
+                (mark_ink, mark)
+            } else {
+                (ink, microphone)
+            };
             rgba.extend([r, g, b, (cover * 255.0).round() as u8]);
         }
     }
@@ -119,6 +154,109 @@ impl Microphone {
         let foot = bar(x, y, (-reach, foot), (reach, foot + self.line), half);
         let away = capsule.min(cup).min(stem).min(foot);
         (0.5 - away).clamp(0.0, 1.0)
+    }
+}
+
+/// The mark at the bottom right, in whole pixels like the microphone.
+struct Badge {
+    mark: Mark,
+    unit: f32,
+    /// The picture's right and bottom edge, which every mark touches.
+    edge: f32,
+    /// How far the microphone stays away.
+    gap: f32,
+}
+
+impl Badge {
+    fn at(look: Look) -> Self {
+        let unit = look.size as f32 / 20.0;
+        Self {
+            mark: look.mark,
+            unit,
+            edge: look.size as f32,
+            gap: (1.4 * unit).round().max(1.0),
+        }
+    }
+
+    /// Whether this column is right of the capsule, where a mark leaves only
+    /// the tip of the cup's arm: a crumb that says nothing.
+    fn is_beside(&self, microphone: &Microphone, x: f32) -> bool {
+        let far = microphone.capsule.0 + microphone.line / 2.0;
+        !matches!(self.mark, Mark::None | Mark::Problem) && x > microphone.middle + far
+    }
+
+    /// How much of the pixel around this point the mark covers, and how much
+    /// of it is kept free of the microphone.
+    fn cover(&self, x: f32, y: f32) -> (f32, f32) {
+        let whole = |units: f32, least: f32| (units * self.unit).round().max(least);
+        let (right, bottom) = (self.edge, self.edge);
+        // The mark's own shape, and the plain one around it that the
+        // microphone keeps away from.
+        let (shape, around) = match self.mark {
+            Mark::None => return (0.0, 0.0),
+            Mark::Listening | Mark::Away => {
+                let radius = whole(10.0, 8.0) / 2.0;
+                let disc = (x - (right - radius)).hypot(y - (bottom - radius)) - radius;
+                let hole = disc + whole(2.2, 2.0);
+                match self.mark {
+                    Mark::Away => (disc.max(-hole), disc),
+                    _ => (disc, disc),
+                }
+            }
+            Mark::Paused => {
+                let (thick, apart) = (whole(3.2, 3.0), whole(2.0, 2.0));
+                let top = bottom - whole(10.0, 8.0);
+                let first = right - 2.0 * thick - apart;
+                let one = |left: f32| bar(x, y, (left, top), (left + thick, bottom), 0.0);
+                (
+                    one(first).min(one(first + thick + apart)),
+                    bar(x, y, (first, top), (right, bottom), 0.0),
+                )
+            }
+            Mark::Problem => {
+                let thick = whole(3.0, 3.0);
+                let (left, top) = (right - thick - whole(1.0, 1.0), bottom - whole(12.0, 10.0));
+                let right = left + thick;
+                let point = bottom - thick;
+                let line = bar(x, y, (left, top), (right, point - whole(1.5, 1.0)), 0.0);
+                let point = bar(x, y, (left, point), (right, bottom), 0.0);
+                (
+                    line.min(point),
+                    bar(x, y, (left, top), (right, bottom), 0.0),
+                )
+            }
+            Mark::Answer => {
+                let thick = whole(2.4, 2.0);
+                let width = 2.0 * whole(2.6, 2.0) + thick;
+                let (left, top) = (right - width, bottom - whole(12.4, 10.0));
+                let half = thick / 2.0;
+                let (radius, middle) = ((width - thick) / 2.0, left + width / 2.0);
+                let center = top + width / 2.0;
+                // Three quarters of a ring, from the left over the top to the
+                // bottom, then straight down.
+                let ring = if x < middle && y > center {
+                    let from = (x - (middle - radius)).hypot(y - center);
+                    from.min((x - middle).hypot(y - (center + radius)))
+                } else {
+                    ((x - middle).hypot(y - center) - radius).abs()
+                } - half;
+                let point = bottom - thick;
+                let stem = bar(
+                    x,
+                    y,
+                    (middle - half, center + radius),
+                    (middle + half, point - whole(1.4, 1.0)),
+                    0.0,
+                );
+                let point = bar(x, y, (middle - half, point), (middle + half, bottom), 0.0);
+                (
+                    ring.min(stem).min(point),
+                    bar(x, y, (left, top), (right, bottom), width / 2.0),
+                )
+            }
+        };
+        let cover = |away: f32| (0.5 - away).clamp(0.0, 1.0);
+        (cover(shape), cover(around - self.gap))
     }
 }
 

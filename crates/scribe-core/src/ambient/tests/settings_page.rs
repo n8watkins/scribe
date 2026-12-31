@@ -1,7 +1,10 @@
 //! What the Listening page and its setup ask of a whole engine: every setting
 //! of theirs, the end of the setup, the room test and "Delete all".
 
-use crate::sounds::{self, Cue};
+use crate::{
+    ambient::shown::Mark,
+    sounds::{self, Cue},
+};
 
 use super::*;
 
@@ -390,6 +393,8 @@ fn delete_all_leaves_nothing_but_history_and_the_settings() {
     assert_eq!(bench.listening().status(), Some(Status::Off));
     assert!(bench.listening().question().is_none());
     assert!(!bench.room.is_open());
+    // The tray and the mark on the screen follow it, and not the old engine.
+    bench.shows(Mark::None, "Listening is off");
     let timeline = bench.timeline();
     assert!(timeline.phrases.is_empty() && timeline.dictations.is_empty());
     assert!(timeline.stretches.is_empty());

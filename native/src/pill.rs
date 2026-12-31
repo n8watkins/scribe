@@ -140,8 +140,9 @@ pub struct PillView {
     pub voice_tone: bool,
     /// The status line ("Transcribing...", "Done", an error's message).
     pub label: String,
-    /// The live text, or "Listening..." before the first words. While the
-    /// recording itself will be pasted, how to get its text instead.
+    /// The live text, or "Listening..." before the first words ("Speak
+    /// now..." while all-day listening is set up). While the recording itself
+    /// will be pasted, how to get its text instead.
     pub live_text: String,
     pub confirm_text: String,
     /// What the confirmation says: "Transcribed", what became of a voice, or
@@ -247,6 +248,9 @@ pub struct PillModel {
     voice_result: Option<VoiceResult>,
     /// "Done" hid itself; any change of the effect's values shows it again.
     ready_hidden: bool,
+    /// All-day listening is set up. "Listening" is its word then, and the
+    /// pill, which is only about this dictation, says "Speak now...".
+    all_day: bool,
 }
 
 /// `VISIBLE_STATUSES`.
@@ -389,6 +393,7 @@ impl PillModel {
             }
             CoreEvent::RecordingNote(payload) => self.note_session = payload.note,
             CoreEvent::LetterKeys(works) => self.letters = *works,
+            CoreEvent::Listening(shown) => self.all_day = shown.is_some(),
             // Comes after its output, if it had one.
             CoreEvent::DictationTranscribed(result) => {
                 self.voice_result = self
@@ -592,6 +597,8 @@ impl PillModel {
             // Named only when A does it: Windows may have kept it from us.
             live_text: if voice_tone && self.letters.voice {
                 "Press A for text instead".into()
+            } else if live.is_empty() && self.all_day {
+                "Speak now...".into()
             } else if live.is_empty() {
                 "Listening...".into()
             } else {
@@ -960,6 +967,20 @@ mod tests {
         assert_eq!(live(&mut model), "Listening...");
         model.event(&letters(true));
         assert_eq!(live(&mut model), "Press A for text instead");
+    }
+
+    #[test]
+    fn listening_is_the_word_of_all_day_listening_once_it_is_set_up() {
+        let mut model = shown(PillDisplayMode::VisualizerWithText);
+        model.event(&CoreEvent::RecordingStarted(recording_info(false)));
+        state(&mut model, AppStatus::Recording);
+        model.event(&CoreEvent::Listening(Some(Default::default())));
+        assert_eq!(model.view().live_text, "Speak now...");
+        model.event(&partial("Ask not."));
+        assert_eq!(model.view().live_text, "Ask not.");
+        model.event(&partial(""));
+        model.event(&CoreEvent::Listening(None));
+        assert_eq!(model.view().live_text, "Listening...");
     }
 
     /// A or Shift turns the pill green at once, and back; the choice stays on

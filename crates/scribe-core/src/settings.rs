@@ -285,6 +285,16 @@ pub struct AppSettings {
     /// by itself: see `ambient::is_set_up`.
     #[serde(default)]
     pub listening_set_up: bool,
+    /// Shows the small mark of all-day listening on the screen, once that is
+    /// set up.
+    #[serde(default = "on_by_default")]
+    pub show_listening_mark: bool,
+    /// Where the user dragged that mark to (physical pixels, its top left
+    /// corner while it says nothing). None means beside the pill's place.
+    #[serde(default)]
+    pub listening_mark_x: Option<i32>,
+    #[serde(default)]
+    pub listening_mark_y: Option<i32>,
     /// All-day listening asks whether anybody is still there when nobody uses
     /// the PC. Off, it rests only while the PC is locked.
     #[serde(default = "default_listening_asks_when_away")]
@@ -365,6 +375,8 @@ fn default_silence_auto_stop_enabled() -> bool {
     true
 }
 
+/// Also for a microphone that is open all day: it is never open unseen or
+/// unheard by default.
 fn on_by_default() -> bool {
     true
 }
@@ -1004,6 +1016,9 @@ impl Default for AppSettings {
             window_size_logical: false,
             model_suggestion_dismissed: false,
             listening_set_up: false,
+            show_listening_mark: true,
+            listening_mark_x: None,
+            listening_mark_y: None,
             listening_asks_when_away: default_listening_asks_when_away(),
             listening_starts_with_scribe: true,
             listening_mic_id: None,

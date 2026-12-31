@@ -17,7 +17,10 @@ pub use scribe_core::ambient::pages::store::{
 };
 pub use scribe_core::ambient::pages::{About, Answer, Away, Day, Open, Problem, Status, Stay};
 use scribe_core::{
-    ambient::pages::{self, Error, Running, Turned, audio::Sound, store},
+    ambient::{
+        pages::{self, Error, Running, Turned, audio::Sound, store},
+        shown::Shown,
+    },
     core::Core,
     data_hygiene::{self, effective_data_dir},
     error::CommandError,
@@ -37,12 +40,11 @@ pub struct Asked {
 pub struct Now {
     /// `None` before the setup is complete.
     pub status: Option<Status>,
+    /// The same as the tray and the mark on the screen show it.
+    pub shown: Option<Shown>,
     pub question: Option<Asked>,
     /// By how many whole minutes the text is behind the talk.
     pub behind: i64,
-    /// Whether it asks "Are you still here?", so that there is something
-    /// "Don't ask if I'm still here" can turn off.
-    pub asks_when_away: bool,
     /// The key that pauses it ("Ctrl+Alt+L"), or "".
     pub key: String,
 }
@@ -171,9 +173,9 @@ impl TimelineEngine for CoreTimeline {
     fn now(&self) -> Now {
         let listening = self.0.listening();
         let settings = self.0.backend().db().and_then(|db| db.get_settings()).ok();
-        let settings = settings.as_ref();
         Now {
             status: listening.status(),
+            shown: listening.shown(),
             question: listening.question().map(|question| Asked {
                 about: question.about,
                 since: question.since,
@@ -182,9 +184,8 @@ impl TimelineEngine for CoreTimeline {
                 .engine()
                 .and_then(|engine| engine.behind().ok().flatten())
                 .map_or(0, |behind| behind.by.num_minutes()),
-            asks_when_away: settings.is_some_and(|s| s.listening_asks_when_away),
             key: settings
-                .and_then(|s| s.hotkeys.toggle_listening.clone())
+                .and_then(|settings| settings.hotkeys.toggle_listening)
                 .unwrap_or_default(),
         }
     }

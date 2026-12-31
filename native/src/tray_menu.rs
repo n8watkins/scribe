@@ -1,10 +1,17 @@
 //! The tray menu's items and what each does, as `app/src-tauri/src/tray.rs`
 //! has them, with no toolkit in it: the Windows tray (`tray`) builds its
 //! menu from [`MENU`] and runs [`perform`], and the tests here run the same
-//! code on every system.
+//! code on every system. Once all-day listening is set up, its own lines
+//! ([`listening_menu`]) stand above dictation's.
 #![forbid(unsafe_code)]
 
+use std::time::Duration;
+
 use scribe_core::{
+    ambient::{
+        pages::{DELETE_LAST_ROUTE, Stay},
+        shown::{Main, Shown},
+    },
     core::Core,
     dictation_worker::{self, Intent},
     host::Host,
@@ -25,6 +32,16 @@ pub enum TrayAction {
     /// The check item: the user asked for this state.
     LaunchAtStartup,
     Quit,
+    /// What all-day listening offers first in its state.
+    Listening(Main),
+    PauseFor15Minutes,
+    PauseForAnHour,
+    PauseForGuest,
+    /// "Don't ask if I'm still here", for so long.
+    DontAsk(Stay),
+    /// Only opens the Timeline's question, never deletes by itself.
+    DeleteLastMinutes,
+    OpenTimeline,
 }
 
 /// A line of the menu.
@@ -48,6 +65,60 @@ pub const MENU: [Entry; 10] = [
     Entry::Item(TrayAction::Quit),
 ];
 
+/// A line of all-day listening's part of the menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// Words nobody can click.
+    Words(String),
+    Item {
+        action: TrayAction,
+        enabled: bool,
+    },
+    More {
+        words: &'static str,
+        lines: Vec<Line>,
+    },
+    Separator,
+}
+
+/// All-day listening's part, above dictation's own items. Its shape stays
+/// the same while the state changes: only words and what can be clicked do.
+pub fn listening_menu(shown: &Shown) -> Vec<Line> {
+    let item = |action, enabled| Line::Item { action, enabled };
+    // Off there is nothing to pause, and a question that keeps the microphone
+    // closed comes first.
+    let may_pause = matches!(shown.main, Main::Pause | Main::Resume | Main::KeepListening);
+    let mut more = vec![
+        item(TrayAction::PauseFor15Minutes, may_pause),
+        item(TrayAction::PauseForAnHour, may_pause),
+        item(TrayAction::PauseForGuest, may_pause),
+    ];
+    if shown.asks_when_away {
+        // Turned off, nobody is asked anyway.
+        let is_on = shown.main != Main::TurnOn;
+        let stays = [Stay::OneHour, Stay::TwoHours, Stay::UntilLocked];
+        more.push(Line::Separator);
+        more.push(Line::Words(DONT_ASK.into()));
+        more.extend(stays.map(|stay| item(TrayAction::DontAsk(stay), is_on)));
+    }
+    vec![
+        Line::Words(shown.text.clone()),
+        item(TrayAction::Listening(shown.main), true),
+        Line::More {
+            words: "Listening Options",
+            lines: more,
+        },
+        item(TrayAction::DeleteLastMinutes, true),
+        item(TrayAction::OpenTimeline, true),
+        Line::Separator,
+    ]
+}
+
+/// Above the three choices of how long.
+const DONT_ASK: &str = "Don't ask if I'm still here";
+
+const TIMELINE: &str = "timeline";
+
 /// The same words as the switch in Settings > General.
 pub const LAUNCH_AT_STARTUP_LABEL: &str = "Launch at startup";
 
@@ -63,6 +134,19 @@ impl TrayAction {
             TrayAction::Settings => "Settings",
             TrayAction::LaunchAtStartup => LAUNCH_AT_STARTUP_LABEL,
             TrayAction::Quit => "Quit",
+            TrayAction::Listening(Main::TurnOn) => "Turn On Listening",
+            TrayAction::Listening(Main::Pause) => "Pause Listening",
+            TrayAction::Listening(Main::Resume) => "Resume Listening",
+            TrayAction::Listening(Main::Answer) => "Answer in Scribe",
+            TrayAction::Listening(Main::KeepListening) => "Keep Listening",
+            TrayAction::PauseFor15Minutes => "Pause for 15 minutes",
+            TrayAction::PauseForAnHour => "Pause for 1 hour",
+            TrayAction::PauseForGuest => "Pause for a guest",
+            TrayAction::DontAsk(Stay::OneHour) => "For 1 hour",
+            TrayAction::DontAsk(Stay::TwoHours) => "For 2 hours",
+            TrayAction::DontAsk(Stay::UntilLocked) => "Until I lock the PC",
+            TrayAction::DeleteLastMinutes => "Delete the last 10 minutes...",
+            TrayAction::OpenTimeline => "Open Timeline",
         }
     }
 
@@ -72,18 +156,24 @@ impl TrayAction {
     }
 }
 
-/// The tooltip: "Scribe - Idle" plus, when known, the model line. Windows
-/// cuts tooltips at 127 characters, so the model line is trimmed to fit.
-pub fn tooltip_text(app_name: &str, label: &str, engine: Option<&str>) -> String {
-    let first = format!("{app_name} - {label}");
-    match engine {
-        Some(engine) => {
-            let room = 127usize.saturating_sub(first.chars().count() + 1);
-            let engine: String = engine.chars().take(room).collect();
-            format!("{first}\n{engine}")
+/// The tooltip: "Scribe - Idle", then what all-day listening is doing once
+/// that is set up, then the model line when known. Windows cuts tooltips at
+/// 127 characters, so the last line is trimmed to fit, or left out.
+pub fn tooltip_text(
+    app_name: &str,
+    label: &str,
+    listening: Option<&str>,
+    engine: Option<&str>,
+) -> String {
+    let mut text = format!("{app_name} - {label}");
+    for line in [listening, engine].into_iter().flatten() {
+        let room = 127usize.saturating_sub(text.chars().count() + 1);
+        if room > 0 {
+            text.push('\n');
+            text.extend(line.chars().take(room));
         }
-        None => first,
     }
+    text
 }
 
 /// Does what the menu item says. `checked` is the check item's state after
@@ -109,8 +199,42 @@ pub fn perform(
             None => log::warn!("Could not reach the settings: the engine is not running yet"),
         },
         TrayAction::Quit => host.exit(0),
+        TrayAction::Listening(main) => listening_clicked(host, main),
+        TrayAction::PauseFor15Minutes => pause_for(core.as_ref(), 15),
+        TrayAction::PauseForAnHour => pause_for(core.as_ref(), 60),
+        TrayAction::PauseForGuest => {
+            if let Some(core) = core {
+                core.listening().someone_is_here();
+            }
+        }
+        TrayAction::DontAsk(stay) => {
+            if let Some(core) = core {
+                core.listening().stay(Some(stay));
+            }
+        }
+        TrayAction::DeleteLastMinutes => open(host, Some(DELETE_LAST_ROUTE)),
+        TrayAction::OpenTimeline => open(host, Some(TIMELINE)),
     }
     None
+}
+
+/// The first item of all-day listening, and a click on its mark on the
+/// screen: does what the state offered. Where only an answer helps, it opens
+/// the question.
+pub fn listening_clicked(host: &NativeHost, main: Main) {
+    if let Some(core) = host.cell().get() {
+        core.listening().click(main);
+    }
+    if main == Main::Answer {
+        open(host, Some(TIMELINE));
+    }
+}
+
+fn pause_for(core: Option<&Core>, minutes: u64) {
+    if let Some(core) = core {
+        core.listening()
+            .pause_for(Duration::from_secs(minutes * 60));
+    }
 }
 
 fn submit(core: Option<&Core>, intent: Intent) {
@@ -225,10 +349,16 @@ mod tests {
 
     #[test]
     fn tooltip_shows_status_then_model() {
-        assert_eq!(tooltip_text("Scribe", "Idle", None), "Scribe - Idle");
+        assert_eq!(tooltip_text("Scribe", "Idle", None, None), "Scribe - Idle");
+        let model = Some("Parakeet v3 · loaded · 0.9 GB");
         assert_eq!(
-            tooltip_text("Scribe", "Idle", Some("Parakeet v3 · loaded · 0.9 GB")),
+            tooltip_text("Scribe", "Idle", None, model),
             "Scribe - Idle\nParakeet v3 · loaded · 0.9 GB"
+        );
+        let paused = Some("Paused: Discord is using the microphone");
+        assert_eq!(
+            tooltip_text("Scribe", "Idle", paused, model),
+            "Scribe - Idle\nPaused: Discord is using the microphone\nParakeet v3 · loaded · 0.9 GB"
         );
     }
 
@@ -236,10 +366,99 @@ mod tests {
     fn tooltip_fits_the_windows_limit() {
         let long = "x".repeat(300);
         assert_eq!(
-            tooltip_text("Scribe Dev", "Transcribing", Some(&long))
+            tooltip_text("Scribe Dev", "Transcribing", None, Some(&long))
                 .chars()
                 .count(),
             127
         );
+        let both = tooltip_text("Scribe Dev", "Transcribing", Some(&long), Some("Parakeet"));
+        assert_eq!(both.chars().count(), 127);
+        assert!(!both.contains("Parakeet"));
+    }
+
+    /// The lines as they read, in brackets what can't be clicked.
+    fn words(lines: &[Line]) -> Vec<String> {
+        let mut words = Vec::new();
+        for line in lines {
+            match line {
+                Line::Words(text) => words.push(format!("({text})")),
+                Line::Item { action, enabled } if *enabled => words.push(action.label().into()),
+                Line::Item { action, .. } => words.push(format!("({})", action.label())),
+                Line::More { words: head, lines } => {
+                    words.push(format!("{head} >"));
+                    words.extend(self::words(lines).iter().map(|word| format!("  {word}")));
+                }
+                Line::Separator => words.push("-".into()),
+            }
+        }
+        words
+    }
+
+    fn shown(text: &str, main: Main) -> Shown {
+        Shown {
+            text: text.into(),
+            main,
+            ..Shown::default()
+        }
+    }
+
+    #[test]
+    fn listening_has_its_own_lines_above_dictations() {
+        let shown = shown("Listening since 9:12 AM", Main::Pause);
+        assert_eq!(
+            words(&listening_menu(&shown)),
+            [
+                "(Listening since 9:12 AM)",
+                "Pause Listening",
+                "Listening Options >",
+                "  Pause for 15 minutes",
+                "  Pause for 1 hour",
+                "  Pause for a guest",
+                "Delete the last 10 minutes...",
+                "Open Timeline",
+                "-",
+            ]
+        );
+    }
+
+    /// Only for whom Scribe asks, and not while listening is off.
+    #[test]
+    fn who_is_asked_can_say_not_to() {
+        let asks = |main| Shown {
+            asks_when_away: true,
+            ..shown("", main)
+        };
+        let listening = words(&listening_menu(&asks(Main::Pause)));
+        assert_eq!(
+            listening[6..11],
+            [
+                "  -",
+                "  (Don't ask if I'm still here)",
+                "  For 1 hour",
+                "  For 2 hours",
+                "  Until I lock the PC",
+            ]
+        );
+        assert_eq!(listening.len(), 14);
+        let off = words(&listening_menu(&asks(Main::TurnOn)));
+        assert_eq!(off[8], "  (For 1 hour)");
+    }
+
+    #[test]
+    fn the_state_changes_words_and_what_can_be_clicked() {
+        for (main, first, pauses) in [
+            (Main::TurnOn, "Turn On Listening", false),
+            (Main::Pause, "Pause Listening", true),
+            (Main::Resume, "Resume Listening", true),
+            (Main::Answer, "Answer in Scribe", false),
+            (Main::KeepListening, "Keep Listening", true),
+        ] {
+            let lines = words(&listening_menu(&shown("", main)));
+            assert_eq!(lines.len(), 9, "the shape stays");
+            assert_eq!(lines[1], first);
+            for line in &lines[3..6] {
+                assert_eq!(!line.contains('('), pauses, "{main:?}: {line}");
+            }
+        }
     }
 }
