@@ -64,6 +64,9 @@ struct World {
     ranges: Vec<(Moment, Moment)>,
     stays: BTreeMap<Item, String>,
     kept_files: Vec<String>,
+    /// Calls to delete whole, and those that stay with the names of their apps.
+    doomed_calls: Vec<Uuid>,
+    kept_calls: BTreeMap<Uuid, String>,
 }
 
 impl World {
@@ -83,6 +86,8 @@ impl World {
             ranges: Vec::new(),
             stays: BTreeMap::new(),
             kept_files: Vec::new(),
+            doomed_calls: Vec::new(),
+            kept_calls: BTreeMap::new(),
         };
         // Six weeks, a phrase every now and then, taken in out of order.
         let mut slots: Vec<i64> = (0..phrases as i64).collect();
@@ -100,7 +105,73 @@ impl World {
             let gone = in_range || rng.f32() < 0.2;
             world.add(&mut rng, when(slot), gone, in_range);
         }
+        // Calls after all that. They go whole, line by line, or stay.
+        for n in 0..12 {
+            let at = start() + TimeDelta::days(43) + TimeDelta::hours(5 * n);
+            world.add_call(&mut rng, at, n % 3);
+        }
         world
+    }
+
+    /// Both sides at once, for a few minutes. 0 is to go whole, 1 line by
+    /// line, and 2 stays.
+    fn add_call(&mut self, rng: &mut fastrand::Rng, at: Moment, how: i64) {
+        let letters = if how == 2 { STAYS } else { GONE };
+        let uuid = Uuid::from_u128(rng.u128(..));
+        let app = words(rng, letters, 3);
+        let call = NewCall {
+            uuid,
+            app_key: &words(rng, letters, 2),
+            app_name: &app,
+            agreed_at: at.to_utc(),
+            started_at: at,
+        };
+        self.store.begin_call(&call).unwrap();
+        for n in 0..rng.i64(2..12) {
+            let side = Side::BOTH[rng.usize(..2)];
+            let started_at = at + TimeDelta::seconds(n * 7);
+            let id = Uuid::from_u128(rng.u128(..));
+            let audio = call_audio_path(uuid, side, started_at, id);
+            let count = rng.usize(1..25);
+            let text = words(rng, letters, count);
+            let file = self.folder.path().join(&audio);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, &text).unwrap();
+            let phrase = NewPhrase {
+                uuid: id,
+                source: Source::Call,
+                started_at,
+                ended_at: started_at.to_utc() + TimeDelta::seconds(rng.i64(1..25)),
+                arrives: Arrival::Pending,
+                audio: Some(audio.clone()),
+            };
+            let added = self.store.add_call_phrase(uuid, side, &phrase).unwrap();
+            let Added::Kept(id) = added else { panic!() };
+            let said = Outcome::Text(text.clone());
+            assert!(self.store.finish_phrase(id, &said).unwrap());
+            match how {
+                0 => {}
+                1 => self.doomed.push(Item::Phrase(id)),
+                _ => {
+                    self.stays.insert(Item::Phrase(id), text);
+                    self.kept_files.push(audio);
+                }
+            }
+        }
+        let whole = self.store.call(uuid).unwrap().unwrap();
+        let title = words(rng, letters, 2);
+        self.store
+            .set_title(whole.conversation.unwrap(), &title, TitleBy::Hand)
+            .unwrap();
+        let end = at.to_utc() + TimeDelta::minutes(5);
+        assert!(self.store.end_call(uuid, end, CallEnd::Stopped).unwrap());
+        match how {
+            0 => self.doomed_calls.push(uuid),
+            1 => {}
+            _ => {
+                self.kept_calls.insert(uuid, app);
+            }
+        }
     }
 
     fn add(&mut self, rng: &mut fastrand::Rng, at: Moment, gone: bool, in_range: bool) {
@@ -225,6 +296,18 @@ impl World {
         for file in &self.kept_files {
             assert!(folder.join(file).exists(), "{file}");
         }
+        let calls = store
+            .calls(start().to_utc(), start().to_utc() + TimeDelta::days(60))
+            .unwrap();
+        let calls = calls.into_iter().map(|call| (call.uuid, call.app_name));
+        assert_eq!(calls.collect::<BTreeMap<_, _>>(), self.kept_calls);
+        let mut folders: Vec<_> = std::fs::read_dir(folder.join(CALLS_FOLDER))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        folders.sort();
+        let kept = self.kept_calls.keys().map(Uuid::to_string);
+        assert_eq!(folders, kept.collect::<Vec<_>>());
         let check: String = store
             .conn
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -248,6 +331,10 @@ fn deleted_words_are_in_no_file() {
         // In several goes, so that weeks are written again more than once.
         for items in world.doomed.clone().chunks(15) {
             let deletion = world.store.delete(What::Items(items), now).unwrap();
+            deletions.push(deletion.unwrap().id);
+        }
+        for call in world.doomed_calls.clone() {
+            let deletion = world.store.delete(What::Call(call), now).unwrap();
             deletions.push(deletion.unwrap().id);
         }
         for deletion in deletions {
@@ -320,6 +407,61 @@ fn deleted_titles_and_draft_names_are_in_no_file() {
     }
 }
 
+/// The names of the call apps are in a small table too, whose rows grow when
+/// more is known of a call.
+#[test]
+fn deleted_calls_are_in_no_file() {
+    let mut rng = fastrand::Rng::with_seed(9);
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = AmbientStore::open(folder.path()).unwrap();
+    store
+        .conn
+        .pragma_update(None, "synchronous", "OFF")
+        .unwrap();
+    let mut calls = Vec::new();
+    for hour in 0..600 {
+        let at = start() + TimeDelta::hours(hour);
+        let gone = rng.u8(..4) == 0;
+        let letters = if gone { GONE } else { STAYS };
+        let uuid = Uuid::from_u128(rng.u128(..));
+        let (key, name) = (rng.usize(1..12), rng.usize(1..4));
+        let call = NewCall {
+            uuid,
+            app_key: &words(&mut rng, letters, key),
+            app_name: &words(&mut rng, letters, name),
+            agreed_at: at.to_utc(),
+            started_at: at,
+        };
+        store.begin_call(&call).unwrap();
+        calls.push((uuid, at, gone));
+    }
+    rng.shuffle(&mut calls);
+    for (uuid, at, _) in &calls {
+        store.set_captures(*uuid, Captures::Everything).unwrap();
+        let phrase = NewPhrase {
+            uuid: Uuid::from_u128(rng.u128(..)),
+            source: Source::Call,
+            started_at: *at,
+            ended_at: at.to_utc() + TimeDelta::seconds(5),
+            arrives: Arrival::Pending,
+            audio: None,
+        };
+        let added = store.add_call_phrase(*uuid, Side::Me, &phrase).unwrap();
+        assert!(matches!(added, Added::Kept(_)));
+        let end = at.to_utc() + TimeDelta::seconds(9);
+        assert!(store.end_call(*uuid, end, CallEnd::AppClosed).unwrap());
+    }
+    assert!(!leftovers(folder.path()).is_empty());
+    for (uuid, ..) in calls.iter().filter(|(.., gone)| *gone) {
+        let deletion = store.delete(What::Call(*uuid), at_noon()).unwrap();
+        assert!(store.erase(deletion.unwrap().id).unwrap().finished);
+    }
+    assert_eq!(leftovers(folder.path()), []);
+    for (uuid, _, gone) in calls {
+        assert_eq!(store.call(uuid).unwrap().is_none(), gone);
+    }
+}
+
 fn at_noon() -> chrono::DateTime<Utc> {
     start().to_utc() + TimeDelta::days(90)
 }
@@ -356,6 +498,11 @@ fn a_crash_at_any_step_of_a_deletion_brings_nothing_back() {
     let items = world.doomed.clone();
     let deletion = world.store.delete(What::Items(&items), now).unwrap();
     let deletion = deletion.unwrap().id;
+    let mut calls = Vec::new();
+    for call in world.doomed_calls.clone() {
+        let deletion = world.store.delete(What::Call(call), now).unwrap();
+        calls.push(deletion.unwrap().id);
+    }
 
     let log = world.folder.path().join(format!("{DATABASE_FILE}-wal"));
     let asked = std::fs::metadata(&log).unwrap().len();
@@ -373,6 +520,9 @@ fn a_crash_at_any_step_of_a_deletion_brings_nothing_back() {
     world.store.on_step = Some(Box::new(crash));
     assert!(world.store.erase(range).unwrap().finished);
     assert!(world.store.erase(deletion).unwrap().finished);
+    for call in calls {
+        assert!(world.store.erase(call).unwrap().finished);
+    }
     world.store.on_step = None;
 
     // And in the middle of writing the log.

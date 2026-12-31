@@ -2,8 +2,8 @@
 //! its words, and the conversations, dictations, gaps and deletions around
 //! them. docs/ROADMAP.md, "Listening on Windows" and "Data", is the plan.
 //!
-//! The store is one folder the caller names: `ambient.sqlite3`, and the audio
-//! files under `audio/`. It never opens dictation's database, and nothing
+//! The store is one folder the caller names: `ambient.sqlite3`, the audio files
+//! under `audio/`, and those of recorded calls under `calls/` (calls.rs). It never opens dictation's database, and nothing
 //! that happens in History reaches it by itself.
 //!
 //! What a caller must do on its own:
@@ -24,6 +24,7 @@
 //! weekly tables of `words.rs`, and a deletion writes the week again without
 //! them and drops the old table, whose pages SQLite does clear.
 
+mod calls;
 mod erase;
 mod phrases;
 mod read;
@@ -44,12 +45,19 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone, Utc};
 use rusqlite::{Connection, TransactionBehavior};
 
+pub use calls::{
+    call_audio_path, call_folder, Call, CallEnd, CallGap, CallPhrase, Captures, NewCall, Side,
+    WholeCall, CALLS_FOLDER,
+};
 pub use erase::{Deletion, Erased, HistoryCopy, Keep, KeepFor, What};
 pub use phrases::{Added, Arrival, Behind, NewDictation, NewPhrase, Outcome};
 pub use read::{Conversation, Dictation, Found, NoteText, Phrase, Search, Stretch, Timeline};
 pub use records::{DictationSpan, Disclosure, Draft, GuestChoice, Reason, StretchKind};
 pub use recover::{audio_path, Recovered};
 pub use talk::TitleBy;
+/// So that a caller can name a phrase or a call without a crate of its own for
+/// it.
+pub use uuid::Uuid;
 
 /// The database's file name in the store's folder.
 pub const DATABASE_FILE: &str = "ambient.sqlite3";
@@ -81,7 +89,8 @@ pub enum Error {
     NewerVersion(i32),
     /// The end is before the start, before 1970, or too far after it.
     BadTimes,
-    /// Not a file right under a folder of `audio/`.
+    /// Not a file right under a folder of `audio/`, or not one of the call and
+    /// the side it was given for.
     BadAudioPath(String),
     /// There is no such phrase, dictation or conversation to do this with.
     NotFound,
@@ -89,6 +98,8 @@ pub enum Error {
     Blank,
     /// Only a conversation and the next one can be joined.
     NotNeighbors,
+    /// A recorded call is one conversation: it is neither split nor joined.
+    IsACall,
 }
 
 impl fmt::Display for Error {
@@ -107,6 +118,7 @@ impl fmt::Display for Error {
             Self::NotFound => f.write_str("there is no such entry in the Timeline"),
             Self::Blank => f.write_str("the text is empty"),
             Self::NotNeighbors => f.write_str("only neighboring conversations can be joined"),
+            Self::IsACall => f.write_str("a recorded call can't be split or joined"),
         }
     }
 }

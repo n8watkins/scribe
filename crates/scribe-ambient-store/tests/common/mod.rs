@@ -49,10 +49,79 @@ impl Room {
     /// Writes an audio file as the recorder does.
     pub fn record(&self, started_at: Moment, uuid: Uuid) -> String {
         let path = audio_path(started_at, uuid);
-        let file = self.path(&path);
+        self.write_sound(&path);
+        path
+    }
+
+    /// A call everyone agreed to have recorded, from now on.
+    pub fn call(&mut self, time: &str) -> Uuid {
+        let uuid = Uuid::new_v4();
+        self.store
+            .begin_call(&NewCall {
+                uuid,
+                app_key: "C:/Apps/Chatter.exe",
+                app_name: "Chatter",
+                agreed_at: utc(time) - TimeDelta::seconds(2),
+                started_at: at(time),
+            })
+            .unwrap();
+        uuid
+    }
+
+    /// A phrase of a call, with its audio file where the recorder puts it.
+    pub fn call_phrase(
+        &self,
+        call: Uuid,
+        side: Side,
+        started_at: Moment,
+        seconds: i64,
+    ) -> NewPhrase {
+        let uuid = Uuid::new_v4();
+        let path = call_audio_path(call, side, started_at, uuid);
+        self.write_sound(&path);
+        NewPhrase {
+            uuid,
+            source: Source::Call,
+            started_at,
+            ended_at: started_at.to_utc() + TimeDelta::seconds(seconds),
+            arrives: Arrival::Pending,
+            audio: Some(path),
+        }
+    }
+
+    /// One side says something for some seconds, and it has its text.
+    pub fn tell(
+        &mut self,
+        call: Uuid,
+        side: Side,
+        time: &str,
+        seconds: i64,
+        text: &str,
+    ) -> PhraseId {
+        let phrase = self.call_phrase(call, side, at(time), seconds);
+        let Added::Kept(id) = self.store.add_call_phrase(call, side, &phrase).unwrap() else {
+            panic!("{time} was deleted")
+        };
+        assert!(self
+            .store
+            .finish_phrase(id, &Outcome::Text(text.into()))
+            .unwrap());
+        id
+    }
+
+    /// The lines of a call as a page shows them.
+    pub fn lines(&self, call: Uuid) -> Vec<(Side, String)> {
+        let call = self.store.whole_call(call).unwrap().unwrap();
+        call.phrases
+            .into_iter()
+            .filter_map(|line| Some((line.side, line.phrase.text?)))
+            .collect()
+    }
+
+    pub fn write_sound(&self, path: &str) {
+        let file = self.path(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, b"sound").unwrap();
-        path
     }
 
     pub fn phrase(&self, started_at: Moment, seconds: i64, arrives: Arrival) -> NewPhrase {

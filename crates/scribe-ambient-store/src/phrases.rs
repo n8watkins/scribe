@@ -6,9 +6,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::{
-    erase, moment, ms, recover, talk, words, words::Words, AmbientStore, DeletionId, DictationId,
-    Error, Item, Moment, Phrase, PhraseId, Result, SavedAs, Source, State, LONGEST_DICTATION,
-    LONGEST_PHRASE,
+    calls, erase, moment, ms, recover, talk, words, words::Words, AmbientStore, DeletionId,
+    DictationId, Error, Item, Moment, Phrase, PhraseId, Result, SavedAs, Side, Source, State,
+    LONGEST_DICTATION, LONGEST_PHRASE,
 };
 
 /// How a phrase arrives.
@@ -89,20 +89,32 @@ fn check_times(started_at: Moment, ended_at: DateTime<Utc>, longest: TimeDelta) 
 }
 
 impl AmbientStore {
-    /// Stores a phrase. The same uuid twice is the same phrase.
+    /// Stores a phrase of the room. The same uuid twice is the same phrase.
+    /// [`Self::add_call_phrase`] is for those of a recorded call.
     pub fn add_phrase(&mut self, phrase: &NewPhrase) -> Result<Added<PhraseId>> {
+        self.take(phrase, None)
+    }
+
+    pub(crate) fn take(
+        &mut self,
+        phrase: &NewPhrase,
+        call: Option<(Uuid, Side)>,
+    ) -> Result<Added<PhraseId>> {
         check_times(phrase.started_at, phrase.ended_at, LONGEST_PHRASE)?;
         if let Some(path) = &phrase.audio {
-            recover::check_path(path)?;
+            if recover::check_path(path)? != call {
+                return Err(Error::BadAudioPath(path.clone()));
+            }
         }
-        let added = self.write(|conn| add(conn, phrase))?;
+        let added = self.write(|conn| add(conn, phrase, call))?;
         if added == Added::Deleted {
             let _ = self.finish_erasing()?;
         }
         Ok(added)
     }
 
-    /// The phrase to transcribe next: the oldest. It stays pending until
+    /// The phrase to transcribe next: the one that began first, in the room or
+    /// on either side of a call. It stays pending until
     /// [`Self::finish_phrase`], so one that was interrupted, by a dictation
     /// or a crash, comes again.
     pub fn next_pending(&self) -> Result<Option<Phrase>> {
@@ -193,13 +205,14 @@ impl AmbientStore {
     /// Holds everything heard since `at`, also a phrase that was being said
     /// then and what already has text: a dictation began, or an app opened
     /// the microphone for a call. Held phrases are in no read but
-    /// [`Self::held`].
+    /// [`Self::held`]. What a recorded call has is not held: everyone on it
+    /// agreed already.
     pub fn hold_since(&mut self, at: DateTime<Utc>) -> Result<Vec<PhraseId>> {
         self.write(|conn| {
             let mut statement = conn.prepare(
                 "SELECT id FROM segments
                  WHERE started_at > ?1 AND ended_at > ?2 AND deletion_id IS NULL
-                   AND state NOT IN ('held', 'covered') ORDER BY started_at, id",
+                   AND call_id IS NULL AND state NOT IN ('held', 'covered') ORDER BY started_at, id",
             )?;
             let since = statement
                 .query_map(
@@ -213,7 +226,9 @@ impl AmbientStore {
     }
 
     /// Holds these phrases, for a caller that knows which were said during a
-    /// dictation. Ones that are held or covered already stay as they are.
+    /// dictation. Ones that are held or covered already stay as they are, and
+    /// so does what the others on a call said meanwhile: only your own words
+    /// can be the dictation.
     pub fn hold(&mut self, phrases: &[PhraseId]) -> Result<()> {
         self.write(|conn| hold(conn, phrases))
     }
@@ -367,7 +382,11 @@ fn set_state(conn: &Connection, id: i64, state: State) -> Result<()> {
     Ok(())
 }
 
-fn add(conn: &Connection, phrase: &NewPhrase) -> Result<Added<PhraseId>> {
+fn add(
+    conn: &Connection,
+    phrase: &NewPhrase,
+    call: Option<(Uuid, Side)>,
+) -> Result<Added<PhraseId>> {
     let uuid = phrase.uuid.to_string();
     let known: Option<i64> = conn
         .prepare_cached("SELECT id FROM segments WHERE uuid = ?1")?
@@ -376,42 +395,72 @@ fn add(conn: &Connection, phrase: &NewPhrase) -> Result<Added<PhraseId>> {
     if let Some(id) = known {
         return Ok(Added::Kept(PhraseId(id)));
     }
+    let side = call.map(|(_, side)| side);
+    let call = match call {
+        Some((call, _)) => calls::find(conn, call)?.map(Some),
+        None => Some(None),
+    };
+    let Some(call) = call else {
+        // The whole call was deleted.
+        if let Some(path) = &phrase.audio {
+            erase::doom_file(conn, path, None)?;
+        }
+        return Ok(Added::Deleted);
+    };
     let (started_at, offset) = talk::columns(phrase.started_at);
     let ended_at = ms(phrase.ended_at);
-    let hidden_by = match erase::fate(conn, &uuid, started_at, ended_at)? {
+    let mut fate = erase::fate(conn, &uuid, started_at, ended_at)?;
+    if let Some(call) = &call {
+        fate = calls::fate(conn, call, fate, started_at, ended_at)?;
+    }
+    let hidden_by = match fate {
         erase::Fate::Free => None,
         erase::Fate::Hidden(deletion) => Some(deletion.0),
         erase::Fate::Erased(deletion) => {
             if let Some(path) = &phrase.audio {
-                erase::doom_file(conn, path, Some(deletion))?;
+                erase::doom_file(conn, path, deletion)?;
             }
             return Ok(Added::Deleted);
         }
     };
-    let state = match phrase.arrives {
+    let arrives = match (side, phrase.arrives) {
+        (Some(Side::Them), Arrival::Held) => Arrival::Pending,
+        (Some(Side::Them), Arrival::HeldFaint) => Arrival::Faint,
+        (_, arrives) => arrives,
+    };
+    let source = match call {
+        Some(_) => Source::Call,
+        None => phrase.source,
+    };
+    let state = match arrives {
         Arrival::Pending => State::Pending,
         Arrival::Held | Arrival::HeldFaint => State::Held,
         Arrival::Faint => State::NoText,
     };
-    let held_from = (phrase.arrives == Arrival::HeldFaint).then_some(State::NoText);
+    let held_from = (arrives == Arrival::HeldFaint).then_some(State::NoText);
     conn.prepare_cached(
         "INSERT INTO segments
            (uuid, source, started_at, ended_at, utc_offset, state, audio_path, deletion_id,
-            held_from)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            held_from, call_id, side)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?
     .execute(params![
         uuid,
-        phrase.source,
+        source,
         started_at,
         ended_at,
         offset,
         state,
         phrase.audio,
         hidden_by,
-        held_from
+        held_from,
+        call.as_ref().map(|call| call.id),
+        side
     ])?;
     let id = conn.last_insert_rowid();
+    if let Some(call) = &call {
+        calls::lasted_until(conn, call, ended_at)?;
+    }
     if hidden_by.is_none() {
         match state {
             State::Pending => talk::place(conn, id)?,
@@ -512,7 +561,8 @@ fn hold(conn: &Connection, phrases: &[PhraseId]) -> Result<()> {
         let conversation: Option<Option<i64>> = conn
             .prepare_cached(
                 "SELECT conversation_id FROM segments
-                 WHERE id = ?1 AND state NOT IN ('held', 'covered')",
+                 WHERE id = ?1 AND state NOT IN ('held', 'covered')
+                   AND side IS NOT 'them'",
             )?
             .query_row([phrase.0], |row| row.get(0))
             .optional()?;
