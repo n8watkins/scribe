@@ -63,7 +63,9 @@ pub(super) struct CallApps {
 
 impl CallApps {
     pub fn call_app(&mut self, app: &str) -> CallApp {
-        ask(&mut self.found, app, || self.hearing.ask(hear_a_microphone))
+        ask(&mut self.found, app, || {
+            self.hearing.ask(hear_a_microphone, PATIENCE)
+        })
     }
 }
 
@@ -145,7 +147,11 @@ struct Hearing {
 
 impl Hearing {
     /// None when the answer isn't there in time.
-    fn ask(&mut self, hear: fn() -> Vec<u32>) -> Vec<u32> {
+    fn ask(
+        &mut self,
+        hear: impl FnOnce() -> Vec<u32> + Send + 'static,
+        patience: Duration,
+    ) -> Vec<u32> {
         if let Some(late) = &self.late {
             if late.try_recv() == Err(TryRecvError::Empty) {
                 return Vec::new();
@@ -156,7 +162,7 @@ impl Hearing {
         if thread.spawn(move || tell.send(hear())).is_err() {
             return Vec::new();
         }
-        let heard = answer.recv_timeout(PATIENCE);
+        let heard = answer.recv_timeout(patience);
         self.late = (heard == Err(mpsc::RecvTimeoutError::Timeout)).then_some(answer);
         heard.unwrap_or_default()
     }
@@ -478,18 +484,28 @@ mod tests {
 
     #[test]
     fn an_audio_service_that_hangs_holds_nobody_up() {
+        const LONG: Duration = Duration::from_secs(20);
         let mut hearing = Hearing::default();
-        assert_eq!(hearing.ask(|| vec![7]), [7]);
-        let hangs = || {
-            thread::sleep(PATIENCE * 5);
+        assert_eq!(hearing.ask(|| vec![7], LONG), [7]);
+        let (goes_on, hangs) = mpsc::channel::<()>();
+        let hang = move || {
+            let _ = hangs.recv();
             vec![7]
         };
+        assert!(hearing.ask(hang, Duration::from_millis(1)).is_empty());
         let from = Instant::now();
-        assert_eq!(hearing.ask(hangs), []);
-        assert_eq!(hearing.ask(|| vec![8]), [], "one question at a time");
-        assert!(from.elapsed() < PATIENCE * 4, "{:?}", from.elapsed());
-        thread::sleep(PATIENCE * 6);
-        assert_eq!(hearing.ask(|| vec![8]), [8]);
+        assert!(hearing.ask(|| vec![8], LONG).is_empty(), "one at a time");
+        assert!(from.elapsed() < LONG, "and nobody waits for it again");
+        drop(goes_on);
+        // The late answer is dropped.
+        let heard = loop {
+            let heard = hearing.ask(|| vec![8], LONG);
+            if !heard.is_empty() || from.elapsed() > LONG {
+                break heard;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(heard, [8]);
     }
 
     /// Only on GitHub's machines: it opens no microphone, but asks about them.
