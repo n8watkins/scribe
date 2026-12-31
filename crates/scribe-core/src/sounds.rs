@@ -66,6 +66,10 @@ pub enum Cue {
     /// microphone simply heard no speech. Played after any cue still
     /// sounding, never on top of it.
     Error,
+    /// Two soft tones, low and slower than a dictation's: all-day listening
+    /// opened the microphone. It is for the people in the room and has a
+    /// setting of its own, so the Sounds setting does not count for it.
+    Room,
 }
 
 /// One sine blip inside a cue.
@@ -114,6 +118,21 @@ const ERROR_TONES: [Tone; 2] = [
         frequency_hz: 165.0,
         start_s: 0.075,
         duration_s: 0.085,
+    },
+];
+
+/// Rising like the start cue, but lower and twice as long, so that nobody
+/// takes one for the other.
+const ROOM_TONES: [Tone; 2] = [
+    Tone {
+        frequency_hz: 392.0,
+        start_s: 0.0,
+        duration_s: 0.12,
+    },
+    Tone {
+        frequency_hz: 523.0,
+        start_s: 0.12,
+        duration_s: 0.16,
     },
 ];
 
@@ -177,6 +196,7 @@ impl Cue {
             Cue::Start => &START_TONES,
             Cue::Stop => &STOP_TONES,
             Cue::Error => &ERROR_TONES,
+            Cue::Room => &ROOM_TONES,
         }
     }
 
@@ -186,7 +206,7 @@ impl Cue {
     /// barely play its 165-220 Hz fundamental.
     fn waveform(self, phase: f32) -> f32 {
         match self {
-            Cue::Start | Cue::Stop => phase.sin(),
+            Cue::Start | Cue::Stop | Cue::Room => phase.sin(),
             Cue::Error => {
                 (phase.sin() + (3.0 * phase).sin() / 3.0 + (5.0 * phase).sin() / 5.0) / BUZZ_PEAK
             }
@@ -562,7 +582,12 @@ where
             self.reopen_at = None;
         }
         let waited = now.saturating_duration_since(request.queued_at);
-        if !should_play((self.sounds_enabled)(), waited) {
+        // Whoever asks for this one has looked at its own setting.
+        let enabled = match cue {
+            Cue::Room => Some(true),
+            _ => (self.sounds_enabled)(),
+        };
+        if !should_play(enabled, waited) {
             return;
         }
         // Timers start once the device is open, not before a slow open.
@@ -585,7 +610,7 @@ where
         // dictation that heard nothing), so the two never blur together.
         let delay = match cue {
             Cue::Error => error_cue_delay(self.last_cue_end, now),
-            Cue::Start | Cue::Stop => Duration::ZERO,
+            Cue::Start | Cue::Stop | Cue::Room => Duration::ZERO,
         };
         // Render before taking the lock the output callback needs.
         let samples = render_after(cue, output.sample_rate, delay);
@@ -1059,6 +1084,38 @@ pub(crate) mod tests {
                 assert!(tail < PEAK_GAIN / 100.0, "{cue:?} ends at {tail}");
             }
         }
+    }
+
+    #[test]
+    fn the_room_cue_is_lower_and_longer_than_a_dictations() {
+        let samples = render(Cue::Room, RATE);
+        assert!(samples.len() > 2 * render(Cue::Start, RATE).len());
+        assert!((peak(&samples) - PEAK_GAIN).abs() < 0.01);
+        let first = estimated_frequency(&samples, 0.01, 0.11);
+        let second = estimated_frequency(&samples, 0.13, 0.27);
+        assert!((first - 392.0).abs() < 15.0, "first tone was {first} Hz");
+        assert!((second - 523.0).abs() < 15.0, "second tone was {second} Hz");
+        let handover = (0.12 * RATE as f32) as usize;
+        let one_ms = RATE as usize / 1_000;
+        let around = peak(&samples[handover - one_ms / 2..handover + one_ms / 2]);
+        assert!(around < PEAK_GAIN / 100.0, "it clicks");
+    }
+
+    /// Its own setting was looked at before, and it is no recording that
+    /// would keep the output open.
+    #[test]
+    fn the_room_cue_plays_with_the_sounds_off_and_lets_go_of_the_output() {
+        let fake = Fake::new();
+        fake.enabled.set(Some(false));
+        let mut player = fake.player();
+        let base = Instant::now();
+        player.step(cue(Cue::Start, base), base);
+        assert_eq!(fake.opens.get(), 0);
+        player.step(cue(Cue::Room, base), base);
+        assert_eq!(fake.opens.get(), 1);
+        fake.consume(280 + 3_050);
+        player.step(None, at(base, 3_330));
+        assert_eq!(fake.closes.get(), 1);
     }
 
     #[test]

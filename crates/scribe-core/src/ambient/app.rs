@@ -19,7 +19,13 @@ use scribe_ambient::{
     App, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop,
 };
 
-use super::{calls::Microphones, lock, reports::Known, Pc};
+use super::{
+    calls::Microphones,
+    lock,
+    reports::Known,
+    room_test::{self, RoomText, TextOfThisPc},
+    Pc,
+};
 #[cfg(not(windows))]
 use super::{calls::TheseMicrophones, pc::ThisPc};
 #[cfg(windows)]
@@ -29,6 +35,8 @@ use crate::{
     backend::BackendState,
     core::Core,
     host::Host,
+    settings::AppSettings,
+    sounds::{self, Cue},
     transcript::{RecordingTimes, Transcript},
     whisper_server::WarmTranscriber,
 };
@@ -51,13 +59,15 @@ pub(crate) struct Devices {
     /// Reads the detector's model once, when the engine opens.
     pub load_voice_detector: Arc<dyn Fn() -> Result<MakeDetector, String> + Send + Sync>,
     pub speech: Arc<dyn Speech>,
+    /// The same for the room test of the setup.
+    pub room_text: Arc<dyn RoomText>,
     pub pc: Arc<dyn Pc>,
     /// Who else has a microphone of this PC open.
     pub microphones: Arc<dyn Microphones>,
 }
 
 impl Devices {
-    /// The microphone dictation uses, the voice detector Scribe ships, and
+    /// The microphone the settings name, the voice detector Scribe ships, and
     /// the speech model dictation has loaded.
     pub fn of_this_pc(core: &Core) -> Self {
         let backend = core.backend().clone();
@@ -77,6 +87,12 @@ impl Devices {
                 warm: core.warm_transcriber().clone(),
                 folder: super::folder(core.paths()),
             }),
+            room_text: Arc::new(TextOfThisPc {
+                host: core.host().clone(),
+                backend: core.backend().clone(),
+                warm: core.warm_transcriber().clone(),
+                file: room_test::file(core.paths()),
+            }),
             pc: Arc::new(ThisPc),
             #[cfg(windows)]
             microphones: Arc::new(TheseMicrophones::default()),
@@ -86,8 +102,28 @@ impl Devices {
     }
 }
 
-/// A stream of its own from the microphone a dictation would use at that
-/// moment. Windows mixes for both, so neither notices the other.
+/// Which microphone the settings say, for listening. `None`: Windows chooses.
+pub(super) fn chosen_microphone(settings: &AppSettings) -> Option<&str> {
+    let own = settings.listening_mic_id.as_deref();
+    own.or(settings.selected_mic_id.as_deref())
+}
+
+/// What the settings say is kept.
+pub(super) fn keep(settings: &AppSettings) -> Keep {
+    let text = match settings.listening_keep_days {
+        Some(days) => KeepFor::Days(u32::from(days)),
+        None => KeepFor::Forever,
+    };
+    let audio = match settings.listening_saves_audio {
+        true => text,
+        false => KeepFor::Days(0),
+    };
+    Keep { text, audio }
+}
+
+/// A stream of its own from the microphone the settings name at that moment.
+/// It may be the one a dictation uses: Windows mixes for both, so neither
+/// notices the other.
 fn microphone(backend: BackendState) -> Microphone {
     let opened: Arc<Mutex<Option<MuteSwitch>>> = Arc::default();
     let switch = Arc::clone(&opened);
@@ -96,7 +132,7 @@ fn microphone(backend: BackendState) -> Microphone {
             let chosen = backend
                 .db()
                 .and_then(|db| db.get_settings())
-                .and_then(|settings| listening_microphone(settings.selected_mic_id.as_deref()));
+                .and_then(|settings| listening_microphone(chosen_microphone(&settings)));
             let (device, mute) = chosen.map_err(|error| InputError(error.message))?;
             *lock(&opened) = Some(mute);
             Ok(device)
@@ -112,6 +148,9 @@ pub(super) struct Scribe {
     pub microphone: MakeMicrophone,
     pub voice_detector: MakeDetector,
     pub pc: Arc<dyn Pc>,
+    /// As the settings say. It is asked for with the database held, so it is
+    /// not read from there.
+    pub keep: Arc<Mutex<Keep>>,
 }
 
 impl App for Scribe {
@@ -131,12 +170,8 @@ impl App for Scribe {
         (self.voice_detector)()
     }
 
-    /// The Keep setting comes with its page.
     fn keep(&self) -> Keep {
-        Keep {
-            text: KeepFor::Forever,
-            audio: KeepFor::Forever,
-        }
+        *lock(&self.keep)
     }
 
     fn dictation(&self, session: &str) -> Dictated {
@@ -195,6 +230,13 @@ impl App for Scribe {
         if let Some((title, body)) = words_for(&news) {
             log::warn!("All-day listening: {news:?}");
             notify(self.host.as_ref(), title, body);
+        }
+    }
+
+    fn microphone_opened(&self) {
+        let settings = self.backend.db().and_then(|db| db.get_settings());
+        if settings.is_ok_and(|settings| settings.listening_open_sound) {
+            sounds::play(&self.backend, Cue::Room);
         }
     }
 }
@@ -284,7 +326,7 @@ impl Speech for DictationEngine {
     fn step_aside(&self) {}
 }
 
-fn said(text: String, voice: Duration) -> Said {
+pub(super) fn said(text: String, voice: Duration) -> Said {
     if text.trim().is_empty() {
         Said::Nothing
     } else if voice < ENOUGH_VOICE && crate::voice::is_silence_phrase(&text, voice.is_zero()) {

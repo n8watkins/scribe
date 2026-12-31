@@ -597,7 +597,12 @@ fn absent_model(
 /// (a folder that cannot be read does not), and a recording already made is
 /// never held to it.
 pub fn dictation_blocker(core: &Core) -> Option<CommandError> {
-    dictation_blocker_in(&ModelFolders::of(core.host().as_ref()), core.backend())
+    speech_model_blocker(core.host().as_ref(), core.backend())
+}
+
+/// [`dictation_blocker`] for who has no [`Core`].
+pub(crate) fn speech_model_blocker(host: &dyn Host, state: &BackendState) -> Option<CommandError> {
+    dictation_blocker_in(&ModelFolders::of(host), state)
 }
 
 fn dictation_blocker_in(folders: &ModelFolders, state: &BackendState) -> Option<CommandError> {

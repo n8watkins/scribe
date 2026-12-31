@@ -165,6 +165,12 @@ impl WarmTranscriber {
         })
     }
 
+    /// Nobody wants the phrase being worked on any more: what can be stopped
+    /// is, and the next one is started as ever.
+    pub(crate) fn drop_background_phrase(&self) {
+        self.shared.background.close_request();
+    }
+
     /// Scribe closes: ends the phrase being worked on, and starts no other.
     pub(crate) fn end_background(&self) {
         self.shared.background.closed.store(true, Ordering::SeqCst);
