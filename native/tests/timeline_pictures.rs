@@ -58,7 +58,7 @@ const WINDOW: (u32, u32) = (1120, 760);
 const COMPACT: (u32, u32) = (960, 660);
 
 /// Each picture: its name, what is on the Timeline and the window's size.
-const SCENES: [(&str, Scene, (u32, u32)); 27] = [
+const SCENES: [(&str, Scene, (u32, u32)); 28] = [
     ("day", Scene::Day, WINDOW),
     ("open", Scene::Day, WINDOW),
     ("off", Scene::Off, WINDOW),
@@ -84,6 +84,7 @@ const SCENES: [(&str, Scene, (u32, u32)); 27] = [
     ("last", Scene::Day, WINDOW),
     ("last-heard", Scene::Day, WINDOW),
     ("last-refused", Scene::Day, WINDOW),
+    ("last-nothing", Scene::Quiet, WINDOW),
     ("compact", Scene::Day, COMPACT),
     ("last-compact", Scene::Day, COMPACT),
 ];
@@ -503,6 +504,11 @@ fn bring_to(
             page.save_edit();
             page.wait_idle();
             page.edit("p4002");
+        }
+        "last-nothing" => {
+            engine.set_now(now_named("paused-until").expect("a state"));
+            page.refresh();
+            page.ask_last_minutes_now();
         }
         "last" | "last-heard" | "last-refused" | "last-compact" => {
             page.ask_last_minutes_now();

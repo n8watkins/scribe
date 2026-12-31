@@ -318,6 +318,49 @@ function Run-Proofs {
     })
   }
 
+  Try-Check "H" "last-ten-nothing" "With nothing to delete the question has one button, Close, until something is said" {
+    Request "timeline scene quiet"
+    Request "timeline now paused-until"
+    Open-Page $h "Home"
+    $before = @(Calls | Where-Object { $_ -like "delete*" }).Count
+    $nothing = "Nothing to delete. Scribe is not listening."
+    # The title bar has a Close of its own.
+    $closes = { param($w) @(Find-All $w "Button" | Where-Object { $_.Current.Name -eq "Close" }).Count }
+    Request "timeline ask-last"
+    $says = Wait-Shown $h { param($w) (Says $w $nothing) } "the sentence"
+    $title = Page-Title $h
+    Mouse-Away
+    $on = Focused
+    $one = [bool]((& $closes $h) -eq 2 -and -not (Btn $h "Delete") -and -not (Btn $h "Cancel"))
+    Picture $h "last-nothing"
+    Dump-Tree $h "last-nothing"
+    Press Enter
+    $entered = Wait-Shown $h { param($w) -not (Has-Group $w $TL_ASKED) } "the question to go"
+    Request "timeline ask-last"
+    [void](Wait-Shown $h { param($w) (Says $w $nothing) } "the sentence again")
+    Press Escape
+    $escaped = Wait-Shown $h { param($w) -not (Has-Group $w $TL_ASKED) } "the question to go"
+    Request "timeline ask-last"
+    [void](Wait-Shown $h { param($w) (Says $w $nothing) } "the sentence a third time")
+    Request "timeline say It is said after all."
+    $offered = Wait-Shown $h { param($w) [bool]((Btn $w "Delete") -and (Btn $w "Cancel") -and -not (Says $w $nothing)) } "Delete"
+    $onCancel = Focused
+    Picture $h "last-said-meanwhile"
+    Press Escape
+    [void](Wait-Shown $h { param($w) -not (Has-Group $w $TL_ASKED) } "the question to go")
+    $kept = @(Calls | Where-Object { $_ -like "delete*" }).Count -eq $before
+    Check-All "last-ten-nothing" "With nothing to delete the question has one button, Close, until something is said" ([ordered]@{
+      "paused with nothing heard it says '$nothing'" = @([bool]($says -and $title -eq "Timeline"), $title)
+      "Close is its only button" = $one
+      "and has the focus" = @([bool]($on.name -eq "Close"), (Short $on))
+      "Enter closes it" = $entered
+      "Escape closes it" = $escaped
+      "something said while it is open brings Delete" = $offered
+      "with the focus on Cancel" = @([bool]($onCancel.name -eq "Cancel"), (Short $onCancel))
+      "nothing was deleted" = $kept
+    })
+  }
+
   Try-Check "H" "last-ten-key" "The key's question opens the page; Delete deletes, and History's copy goes only after Undo" {
     Request "timeline scene day"
     Open-Page $h "Home"

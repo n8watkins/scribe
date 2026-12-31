@@ -203,6 +203,40 @@ impl Task {
 
     /// Reads how listening is doing and the day, and shows what is new.
     fn read(&self) {
+        self.read_the_day();
+        self.look_for_the_last();
+    }
+
+    /// "Delete the last 10 minutes?" that found nothing looks again, and its
+    /// minutes count back from now: what is said while it is open can be
+    /// deleted from it. Once there is something it stays as it is.
+    fn look_for_the_last(&self) {
+        let waits = |last: &LastMinutes| last.is_empty() && !last.busy;
+        let Some((mut last, zone)) = self.page().and_then(|page| {
+            let model = lock(&page.inner.model);
+            let last = model.last.clone().filter(waits)?;
+            Some((last, model.zone))
+        }) else {
+            return;
+        };
+        let asked = std::mem::replace(&mut last.asked, self.engine.time());
+        // A read that fails is made again with the next one.
+        let Ok(days) = self.days(&last, zone) else {
+            return;
+        };
+        last.found(&days);
+        self.change(|m| {
+            if let Some(open) = m
+                .last
+                .as_mut()
+                .filter(|open| open.asked == asked && waits(open))
+            {
+                *open = last;
+            }
+        });
+    }
+
+    fn read_the_day(&self) {
         let Some(page) = self.page() else {
             return;
         };
@@ -1025,7 +1059,7 @@ impl TimelineController {
                     return;
                 };
                 match &days {
-                    Ok(days) => open.said = Some(open.read(days)),
+                    Ok(days) => open.found(days),
                     Err(error) => open.error = Some(error_text(error)),
                 }
             });

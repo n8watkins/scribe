@@ -110,6 +110,8 @@ export global TimelineData {
     // "Delete the last 10 minutes?"
     in property <bool> last-open;
     in property <string> last-text;
+    // There is nothing to delete, for sure.
+    in property <bool> last-nothing;
     in property <bool> last-ready;
     in property <[TimelineSaid]> last-said;
     in property <bool> last-shown;
@@ -1718,16 +1720,17 @@ export component TimelineEdit inherits TimelineDialog {
 }
 
 // "Delete the last 10 minutes?": Cancel has the focus, so Enter and Escape
-// both keep them.
+// both keep them. With nothing to delete Cancel is "Close" and stands alone.
 export component TimelineDeleteLast inherits TimelineDialog {
     property <bool> lists: TimelineData.last-shown && TimelineData.last-said.length > 0;
     property <bool> asks-history: TimelineData.last-dictations > 0;
     property <string> also-text: "Also delete the " + (TimelineData.last-dictations == 1 ? "dictation" : "dictations") + " from History";
     property <bool> heard-any: TimelineData.last-said.length > 0;
     property <length> lines-height: min(150px, said.preferred-height);
+    property <bool> nothing: TimelineData.last-nothing;
     title: "Delete the last 10 minutes?";
     icon: IconName.alert;
-    danger: true;
+    danger: !root.nothing;
     busy: TimelineData.last-busy;
     close => {
         TimelineData.keep-last();
@@ -1735,6 +1738,12 @@ export component TimelineDeleteLast inherits TimelineDialog {
     init => {
         root.remember();
         cancel.focus();
+    }
+    // Delete goes away, maybe from under the focus.
+    changed nothing => {
+        if root.nothing {
+            cancel.focus();
+        }
     }
     // The stops: the disclosure, its lines while they are shown, the check
     // box while there is a dictation, Cancel, Delete.
@@ -1923,19 +1932,21 @@ export component TimelineDeleteLast inherits TimelineDialog {
     }
     HorizontalLayout {
         alignment: end;
-        spacing: 8px;
+        spacing: root.nothing ? 0px : 8px;
         cancel := Button {
-            text: "Cancel";
-            kind: ButtonKind.ghost;
+            text: root.nothing ? "Close" : "Cancel";
+            kind: root.nothing ? ButtonKind.secondary : ButtonKind.ghost;
             enabled: !root.busy;
             clicked => {
                 TimelineData.keep-last();
             }
         }
         confirm := Button {
+            visible: !root.nothing;
+            width: root.nothing ? 0px : self.preferred-width;
             text: root.busy ? "Working…" : "Delete";
             kind: ButtonKind.stop;
-            enabled: !root.busy && TimelineData.last-ready;
+            enabled: !root.busy && !root.nothing && TimelineData.last-ready;
             clicked => {
                 TimelineData.delete-last();
             }
