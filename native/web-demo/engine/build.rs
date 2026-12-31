@@ -72,6 +72,7 @@ const PICKS: &[(&str, &str, &[&str])] = &[
             "PortalState",
             "HotkeyBindingStatus",
             "HotkeyRegistrationFailure",
+            "LISTENING_NOT_SET_UP",
         ],
     ),
     (
