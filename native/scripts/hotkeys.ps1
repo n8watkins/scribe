@@ -589,6 +589,10 @@ function Run-Real {
   $models = Join-Path (Split-Path $exePath) "models"
   New-Item -ItemType Directory -Force $models | Out-Null
   Copy-Item (Join-Path $PSScriptRoot "..\..\app\src-tauri\resources\models\ggml-silero-v5.1.2.bin") $models
+  # Windows' list of who uses the microphone, which a runner's fresh account
+  # has not got yet. Without it Scribe can't tell a call, so it does not listen.
+  $micList = "HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+  if (-not (Test-Path $micList)) { New-Item -Force $micList | Out-Null }
   Start-Real "real-hotkeys" @("--hotkeys")
   $h = Wait-Window; Start-Sleep -Seconds 4
   [void](Bring-Front $h)
