@@ -125,7 +125,7 @@ Rules for leaving matter most in a browser: without them the next video you watc
 | A headset with a microphone is plugged in | Me stays on the microphone it has. The engine calls `Call::reopen` when the default microphone changes, as it does for always-on listening |
 | The PC is locked | Both sides stop, and the phrase being spoken is finished. The call can go on after unlocking, with a gap |
 | The PC sleeps | Both sides close. After waking there is a gap, and the call goes on if the app still has the microphone |
-| The call app closes | Them ends with "the call app has closed". The engine ends the call |
+| The call app closes | Them ends with "the call app has closed", in the fallback too. The engine ends the call. When Windows doesn't let Scribe watch the app (it runs as administrator), only the microphone rule above ends it |
 | Less than 1 GB is free | Both sides stop with the reason, and what was recorded stays |
 | A file can't be written | That side has a gap and is tried again. The other side goes on |
 | Scribe crashes | At the next start `recover_call` finishes the open files of both sides. At most about a second is lost. Recording doesn't start again without a new yes |

@@ -4,8 +4,8 @@ mod common;
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
-    thread::sleep,
+    sync::{mpsc, Arc, Mutex},
+    thread::{self, sleep},
     time::Duration,
 };
 
@@ -386,6 +386,81 @@ fn the_sides_of_a_long_call_stay_together() {
     assert!(ms.iter().all(|off| *off < 50.0), "{ms:?}");
     for track in Track::BOTH {
         assert_eq!(call.gaps(track), [], "{track}");
+    }
+}
+
+/// A microphone whose driver takes its time to close, the first time.
+struct SlowToClose {
+    input: common::TestInput,
+    closing: mpsc::Sender<()>,
+    let_go: Option<mpsc::Receiver<()>>,
+}
+
+struct Closes {
+    _stream: Box<dyn Send>,
+    closing: mpsc::Sender<()>,
+    let_go: Option<mpsc::Receiver<()>>,
+}
+
+impl Input for SlowToClose {
+    fn open(&mut self, sink: Sink) -> Result<OpenInput, InputError> {
+        let OpenInput { rate, stream } = self.input.open(sink)?;
+        let stream = Box::new(Closes {
+            _stream: stream,
+            closing: self.closing.clone(),
+            let_go: self.let_go.take(),
+        });
+        Ok(OpenInput { rate, stream })
+    }
+}
+
+impl Drop for Closes {
+    fn drop(&mut self) {
+        if let Some(let_go) = self.let_go.take() {
+            self.closing.send(()).unwrap();
+            let _ = let_go.recv();
+        }
+    }
+}
+
+/// Another microphone became the default one, and while the old one closes
+/// the user presses Stop: the new one must not stay open.
+#[test]
+fn a_stop_is_not_undone_by_opening_a_side_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let rooms = [RATE as u32; 2].map(room);
+    let clock = Arc::new(SystemClock::default());
+    let now = clock.now().time;
+    let input = |room: &Arc<Mutex<Room>>| common::TestInput(Arc::clone(room), TestClock::new(0));
+    let ((closing, closes), (go, let_go)) = (mpsc::channel(), mpsc::channel());
+    let slow = SlowToClose {
+        input: input(&rooms[0]),
+        closing,
+        let_go: Some(let_go),
+    };
+    let sides = Sides::new(
+        Agreed::everyone(now),
+        folder.path(),
+        Uuid::new_v4(),
+        [side(slow), side(App(input(&rooms[1])))],
+        &Rules::default(),
+        &(Arc::new(RealDisk::new(|| None)) as Arc<dyn Disk>),
+        &(clock as Arc<dyn Clock>),
+    );
+    let call = Call::spawn(sides, |_, _| {}).unwrap();
+    assert_eq!(call.start(), Ok(()));
+    thread::scope(|threads| {
+        let again = threads.spawn(|| call.reopen(Track::Me));
+        closes.recv().unwrap();
+        let stop = threads.spawn(|| call.stop(Reason::Off));
+        // The stop is on its way by then.
+        sleep(Duration::from_millis(200));
+        go.send(()).unwrap();
+        assert_eq!(again.join().unwrap(), Ok(()));
+        assert_eq!(stop.join().unwrap(), Ok(()));
+    });
+    for room in &rooms {
+        assert!(room.lock().unwrap().open.is_none(), "it is still open");
     }
 }
 

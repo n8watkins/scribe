@@ -128,18 +128,21 @@ impl Drop for Com {
 
 /// Where the sound comes from.
 enum From {
-    App {
-        id: u32,
-        /// Open for as long as it is captured, so that no other process gets
-        /// its number. None when Windows doesn't let us watch it.
-        process: Option<Owned<HANDLE>>,
-    },
+    /// The process with this number.
+    App(u32),
     /// The output with this name.
     Output(String),
 }
 
+/// The call app's process, open for as long as it is captured, so that no
+/// other gets its number. None when Windows doesn't let us watch it.
+type Process = Option<Owned<HANDLE>>;
+
 struct Client {
     from: From,
+    /// Watched in the fallback too: once the call app has closed, what the PC
+    /// plays is no call any more.
+    process: Process,
     client: IAudioClient,
     capture: IAudioCaptureClient,
     /// Set when there is sound.
@@ -149,18 +152,24 @@ struct Client {
 impl Client {
     fn open(target: Target) -> Result<Self, InputError> {
         let process = watch(target.app)?;
-        match Self::open_app(target.app, process) {
-            Ok(client) => Ok(client),
+        let client = match Self::open_app(target.app) {
             Err(error) if target.or_everything => {
                 log::warn!("The call app's sound can't be captured alone: {error}");
-                Self::open_output().map_err(failed)
+                Self::open_output()
             }
-            Err(error) => Err(failed(error)),
-        }
+            client => client,
+        };
+        let client = client.map_err(failed)?;
+        Ok(client.watching(process))
     }
 
-    fn open_app(id: u32, process: Option<Owned<HANDLE>>) -> windows::core::Result<Self> {
-        Self::listen_to(app_client(id)?, From::App { id, process })
+    fn watching(mut self, process: Process) -> Self {
+        self.process = process;
+        self
+    }
+
+    fn open_app(id: u32) -> windows::core::Result<Self> {
+        Self::listen_to(app_client(id)?, From::App(id))
     }
 
     fn open_output() -> windows::core::Result<Self> {
@@ -195,6 +204,7 @@ impl Client {
             client.Start()?;
             Ok(Self {
                 from,
+                process: None,
                 client,
                 capture,
                 event,
@@ -204,20 +214,21 @@ impl Client {
 
     fn captures(&self) -> Captures {
         match self.from {
-            From::App { .. } => Captures::App,
+            From::App(_) => Captures::App,
             From::Output(_) => Captures::Everything,
         }
     }
 
     /// The same again, where the sound is now. The old one is closed first.
     fn again(mut self) -> Result<Self, InputError> {
-        let from = std::mem::replace(&mut self.from, From::Output(String::new()));
+        let process = self.process.take();
+        let app = match self.from {
+            From::App(id) => Some(id),
+            From::Output(_) => None,
+        };
         drop(self);
-        match from {
-            From::App { id, process } => Self::open_app(id, process),
-            From::Output(_) => Self::open_output(),
-        }
-        .map_err(failed)
+        let client = app.map_or_else(Self::open_output, Self::open_app);
+        Ok(client.map_err(failed)?.watching(process))
     }
 
     /// Delivers until it is stopped, or until it can't any more.
@@ -297,13 +308,7 @@ impl Client {
     }
 
     fn app_is_gone(&self) -> bool {
-        match &self.from {
-            From::App {
-                process: Some(process),
-                ..
-            } => is_over(process),
-            _ => false,
-        }
+        self.process.as_ref().is_some_and(is_over)
     }
 
     /// Whether another output is the default one now. When there is none at

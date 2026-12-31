@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex, PoisonError,
     },
 };
 
@@ -117,12 +117,27 @@ impl Sides {
     }
 }
 
+/// The thread of one side.
+struct Line {
+    service: Service,
+    /// Held while it is told something, so that a stop can't get between the
+    /// closing and the opening of [`Call::reopen`] and be undone by it.
+    turn: Mutex<()>,
+}
+
+impl Line {
+    fn tell<T>(&self, run: impl FnOnce(&Service) -> T) -> T {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        run(&self.service)
+    }
+}
+
 /// Records a call until it is stopped or dropped. Each side has a thread, so
 /// one that hangs doesn't hold up the other. The methods wait like those of
 /// [`Service`], and always do both sides, also when one of them fails.
 pub struct Call {
-    me: Service,
-    them: Service,
+    me: Line,
+    them: Line,
     running: AtomicBool,
 }
 
@@ -136,7 +151,11 @@ impl Call {
         let on_event = Arc::new(on_event);
         let service = |track, listener| {
             let on_event = Arc::clone(&on_event);
-            Service::spawn(listener, move |event| on_event(track, event))
+            let service = Service::spawn(listener, move |event| on_event(track, event))?;
+            io::Result::Ok(Line {
+                service,
+                turn: Mutex::new(()),
+            })
         };
         Ok(Self {
             me: service(Track::Me, sides.me)?,
@@ -170,26 +189,29 @@ impl Call {
 
     /// Whether both sides still work. See [`Service::check`].
     pub fn check(&self) -> Result<(), ServiceError> {
-        self.both(Service::check)
+        // Not in turn: it never waits.
+        self.them.service.check().and(self.me.service.check())
     }
 
     /// Closes one side and opens it again, on the device that is right by
     /// now: another microphone became the default one. Does nothing while the
     /// call is stopped.
     pub fn reopen(&self, track: Track) -> Result<(), ServiceError> {
-        if !self.running.load(Ordering::SeqCst) {
-            return Ok(());
-        }
         let side = match track {
             Track::Me => &self.me,
             Track::Them => &self.them,
         };
-        side.stop(Reason::NoMicrophone)?;
-        side.start()
+        side.tell(|side| {
+            if !self.running.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            side.stop(Reason::NoMicrophone)?;
+            side.start()
+        })
     }
 
     fn both(&self, run: impl Fn(&Service) -> Result<(), ServiceError>) -> Result<(), ServiceError> {
-        let (them, me) = (run(&self.them), run(&self.me));
+        let (them, me) = (self.them.tell(&run), self.me.tell(&run));
         them.and(me)
     }
 }
