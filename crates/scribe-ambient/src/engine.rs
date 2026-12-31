@@ -373,7 +373,8 @@ impl Engine {
             scorer,
         };
         let until = engine.take_in(mode)?;
-        engine.take_in_calls()?;
+        // What it could not do is done at the next start.
+        log_error("A recorded call can't be finished", engine.take_in_calls());
         let recovered = engine.with_core(|core| core.store.recover())?;
         if recovered.lost + recovered.back > 0 {
             log::info!(

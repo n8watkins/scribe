@@ -5,7 +5,8 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    mem,
+    fs, mem,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -70,6 +71,9 @@ pub struct TestApp {
     pub call_app: Mutex<CallApp>,
     /// What Windows gives as the sound of a call.
     pub captures: Mutex<Captures>,
+    /// Copies listening's folder there when a call was written down and
+    /// nothing of it is open yet.
+    pub copy_at_the_yes: Mutex<Option<(PathBuf, PathBuf)>>,
     /// The next listeners are Me and Them of a call.
     sides_to_come: Mutex<usize>,
     room: Arc<Mutex<Room>>,
@@ -143,6 +147,9 @@ impl App for TestApp {
 
     fn call_sound(&self, _: &str, told: OnCaptures) -> Option<Box<dyn Input>> {
         *self.sides_to_come.lock().unwrap() = 2;
+        if let Some((from, to)) = &*self.copy_at_the_yes.lock().unwrap() {
+            copy_folder(from, to);
+        }
         Some(Box::new(CallInput {
             line: TestInput(Arc::clone(&self.them), Arc::clone(&self.clock)),
             captures: *self.captures.lock().unwrap(),
@@ -308,6 +315,24 @@ pub struct World {
 impl World {
     /// Scribe is open and listening was never used.
     pub fn new() -> Self {
+        let mut world = Self::closed();
+        world.open();
+        world
+    }
+
+    /// Scribe starts from this folder, as a crash at this moment leaves it.
+    pub fn after_a_crash(&self, folder: &Path) -> Self {
+        let mut world = Self::closed();
+        copy_folder(folder, world.folder.path());
+        let ago = Duration::from_micros((self.now().0 - world.now().0) as u64);
+        world.clock.forward(ago + Duration::from_secs(1));
+        *world.app.records.lock().unwrap() = true;
+        world.users.clone_from(&self.users);
+        world.open();
+        world
+    }
+
+    fn closed() -> Self {
         let clock = TestClock::new(OFFSET);
         let room = || {
             Arc::new(Mutex::new(Room {
@@ -327,12 +352,13 @@ impl World {
             records: Mutex::default(),
             call_app: Mutex::new(CallApp::Running(7)),
             captures: Mutex::new(Captures::App),
+            copy_at_the_yes: Mutex::default(),
             sides_to_come: Mutex::default(),
             room: Arc::clone(&room),
             them: Arc::clone(&them),
             clock: Arc::clone(&clock),
         });
-        let mut world = Self {
+        Self {
             folder: tempfile::tempdir().unwrap(),
             clock,
             room,
@@ -353,9 +379,7 @@ impl World {
             resumes: true,
             tenths: 0,
             count: 0,
-        };
-        world.open();
-        world
+        }
     }
 
     /// Listening was turned on.
@@ -488,8 +512,8 @@ impl World {
         self.play_both(sound, &[]);
     }
 
-    /// `them` is what the app of a call plays meanwhile. Where it ends,
-    /// Windows hands out nothing.
+    /// `them` is what the app of a call plays meanwhile. Where it ends comes
+    /// the silence that `CallSound` puts in when Windows hands out nothing.
     pub fn play_both(&mut self, sound: &[f32], them: &[f32]) {
         let mut them = them.chunks(RATE / 100);
         for tenth in sound.chunks(RATE / 10) {
@@ -504,8 +528,10 @@ impl World {
                 if let Some(sink) = &sink {
                     sink.sound(piece.to_vec(), Duration::ZERO);
                 }
-                if let (Some(line), Some(piece)) = (&line, them.next()) {
-                    line.sound(piece.to_vec(), Duration::ZERO);
+                let played = them.next().map(<[f32]>::to_vec);
+                if let Some(line) = &line {
+                    let played = played.unwrap_or_else(|| vec![0.0; piece.len()]);
+                    line.sound(played, Duration::ZERO);
                 }
             }
             self.step();
@@ -762,6 +788,20 @@ impl World {
                 .sum()
         }
         count(&self.folder.path().join(folder))
+    }
+}
+
+/// All but what every start of the database makes new.
+pub fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let to = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_folder(&path, &to);
+        } else if path.extension().is_none_or(|end| end != "sqlite3-shm") {
+            fs::copy(&path, &to).unwrap();
+        }
     }
 }
 
