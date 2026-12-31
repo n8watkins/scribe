@@ -24,6 +24,7 @@
 
 mod app;
 pub(crate) mod calls;
+pub mod copies;
 pub mod pages;
 pub(crate) mod pc;
 pub(crate) mod reports;
