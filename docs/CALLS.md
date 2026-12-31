@@ -4,9 +4,10 @@ How Scribe records a video call: what the other people say, and what you say, as
 This page is the design, and it says which part is built.
 The plan it belongs to is in [`ROADMAP.md`](ROADMAP.md), under "PC calls and speaker labels" and "Calls".
 
-**Built so far:** the sound, in `crates/scribe-ambient-audio`, and storing it, in `crates/scribe-ambient-store`.
-**Not built:** the question, the engine that starts and ends a call, the pages and the tray.
-Nothing in Scribe starts a call recording yet.
+**Built so far:** the sound, in `crates/scribe-ambient-audio`, storing it, in `crates/scribe-ambient-store`, and the engine that starts, runs and ends a call, in `crates/scribe-ambient`.
+**Not built:** what Scribe itself has to supply (`crates/scribe-core`), the third button of the question, the pages and the tray.
+The engine refuses to record until Scribe says that it can (`App::records_calls`), and Scribe doesn't.
+So no user can start a call recording yet.
 
 ## What it does
 
@@ -101,20 +102,47 @@ calls/<call id>/them/audio/<day>/<start>-<phrase id>.opus
 ## How a call starts and ends
 
 1. An app takes the microphone.
-   The question that exists today (`crates/scribe-ambient/src/questions.rs`) gets a third answer, **Record this call**.
+   The question about it (`crates/scribe-ambient/src/questions.rs`) has a third answer, `Answer::RecordThisCall`: **Record this call**.
 2. Room listening has closed the microphone by then, as it does for every call.
-3. On the yes, the engine writes the call to the database, then makes a `Call` and starts it.
+3. On the yes, the engine writes the call to the database, and only when that worked it opens both sides.
    `Sides::new` takes an `Agreed`, which holds when the yes was given, so no code can start one by accident.
 4. What was said before the yes is not recorded and can't be brought back.
-5. The recording runs until one of these:
+   What always-on listening held back since the app took the microphone is erased.
+5. A late click starts nothing: the question has to be the one that is asked now, and its app must have the microphone.
+6. The recording runs until one of these:
    - You press Stop.
-   - The call app closes: the end is the moment it closed.
+   - The call app closes: the end is the moment it is noticed, within about a second.
    - The call app lets go of the microphone and doesn't take it back for three minutes: the end is the moment it let go, and what was recorded after it is erased.
      Muting yourself in the app usually keeps the microphone taken.
      In an app that lets go, a mute shorter than that changes nothing, and the recording's notice offers "Still on the call" for a longer one.
+     That holds until the app takes the microphone again.
    - The PC is locked.
+     Unlocking never goes on with it.
+   - "Pause for a guest": the guest is in the room and has not agreed to anything.
+   - Listening is paused or turned off, or its setup is gone.
+     Whoever turns the microphone off means all of it.
+   - The call is deleted.
+     It is stopped and ended first.
+   - Less than 1 GB is free, both sides broke, or Scribe closes.
 
 Rules for leaving matter most in a browser: without them the next video you watch would be recorded.
+
+The first end counts.
+When the app has let go of the microphone and nobody said "Still on the call", the call was over at that moment, whatever ends it later, also a crash.
+Only Stop and "Pause for this call" are about the call itself, so they count from the click.
+
+### The room during and after a call
+
+- Always-on listening stays closed from the yes until both sides of the call are closed.
+  If one side doesn't answer, the room stays closed and the status says that the microphone may still be open.
+- Afterwards it is as it was: listening, paused or away.
+- After Stop, and after any other end while the app still has the microphone, the room doesn't hear the rest of that call.
+  It comes back when the app lets go.
+- After a lock or a guest, the call is asked about again.
+  That yes was for who was there then.
+- When another app takes the microphone during a call, both sides close until somebody answers for that app too.
+  That is a gap, not the end.
+  Only one call is recorded at a time.
 
 ## When something goes wrong
 
@@ -122,14 +150,15 @@ Rules for leaving matter most in a browser: without them the next video you watc
 | --- | --- |
 | The output changes, or a headset is plugged in | Them goes on: the app's sound doesn't depend on the output. In the fallback, Scribe notices within a second and moves to the new default output |
 | The microphone is unplugged | Me has a gap, Them goes on. Scribe tries again after 1, 2, 5, 10 and then every 30 seconds, with the microphone that is the default by then |
-| A headset with a microphone is plugged in | Me stays on the microphone it has. The engine calls `Call::reopen` when the default microphone changes, as it does for always-on listening |
-| The PC is locked | Both sides stop, and the phrase being spoken is finished. The call can go on after unlocking, with a gap |
+| A headset with a microphone is plugged in | When the default microphone changes, the engine closes Me and opens it again with the new one, as it does for always-on listening. Them goes on |
+| The PC is locked | Both sides stop, the phrase being spoken is finished, and the call ends. After unlocking it is asked about again |
 | The PC sleeps | Both sides close. After waking there is a gap, and the call goes on if the app still has the microphone |
 | The call app closes | Them ends with "the call app has closed", in the fallback too. The engine ends the call. When Windows doesn't let Scribe watch the app (it runs as administrator), only the microphone rule above ends it |
-| Less than 1 GB is free | Both sides stop with the reason, and what was recorded stays |
+| Less than 1 GB is free | The call ends with the reason, and what was recorded stays |
 | A file can't be written | That side has a gap and is tried again. The other side goes on |
 | Scribe crashes | At the next start `recover_calls` finishes the open files of both sides and ends the call. At most about a second is lost. Recording doesn't start again without a new yes |
-| One driver hangs | Each side has its own thread, so the other side goes on |
+| One driver hangs or its thread dies | Each side has its own thread, so the other side goes on. The side that died stays silent for the rest of the call. When both died, the call ends |
+| The database can't be written | On the yes: nothing is opened, and the question stays. Later: the sound is saved, and what both sides told waits in line, the end behind it |
 
 `Reason::NoMicrophone` on the Them side means that the call's sound could not be captured.
 The pages must word it that way.
@@ -216,6 +245,9 @@ An older Scribe refuses to open a database of a newer version, so nobody can go 
 **After a crash**
 
 - `recover_calls` in `crates/scribe-ambient` finishes the files, stores the phrases and ends the call as `crashed`.
+  `Engine::open` does that before `AmbientStore::recover`, which gives up phrases without a file.
+  When it fails, always-on listening starts all the same, and the next start tries again.
+- A call whose app had let go of the microphone ends at that moment instead: a crash is no "Still on the call".
 - The end is then the last thing known of the call: the end of its last phrase or gap.
   Quiet after that is not counted.
 - The newest call and those from the three days before it are looked at again at every start, because another program may have held a file.
@@ -224,45 +256,54 @@ An older Scribe refuses to open a database of a newer version, so nobody can go 
 
 ## What the later parts must do
 
-### Engine (`scribe-ambient`, `scribe-core`)
+### Scribe itself (`scribe-core`)
 
-What it has to call, in this order:
+The engine is built and asks for all of this through its `App` interface.
+Each of these has a harmless default, so nothing has to be changed before it is wanted.
 
-| When | Call |
-| --- | --- |
-| At a start | `recover_calls`, after `take_in` and before `AmbientStore::recover`. `Engine::open` doesn't do it yet |
-| On the yes | `begin_call`, and only when that worked make the `Call`: without the row, nobody knows whose files they are after a crash |
-| Whenever the sound of Them opens | `set_captures`. Once it was everything, the call keeps saying so |
-| For each phrase a side tells | `add_call_phrase`, with `call_folder` in front of the audio side's path |
-| For each gap a side tells | `add_call_gap`. With the same start it is the same gap, so an open one is closed by telling it again |
-| At the end | Stop the `Call`, store everything both sides told, then `end_call` with the moment it ended and why |
-| When a call is deleted | If it is still being recorded, stop and end it first, then `What::Call` |
-
-What it has to heed:
-
-- Everything `questions.rs` holds back is erased by its time, on every side.
-  So no such stretch may be open while a call is recorded, or the call's minutes go with it.
-- "Delete the last 10 minutes" reaches up to now, or half a second less when nothing was heard in it (`last_phrase` in `core.rs`).
-  Phrases of both sides have to move that.
-- The store never lets a dictation take anything from Them.
-  A phrase of Me that belongs to a dictation arrives as `Held`, as one of the room does.
-- The text queue needs nothing: `next_pending` has the phrases of calls in it.
-- `mic_users.rs` names the call app by its path or package, not by its process.
-  `CallSound` needs the process id: of the running processes of that app, the one whose parent is not the same app.
-  It is asked again at every try, because an app can restart.
-- Room listening stays closed for the whole call, so nothing is recorded twice.
-- A dictation during the call is left out of Me, as it is left out of always-on listening today.
-  Them goes on.
-- Locking and sleeping go to the call as they go to the listener.
-- A call counts as you being there: no "Still there?" while it runs.
-- Warn after a minute in which Them had no sound at all, since then the wrong thing is probably being captured.
+| What | What it has to do | Until then |
+| --- | --- | --- |
+| `App::records_calls` | Say yes once the question, the red dot and the pages exist. It is asked at every yes and once a second during a call, so a switch in the settings works at once | No: the third answer is refused |
+| `App::call_app` | The process id of the call app: of the running processes of that app, the one whose parent is not the same app. `mic_users.rs` names an app by its path or package, not by its process. `Closed` only when it is sure that none runs, since that ends the call. It is asked again at every try, because an app can restart | `Unknown`: Them can't be captured and says so, and the call doesn't end by it |
+| `App::call_sound` | Nothing on Windows. It is there for tests | The engine makes a `CallSound` from the process id |
+| `App::microphone` | Give the microphone that is right now, also for a call's Me | Works as it is |
+| `Engine::microphone_users`, `set_away`, `sleep`, `wake`, `device_changed` | Keep telling the engine as today | Works as it is |
 
 ### Pages and tray
 
-- The question: everyone on the call has to agree, what is captured (one app, a browser with its other tabs, or everything the PC plays), and a recommendation to wear a headset.
-- The red dot in the tray and on the screen while recording, with Stop in one click.
+**The question**
+
+- Offer `Answer::RecordThisCall` only when `records_calls` says yes.
+- Say that everyone on the call has to agree, and what is captured: one app, a browser with its other tabs, or everything the PC plays.
+- Recommend a headset.
+- `Ok(false)` means that the question was not asked any more, and nothing was started.
+  An error means that nothing is recorded and it is still asked.
+
+**While a call is recorded**
+
+- `Engine::recording` says that one is, and never waits, so the window's thread may ask.
+  Only this says so: a call in the database without an end may be one that a crash cut off.
+- `Engine::status` says "on a call" meanwhile, since the room is not heard.
+  So the page and the tray look at `recording` first.
+- `RecordedCall` has the app, since when, and whether one app or everything is captured, which has to be shown.
+- For each side it says whether it is heard, and if not, why.
+  `Reason::NoMicrophone` on Them means that the call's sound can't be captured.
+  `Reason::Away` means that another app took the microphone and is asked about.
+- `them_is_silent` is the warning after a minute without any sound from Them: the wrong thing is probably being captured.
+- `let_go` says since when the app has not had the microphone and when the call ends by it.
+  Offer "Still on the call" with it (`Engine::still_on_the_call`).
+- A red dot in the tray and on the screen, with Stop in one click (`Engine::stop_recording`).
+  When that is an error, the microphone may still be open, and the page has to say so.
+- The buttons name the call's id, so a late click never touches the next call.
+
+**Afterwards**
+
 - Me and Them as labels, and gaps with their reason.
   `whole_call` has all of it for one call, `calls` lists those of a day, `call_of` says whether a conversation is one, and `side_of` says who said a line that a search found.
+- The Timeline's own list of stretches has "on a call" for the time the room was closed.
+  Over a recorded call that must not be shown, because the call itself is there.
+- Delete a call with `Engine::delete_call`, which also stops one that is still recorded.
+  `Engine::undo` brings it back as with any other delete, and it doesn't go on.
 
 ## Tests
 
@@ -280,6 +321,16 @@ Before a user can reach this, a person has to record a real call on a real PC: w
 The store is tested with made-up words (`tests/calls.rs` and `src/erase_tests.rs` in `scribe-ambient-store`).
 One test reads the bytes of every file after calls were deleted, and one cuts an erase off at every step.
 `tests/calls.rs` in `scribe-ambient` crashes in the middle of a made-up call and starts again, with real files.
+
+`tests/recording.rs` in `scribe-ambient` runs the engine with made-up devices, a made-up clock, and real files and a real database:
+
+- Each way a call starts and ends, and that nothing is opened or written before the yes and nothing recorded after the end.
+- The made-up microphone refuses to be opened twice, so the room and a call can't be heard at the same time without a test failing.
+- One test copies the folder right after the yes and then every 0.3 seconds of a call, and starts Scribe from each copy as if it had crashed there.
+  Every sound has its row, no call goes on, and nothing is recorded again.
+
+`tests/running.rs` records a call with the real threads.
+None of them has a real call app, microphone or Windows in it.
 
 ## Measured
 
