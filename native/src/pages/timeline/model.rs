@@ -12,8 +12,8 @@ pub use scribe_core::ambient::shown::Mark;
 use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
-    About, Asked, Conversation, ConversationId, Deletion, Dictation, Found, Item, Moment, Now,
-    Open, Phrase, PhraseId, PhraseState, Reason, SavedAs, Status, Stay, Stretch, StretchKind, Time,
+    About, Conversation, ConversationId, Deletion, Dictation, Found, Item, Moment, Now, Open,
+    Phrase, PhraseId, PhraseState, Reason, SavedAs, Status, Stay, Stretch, StretchKind, Time,
     Timeline,
 };
 use crate::pages::history::model::{Zone, format_count};
@@ -217,52 +217,6 @@ pub struct Header {
     pub mark: Mark,
     pub text: String,
     pub main: Main,
-}
-
-/// The question that waits, over its two answers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuestionView {
-    pub title: String,
-    pub words: String,
-    pub no: &'static str,
-    pub yes: &'static str,
-}
-
-/// Listening goes on for this long while it asks whether anybody is still
-/// there (`scribe_ambient::About::StillThere`).
-const ANSWER_WITHIN: TimeDelta = TimeDelta::minutes(2);
-
-pub fn question(asked: &Asked, zone: Zone) -> QuestionView {
-    match &asked.about {
-        About::Guest => QuestionView {
-            title: "Is everyone all right with recording?".into(),
-            words: "\"This computer can record what we say and turn it into text. \
-                    Is that all right with you?\""
-                .into(),
-            no: "Stay paused",
-            yes: "Everyone said yes",
-        },
-        About::Call { app } => QuestionView {
-            title: format!("Call in {app}. Has everyone agreed to be recorded?"),
-            words: "Scribe doesn't listen until you answer.".into(),
-            no: "Pause for this call",
-            yes: "Yes, keep listening",
-        },
-        About::StillThere { by_voice } => QuestionView {
-            title: "Are you still here?".into(),
-            words: format!(
-                "{} the mouse or keyboard. Scribe pauses at {} if nobody answers.",
-                if *by_voice {
-                    "Say \"keep listening\", or touch"
-                } else {
-                    "Touch"
-                },
-                clock(of_time(asked.since, zone) + ANSWER_WITHIN)
-            ),
-            no: "Pause now",
-            yes: "Keep listening",
-        },
-    }
 }
 
 // ---- the list ----------------------------------------------------------------
@@ -806,9 +760,11 @@ impl TimelineModel {
         }
     }
 
-    pub fn question(&self) -> Option<QuestionView> {
+    /// The question that waits, in the words the card on the screen has.
+    pub fn question(&self) -> Option<shown::Question> {
         let asked = self.now.question.as_ref()?;
-        Some(question(asked, self.zone))
+        let clock = |at| clock(of_time(at, self.zone));
+        Some(shown::question(&asked.about, asked.since, clock))
     }
 
     /// "Text is 4 min behind", or "" while it keeps up.

@@ -307,16 +307,27 @@ One place decides the mark and the words for all of them (`crates/scribe-core/sr
 The mark on screen is a small round window that never takes the focus.
 You can drag it anywhere and it remembers its place, and it goes away while a full-screen app is in front.
 
+**A question comes up on the screen,** also with Scribe's window closed: a small card beside the mark with the guest check, the call question or "Are you still here?".
+It has the Timeline's words and its two answers, and for "Are you still here?" it says when Scribe pauses if nobody answers.
+
+- It never takes the focus, not by a click either.
+- It waits while a full-screen app is in front, and comes up afterwards if the question is still open.
+- It comes up with the mark switched off too, where the mark would be.
+- It goes as soon as the question is answered anywhere or is over. A click that comes too late never answers the next question.
+
+It is built and hidden, like the pages (`native/src/question_window.rs`).
+
 ### Your controls
 
 - **On or off:** `Ctrl+Alt+L`, the tray, or a click on the mark. One press closes the microphone, the next opens it again. Off this way is the Paused state, and it stays off after a restart until you turn it back on.
-  - Before setup is finished, the key opens setup and records nothing.
-  - While the guest check waits, the key brings its question back. It never answers it.
+  - Before setup is finished, the key opens Scribe on the setup and records nothing.
+  - While the guest check waits, the key brings its question back on the screen, also after **Stay paused** put it away. It never answers it.
   - It works during a dictation too, and doesn't touch the dictation.
 - **Off for a while:** the tray also offers **Pause for 15 minutes** and **Pause for 1 hour**, after which listening comes back by itself.
 - **Pause for a guest:** starts the guest check from the tray or the Timeline.
-- **Delete the last 10 minutes:** `Ctrl+Alt+Backspace`, with a 10-second undo.
-  The tray's **Delete the last 10 minutes...** opens the question in Scribe and never deletes by itself.
+- **Delete the last 10 minutes:** `Ctrl+Alt+Backspace`, the tray's **Delete the last 10 minutes...** and the Timeline's button all open the same question in Scribe. None of them deletes by itself.
+  The ten minutes count back from the moment you asked, however long the window or your answer takes.
+  After the delete there is a 10-second undo.
 - **Private:** mark a phrase, a selection or a whole conversation. Private text never goes to Claude, workflows or backup, but you can still search and play it.
 - **If a hotkey is already taken,** Scribe leaves it empty and says so in Settings.
 
@@ -334,7 +345,7 @@ If nobody confirms, that stretch is labelled "Not at the PC". You can keep or de
 
 ### Calls
 
-Version 1 listens only to the room microphone, but that still picks up your side of a call, and the other side too if it plays through speakers. When another app starts using the microphone, Scribe pauses and asks: "Call in Discord. Has everyone agreed to be recorded?" The choices are **Yes, keep listening** and **Pause for this call**.
+Version 1 listens only to the room microphone, but that still picks up your side of a call, and the other side too if it plays through speakers. When another app starts using the microphone, Scribe pauses and asks: "Call in Discord. Has everyone agreed to be recorded?" The choices are **Yes, keep listening** and **Pause for this call**, on the screen and on the Timeline.
 
 No answer means paused. Anything heard since the call app opened the microphone is held, then deleted unless you confirm. Scribe can't detect a call on your phone near the PC, so ask the other person or pause by hand.
 

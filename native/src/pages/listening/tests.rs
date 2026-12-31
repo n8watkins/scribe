@@ -291,6 +291,7 @@ fn being_asked_whether_anybody_is_there_is_no_note() {
             main: Main::KeepListening,
             hears: true,
             asks_when_away: true,
+            question: None,
         }),
     });
     assert_eq!(model.note(), "");

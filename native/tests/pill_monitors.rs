@@ -2,10 +2,9 @@
 //! resolution or the scaling changes, whether it is shown or hidden then,
 //! and it goes back to the user's own place when that place is there again.
 //! Its own test binary with one test: the testing backend is set up on one
-//! thread only. Off Windows only: there the test says which monitors there
-//! are (`pill_window::set_monitors`); `pill_resolution.rs` changes a real
-//! one on CI's Windows machine.
-#![cfg(not(windows))]
+//! thread only. The test says which monitors there are
+//! (`floating::set_monitors`); `pill_resolution.rs` changes a real one on
+//! CI's Windows machine.
 
 use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},

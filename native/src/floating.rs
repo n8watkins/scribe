@@ -1,10 +1,10 @@
 //! What the small windows over other apps share, the dictation pill
-//! (`pill_window`) and the mark of all-day listening (`mark_window`): where
-//! they are, how big, which monitors there are, and the user's hand moving
-//! them. Physical pixels throughout.
+//! (`pill_window`), the mark of all-day listening (`mark_window`) and the
+//! card with its question (`question_window`): where they are, how big, which
+//! monitors there are, and the user's hand moving them. Physical pixels
+//! throughout.
 #![forbid(unsafe_code)]
 
-#[cfg(not(windows))]
 use std::cell::{Cell, RefCell};
 
 use slint::Window;
@@ -13,59 +13,57 @@ use crate::pill::DRAG_THRESHOLD_PX;
 use crate::place::Rect;
 
 thread_local! {
-    /// Off Windows (the headless tests) there is no mouse: the test says
-    /// where the pointer is.
-    #[cfg(not(windows))]
-    static POINTER: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
-    /// Off Windows the test says which monitors there are, the main one
-    /// first (none: unknown).
-    #[cfg(not(windows))]
-    static MONITORS: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
+    /// Where a headless test says the pointer is. Never set in Scribe.
+    static POINTER: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    /// The monitors a headless test says there are, the main one first
+    /// (none: unknown). Never set in Scribe.
+    static MONITORS: RefCell<Option<Vec<Rect>>> = const { RefCell::new(None) };
 }
 
 /// The seam of the headless tests: the monitors there are from now on, the
 /// main one first.
-#[cfg(not(windows))]
 pub fn set_monitors(monitors: Vec<Rect>) {
-    MONITORS.with(|m| *m.borrow_mut() = monitors);
+    MONITORS.with(|m| *m.borrow_mut() = Some(monitors));
 }
 
 /// The seam of the headless tests: says where the next press or move a
 /// window handles took place (physical screen pixels).
-#[cfg(not(windows))]
 pub fn set_pointer(at: (i32, i32)) {
-    POINTER.with(|p| p.set(at));
+    POINTER.with(|p| p.set(Some(at)));
+}
+
+fn test_monitors() -> Option<Vec<Rect>> {
+    MONITORS.with(|m| m.borrow().clone())
 }
 
 /// Where the press, move or release being handled took place.
 pub fn pointer() -> (i32, i32) {
+    let test = POINTER.with(Cell::get);
     #[cfg(windows)]
-    {
-        crate::win::message_pos()
-    }
+    let at = test.unwrap_or_else(crate::win::message_pos);
     #[cfg(not(windows))]
-    {
-        POINTER.with(Cell::get)
-    }
+    let at = test.unwrap_or_default();
+    at
 }
 
 pub fn monitors() -> Vec<Rect> {
+    let test = test_monitors();
     #[cfg(windows)]
-    {
-        crate::win::monitors()
-    }
+    let monitors = test.unwrap_or_else(crate::win::monitors);
     #[cfg(not(windows))]
-    {
-        MONITORS.with(|m| m.borrow().clone())
-    }
+    let monitors = test.unwrap_or_default();
+    monitors
 }
 
 /// The main monitor, or a common one while none is known.
 pub fn primary() -> Rect {
-    #[cfg(windows)]
-    let primary = crate::win::primary_monitor();
-    #[cfg(not(windows))]
-    let primary = monitors().first().copied();
+    let primary = match test_monitors() {
+        Some(monitors) => monitors.first().copied(),
+        #[cfg(windows)]
+        None => crate::win::primary_monitor(),
+        #[cfg(not(windows))]
+        None => None,
+    };
     primary.unwrap_or(Rect {
         x: 0,
         y: 0,
@@ -75,7 +73,7 @@ pub fn primary() -> Rect {
 }
 
 /// Whether such a window keeps out of a full-screen app's way after a look
-/// at the app in front (the pill lets clicks through, the mark is hidden):
+/// at the app in front (the pill lets clicks through, the others are hidden):
 /// `now` is whether it does already, `full_screen` what the app looks like.
 /// A settle pass (`only_on`) may only start it: a game in the middle of
 /// switching modes can look, for a moment, neither exclusive nor the size of
@@ -115,7 +113,6 @@ pub struct Floating {
     #[cfg(windows)]
     hwnd: Option<crate::win::Hwnd>,
     /// The headless window keeps no position: this is where it was last put.
-    #[cfg(not(windows))]
     placed: Cell<(i32, i32)>,
 }
 
@@ -162,12 +159,6 @@ impl Floating {
                 h: 0,
             };
         };
-        #[cfg(windows)]
-        let (x, y) = {
-            let position = window.position();
-            (position.x, position.y)
-        };
-        #[cfg(not(windows))]
         let (x, y) = self.placed.get();
         let size = window.size();
         Rect {
@@ -184,7 +175,6 @@ impl Floating {
             crate::win::set_bounds(hwnd, r);
             return;
         }
-        #[cfg(not(windows))]
         self.placed.set((r.x, r.y));
         if let Some(window) = window {
             window.set_size(slint::PhysicalSize::new(
@@ -201,7 +191,6 @@ impl Floating {
             crate::win::move_to(hwnd, x, y);
             return;
         }
-        #[cfg(not(windows))]
         self.placed.set((x, y));
         if let Some(window) = window {
             window.set_position(slint::PhysicalPosition::new(x, y));

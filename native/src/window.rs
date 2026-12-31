@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use scribe_core::{
+    ambient::pages::{DELETE_LAST_ROUTE, SET_UP_ROUTE},
     app_state::{AppStateSnapshot, AppStatus},
     core::CoreCell,
     dictation_worker::{self, Intent},
@@ -306,9 +307,9 @@ pub const DEVELOPER_CALLS_FILE: &str = "developer-calls.txt";
 pub const LOCAL_AI_CALLS_FILE: &str = "local-ai-calls.txt";
 
 /// The winit backend with the software renderer, the only one this build
-/// links (Traybay's D41). Windows are created without the focus; the pill's
-/// and the listening mark's also off screen, frameless and see-through
-/// (`floating`); a frameless window (the main one) with Windows' shadow,
+/// links (Traybay's D41). Windows are created without the focus; the pill's,
+/// the listening mark's and its question's also off screen, frameless and
+/// see-through (`floating`); a frameless window (the main one) with Windows' shadow,
 /// which also gives it rounded corners on Windows 11, as today's has.
 pub fn select_backend() -> Result<(), slint::PlatformError> {
     WINIT.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -316,7 +317,10 @@ pub fn select_backend() -> Result<(), slint::PlatformError> {
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(|attributes| {
-            if crate::pill_window::creating() || crate::mark_window::creating() {
+            if crate::pill_window::creating()
+                || crate::mark_window::creating()
+                || crate::question_window::creating()
+            {
                 crate::floating::window_attributes(attributes)
             } else if CREATING_FRAME.get() {
                 // The main window: unseen until it has its frame
@@ -1522,6 +1526,12 @@ impl MainWindow {
         self.inner.ask_delete_last_minutes(asked)
     }
 
+    /// Opens the window in front, with the focus, where `way` leads: what the
+    /// tray and the keys do ([`FramePort`]).
+    pub fn go(&self, way: Way) -> Result<(), slint::PlatformError> {
+        self.inner.go(way)
+    }
+
     /// The Stats page runs on `engine` from its next opening on (a test's),
     /// instead of the real engine.
     pub fn use_stats(&self, engine: Arc<dyn StatsEngine>) {
@@ -2331,6 +2341,21 @@ impl Inner {
 
     fn show_timeline_notices(&self) {
         self.timeline_notices.show_in(&self.toasts);
+    }
+
+    fn go(self: &Rc<Self>, way: Way) -> Result<(), slint::PlatformError> {
+        match way {
+            Way::Page(page) => self.open(true, page)?,
+            Way::DeleteLastMinutes { asked } => {
+                self.open(true, Some(Page::Timeline))?;
+                self.ask_delete_last_minutes(asked);
+            }
+            Way::SetUpListening => {
+                self.open(true, Some(Page::Listening))?;
+                self.open_listening_setup();
+            }
+        }
+        Ok(())
     }
 
     fn ask_delete_last_minutes(&self, asked: chrono::DateTime<chrono::Utc>) -> bool {
@@ -4387,6 +4412,31 @@ fn in_front(ui: &ScribeWindow) -> bool {
     ui.window().is_visible()
 }
 
+/// Where the window opens when the tray, a key or the engine asks for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// On this page, or as it is.
+    Page(Option<Page>),
+    /// On the Timeline with "Delete the last 10 minutes?", counted back from
+    /// the moment it was asked for.
+    DeleteLastMinutes {
+        asked: chrono::DateTime<chrono::Utc>,
+    },
+    /// On the Listening page with its setup open.
+    SetUpListening,
+}
+
+impl Way {
+    /// What `route` means when it is asked for at `now`.
+    pub fn of(route: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Self {
+        match route.unwrap_or(nav::DEFAULT_ROUTE) {
+            DELETE_LAST_ROUTE => Way::DeleteLastMinutes { asked: now },
+            SET_UP_ROUTE => Way::SetUpListening,
+            page => Way::Page(nav::route_to_page(page)),
+        }
+    }
+}
+
 /// The window for the host: every call is carried out on the UI thread.
 pub struct FramePort {
     size: Size,
@@ -4395,12 +4445,13 @@ pub struct FramePort {
 impl WindowPort for FramePort {
     /// The user asked for the window (the tray, a hotkey): it comes to the
     /// front, on the route's page, or Home when none is named, as today's
-    /// `open_dashboard` sends it.
+    /// `open_dashboard` sends it. The time is taken here: the event loop may
+    /// be busy, and the window takes a moment to open.
     fn open(&self, route: Option<&str>) -> Result<(), CommandError> {
-        let page = nav::route_to_page(route.unwrap_or(nav::DEFAULT_ROUTE));
+        let way = Way::of(route, chrono::Utc::now());
         slint::invoke_from_event_loop(move || {
             with_frame(|inner| {
-                if let Err(error) = inner.open(true, page) {
+                if let Err(error) = inner.go(way) {
                     log::warn!("The main window could not be opened: {error}");
                 }
             });
@@ -4450,6 +4501,23 @@ impl WindowPort for FramePort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_route_leads_to_its_page_and_the_two_of_listening_further() {
+        let now = chrono::DateTime::UNIX_EPOCH;
+        for (route, way) in [
+            (None, Way::Page(Some(Page::Home))),
+            (Some("history"), Way::Page(Some(Page::History))),
+            (Some("no such page"), Way::Page(None)),
+            (
+                Some(DELETE_LAST_ROUTE),
+                Way::DeleteLastMinutes { asked: now },
+            ),
+            (Some(SET_UP_ROUTE), Way::SetUpListening),
+        ] {
+            assert_eq!(Way::of(route, now), way, "{route:?}");
+        }
+    }
 
     #[test]
     fn a_theme_setting_names_its_palette() {

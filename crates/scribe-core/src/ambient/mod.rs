@@ -2,8 +2,9 @@
 //! it of every dictation, and closes it.
 //!
 //! **Nothing exists until the user has set it up** ([`is_set_up`]): no
-//! engine, no folder, no thread, no microphone. Its pages don't exist yet, so
-//! nobody can set it up, and a released build does not look at the setting.
+//! engine, no folder, no thread, no microphone. No user can see its pages yet
+//! ([`PAGES_EXIST`]), so nobody can set it up, and a released build does not
+//! look at the setting.
 //!
 //! **What a shell does:** [`Listening::start`] once at its start, and nothing
 //! else. `Core::shutdown` closes it, a settings change reaches it by itself
@@ -71,7 +72,7 @@ use crate::{
     settings::AppSettings,
 };
 
-/// Set to true by the pull request that brings the Timeline and Listening
+/// Set to true by the pull request that shows users the Timeline and Listening
 /// pages. Until then the setting alone does nothing, however it got there: a
 /// setup nobody went through must never open a microphone. The tests of this
 /// crate go through one.
@@ -109,9 +110,6 @@ fn deleted_folder(folder: &Path) -> PathBuf {
     folder.with_file_name("ambient-deleted")
 }
 
-/// What the key for it deletes.
-const LAST_MINUTES: Duration = Duration::from_secs(10 * 60);
-
 type Order = Box<dyn FnOnce(&Engine) + Send>;
 
 /// All-day listening of one running Scribe, part of its [`Core`].
@@ -123,6 +121,8 @@ struct State {
     /// What it hears and transcribes with. Set by the shell's `start`; without
     /// it a settings change opens nothing.
     devices: Option<Devices>,
+    /// Where the setup is opened. Set with the devices.
+    host: Option<Arc<dyn Host>>,
     open: Option<Open>,
     /// Everything is being deleted: nothing opens until that is over.
     deleting: bool,
@@ -153,7 +153,11 @@ impl Listening {
 
     pub(crate) fn start_with(&self, core: &Core, devices: Devices) {
         room_test::remove_leftover(&room_test::file(core.paths()));
-        lock(&self.0).devices = Some(devices);
+        {
+            let mut state = lock(&self.0);
+            state.devices = Some(devices);
+            state.host = Some(Arc::clone(core.host()));
+        }
         self.follow_now(core);
     }
 
@@ -228,30 +232,18 @@ impl Listening {
         });
     }
 
-    /// The key: listening on or off. Returns at once.
+    /// The key: listening on or off. Before the setup it opens that, and a
+    /// guest check that was put away is asked again. Returns at once.
     pub fn toggle(&self) {
+        let Some(host) = lock(&self.0).host.clone() else {
+            return;
+        };
         if self.is_waiting_for_setup() {
-            return the_key_did(Turned::SetupFirst);
+            return the_key_did(Turned::SetupFirst, host.as_ref());
         }
-        self.order(|engine| match engine.toggle() {
-            Ok(turned) => the_key_did(turned),
+        self.order(move |engine| match engine.toggle() {
+            Ok(turned) => the_key_did(turned, host.as_ref()),
             Err(error) => log::error!("The key of all-day listening failed: {error}"),
-        });
-    }
-
-    /// The key: forgets what was heard in the last ten minutes. Returns at
-    /// once. The page that lists it offers to take it back
-    /// (`Engine::undo`).
-    pub fn delete_last_minutes(&self) {
-        self.order(|engine| match engine.delete_last(LAST_MINUTES) {
-            Ok(deleted) => log::info!(
-                "The last minutes of all-day listening: {}",
-                match deleted {
-                    Some(_) => "deleted",
-                    None => "nothing was there",
-                }
-            ),
-            Err(error) => log::error!("The last minutes can't be deleted: {error}"),
         });
     }
 
@@ -343,6 +335,37 @@ impl Listening {
         });
     }
 
+    /// A click on one of the two buttons of a question that was shown
+    /// ([`shown::Asking`]). One that comes too late, or meets another question
+    /// by now, answers nothing. Returns at once.
+    pub fn answer_asking(&self, number: u64, yes: bool) {
+        let Some(look) = lock(&self.0).open.as_ref().map(|open| open.look.clone()) else {
+            return;
+        };
+        self.order(move |engine| {
+            let Some(asked) = look.asked(number) else {
+                return log::info!("A click on a question of all-day listening came too late");
+            };
+            let answered = match shown::answer(&asked.about, yes) {
+                Some(answer) => engine.answer(asked.id, answer),
+                // "Pause now". The mouse on its way there may have been an
+                // answer already, and still it has to pause. Any other
+                // question has closed the microphone by itself.
+                None if engine.status() == Status::Listening
+                    && engine.question().is_none_or(|now| now.id == asked.id) =>
+                {
+                    engine.toggle().map(|_| true)
+                }
+                None => Ok(false),
+            };
+            match answered {
+                Ok(true) => log::info!("A question of all-day listening was answered"),
+                Ok(false) => log::info!("An answer to all-day listening came too late"),
+                Err(error) => log::error!("An answer to all-day listening failed: {error}"),
+            }
+        });
+    }
+
     /// "I'm staying", without having been asked: nobody is asked for so long
     /// whether they are still there. `None` takes it back. Returns at once.
     pub fn stay(&self, stay: Option<Stay>) {
@@ -398,6 +421,7 @@ impl Listening {
         let open = {
             let mut state = lock(&self.0);
             state.devices = None;
+            state.host = None;
             state.open.take()
         };
         core.backend().reports().disconnect();
@@ -535,11 +559,15 @@ fn remove(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// **Here the pages come in**: `SetupFirst` has to open the setup, and
-/// `GuestCheck` has to show its question, which [`Listening::question`] has
-/// again by now. Until they exist neither is seen.
-fn the_key_did(turned: Turned) {
+/// After `GuestCheck` the engine asks its question again, and [`watch`] tells
+/// the shell of it as of any other.
+fn the_key_did(turned: Turned, host: &dyn Host) {
     log::info!("The key of all-day listening: {turned:?}");
+    if turned == Turned::SetupFirst && PAGES_EXIST {
+        if let Err(error) = host.open_dashboard(Some(pages::SET_UP_ROUTE)) {
+            log::error!("The setup can't be opened: {}", error.message);
+        }
+    }
 }
 
 fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {

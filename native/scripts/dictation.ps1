@@ -10,7 +10,7 @@
 #      waveform and the live text while recording, "Transcribed" with the
 #      words and Copy after it, gone once the confirmation is over; a click
 #      stops a dictation, Copy copies, a drag moves it and saves the spot.
-#   L  all-day listening's marks, with made-up states: nothing listens on a
+#   L  all-day listening's marks and questions, with made-up states: nothing listens on a
 #      runner, and no shipped build shows any of this yet (scribe-core's
 #      PAGES_EXIST), so the test-only `e2e-audio` build is told what to show
 #      (`--show-listening=paused`). The on-screen mark takes no focus, says
@@ -18,6 +18,9 @@
 #      a full-screen app is in front and is back in its place on the next
 #      start; the tray icon has a mark, its tooltip the words and its menu
 #      the lines for each state; and all of it goes when it is not set up.
+#      Each of the three questions stands on a card beside the mark, is
+#      answered by a click, and is not shown over a full-screen app; the
+#      window in front never changes meanwhile.
 #   D  the dictation itself: the default speech model (Whisper Small, from
 #      SCRIBE_MODEL_DIR) transcribes a WAV clip that stands in for the
 #      microphone (the test-only `e2e-audio` build) and the words are pasted
@@ -64,6 +67,7 @@ $dataDir = Join-Path $work "data"
 $started = Get-Date
 $PILL_TITLE = "Scribe Pill"
 $MARK_TITLE = "Scribe Listening"
+$CARD_TITLE = "Scribe Question"
 # The flavor's name, which starts the tray icon's tooltip.
 $script:appName = "Scribe Dev"
 # What the clip says (app/e2e/windows/run.py, JFK_WORDS).
@@ -374,6 +378,40 @@ function Shot-Mark([string]$name) {
 }
 # Has the shell show a made-up state (`made_up_listening` in src/proof.rs).
 function Show-Listening([string]$word) { Second-Launch @("--show-listening=$word") }
+# An app over the whole screen, in front, as a game is. Kill it to end it.
+function Start-FullScreenApp {
+  $file = Join-Path $work "full-screen.ps1"
+  Set-Content $file -Encoding utf8 @(
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$f = New-Object Windows.Forms.Form',
+    '$f.Text = "Scribe-full-screen-app"; $f.FormBorderStyle = "None"; $f.StartPosition = "Manual"',
+    '$f.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $f.BackColor = "DarkGreen"',
+    '[void]$f.ShowDialog()')
+  $game = Start-Process powershell -PassThru -ArgumentList @("-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", $file)
+  try {
+    $w = Wait-Until "the full-screen app" { $h = [W]::Find([uint32]$game.Id, "Scribe-full-screen-app"); if ($h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h)) { $h } } 60
+    Start-Sleep -Milliseconds 500
+    if ([W]::GetForegroundWindow() -ne $w) { Click-At 300 300 }
+    Wait-Until "the full-screen app in front" { [W]::GetForegroundWindow() -eq $w } 10 | Out-Null
+  } catch { End-FullScreenApp $game; throw }
+  $game
+}
+function End-FullScreenApp($game) { if (-not $game.HasExited) { $game.Kill(); [void]$game.WaitForExit(5000) } }
+
+# ---- the card with listening's questions --------------------------------------
+function Card { [W]::Find([uint32]$script:proc.Id, $CARD_TITLE) }
+function Card-Shown { $h = Card; $h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h) }
+function Card-Rect { $r = New-Object W+RECT; [void][W]::GetWindowRect((Card), [ref]$r); [ordered]@{ x = $r.L; y = $r.T; w = $r.R - $r.L; h = $r.B - $r.T } }
+function Card-Names { @(foreach ($e in (All-Els (Card))) { try { $e.Current.Name } catch {} }) }
+function Card-El([string]$name) { foreach ($e in (All-Els (Card))) { try { if ($e.Current.Name -eq $name) { return $e } } catch {} }; $null }
+# The card with the mark and what is around them.
+function Shot-Card([string]$name) {
+  $c = Card-Rect; $m = Mark-Rect
+  $l = [Math]::Min($c.x, $m.x) - 16; $t = [Math]::Min($c.y, $m.y) - 16
+  $r = [Math]::Max($c.x + $c.w, $m.x + $m.w) + 16; $b = [Math]::Max($c.y + $c.h, $m.y + $m.h) + 16
+  $bmp = [Px]::Grab($l, $t, $r - $l, $b - $t)
+  $bmp.Save((Join-Path $out "$name.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+}
 
 # ---- the tray --------------------------------------------------------------------
 $WM_USER_TRAYICON = 6002   # tray-icon's callback message (platform_impl/windows)
@@ -868,29 +906,103 @@ try {
     $script:markAt = $r1
   }
   Try-Check "L" "full-screen" "The mark goes while a full-screen app is in front, and comes back" {
-    $file = Join-Path $work "full-screen.ps1"
-    Set-Content $file -Encoding utf8 @(
-      'Add-Type -AssemblyName System.Windows.Forms',
-      '$f = New-Object Windows.Forms.Form',
-      '$f.Text = "Scribe-full-screen-app"; $f.FormBorderStyle = "None"; $f.StartPosition = "Manual"',
-      '$f.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $f.BackColor = "DarkGreen"',
-      '[void]$f.ShowDialog()')
-    $game = Start-Process powershell -PassThru -ArgumentList @("-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", $file)
+    $game = Start-FullScreenApp
     try {
-      $w = Wait-Until "the full-screen app" { $h = [W]::Find([uint32]$game.Id, "Scribe-full-screen-app"); if ($h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h)) { $h } } 60
-      Start-Sleep -Milliseconds 500
-      if ([W]::GetForegroundWindow() -ne $w) { Click-At 300 300 }
-      Wait-Until "the full-screen app in front" { [W]::GetForegroundWindow() -eq $w } 10 | Out-Null
       Wait-Until "the mark to go" { -not (Mark-Shown) } 10 | Out-Null
       # A new state brings nothing over the game.
       Show-Listening "listening"
       Start-Sleep -Seconds 2
       $stays = -not (Mark-Shown)
       Shot-Screen "full-screen-app"
-    } finally { if (-not $game.HasExited) { $game.Kill(); [void]$game.WaitForExit(5000) } }
+    } finally { End-FullScreenApp $game }
     [void](Target-Front)
     Wait-Until "the mark to come back" { Mark-Shown } 10 | Out-Null
     Check "L" "full-screen" "The mark goes while a full-screen app is in front, and comes back" (Verdict $stays) "hidden with the app in front, also after a new state: $stays; shown again once the stand-in app was in front (picture: screen-full-screen-app.png)"
+  }
+  # Each question on its card, answered by a real click. Nothing listens here,
+  # so the engine takes no answer: the made-up state after the click is what
+  # it would have said.
+  $questions = @(
+    [ordered]@{ word = "guest"; title = "Is everyone all right with recording?"; words = '"This computer can record what we say and turn it into text. Is that all right with you?"'; no = "Stay paused"; yes = "Everyone said yes"; click = "Stay paused" },
+    [ordered]@{ word = "call"; title = "Call in Discord. Has everyone agreed to be recorded?"; words = "Scribe doesn't listen until you answer."; no = "Pause for this call"; yes = "Yes, keep listening"; click = "Pause for this call" },
+    [ordered]@{ word = "still-here"; title = "Are you still here?"; words = 'Say "keep listening", or touch the mouse or keyboard. Scribe pauses at 3:07 PM if nobody answers.'; no = "Pause now"; yes = "Keep listening"; click = "Keep listening" })
+  foreach ($q in $questions) {
+    $id = "question-$($q.word)"
+    $what = "'$($q.title)' stands beside the mark on the screen, a click answers it, and the focus never moves"
+    Try-Check "L" $id $what {
+      [void](Target-Front)
+      $noneBefore = -not (Card-Shown)
+      Watch-Foreground $form
+      try {
+        Show-Listening "ask-$($q.word)"
+        Wait-Until "the card" { Card-Shown } 15 | Out-Null
+        # Past the half second in which a click does nothing.
+        Start-Sleep -Milliseconds 1200
+        $c = Card-Rect; $m = Mark-Rect
+        $names = Card-Names
+        Shot-Card $id
+        $ex = [W]::GetWindowLongPtr((Card), -20).ToInt64()
+        $style = (($ex -band 0x80) -ne 0) -and (($ex -band 0x08000000) -ne 0) -and (($ex -band 0x8) -ne 0) -and (($ex -band 0x40000) -eq 0)
+        $says = ($names -contains "$($q.title) $($q.words)") -and ($names -contains $q.no) -and ($names -contains $q.yes)
+        $s = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $inside = $c.x -ge $s.X -and $c.y -ge $s.Y -and ($c.x + $c.w) -le ($s.X + $s.Width) -and ($c.y + $c.h) -le ($s.Y + $s.Height)
+        $gap = $m.y - ($c.y + $c.h)
+        $said = "was answered on its card: $($q.click)"
+        $before = Count-In (Shell-Log) $said
+        $b = (Card-El $q.click).Current.BoundingRectangle
+        Click-At ([int]($b.X + $b.Width / 2)) ([int]($b.Y + $b.Height / 2))
+        Wait-Until "the card to go" { -not (Card-Shown) } 3 | Out-Null
+        $answers = (Count-In (Shell-Log) $said) - $before
+        Show-Listening "listening"
+        Start-Sleep -Milliseconds 5500
+        $stays = -not (Card-Shown)
+      } finally { $seen = Stop-Watch }
+      $ok = $noneBefore -and $says -and $style -and $inside -and $gap -eq 8 -and $answers -eq 1 -and $stays -and $seen.Count -eq 0
+      Check "L" $id $what (Verdict $ok) ("no card before: {0}; {1}x{2} at {3},{4}, {5} px above the mark, on the screen: {6}; it says: {7}; never-activated tool window on top: {8} (extended style 0x{9:x8}); '{10}' clicked, answers in the log: {11}; the card is gone and stays gone: {12}; other windows seen in front, sampled every 50 ms: {13} (picture: {14}.png)" -f $noneBefore, $c.w, $c.h, $c.x, $c.y, $gap, $inside, (($names | Where-Object { $_ }) -join ' / '), $style, $ex, $q.click, $answers, $stays, $seen.Count, $id)
+    }
+  }
+  Try-Check "L" "question-elsewhere" "A question answered elsewhere takes its card away, and the next one comes up by itself" {
+    [void](Target-Front)
+    Watch-Foreground $form
+    try {
+      Show-Listening "ask-call"
+      Wait-Until "the first card" { Card-Shown } 15 | Out-Null
+      Show-Listening "listening"
+      Wait-Until "the card to go" { -not (Card-Shown) } 10 | Out-Null
+      Show-Listening "ask-call"
+      Wait-Until "the second card" { Card-Shown } 10 | Out-Null
+      # The next question straight after this one, on the same card.
+      Show-Listening "ask-guest"
+      Wait-Until "the next question" { (Card-Names) -contains "Everyone said yes" } 10 | Out-Null
+      $old = (Card-Names) -contains "Pause for this call"
+      Show-Listening "listening"
+      Wait-Until "the card to go again" { -not (Card-Shown) } 10 | Out-Null
+    } finally { $seen = Stop-Watch }
+    Check "L" "question-elsewhere" "A question answered elsewhere takes its card away, and the next one comes up by itself" (Verdict (-not $old -and $seen.Count -eq 0)) "gone when nothing was asked any more, up again for the next one, and the guest check took the call question's place (its answers gone: $(-not $old)); other windows seen in front: $($seen.Count)"
+  }
+  Try-Check "L" "question-full-screen" "No question comes up over a full-screen app, and one that still waits is there afterwards" {
+    [void](Target-Front)
+    Show-Listening "ask-call"
+    Wait-Until "the card" { Card-Shown } 15 | Out-Null
+    $game = Start-FullScreenApp
+    try {
+      Wait-Until "the card to go" { -not (Card-Shown) } 10 | Out-Null
+      Watch-Foreground ([W]::GetForegroundWindow())
+      Show-Listening "ask-guest"
+      Start-Sleep -Seconds 2
+      $stays = -not (Card-Shown)
+      $seen = Stop-Watch
+      Shot-Screen "question-full-screen-app"
+    } finally { [void](Stop-Watch); End-FullScreenApp $game }
+    [void](Target-Front)
+    Wait-Until "the card to come up" { Card-Shown } 10 | Out-Null
+    Start-Sleep -Milliseconds 500
+    $right = (Card-Names) -contains "Everyone said yes"
+    Shot-Screen "question-after-full-screen"
+    $fgNow = [W]::GetForegroundWindow()
+    Show-Listening "listening"
+    Wait-Until "the card to go at the end" { -not (Card-Shown) } 10 | Out-Null
+    Check "L" "question-full-screen" "No question comes up over a full-screen app, and one that still waits is there afterwards" (Verdict ($stays -and $right -and $seen.Count -eq 0 -and $fgNow -eq $form)) "hidden with the app in front, also for a new question: $stays; windows seen in front of the app: $($seen.Count); afterwards the new question is there: $right; foreground the stand-in app: $($fgNow -eq $form) (pictures: screen-question-full-screen-app.png, screen-question-after-full-screen.png)"
   }
   Try-Check "L" "states" "Each state has its own mark on the screen and on the tray icon, and its words in the tooltip" {
     $ok = $true; $evidence = @()

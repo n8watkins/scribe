@@ -142,6 +142,7 @@ fn draw_all() -> Vec<(String, Picture)> {
             main: Main::Pause,
             hears: mark == Mark::Listening,
             asks_when_away: false,
+            question: None,
         };
         mark_window::with(|on| on.on_event(&CoreEvent::Listening(Some(shown)))).unwrap();
         let window = windows.borrow().last().expect("the mark's adapter").clone();

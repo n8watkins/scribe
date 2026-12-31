@@ -9,7 +9,7 @@ use scribe_core::{
     data_hygiene::DataDirs,
     db::Database,
     dictation_worker::DictationWorker,
-    host::{Flavor, Host, RecordingHost},
+    host::{Flavor, Host, HostCall, RecordingHost},
     hotkeys::{self, HotkeyAction, HotkeyRuntimeState},
     note_sync::NoteSyncWorker,
     paths::Paths,
@@ -169,7 +169,8 @@ fn before_its_pages_exist_nothing_of_it_is_on() {
 
     core.listening().start(&core);
     core.listening().toggle();
-    core.listening().delete_last_minutes();
+    let opened = |call: &HostCall| matches!(call, HostCall::OpenDashboard(_));
+    assert!(!host.calls().iter().any(opened), "no setup is opened");
     core.listening().someone_is_here();
     assert!(core.listening().status().is_none());
     assert!(core.listening().question().is_none());

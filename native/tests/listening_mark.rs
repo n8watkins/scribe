@@ -2,11 +2,9 @@
 //! listening is set up, "Recording room" for ten seconds when the
 //! microphone opens, a click that does what the state offers, a drag, a
 //! full-screen app, and the switch in the settings. Its own test binary with
-//! one test: the testing backend is set up on one thread only. Off Windows
-//! only: there the test says which monitors there are and where the pointer
-//! is (`floating`); on Windows the proofs do it with a real mouse
-//! (`scripts/dictation.ps1`).
-#![cfg(not(windows))]
+//! one test: the testing backend is set up on one thread only. The test says
+//! which monitors there are and where the pointer is (`floating`); the
+//! Windows proof does it with a real mouse (`scripts/dictation.ps1`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -51,6 +49,7 @@ fn state(mark: Mark, main: Main, text: &str) {
         text: text.into(),
         hears: mark == Mark::Listening,
         asks_when_away: false,
+        question: None,
     })));
 }
 

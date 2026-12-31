@@ -184,7 +184,7 @@ impl CoreEvent {
 mod tests {
     use super::*;
     use crate::{
-        ambient::shown::{Main, Mark},
+        ambient::shown::{Asking, Main, Mark, Question},
         app_state::{AppErrorCode, AppErrorInfo, AppStatus},
         audio::RecordingResultStatus,
         dictation::DictationStatus,
@@ -714,6 +714,15 @@ mod tests {
                     main: Main::Answer,
                     hears: false,
                     asks_when_away: true,
+                    question: Some(Asking {
+                        number: 3,
+                        question: Question {
+                            title: "Is everyone all right with recording?".into(),
+                            words: "Is that all right with you?".into(),
+                            no: "Stay paused",
+                            yes: "Everyone said yes",
+                        },
+                    }),
                 })),
                 "scribe:listening",
                 json!({
@@ -721,7 +730,16 @@ mod tests {
                     "text": "Needs your answer: paused for a guest",
                     "main": "answer",
                     "hears": false,
-                    "asksWhenAway": true
+                    "asksWhenAway": true,
+                    "question": {
+                        "number": 3,
+                        "question": {
+                            "title": "Is everyone all right with recording?",
+                            "words": "Is that all right with you?",
+                            "no": "Stay paused",
+                            "yes": "Everyone said yes"
+                        }
+                    }
                 }),
             ),
         ]
