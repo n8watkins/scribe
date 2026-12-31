@@ -15,7 +15,7 @@ use scribe_native::{
     engine,
     host::{NativeHost, NoWindow},
     pages::timeline::engine::{
-        ConversationId, CoreTimeline, DeletionId, Item, PhraseId, TimelineEngine, wav,
+        ConversationId, CoreTimeline, DeletionId, Item, PhraseId, Stay, TimelineEngine, wav,
     },
     shutdown::EngineShutdown,
     state::ShellState,
@@ -41,7 +41,10 @@ fn before_the_setup_the_page_reads_an_empty_timeline() {
     let now = page.now();
     assert_eq!(now.status, None, "not set up");
     assert_eq!(now.question, None);
-    assert!(!now.asks_when_away);
+    assert!(
+        now.asks_when_away,
+        "the setting is on until it's turned off"
+    );
     let day = page.read_day(page.time().date_naive()).unwrap();
     assert!(day.timeline.phrases.is_empty() && day.open.is_none());
     assert!(page.search("anything", 10).unwrap().is_empty());
@@ -52,6 +55,7 @@ fn before_the_setup_the_page_reads_an_empty_timeline() {
         page.pause_for(Duration::from_secs(60)).unwrap_err(),
         page.resume().unwrap_err(),
         page.guest().unwrap_err(),
+        page.stay(Stay::OneHour).unwrap_err(),
         page.delete(&[phrase]).unwrap_err(),
         page.delete_last(Duration::from_secs(600)).unwrap_err(),
         page.undo(DeletionId(1)).unwrap_err(),

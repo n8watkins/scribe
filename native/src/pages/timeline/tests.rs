@@ -104,14 +104,29 @@ impl Open {
         self.page.wait_idle();
     }
 
-    /// Waits for a call made on a thread of its own.
-    fn wait_for(&self, call: &str) {
+    /// Waits for what a thread of its own does.
+    fn wait_until(&self, what: &str, there: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !self.engine.calls().iter().any(|heard| heard == call) {
-            assert!(Instant::now() < deadline, "never heard {call}");
+        while !there() {
+            assert!(Instant::now() < deadline, "waited for {what}");
             std::thread::yield_now();
         }
         self.page.wait_idle();
+    }
+
+    /// Waits until the engine heard `call`, which it may still be doing.
+    fn wait_for(&self, call: &str) {
+        self.wait_until(call, || self.engine.calls().iter().any(|c| c == call));
+    }
+
+    /// Waits until the first delete is undone and the page shows `phrase`
+    /// again: it looks once more only after the engine is done.
+    fn wait_for_undo(&self, phrase: i64) {
+        self.wait_for("undo 1");
+        self.wait_until("the page to show it again", || {
+            let phrases = &self.page.model().timeline.phrases;
+            phrases.iter().any(|p| p.id == PhraseId(phrase))
+        });
     }
 }
 
@@ -644,7 +659,7 @@ fn a_delete_happens_at_once_and_can_be_undone() {
     let (text, undo) = open.notices.offer();
     assert_eq!(text, "2 phrases deleted.");
     undo();
-    open.wait_for("undo 1");
+    open.wait_for_undo(4000);
     assert_eq!(open.row("p4000").text.len(), 65);
 }
 
@@ -663,12 +678,7 @@ fn a_notice_says_what_a_delete_does_not_reach() {
     );
     open.engine.set_too_late(true);
     undo();
-    open.wait_for("undo 1");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while open.notices.said().is_empty() {
-        assert!(Instant::now() < deadline);
-        std::thread::yield_now();
-    }
+    open.wait_until("the notice", || !open.notices.said().is_empty());
     assert_eq!(open.notices.said(), ["It was too late to undo that."]);
 }
 
@@ -761,7 +771,7 @@ fn the_range_counts_back_from_the_question() {
         "Last 10 minutes deleted. History still has its copy of the dictation."
     );
     undo();
-    open.wait_for("undo 1");
+    open.wait_for_undo(5001);
 
     open.page.ask_last_minutes_now();
     open.page.wait_idle();
@@ -790,7 +800,7 @@ fn history_loses_its_copy_only_when_undo_is_over() {
     let (text, undo) = delete();
     assert_eq!(text, "Last 10 minutes deleted.");
     undo();
-    open.wait_for("undo 1");
+    open.wait_for_undo(5001);
     let (_, undo) = delete();
     let soon = Instant::now() + Duration::from_millis(20);
     assert_eq!(open.deletes.wait_until(soon).len(), 1, "a quit waits");
