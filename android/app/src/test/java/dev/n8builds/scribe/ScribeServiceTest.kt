@@ -212,6 +212,8 @@ class ScribeServiceTest {
 
     @Test
     fun `a stop after Android ended the app keeps what was said`() {
+        // This process looks for what the last one left as soon as it starts, and must not find it half written.
+        runBlocking { app.mended.join() }
         // As the last process left it: the sound is there, and nobody said that it is over.
         val cutOff = newEntryId()
         val last = NoteStore(app, File(app.filesDir, "notes"))
