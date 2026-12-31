@@ -205,7 +205,7 @@ fn the_header_says_why_and_never_marks_two_things_alike() {
         (
             "call-paused",
             Mark::Paused,
-            "Paused: another app is using the microphone",
+            "Paused: Discord is using the microphone",
             Main::Resume,
         ),
         (
@@ -230,6 +230,26 @@ fn the_header_says_why_and_never_marks_two_things_alike() {
             "guest",
             Mark::Answer,
             "Needs your answer: paused for a guest",
+            Main::None,
+        ),
+        // Put away: Resume brings the question back.
+        (
+            "guest-later",
+            Mark::Answer,
+            "Needs your answer: paused for a guest",
+            Main::Resume,
+        ),
+        (
+            "still-here",
+            Mark::Answer,
+            "Needs your answer: are you still here?",
+            Main::Pause,
+        ),
+        // Whatever is asked: the microphone may be on.
+        (
+            "stuck",
+            Mark::Problem,
+            "Listening doesn't answer: restart Scribe to be sure it's off",
             Main::None,
         ),
         (
@@ -321,7 +341,7 @@ fn a_question_is_answered_with_its_own_answers() {
     }
 }
 
-/// The microphone is open while it asks that, so the header says so.
+/// The microphone is open while it asks that, so the page can pause it.
 #[test]
 fn are_you_still_here_is_asked_while_it_listens() {
     let open = open(Scene::Day);
@@ -344,8 +364,8 @@ fn are_you_still_here_is_asked_while_it_listens() {
         let model = open.page.model();
         assert_eq!(model.question().unwrap().words, words);
         let header = model.header();
-        assert_eq!(header.mark, Mark::Listening);
-        assert_eq!(header.text, "Listening since 2:50 PM");
+        assert_eq!(header.mark, Mark::Answer);
+        assert_eq!(header.text, "Needs your answer: are you still here?");
         assert_eq!(header.main, Main::Pause);
     }
 }
@@ -817,6 +837,50 @@ fn history_loses_its_copy_only_when_undo_is_over() {
         .iter()
         .filter(|call| call.starts_with("delete-in-history"));
     assert_eq!(gone.count(), 1);
+}
+
+/// At once the engine deletes up to now, so a dictation from after the
+/// question goes from the Timeline too. The question never counted it, and a
+/// delete in History is for good: that copy stays.
+#[test]
+fn history_keeps_a_dictation_made_after_the_question() {
+    let delete = |scene, made: i64| {
+        let open = open(scene);
+        open.page.ask_last_minutes_now();
+        open.page.wait_idle();
+        open.page.also_in_history(true);
+        for id in 0..made {
+            open.engine.dictate(20 + id, "Said after the question.");
+        }
+        open.page.delete_last_minutes();
+        open.page.wait_idle();
+        let (text, undo) = open.notices.offer();
+        drop(undo);
+        let left = open
+            .deletes
+            .wait_until(Instant::now() + Duration::from_secs(20));
+        assert!(left.is_empty());
+        (text, open.engine.calls())
+    };
+    let (text, calls) = delete(Scene::Day, 1);
+    assert_eq!(calls, ["delete-last 608", "delete-in-history entry-4"]);
+    assert_eq!(
+        text,
+        "Last 10 minutes deleted. History still has its copy of the newest dictation."
+    );
+    let (text, calls) = delete(Scene::Day, 2);
+    assert_eq!(calls, ["delete-last 616", "delete-in-history entry-4"]);
+    assert_eq!(
+        text,
+        "Last 10 minutes deleted. History still has its copies of the 2 newest dictations."
+    );
+    // The question counted none.
+    let (text, calls) = delete(Scene::Quiet, 1);
+    assert_eq!(calls, ["delete-last 608"]);
+    assert_eq!(
+        text,
+        "Last 10 minutes deleted. History still has its copy of the dictation."
+    );
 }
 
 #[test]

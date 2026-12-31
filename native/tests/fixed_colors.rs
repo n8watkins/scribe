@@ -15,9 +15,14 @@ const DARK: f64 = 0.06;
 const SOLID: f64 = 0.2;
 
 /// Files whose surface is dark in every theme, or no part of the app's
-/// window: the theme's own table, the pill over other apps and the proofs'
-/// test cards.
-const DARK_FILES: [&str; 3] = ["kit/theme.slint", "pill.slint", "proofs.slint"];
+/// window: the theme's own table, the pill and the listening mark over other
+/// apps, and the proofs' test cards.
+const DARK_FILES: [&str; 4] = [
+    "kit/theme.slint",
+    "listening-mark.slint",
+    "pill.slint",
+    "proofs.slint",
+];
 
 /// The dark colors that are meant, by file and a part of their line.
 const MEANT: [(&str, &str); 5] = [

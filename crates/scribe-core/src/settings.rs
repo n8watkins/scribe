@@ -284,6 +284,16 @@ pub struct AppSettings {
     /// yet, and it does nothing by itself: see `ambient::is_set_up`.
     #[serde(default)]
     pub listening_set_up: bool,
+    /// Shows the small mark of all-day listening on the screen, once that is
+    /// set up. No page has it yet.
+    #[serde(default = "default_show_listening_mark")]
+    pub show_listening_mark: bool,
+    /// Where the user dragged that mark to (physical pixels, its top left
+    /// corner while it says nothing). None means beside the pill's place.
+    #[serde(default)]
+    pub listening_mark_x: Option<i32>,
+    #[serde(default)]
+    pub listening_mark_y: Option<i32>,
     /// All-day listening asks whether anybody is still there when nobody uses
     /// the PC. Off, it rests only while the PC is locked. No page has it yet.
     #[serde(default = "default_listening_asks_when_away")]
@@ -341,6 +351,11 @@ fn default_recording_ceiling_ms() -> u32 {
 pub const RECORDING_CEILING_RANGE_MS: std::ops::RangeInclusive<u32> = 60_000..=3_600_000;
 
 fn default_silence_auto_stop_enabled() -> bool {
+    true
+}
+
+/// A microphone that is open all day is never open unseen by default.
+fn default_show_listening_mark() -> bool {
     true
 }
 
@@ -979,6 +994,9 @@ impl Default for AppSettings {
             window_size_logical: false,
             model_suggestion_dismissed: false,
             listening_set_up: false,
+            show_listening_mark: default_show_listening_mark(),
+            listening_mark_x: None,
+            listening_mark_y: None,
             listening_asks_when_away: default_listening_asks_when_away(),
             hotkeys: HotkeySettings::default(),
         }

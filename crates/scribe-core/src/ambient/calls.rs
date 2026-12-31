@@ -18,7 +18,7 @@ use std::{
 
 use scribe_ambient::{audio::Time, MicrophoneUser, Running};
 
-use super::lock;
+use super::{lock, watch::Look};
 
 /// Every other app that has the microphone open, whenever that may have
 /// changed.
@@ -61,6 +61,7 @@ impl Microphones for TheseMicrophones {
 pub(super) fn follow(
     microphones: &Arc<dyn Microphones>,
     engine: &Arc<Running>,
+    look: Look,
 ) -> Result<Box<dyn Send>, String> {
     let engine = Arc::clone(engine);
     let named = Arc::clone(microphones);
@@ -81,6 +82,7 @@ pub(super) fn follow(
             log::info!("Other apps that have the microphone: {}", users.len());
         }
         tell(&engine, &users);
+        look.microphone_users(&users);
         if unnamed.is_empty() {
             return;
         }
@@ -93,6 +95,7 @@ pub(super) fn follow(
             names.insert(app, name);
         }
         tell(&engine, &users);
+        look.microphone_users(&users);
     }))
 }
 

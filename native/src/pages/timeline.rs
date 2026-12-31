@@ -209,26 +209,14 @@ impl Task {
         };
         // From here on another change needs another read.
         page.inner.reading.store(false, Ordering::SeqCst);
-        let (day, zone) = {
-            let model = lock(&page.inner.model);
-            (model.day, model.zone)
-        };
+        let day = lock(&page.inner.model).day;
         let (now, time) = (self.engine.now(), self.engine.time());
-        let today = local(time, zone).date_naive();
         let read = match self.engine.read_day(day) {
             Ok(read) => read,
             Err(error) => {
                 log::warn!("Could not read the Timeline ({})", error.code);
                 return self.failed(&error);
             }
-        };
-        let since = if day == today {
-            TimelineModel::since_when(&now, &read.timeline.stretches, read.open, zone)
-        } else {
-            // The header is about today, whatever day is shown.
-            self.engine.read_day(today).ok().and_then(|read| {
-                TimelineModel::since_when(&now, &read.timeline.stretches, read.open, zone)
-            })
         };
         let same = {
             let model = lock(&page.inner.model);
@@ -239,7 +227,6 @@ impl Task {
             model.loaded
                 && model.known
                 && model.now == now
-                && model.since == since
                 && model.open == read.open
                 && model.timeline == read.timeline
                 && model.time.timestamp() / 60 == time.timestamp() / 60
@@ -250,7 +237,6 @@ impl Task {
         page.change(|m| {
             m.known = true;
             m.now = now;
-            m.since = since;
             m.time = time;
             m.read(read.timeline, read.open);
         });
@@ -261,7 +247,7 @@ impl Task {
         let answer = self.engine.delete(items);
         self.read();
         match answer {
-            Ok(Some(deletion)) => self.offer_back(what, deletion, false, running),
+            Ok(Some(deletion)) => self.offer_back(what, deletion, &[], running),
             // It was gone already.
             Ok(None) => {}
             Err(error) => {
@@ -274,17 +260,17 @@ impl Task {
         }
     }
 
-    fn offer_back(&self, what: &str, deletion: Deletion, in_history: bool, running: Running) {
+    /// Those of its dictations that are `in_history` go there too, once it
+    /// can't be undone any more.
+    fn offer_back(&self, what: &str, deletion: Deletion, in_history: &[String], running: Running) {
         let zone = self.page().map_or(Zone::Local, |page| page.model().zone);
-        let text = deleted_text(what, &deletion, zone, in_history);
-        let too = in_history.then(|| InHistoryToo {
+        let gone = deletion.dictations.iter().map(|copy| &copy.history_id);
+        let ids: Vec<String> = gone.filter(|id| in_history.contains(id)).cloned().collect();
+        let text = deleted_text(what, &deletion, zone, deletion.dictations.len() - ids.len());
+        let too = (!ids.is_empty()).then(|| InHistoryToo {
             engine: self.engine.clone(),
             notices: self.notices.clone(),
-            ids: deletion
-                .dictations
-                .iter()
-                .map(|copy| copy.history_id.clone())
-                .collect(),
+            ids,
             running: Some(running),
         });
         let task = self.clone();
@@ -1104,21 +1090,31 @@ impl TimelineController {
         self.stop_sound();
         let running = self.inner.deletes.begin("a delete on the Timeline");
         self.run(On::Entries, move |task| {
-            let now = task.engine.time();
-            let answer = if last.engine_cuts(now) {
-                let length = (now - last.from()).to_std().unwrap_or_default();
-                task.engine.delete_last(length)
-            } else {
-                task.days(&last, zone)
-                    .and_then(|days| task.engine.delete(&last.items(&days)))
+            let days = || task.days(&last, zone);
+            let delete = || {
+                // Read before the delete, while they are on the Timeline.
+                let in_history = if last.in_history {
+                    last.history_ids(&days()?)
+                } else {
+                    Vec::new()
+                };
+                let now = task.engine.time();
+                let deletion = if last.engine_cuts(now) {
+                    let length = (now - last.from()).to_std().unwrap_or_default();
+                    task.engine.delete_last(length)?
+                } else {
+                    task.engine.delete(&last.items(&days()?))?
+                };
+                Ok((deletion, in_history))
             };
+            let answer: Result<_, CommandError> = delete();
             task.read();
             match answer {
-                Ok(deletion) => {
+                Ok((deletion, in_history)) => {
                     task.change(|m| m.last = None);
                     match deletion {
                         Some(deletion) => {
-                            task.offer_back("Last 10 minutes", deletion, last.in_history, running);
+                            task.offer_back("Last 10 minutes", deletion, &in_history, running);
                         }
                         None => task.notices.say(
                             Tone::Info,
