@@ -478,7 +478,11 @@ impl Controller {
 
     /// Makes the window, as the pill's is made (`pill_window`).
     fn make_window(&mut self) -> Result<(), slint::PlatformError> {
-        let ui = MarkWindow::new()?;
+        // Slint asks for the window's attributes as soon as the component is
+        // made, and may make the native window only after `show` returns:
+        // from here until it exists, the hook gives the mark's.
+        CREATING.set(crate::window::on_winit());
+        let ui = MarkWindow::new().inspect_err(|_| CREATING.set(false))?;
         ui.on_press(|| {
             with(Controller::on_press);
         });
@@ -493,11 +497,8 @@ impl Controller {
         });
         #[cfg(windows)]
         if crate::window::on_winit() {
-            // Slint may make the native window after `show` returns: the
-            // hook keeps giving the mark's attributes until it exists.
-            CREATING.with(|creating| creating.set(true));
             if let Err(error) = ui.show() {
-                CREATING.with(|creating| creating.set(false));
+                CREATING.set(false);
                 return Err(error);
             }
             self.ui = Some(ui);
@@ -520,14 +521,17 @@ impl Controller {
             return;
         };
         self.made_poll.stop();
-        CREATING.with(|creating| creating.set(false));
+        CREATING.set(false);
         crate::win::hide(hwnd);
         crate::win::style_small(hwnd, crate::win::Small::Mark);
         self.native.adopt(hwnd);
         self.made = true;
+        let first = self.native.bounds(self.slint_window());
         log::info!(
-            "The listening mark's window {:#x} was made (extended style {:#x})",
+            "The listening mark's window {:#x} was made at {},{} (extended style {:#x})",
             hwnd.0,
+            first.x,
+            first.y,
             crate::win::ex_style(hwnd)
         );
         self.refresh();

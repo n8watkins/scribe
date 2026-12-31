@@ -698,7 +698,12 @@ impl Controller {
     /// exists; [`Controller::refresh`] runs again then.
     fn make_window(&mut self) -> Result<(), slint::PlatformError> {
         log::debug!("Making the pill's window");
-        let ui = PillWindow::new()?;
+        // Slint asks for the window's attributes as soon as the component is
+        // made, and may make the native window only after `show` returns:
+        // from here until it exists, the hook gives the pill's. Set any
+        // later, the pill flashed at the spot Windows picks for a new window.
+        CREATING.set(crate::window::on_winit());
+        let ui = PillWindow::new().inspect_err(|_| CREATING.set(false))?;
         ui.set_bars(ModelRc::from(self.bars.clone()));
         ui.on_press(|| {
             with(Controller::on_press);
@@ -725,11 +730,8 @@ impl Controller {
         // on Slint's headless platform (the tests) on Windows too.
         #[cfg(windows)]
         if crate::window::on_winit() {
-            // Slint may make the native window after `show` returns: the
-            // hook keeps giving the pill's attributes until it exists.
-            CREATING.with(|creating| creating.set(true));
             if let Err(error) = ui.show() {
-                CREATING.with(|creating| creating.set(false));
+                CREATING.set(false);
                 return Err(error);
             }
             self.ui = Some(ui);
@@ -757,15 +759,18 @@ impl Controller {
             return;
         };
         self.made_poll.stop();
-        CREATING.with(|creating| creating.set(false));
+        CREATING.set(false);
         log::debug!("The pill's window exists; hiding and styling it");
         crate::win::hide(hwnd);
         crate::win::style_small(hwnd, crate::win::Small::Pill);
         self.native.adopt(hwnd);
         self.made = true;
+        let first = self.bounds();
         log::info!(
-            "The pill's window {:#x} was made (extended style {:#x})",
+            "The pill's window {:#x} was made at {},{} (extended style {:#x})",
             hwnd.0,
+            first.x,
+            first.y,
             crate::win::ex_style(hwnd)
         );
         self.refresh();

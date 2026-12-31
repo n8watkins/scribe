@@ -115,6 +115,8 @@ public static class W {
     int n = GetMenuItemCount(m);
     for (uint i = 0; i < n; i++) {
       uint state = GetMenuState(m, i, 0x400); // MF_BYPOSITION
+      // Of an item with a submenu, the high byte is how many items that has.
+      if ((state & 0x10) != 0) state &= 0xff;
       var s = new StringBuilder(256); GetMenuStringW(m, i, s, 256, 0x400);
       RECT r; GetMenuItemRect(IntPtr.Zero, m, i, out r);
       list.Add(s.ToString().Replace("&", "") + "|" + ((state & 0x8) != 0 ? "1" : "0") + "|" + ((state & 0x800) != 0 ? "1" : "0") + "|" + r.L + "," + r.T + "," + (r.R - r.L) + "," + (r.B - r.T));
@@ -1070,16 +1072,22 @@ try {
     $said = (Shell-Log).Substring($logBefore)
     Second-Launch @("toggle")
     Wait-Until "the dictation to end" { $s = Status; $s -eq "Idle" -or $s -eq "Ready" } 120 | Out-Null
-    $ok = ($r.x -eq $script:draggedTo.x) -and $said.Contains("its saved position")
-    Check "P" "saved" "The next start puts the pill where it was dragged" (Verdict $ok) "dragged to $($script:draggedTo.x),$($script:draggedTo.y); shown at $($r.x),$($r.y) (the text layout's height differs, so the top edge may too); the log says it used the saved position: $($said.Contains('its saved position'))"
+    # Made off every screen, or it flashes where Windows puts a new window.
+    $made = [regex]::Match($said, "The pill's window \S+ was made at (\S+)").Groups[1].Value
+    $ok = ($r.x -eq $script:draggedTo.x) -and $said.Contains("its saved position") -and ($made -eq "-32000,-32000")
+    Check "P" "saved" "The next start puts the pill where it was dragged" (Verdict $ok) "dragged to $($script:draggedTo.x),$($script:draggedTo.y); made unseen at $made; shown at $($r.x),$($r.y) (the text layout's height differs, so the top edge may too); the log says it used the saved position: $($said.Contains('its saved position'))"
   }
   Try-Check "L" "saved" "The next start puts the mark where it was dragged" {
     if (-not $script:markAt) { Check "L" "saved" "The next start puts the mark where it was dragged" "not-run" "the drag check did not finish"; return }
     if ($script:proc.HasExited) { Start-Shell @("--minimized") }
+    $logBefore = (Shell-Log).Length
     Show-Listening "paused"
-    Wait-Until "the mark" { Mark-Shown } 15 | Out-Null
+    # "Is placed" is the last word of the making of the window.
+    Wait-Until "the mark" { (Shell-Log).Substring($logBefore).Contains("The listening mark is placed at") -and (Mark-Shown) } 15 | Out-Null
     $r = Mark-Rect
-    Check "L" "saved" "The next start puts the mark where it was dragged" (Verdict ($r.x -eq $script:markAt.x -and $r.y -eq $script:markAt.y -and $r.w -eq 32)) "dragged to $($script:markAt.x),$($script:markAt.y); shown at $($r.x),$($r.y) ($($r.w)x$($r.h))"
+    # Made off every screen, or it flashes where Windows puts a new window.
+    $made = [regex]::Match((Shell-Log).Substring($logBefore), "The listening mark's window \S+ was made at (\S+)").Groups[1].Value
+    Check "L" "saved" "The next start puts the mark where it was dragged" (Verdict ($r.x -eq $script:markAt.x -and $r.y -eq $script:markAt.y -and $r.w -eq 32 -and $made -eq "-32000,-32000")) "dragged to $($script:markAt.x),$($script:markAt.y); made unseen at $made; shown at $($r.x),$($r.y) ($($r.w)x$($r.h))"
   }
   if (-not $script:proc.HasExited) {
     try { Invoke-TrayItem "Quit"; [void]$script:proc.WaitForExit(30000) } catch { Note "the second run was not quit from its menu: $($_.Exception.Message)" }
