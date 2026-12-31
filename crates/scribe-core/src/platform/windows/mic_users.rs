@@ -27,7 +27,10 @@ use scribe_ambient::{audio::Time, MicrophoneUser};
 use windows::{
     core::{Owned, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{ERROR_SUCCESS, HANDLE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0},
+        Foundation::{
+            APPMODEL_ERROR_NO_PACKAGE, ERROR_NO_MORE_FILES, HANDLE, WAIT_EVENT, WAIT_FAILED,
+            WAIT_OBJECT_0,
+        },
         Storage::Packaging::Appx::GetPackageFamilyName,
         System::{
             Diagnostics::ToolHelp::{
@@ -49,7 +52,11 @@ use windows_registry::{Key, CURRENT_USER};
 
 use super::{file_description, mic_state::CONSENT_STORE};
 use crate::{
-    ambient::calls::{is_packaged, somebody, Entry, Microphones, OpenEntries, TellUsers},
+    ambient::calls::{
+        is_packaged,
+        process::{is_file_of, Listed},
+        somebody, Entry, Microphones, OpenEntries, TellUsers,
+    },
     process_info,
 };
 
@@ -112,8 +119,8 @@ impl Microphones for TheseMicrophones {
     fn friendly_name(&self, app: &str) -> Option<String> {
         let program = if is_packaged(app) {
             let mut processes = processes()?.into_iter();
-            let (pid, _) = processes.find(|(pid, _)| is_of_package(*pid, app))?;
-            process_info::identity(pid)?.exe
+            let found = processes.find(|one| is_of_package(one.pid, app))?;
+            process_info::identity(found.pid)?.exe
         } else {
             app.replace('#', "\\").into()
         };
@@ -258,7 +265,7 @@ fn no_list(error: impl Display) -> String {
 }
 
 /// A program's path as the list has it, to compare.
-fn in_the_list(path: &str) -> String {
+pub(super) fn in_the_list(path: &str) -> String {
     path.replace('\\', "#").to_lowercase()
 }
 
@@ -294,19 +301,18 @@ fn running_since(entry: &Entry) -> Option<u64> {
     let Some(processes) = processes() else {
         return Some(0);
     };
-    let app = entry.app.to_lowercase();
-    let is_of_app = |(pid, file): &(u32, String)| match entry.is_packaged() {
-        true => is_of_package(*pid, &entry.app),
+    let is_of_app = |one: &Listed| match entry.is_packaged() {
+        true => is_of_package(one.pid, &entry.app),
         // By its file alone: a path can be written in more than one way.
-        false => app.ends_with(&format!("#{}", in_the_list(file))),
+        false => is_file_of(&entry.app, &one.file),
     };
     let own = processes.into_iter().filter(is_of_app);
-    own.map(|(pid, _)| process_info::identity(pid).map_or(0, |own| own.start_time))
+    own.map(|one| process_info::identity(one.pid).map_or(0, |own| own.start_time))
         .min()
 }
 
-/// Every process with the name of its file.
-fn processes() -> Option<Vec<(u32, String)>> {
+/// Every process, or `None`: a list that ends early could leave one out.
+pub(super) fn processes() -> Option<Vec<Listed>> {
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
@@ -316,32 +322,49 @@ fn processes() -> Option<Vec<(u32, String)>> {
     // snapshot is closed at the end.
     unsafe {
         let snapshot = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
-        let mut more = Process32FirstW(*snapshot, &mut entry).is_ok();
-        while more {
+        let mut next = Process32FirstW(*snapshot, &mut entry);
+        while next.is_ok() {
             let length = entry.szExeFile.iter().position(|unit| *unit == 0);
             let name = &entry.szExeFile[..length.unwrap_or(entry.szExeFile.len())];
-            processes.push((entry.th32ProcessID, String::from_utf16_lossy(name)));
-            more = Process32NextW(*snapshot, &mut entry).is_ok();
+            processes.push(Listed {
+                pid: entry.th32ProcessID,
+                parent: entry.th32ParentProcessID,
+                file: String::from_utf16_lossy(name),
+                has_threads: entry.cntThreads > 0,
+            });
+            next = Process32NextW(*snapshot, &mut entry);
         }
+        let end = next.err().map(|error| error.code());
+        (end == Some(ERROR_NO_MORE_FILES.to_hresult())).then_some(processes)
     }
-    Some(processes)
 }
 
 fn is_of_package(pid: u32, family: &str) -> bool {
+    // SAFETY: a new handle, which is closed at the end.
+    let process = unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        Owned::new(process)
+    };
+    let own = package_family(*process).ok().flatten();
+    own.is_some_and(|own| own.eq_ignore_ascii_case(family))
+}
+
+/// The package a process is of, as the list names it. `None` for a program.
+pub(super) fn package_family(process: HANDLE) -> windows::core::Result<Option<String>> {
     // A family name has at most 64 characters.
     let mut name = [0u16; 128];
     let mut length = name.len() as u32;
     // SAFETY: Windows writes no more than `length`, and says how much with the
-    // 0 at the end; the process is closed again.
-    let answer = unsafe {
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return false;
-        };
-        let process = Owned::new(process);
-        GetPackageFamilyName(*process, &mut length, PWSTR(name.as_mut_ptr()))
-    };
+    // 0 at the end.
+    let answer = unsafe { GetPackageFamilyName(process, &mut length, PWSTR(name.as_mut_ptr())) };
+    if answer == APPMODEL_ERROR_NO_PACKAGE {
+        return Ok(None);
+    }
+    answer.ok()?;
     let name = &name[..(length as usize).saturating_sub(1).min(name.len())];
-    answer == ERROR_SUCCESS && String::from_utf16_lossy(name).eq_ignore_ascii_case(family)
+    Ok(Some(String::from_utf16_lossy(name)))
 }
 
 /// Lets one waiting thread go on, and is then unset again.

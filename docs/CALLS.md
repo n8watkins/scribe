@@ -4,8 +4,8 @@ How Scribe records a video call: what the other people say, and what you say, as
 This page is the design, and it says which part is built.
 The plan it belongs to is in [`ROADMAP.md`](ROADMAP.md), under "PC calls and speaker labels" and "Calls".
 
-**Built so far:** the sound, in `crates/scribe-ambient-audio`, storing it, in `crates/scribe-ambient-store`, and the engine that starts, runs and ends a call, in `crates/scribe-ambient`.
-**Not built:** what Scribe itself has to supply (`crates/scribe-core`), the third button of the question, the pages and the tray.
+**Built so far:** the sound, in `crates/scribe-ambient-audio`, storing it, in `crates/scribe-ambient-store`, the engine that starts, runs and ends a call, in `crates/scribe-ambient`, and finding the call app's process, in `crates/scribe-core`.
+**Not built:** the rest of what Scribe itself has to supply, the third button of the question, the pages and the tray.
 The engine refuses to record until Scribe says that it can (`App::records_calls`), and Scribe doesn't.
 So no user can start a call recording yet.
 
@@ -49,6 +49,37 @@ That includes music, other apps and notification sounds, so it is more than the 
 **A call in a browser** (Meet, or Discord in a tab) is played by one of the browser's helper programs.
 Windows can only be asked for the whole browser, so sound from other tabs and windows of that browser is recorded too.
 The question has to say so when the call app is a browser: "Other tabs that play sound are recorded too."
+
+**Which process it is.**
+The list of who has the microphone names an app by its path, or by its package when it comes from the Store.
+Such an app is many processes with one name.
+`ambient/calls/process.rs` in `scribe-core` picks the first one, which all its others come from, and `platform/windows/call_app.rs` asks Windows.
+
+- A parent that has ended may have left its number to another process.
+  One that started later than its child is not its parent.
+- When the first process ends and others go on, the oldest that is left counts as the first.
+  Sound of another part of the app is not captured then.
+- Two copies of one app have the same name in the list.
+  Windows says which processes have a microphone open right now (its audio sessions), so the copy with the microphone is taken.
+  Muted in an app that lets go, it stays with the copy it had.
+  When Windows doesn't say, it is the oldest copy, which can be the wrong one.
+- An app that starts again during the call is found as its new process.
+  When Scribe looks in the moment between, the app has closed, and that ends the call.
+- An app that updates itself into another folder, as Discord does, is another app in the list and is asked about again.
+- Scribe can look at most apps that run as administrator, but not at all of them.
+  One it can't look at is `Unknown`.
+  So is a call in such a copy when Scribe could look at another copy.
+
+**When it has closed.**
+`Closed` ends the call, so Scribe says it only of an app it has seen running, and only when none of its processes is left.
+It is `Unknown`, and the microphone decides, when:
+
+- a process with the app's file name can't be looked at, or ended while Scribe looked,
+- a program with the same file name runs from another folder, because that can be the same path written in another way,
+- Scribe never saw the app running.
+
+It reads names, paths and start times of processes, and no window titles or command lines.
+Nothing of it is in the log.
 
 **Not captured:** protected sound (films and music with copy protection), and programs that take an output device for themselves alone.
 
@@ -153,7 +184,7 @@ Only Stop and "Pause for this call" are about the call itself, so they count fro
 | A headset with a microphone is plugged in | When the default microphone changes, the engine closes Me and opens it again with the new one, as it does for always-on listening. Them goes on |
 | The PC is locked | Both sides stop, the phrase being spoken is finished, and the call ends. After unlocking it is asked about again |
 | The PC sleeps | Both sides close. After waking there is a gap, and the call goes on if the app still has the microphone |
-| The call app closes | Them ends with "the call app has closed", in the fallback too. The engine ends the call. When Windows doesn't let Scribe watch the app (it runs as administrator), only the microphone rule above ends it |
+| The call app closes | Them ends with "the call app has closed", in the fallback too. The engine ends the call. When Scribe can't be sure (Windows doesn't let it look at the app, for one), only the microphone rule above ends it |
 | Less than 1 GB is free | The call ends with the reason, and what was recorded stays |
 | A file can't be written | That side has a gap and is tried again. The other side goes on |
 | Scribe crashes | At the next start `recover_calls` finishes the open files of both sides and ends the call. At most about a second is lost. Recording doesn't start again without a new yes |
@@ -264,7 +295,7 @@ Each of these has a harmless default, so nothing has to be changed before it is 
 | What | What it has to do | Until then |
 | --- | --- | --- |
 | `App::records_calls` | Say yes once the question, the red dot and the pages exist. It is asked at every yes and once a second during a call, so a switch in the settings works at once | No: the third answer is refused |
-| `App::call_app` | The process id of the call app: of the running processes of that app, the one whose parent is not the same app. `mic_users.rs` names an app by its path or package, not by its process. `Closed` only when it is sure that none runs, since that ends the call. It is asked again at every try, because an app can restart | `Unknown`: Them can't be captured and says so, and the call doesn't end by it |
+| `App::call_app` | **Built**, see [Them](#them): the process id of the call app, asked again at every try, because an app can restart | On another system than Windows it is `Unknown`: Them can't be captured and says so, and the call doesn't end by it |
 | `App::call_sound` | Nothing on Windows. It is there for tests | The engine makes a `CallSound` from the process id |
 | `App::microphone` | Give the microphone that is right now, also for a call's Me | Works as it is |
 | `Engine::microphone_users`, `set_away`, `sleep`, `wake`, `device_changed` | Keep telling the engine as today | Works as it is |
@@ -331,6 +362,10 @@ One test reads the bytes of every file after calls were deleted, and one cuts an
 
 `tests/running.rs` records a call with the real threads.
 None of them has a real call app, microphone or Windows in it.
+
+Which process an app is, is tested in `scribe-core` with made-up lists of processes, and on GitHub's Windows machines with real ones: a program of the test's own that starts others, ends, starts again and runs twice.
+**No real call app was tried**: no browser, Discord, Zoom, Teams or app from the Store, and no app that runs as administrator.
+Nor was it tried with a real microphone which of two copies has it.
 
 ## Measured
 

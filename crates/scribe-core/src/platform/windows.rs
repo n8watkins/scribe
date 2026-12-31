@@ -1,6 +1,7 @@
 //! Windows implementation of the platform layer: Win32 foreground-window
 //! identity and focus, SendInput keystrokes, and the raw clipboard.
 
+mod call_app;
 mod clipboard_loan;
 mod file_description;
 mod foreground;

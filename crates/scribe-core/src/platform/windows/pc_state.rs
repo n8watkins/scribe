@@ -11,7 +11,7 @@ use std::{
     cell::OnceCell,
     ffi::c_void,
     mem::size_of,
-    sync::{mpsc, Once},
+    sync::{mpsc, Mutex, Once, PoisonError},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -56,6 +56,9 @@ use windows::{
     },
 };
 
+use scribe_ambient::CallApp;
+
+use super::call_app::CallApps;
 use crate::ambient::pc::{Pc, PcEvent, Tell};
 
 const CLASS: PCWSTR = w!("ScribePcState");
@@ -74,7 +77,10 @@ thread_local! {
 }
 
 /// The PC this program runs on.
-pub(crate) struct ThisPc;
+#[derive(Default)]
+pub(crate) struct ThisPc {
+    call_apps: Mutex<CallApps>,
+}
 
 impl Pc for ThisPc {
     fn is_locked(&self) -> bool {
@@ -87,6 +93,14 @@ impl Pc for ThisPc {
 
     fn watch(&self, tell: Tell) -> Result<Box<dyn Send>, String> {
         Ok(Box::new(Watch::start(tell)?))
+    }
+
+    fn call_app(&self, app: &str) -> CallApp {
+        let mut apps = self
+            .call_apps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        apps.call_app(app)
     }
 }
 
@@ -552,7 +566,7 @@ mod tests {
         assert!(first <= runs_for(), "{first:?}");
         let from = Instant::now();
         thread::sleep(Duration::from_millis(300));
-        let second = ThisPc.last_input().expect("Windows can say");
+        let second = ThisPc::default().last_input().expect("Windows can say");
         // Both of Windows' clocks tick every 16 ms at the slowest.
         let most = first + from.elapsed() + Duration::from_millis(50);
         assert!(second <= most, "{first:?}, then {second:?}");
