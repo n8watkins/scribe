@@ -121,9 +121,12 @@ impl FixtureHotkeys {
         lock(&self.state).local_ai = on;
     }
 
-    /// All-day listening set up registers its two keys too.
+    /// All-day listening set up registers its two keys too, at once.
     pub fn set_listening(&self, set_up: bool) {
-        lock(&self.state).settings.listening_set_up = set_up;
+        let mut state = lock(&self.state);
+        state.settings.listening_set_up = set_up;
+        let hotkeys = state.hotkeys.clone();
+        Self::register(&mut state, &hotkeys);
     }
 
     /// `shortcut` (as stored, `Ctrl+Alt+K`) can be registered again.
