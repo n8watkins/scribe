@@ -14,7 +14,7 @@ use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, HotKeyState};
 use scribe_ambient::{
     audio::{Input, InputError, OpenInput, Scorer, Sink, Time, WINDOW},
     store::{AmbientStore, SavedAs, Timeline},
-    App, MicrophoneUser, NoText, Phrase, Said, Speech, Stop, Turned,
+    App, CallApp, MicrophoneUser, NoText, Phrase, Said, Speech, Stop, Turned,
 };
 
 mod copies;
@@ -128,6 +128,13 @@ impl Pc for RoomPc {
         self.0.watched.fetch_add(1, Ordering::SeqCst);
         *lock(&self.0.watching) = Some(tell);
         Ok(Box::new(Unwatch(Arc::clone(&self.0))))
+    }
+
+    fn call_app(&self, app: &str) -> CallApp {
+        match app {
+            "talk" => CallApp::Running(7),
+            _ => CallApp::Unknown,
+        }
     }
 }
 
@@ -622,6 +629,17 @@ fn scribe(bench: &Bench) -> Scribe {
         pc: devices.pc,
         keep: Arc::new(Mutex::new(app::keep(&AppSettings::default()))),
     }
+}
+
+/// The process of a call's app can be found. Calls can't be recorded yet.
+#[test]
+fn the_pc_says_which_process_a_call_app_is() {
+    let bench = Bench::new();
+    let scribe = scribe(&bench);
+    assert_eq!(scribe.call_app("talk"), CallApp::Running(7));
+    assert_eq!(scribe.call_app("other"), CallApp::Unknown);
+    assert!(!scribe.records_calls());
+    bench.core().shutdown();
 }
 
 /// After a crash nothing is left of the session but its name, and that finds

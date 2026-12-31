@@ -23,7 +23,7 @@ use std::{
 };
 
 use crossbeam_channel::unbounded;
-use scribe_ambient::{Away, Running};
+use scribe_ambient::{Away, CallApp, Running};
 
 use super::lock;
 
@@ -56,6 +56,12 @@ pub(crate) trait Pc: Send + Sync {
     /// Tells what happens until the answer is dropped, and first whether the
     /// PC is locked. It lets go of `tell` then.
     fn watch(&self, tell: Tell) -> Result<Box<dyn Send>, String>;
+
+    /// Which process the app of a call is. `app` is a name of
+    /// [`super::calls::Microphones`]. It must not wait for anything.
+    fn call_app(&self, _app: &str) -> CallApp {
+        CallApp::Unknown
+    }
 }
 
 /// macOS and Linux, which have no all-day listening.
