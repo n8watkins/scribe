@@ -1,7 +1,6 @@
 //! The Timeline page (`docs/ROADMAP.md`, "Always-on listening"): what was
 //! said, one day at a time and the morning first, with how listening is doing
-//! above it. Hidden from users until the other pages of all-day listening
-//! exist (`nav::unfinished`).
+//! above it. Before the setup it says what it is for, and offers that.
 //!
 //! - `engine`: what the page asks of all-day listening, the trait and the
 //!   real one.

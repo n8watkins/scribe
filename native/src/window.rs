@@ -568,9 +568,6 @@ pub struct MainWindow {
 struct Inner {
     window: RefCell<Option<ScribeWindow>>,
     dev: bool,
-    /// The sidebar also has the pages still being built
-    /// ([`MainWindow::show_unfinished_pages`]).
-    unfinished_pages: Cell<bool>,
     page: Cell<Page>,
     landed_on: RefCell<String>,
     hits: RefCell<Vec<&'static Entry>>,
@@ -783,7 +780,6 @@ impl MainWindow {
         let inner = Rc::new(Inner {
             window: RefCell::new(None),
             dev,
-            unfinished_pages: Cell::new(false),
             page: Cell::new(Page::Home),
             landed_on: RefCell::default(),
             hits: RefCell::default(),
@@ -1104,13 +1100,6 @@ impl MainWindow {
             );
         }
         Self { inner }
-    }
-
-    /// The sidebar also has the pages still being built, from the window's
-    /// next opening on: a test copy started with `--unfinished-pages`
-    /// (`ThisCopy::unfinished_pages`). Without this call nothing opens one.
-    pub fn show_unfinished_pages(&self) {
-        self.inner.unfinished_pages.set(true);
     }
 
     /// The window as the host reaches it from any thread.
@@ -1519,11 +1508,9 @@ impl MainWindow {
 
     /// Opens the Timeline with the question "Delete the last 10 minutes?",
     /// counted back from `asked`: for the key and the tray
-    /// (`scribe_core::ambient::pages::DELETE_LAST_ROUTE`). While users have
-    /// no Timeline (`nav::unfinished`) it does nothing and says so with
-    /// false.
-    pub fn ask_delete_last_minutes(&self, asked: chrono::DateTime<chrono::Utc>) -> bool {
-        self.inner.ask_delete_last_minutes(asked)
+    /// (`scribe_core::ambient::pages::DELETE_LAST_ROUTE`).
+    pub fn ask_delete_last_minutes(&self, asked: chrono::DateTime<chrono::Utc>) {
+        self.inner.ask_delete_last_minutes(asked);
     }
 
     /// Opens the window in front, with the focus, where `way` leads: what the
@@ -1596,20 +1583,14 @@ impl Inner {
         }
     }
 
-    /// The sidebar's groups in this copy.
+    /// The sidebar's groups.
     fn groups(&self) -> ModelRc<NavGroup> {
-        let developer = self.look.borrow().developer;
-        nav_model(if self.unfinished_pages.get() {
-            nav::groups_with_unfinished(developer)
-        } else {
-            nav::groups(developer)
-        })
+        nav_model(nav::groups(self.look.borrow().developer))
     }
 
-    /// Whether this copy's sidebar has `page`; no other page opens.
+    /// Whether the sidebar has `page`; no other page opens.
     fn in_sidebar(&self, page: Page) -> bool {
         nav::shown(page, self.look.borrow().developer)
-            || (self.unfinished_pages.get() && nav::unfinished(page))
     }
 
     fn set_look(&self, look: Look) {
@@ -2358,18 +2339,10 @@ impl Inner {
         Ok(())
     }
 
-    fn ask_delete_last_minutes(&self, asked: chrono::DateTime<chrono::Utc>) -> bool {
-        if !self.in_sidebar(Page::Timeline) {
-            log::warn!("There is no Timeline page yet to ask about the last minutes");
-            return false;
-        }
+    fn ask_delete_last_minutes(&self, asked: chrono::DateTime<chrono::Utc>) {
         self.navigate(Page::Timeline);
-        match self.timeline() {
-            Some(timeline) => {
-                timeline.ask_last_minutes(asked);
-                true
-            }
-            None => false,
+        if let Some(timeline) = self.timeline() {
+            timeline.ask_last_minutes(asked);
         }
     }
 
@@ -3037,12 +3010,7 @@ impl Inner {
     }
 
     fn search(&self, query: &str) {
-        let developer = self.look.borrow().developer;
-        let hits = if self.unfinished_pages.get() {
-            settings_search::search_with_unfinished(query, developer)
-        } else {
-            settings_search::search(query, developer)
-        };
+        let hits = settings_search::search(query, self.look.borrow().developer);
         if let Some(ui) = self.window.borrow().as_ref() {
             let model: Vec<SearchHit> = hits
                 .iter()

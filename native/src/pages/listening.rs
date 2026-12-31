@@ -1,6 +1,5 @@
 //! The Listening page: the settings of all-day listening and its first-time
-//! setup (`docs/ROADMAP.md`, "Always-on listening"). Hidden from users until
-//! every page of all-day listening exists (`nav::unfinished`).
+//! setup (`docs/ROADMAP.md`, "Always-on listening").
 //!
 //! - `engine`: what the page asks of the engine, the trait and the real one.
 //! - `model`: what the page and the setup show, with no toolkit in it.

@@ -71,6 +71,12 @@ pub const INDEX: &[Entry] = &[
         "history transcripts search notes archive combine",
     ),
     t(
+        "What was heard all day",
+        Timeline,
+        "Search all days",
+        "timeline listening always on room talk conversations said pause",
+    ),
+    t(
         "Stats",
         Stats,
         "Words by day",
@@ -218,22 +224,24 @@ pub const INDEX: &[Entry] = &[
     e(
         "Sound when the microphone opens",
         Listening,
-        "listening beep chime tone mute",
+        "listening beep chime tone",
     ),
-    e(
-        "Save audio",
+    t(
+        "Save audio while listening",
         Listening,
-        "listening recordings sound disk space keep",
+        "Save audio",
+        "recordings sound disk space keep",
     ),
     e(
         "Keep text and audio",
         Listening,
-        "listening retention forever 30 days timeline",
+        "listening forever 30 days timeline",
     ),
-    e(
-        "When I delete in History",
+    t(
+        "Delete the other copy too",
         Listening,
-        "listening timeline copy too also ask never always",
+        "When I delete in History",
+        "when i in history listening timeline also ask never always",
     ),
     t(
         "Delete all listening data",
@@ -312,6 +320,17 @@ pub const INDEX: &[Entry] = &[
         Hotkeys,
         "Transform selection",
         "rewrite ai shortcut",
+    ),
+    t(
+        "All-day listening hotkey",
+        Hotkeys,
+        "All-day listening",
+        "listen on off pause shortcut",
+    ),
+    e(
+        "Delete the last 10 minutes",
+        Hotkeys,
+        "listening erase timeline ten hotkey shortcut",
     ),
     e(
         "Use local AI",
@@ -533,20 +552,7 @@ const FILLER: &[&str] = &[
 /// on a page the sidebar does not show are left out, so a result always
 /// lands somewhere (today's index has none on the Developer page).
 pub fn search(query: &str, developer: bool) -> Vec<&'static Entry> {
-    search_on(query, |page| crate::nav::shown(page, developer))
-}
-
-/// The same in a test copy with `--unfinished-pages`, which also finds the
-/// settings on the pages still being built.
-pub fn search_with_unfinished(query: &str, developer: bool) -> Vec<&'static Entry> {
-    search_on(query, |page| {
-        crate::nav::shown_with_unfinished(page, developer)
-    })
-}
-
-/// The search among the settings of the pages that `shown` has.
-fn search_on(query: &str, shown: impl Fn(Page) -> bool) -> Vec<&'static Entry> {
-    let hits = search_exactly(query, &shown);
+    let hits = search_exactly(query, developer);
     if !hits.is_empty() {
         return hits;
     }
@@ -559,15 +565,15 @@ fn search_on(query: &str, shown: impl Fn(Page) -> bool) -> Vec<&'static Entry> {
     if named.len() == all.len() {
         return hits;
     }
-    search_exactly(&named.join(" "), &shown)
+    search_exactly(&named.join(" "), developer)
 }
 
 /// The settings that match every word of `query`.
-fn search_exactly(query: &str, shown: &impl Fn(Page) -> bool) -> Vec<&'static Entry> {
+fn search_exactly(query: &str, developer: bool) -> Vec<&'static Entry> {
     let mut hits: Vec<(u32, usize, &'static Entry)> = INDEX
         .iter()
         .enumerate()
-        .filter(|(_, entry)| shown(entry.page))
+        .filter(|(_, entry)| crate::nav::shown(entry.page, developer))
         .map(|(position, entry)| (score(entry, query), position, entry))
         .filter(|(score, _, _)| *score > 0)
         .collect();
@@ -675,7 +681,6 @@ mod tests {
 
     /// Every setting is found by typing its name, on the page that has it.
     /// The Developer page's rows are left out: it is for working on Scribe.
-    /// So are an unfinished page's, until users see the page.
     #[test]
     fn every_setting_is_found_by_its_name() {
         let mut count = 0;
@@ -703,50 +708,34 @@ mod tests {
         assert!(count >= 40, "only {count} settings were read");
     }
 
-    /// No search leads to a page still being built, whatever is typed.
+    /// What people type for all-day listening leads to it, and nobody who
+    /// looks for another setting by its name gets to listening first.
     #[test]
-    fn an_unfinished_page_is_never_found() {
-        let queries = INDEX.iter().map(|entry| entry.label);
-        for query in queries.chain(["timeline", "listening", "what was said", "gap"]) {
-            for developer in [false, true] {
-                assert!(
-                    !search(query, developer)
-                        .iter()
-                        .any(|entry| crate::nav::unfinished(entry.page)),
-                    "{query:?}"
-                );
-            }
-        }
-    }
-
-    /// A test copy with the unfinished pages finds each setting of Listening
-    /// by its name, and everything a user finds as well.
-    #[test]
-    fn a_test_copy_finds_the_settings_of_listening() {
-        let names = setting_names(Listening);
-        assert!(names.len() >= 10, "only {names:?} were read");
-        for name in names {
-            assert!(
-                search_with_unfinished(&name, false)
-                    .iter()
-                    .any(|entry| entry.page == Listening),
-                "{name:?}"
-            );
-        }
+    fn listening_is_found_and_takes_no_other_search() {
         for (query, wanted) in [
             ("listen", "Listen all day"),
+            ("always on", "What was heard all day"),
+            ("timeline", "What was heard all day"),
             ("listening microphone", "Microphone for listening"),
             ("delete listening", "Delete all listening data"),
+            ("listening hotkey", "All-day listening hotkey"),
+            ("last 10 minutes", "Delete the last 10 minutes"),
         ] {
-            let hits = search_with_unfinished(query, false);
-            assert_eq!(
-                hits.first().map(|entry| entry.label),
-                Some(wanted),
-                "{query:?}"
-            );
+            assert_eq!(labels(query).first(), Some(&wanted), "{query:?}");
         }
-        let launch = search_with_unfinished("launch at startup", false);
-        assert_eq!(launch[0].label, "Launch at startup");
+        assert_eq!(search("listening", false)[0].page, Listening);
+        let of_listening = |entry: &Entry| {
+            matches!(entry.page, Timeline | Listening)
+                || ["All-day listening hotkey", "Delete the last 10 minutes"].contains(&entry.label)
+        };
+        for entry in INDEX.iter().filter(|entry| !of_listening(entry)) {
+            for name in [entry.label, entry.target()] {
+                let Some(first) = search(name, false).into_iter().next() else {
+                    continue;
+                };
+                assert!(!of_listening(first), "{name:?} leads to {:?}", first.label);
+            }
+        }
     }
 
     /// The Assistants page is found by its name and by the names of what

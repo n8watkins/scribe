@@ -1,13 +1,11 @@
-//! The pages still being built (`nav::unfinished`: Timeline and Listening)
-//! in the main window on Slint's headless platform. A normal Scribe has no
-//! way to them: no sidebar entry, no search result, no navigation and no
-//! proof request, with developer settings on or off. A test copy started
-//! with `--unfinished-pages` has their entries, Timeline under Use after
-//! History and Listening under Dictation setup after Microphone, each page
-//! under its title, and Listening's settings in the search. Which copy may
-//! show them is tested in `src/this_copy.rs`, and that `main` asks there in
-//! `tests/start_and_exit.rs`. One test, so the testing backend is set up
-//! once.
+//! The two pages of all-day listening in the main window before anybody set it
+//! up, on Slint's headless platform: Timeline stands under Use after History
+//! and Listening under Dictation setup after Microphone, each opens every way
+//! a page opens, and the settings search finds them. Everything else in the
+//! sidebar is where it was, and nothing is on. That no microphone, thread,
+//! folder or key comes from it either is tested in
+//! `crates/scribe-core/tests/listening_off.rs` and `tests/startup.rs`. One
+//! test, so the testing backend is set up once.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -26,8 +24,8 @@ use slint::{ComponentHandle, Model};
 
 type Ui = scribe_native::ui::ScribeWindow;
 
-/// The pages still being built, with their icons.
-const UNFINISHED: [(Page, IconName, PageKind); 2] = [
+/// The pages of all-day listening, with their icons.
+const PAGES: [(Page, IconName, PageKind); 2] = [
     (Page::Timeline, IconName::Timeline, PageKind::Timeline),
     (Page::Listening, IconName::Clock, PageKind::Listening),
 ];
@@ -90,77 +88,15 @@ fn settings(developer: bool) -> AppSettings {
 }
 
 #[test]
-fn only_a_test_copy_that_asks_shows_an_unfinished_page() {
+fn before_the_setup_two_pages_are_new_and_nothing_is_on() {
     i_slint_backend_testing::init_no_event_loop();
     let folder = tempfile::tempdir().unwrap();
-
-    // ---- a normal Scribe: no way in ----
-    let main = MainWindow::new(
-        true,
-        Arc::new(ShellState::new()),
-        Some(folder.path().into()),
-    );
-    // Asked for before the window opens, as a route would.
-    for (page, ..) in UNFINISHED {
-        main.navigate(page);
-        assert_eq!(main.page(), Page::Home);
-    }
+    let state = Arc::new(ShellState::new());
+    let main = MainWindow::new(true, state.clone(), Some(folder.path().into()));
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
     slint::platform::update_timers_and_animations();
-    for developer in [false, true] {
-        main.apply_settings(&settings(developer));
-        assert_eq!(entry(&ui, "Developer").is_some(), developer);
-        assert_eq!(
-            entries_under(&ui, "USE"),
-            ["Home", "History", "Stats", "Transcribe a file"]
-        );
-        assert_eq!(
-            entries_under(&ui, "DICTATION SETUP"),
-            [
-                "Dictation",
-                "Words",
-                "Microphone",
-                "Models & language",
-                "Hotkeys"
-            ]
-        );
-        for (page, ..) in UNFINISHED {
-            let name = page.label();
-            assert!(entry(&ui, name).is_none(), "{name}");
-            main.navigate(page);
-            assert_eq!(main.page(), Page::Home, "{name}, developer {developer}");
-            request(folder.path(), &format!("page {name}"));
-            assert_eq!(main.page(), Page::Home, "{name}, developer {developer}");
-            assert_eq!(ui.get_page_title(), "Home");
-            for query in ["timeline", "listening", "listen all day", "pause"] {
-                assert!(
-                    !found(&ui, query).iter().any(|page| page == name),
-                    "{query}"
-                );
-            }
-        }
-    }
-    // The search itself works, and so does the request: a finished page is
-    // found and opens.
-    let hits = found(&ui, "tray");
-    assert_eq!(hits.first().map(String::as_str), Some("General"));
-    request(folder.path(), "page About");
-    assert_eq!(main.page(), Page::About);
-    main.close();
-    drop(ui);
-
-    // ---- a test copy with `--unfinished-pages` ----
-    let folder = tempfile::tempdir().unwrap();
-    let main = MainWindow::new(
-        true,
-        Arc::new(ShellState::new()),
-        Some(folder.path().into()),
-    );
-    main.show_unfinished_pages();
-    main.open_without_focus().unwrap();
-    let ui = main.window().unwrap();
-    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_page_title(), "Home", "Scribe opens where it did");
     assert_eq!(
         entries_under(&ui, "USE"),
         ["Home", "History", "Timeline", "Stats", "Transcribe a file"]
@@ -178,9 +114,15 @@ fn only_a_test_copy_that_asks_shows_an_unfinished_page() {
     );
     // Before an entry has the focus: it is made anew, and the focus lost,
     // when the Developer page comes or goes below.
-    let hits = found(&ui, "listen all day");
-    assert_eq!(hits.first().map(String::as_str), Some("Listening"));
-    for (page, icon, kind) in UNFINISHED {
+    for (query, page) in [
+        ("listen all day", "Listening"),
+        ("timeline", "Timeline"),
+        ("tray", "General"),
+    ] {
+        let hits = found(&ui, query);
+        assert_eq!(hits.first().map(String::as_str), Some(page), "{query}");
+    }
+    for (page, icon, kind) in PAGES {
         let name = page.label();
         let drawn = ui
             .get_groups()
@@ -207,5 +149,7 @@ fn only_a_test_copy_that_asks_shows_an_unfinished_page() {
         request(folder.path(), &format!("page {name}"));
         assert_eq!(main.page(), page);
     }
+    // Nothing for the tray icon, its menu, the mark or the card to show.
+    assert!(state.view().listening.is_none());
     main.close();
 }

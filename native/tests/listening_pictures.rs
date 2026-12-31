@@ -345,7 +345,6 @@ fn open_scene(
         .or_else(|| name.strip_suffix("-narrow"))
         .unwrap_or(name);
     let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-    main.show_unfinished_pages();
     let engine = Arc::new(FixtureListening::new(None));
     let scene = match name {
         "waits" | "unplugged" => name,

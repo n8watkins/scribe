@@ -1,9 +1,8 @@
 //! The Listening page's real engine (`CoreListening`) on the real engine
 //! started headless in a temporary folder, as `main` starts it: the stored
 //! settings, a save of each kind read back, and what it answers before the
-//! setup. Nobody can finish the setup while the pages of all-day listening
-//! are hidden (`ambient::PAGES_EXIST`), so nothing listens here, and the room
-//! test, which would open a microphone, is not started. What the engine does
+//! setup. The setup is never finished here and the room test not started:
+//! both would open a microphone. What the engine does
 //! with the settings, the setup and the delete is tested where it is
 //! (`crates/scribe-core/src/ambient/tests/settings_page.rs`), and the page on
 //! its fixture (`tests/listening.rs`).
@@ -41,20 +40,29 @@ fn the_page_runs_on_the_real_engine() {
 
     // As they start out: everything on but listening itself.
     let first = page.settings().unwrap();
-    assert_eq!(first, ListeningSettings::default());
+    // Its key is there before the setup: it is one way to it. Only Windows
+    // tells what the user's keyboards type, so only there is it given
+    // (`hotkeys::give_new_keys`).
+    let given = ListeningSettings {
+        key: if cfg!(windows) {
+            "Ctrl+Alt+Shift+L"
+        } else {
+            ""
+        }
+        .into(),
+        ..ListeningSettings::default()
+    };
+    assert_eq!(first, given);
     assert!(!first.set_up);
     assert!(first.starts_with_scribe && first.asks_when_away);
     assert!(first.shows_mark && first.open_sound && first.saves_audio);
     assert_eq!((first.mic_id, first.keep_days), (None, None));
     assert_eq!(first.history_deletes, DeleteFromTimelineToo::Ask);
-    // Its key is given only in a Scribe that shows these pages
-    // (`hotkeys::give_new_keys`).
-    assert_eq!(first.key, "");
     assert_eq!(page.speech(), Speech::NoModel, "a new folder has none");
     assert_eq!(page.now(), Now::default());
 
     // Each setting is saved, answered as stored, and read back.
-    let mut expected = ListeningSettings::default();
+    let mut expected = given;
     for change in [
         Change::StartsWithScribe(false),
         Change::Mic(Some("a microphone that is not here".into())),
@@ -73,17 +81,15 @@ fn the_page_runs_on_the_real_engine() {
         assert_eq!(page.settings().unwrap(), expected, "{change:?}");
     }
 
-    // Without everyone's word, and in a Scribe whose pages are hidden, the
-    // setup is refused and nothing is stored; the switch has nothing to turn.
-    let setup = |everyone_agrees| Setup {
-        everyone_agrees,
+    // Without everyone's word the setup is refused and nothing is stored; the
+    // switch has nothing to turn.
+    let setup = Setup {
+        everyone_agrees: false,
         saves_audio: true,
         keep_days: Some(30),
     };
-    let refused = page.finish_setup(setup(false)).unwrap_err();
+    let refused = page.finish_setup(setup).unwrap_err();
     assert_eq!(refused.code, "listening_not_agreed");
-    let refused = page.finish_setup(setup(true)).unwrap_err();
-    assert_eq!(refused.code, "listening_not_ready");
     assert_eq!(page.turn(true).unwrap_err().code, "listening_not_open");
     assert_eq!(page.settings().unwrap(), expected);
     assert_eq!(page.now(), Now::default());

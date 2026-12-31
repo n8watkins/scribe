@@ -14,7 +14,7 @@ use scribe_core::events::CoreEvent;
 use scribe_core::settings::AppSettings;
 use scribe_native::{
     host::WindowPort,
-    nav::{Page, unfinished},
+    nav::Page,
     state::ShellState,
     update_view::{
         UpdateScreens,
@@ -120,8 +120,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
         );
     }
 
-    // ---- the sidebar: 16 pages, Developer only with developer settings,
-    // an unfinished one never (`tests/unfinished_pages.rs`) ----
+    // ---- the sidebar: 18 pages, Developer only with developer settings ----
     let entry = |label: &str| {
         ElementHandle::find_by_accessible_label(&ui, label)
             .find(|e| e.accessible_role() == Some(AccessibleRole::Tab))
@@ -129,7 +128,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     for page in Page::ALL {
         assert_eq!(
             entry(page.label()).is_some(),
-            page != Page::Developer && !unfinished(page),
+            page != Page::Developer,
             "{}",
             page.label()
         );
@@ -137,10 +136,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     assert_eq!(ui.get_page_title(), "Home");
     assert_eq!(entry("Home").unwrap().accessible_checked(), Some(true));
     // Every entry opens its page, by the accessibility tree's default action.
-    for page in Page::ALL
-        .into_iter()
-        .filter(|p| *p != Page::Developer && !unfinished(*p))
-    {
+    for page in Page::ALL.into_iter().filter(|p| *p != Page::Developer) {
         entry(page.label())
             .unwrap_or_else(|| panic!("no entry for {}", page.label()))
             .invoke_accessible_default_action();
@@ -183,7 +179,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     );
     press(&ui, Key::Tab);
     press(&ui, " ");
-    assert_eq!(ui.get_page_title(), "Stats", "Tab, Space");
+    assert_eq!(ui.get_page_title(), "Timeline", "Tab, Space");
 
     // ---- the settings search: Ctrl+K, typing, Enter ----
     ctrl_k(&ui);

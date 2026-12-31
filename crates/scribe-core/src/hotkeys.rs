@@ -220,14 +220,13 @@ const HOTKEY_ACTIONS: [HotkeyAction; 10] = [
 /// The actions of an app that listens all day or doesn't
 /// ([`Host::listens_all_day`]), in the order the Hotkeys page lists them.
 ///
-/// An app without all-day listening has no keys for it, and until the pages of
-/// all-day listening exist no app has it: the two are given no shortcut, not
-/// registered and not listed, whatever is stored.
+/// An app without all-day listening has no keys for it: the two are given no
+/// shortcut, not registered and not listed, whatever is stored. An app with it
+/// has them before it is set up too, because the key is a way to the setup.
 pub fn actions(listens_all_day: bool) -> impl Iterator<Item = HotkeyAction> {
-    let listens = listens_all_day && crate::ambient::PAGES_EXIST;
     HOTKEY_ACTIONS
         .into_iter()
-        .filter(move |action| listens || !action.is_for_listening())
+        .filter(move |action| listens_all_day || !action.is_for_listening())
 }
 
 fn actions_of(host: &dyn Host) -> impl Iterator<Item = HotkeyAction> {

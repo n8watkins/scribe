@@ -52,9 +52,8 @@ const PICKS: &[(&str, &str, &[&str])] = &[
             "CoreEvent",
         ],
     ),
-    // Whether all-day listening has its pages, and so its hotkeys, and
-    // whether it is set up.
-    ("ambient", "ambient/mod.rs", &["PAGES_EXIST", "is_set_up"]),
+    // Whether all-day listening is set up.
+    ("ambient", "ambient/mod.rs", &["is_set_up"]),
     // What it is doing, which the engine tells with an event.
     (
         "shown",

@@ -281,13 +281,6 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
             args.frame_proof.then(|| folders.root().to_path_buf()),
         ))
     };
-    // The pages still being built: only in a test copy started with
-    // `--unfinished-pages`, never in the installed one.
-    if let Screen::Main(window) = &screen
-        && copy.unfinished_pages(args)
-    {
-        window.show_unfinished_pages();
-    }
     let port: Box<dyn WindowPort> = match &screen {
         Screen::Main(window) => Box::new(window.port()),
         Screen::Proofs(proofs) => Box::new(proofs.port()),

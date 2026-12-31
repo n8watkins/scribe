@@ -106,8 +106,6 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
         &[
             "let updates_on = copy.updates(args);",
             "let self_test_run = args.self_test();",
-            "&& copy.unfinished_pages(args)",
-            "window.show_unfinished_pages();",
             "NativeHost::new(paths, flavor, state, port, copy.hotkeys(args))",
             "host.for_copy(copy)",
             "sign_in_for_this_copy(flavor, copy)",
@@ -150,9 +148,6 @@ fn the_run_ends_setup_then_opens_the_gate_then_answers() {
             "after_engine_stopped(end, pending, updates_on, &START, launch_setup)",
         ],
     );
-    // The flag alone never shows an unfinished page: which copy this is
-    // decides (`ThisCopy::unfinished_pages`).
-    assert!(!MAIN.contains("args.unfinished_pages"));
     // The setup is logged by file name only.
     assert!(
         body("launch_setup").contains("updates::launch_pending_logged(pending, LogPaths::ByKind)")

@@ -130,10 +130,6 @@ fn the_timeline_works_on_the_fixture_engine() {
         Arc::new(FixtureHistory::new(3, None)),
         Arc::new(FixturePlayer::new(None, true)),
     );
-    // Without the switch the key's question has no page to stand on.
-    assert!(!main.ask_delete_last_minutes(now()));
-    assert_eq!(main.page(), Page::Home);
-    main.show_unfinished_pages();
     // The key, with the window closed. The minutes count back from the press,
     // however long the window took: the fixture's clock is past it.
     let pressed = now() - chrono::TimeDelta::minutes(4);
@@ -457,7 +453,7 @@ fn the_timeline_works_on_the_fixture_engine() {
     assert!(since(calls).is_empty(), "{:?}", since(calls));
     // From the key, on another page.
     main.navigate(Page::Home);
-    assert!(main.ask_delete_last_minutes(now()));
+    main.ask_delete_last_minutes(now());
     pump(&main);
     assert_eq!(ui.get_page_title(), "Timeline");
     assert!(dialog(&ui, LAST));

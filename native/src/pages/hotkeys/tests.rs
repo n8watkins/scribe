@@ -300,7 +300,9 @@ fn rows_say_what_today_says() {
             "Paste last note",
             "Open Scribe",
             "Discard recording",
-            "Transform selection"
+            "Transform selection",
+            "All-day listening",
+            "Delete the last 10 minutes"
         ]
     );
     assert_eq!(rows[0].line, "Hold to record, release to transcribe");
@@ -341,7 +343,7 @@ fn rows_say_what_today_says() {
         model.status_error.as_deref(),
         Some("The status could not be read.")
     );
-    assert_eq!(model.rows().len(), 8);
+    assert_eq!(model.rows().len(), 10);
     assert!(model.rows().iter().all(|r| !r.failed));
 }
 
@@ -483,7 +485,9 @@ fn a_shortcut_can_be_cleared_and_set_again() {
     let can_clear: Vec<_> = page.model().rows().iter().map(|r| r.can_clear).collect();
     assert_eq!(
         can_clear,
-        [false, false, false, true, true, false, false, false]
+        [
+            false, false, false, true, true, false, false, false, true, true
+        ]
     );
     assert_eq!(row(&page).bind_text, "Ctrl + Alt + A");
     assert_eq!(row(&page).trigger, Some(TriggerEdge::Press));

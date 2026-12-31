@@ -386,7 +386,6 @@ fn open_scene(
     size: (u32, u32),
 ) -> (MainWindow, Rc<MinimalSoftwareWindow>) {
     let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
-    main.show_unfinished_pages();
     main.set_timeline_zone(Zone::Fixed(hours_west(8)));
     let engine = Arc::new(FixtureTimeline::showing(scene));
     let state = match name {

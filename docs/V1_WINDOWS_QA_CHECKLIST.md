@@ -105,6 +105,26 @@ Take the focus by clicking inside the test window, never by tapping Alt, and mak
 - Download, select, delete and retry a Whisper model from the Models view on a normal home connection.
 - Sleep and resume, and a long session with many dictations.
 
+### All-day listening
+
+The runners have no microphone, no game and one monitor, so a person tries these once before all-day listening ships, and again when it changes.
+Everyone in the room has to know and agree first.
+
+- Update an installed Scribe and don't set listening up: Windows shows no microphone in use, and the tray icon and its menu are as before.
+- Press `Ctrl+Alt+L` before the setup: Scribe opens on the first step, and nothing records.
+- Go through the four steps with the real microphone.
+  In the room test, speak from the farthest seat you use and read what Scribe heard.
+- With listening on, press `Ctrl+Alt+L` twice, once in another app: listening goes off and on again, the mark and the tray icon say so, and a dictation in between works as ever.
+- Press `Ctrl+Alt+Backspace` after saying something: the Timeline asks "Delete the last 10 minutes?", Cancel is chosen, and Delete removes what was said.
+- Bring up all three questions for real, and answer each once on its card and once in Scribe:
+  - the guest check, with "Pause for a guest" in the tray menu;
+  - the call question, with a call in Discord or Zoom;
+  - "Are you still here?", by leaving the PC alone.
+- For "Are you still here?", move the mouse to the card and click "Pause now": the card is still there when the pointer arrives, and listening pauses.
+- Play a real game in full screen: the mark goes, no question comes up over it, the game never loses the focus, and a question that is still open comes up afterwards.
+- With two monitors at different scaling, drag the mark from one to the other: it keeps its size, stays where it was put, and a question's card stands beside it.
+- With Narrator, go through the setup, the Timeline and a question on the Timeline: every control is named, and a change of state is said once.
+
 ## Historical V1 polish notes
 
 The items below describe the original V1 state and are retained only as historical acceptance context.

@@ -39,8 +39,8 @@ use crate::ui::{
 };
 
 /// The pages in the demo's sidebar, in the shell's order. The others are
-/// left out (`docs/WEB-DEMO.md`): Timeline and Listening (still being
-/// built, and they listen to the room), Transcribe a file (opens files),
+/// left out (`docs/WEB-DEMO.md`): Timeline and Listening (they listen to
+/// the room), Transcribe a file (opens files),
 /// Microphone (records), Local AI and GitHub backup (the network and a
 /// sign-in), Assistants (other programs on the PC), Your data (the user's
 /// files and folders), About (the release notes and diagnostics come from

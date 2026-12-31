@@ -2,9 +2,8 @@
 //! it of every dictation, and closes it.
 //!
 //! **Nothing exists until the user has set it up** ([`is_set_up`]): no
-//! engine, no folder, no thread, no microphone. No user can see its pages yet
-//! ([`PAGES_EXIST`]), so nobody can set it up, and a released build does not
-//! look at the setting.
+//! engine, no folder, no thread, no microphone. The keys are there before
+//! that, and then `Ctrl+Alt+L` only opens the setup ([`Listening::toggle`]).
 //!
 //! **What a shell does:** [`Listening::start`] once at its start, and nothing
 //! else. `Core::shutdown` closes it, a settings change reaches it by itself
@@ -72,17 +71,6 @@ use crate::{
     settings::AppSettings,
 };
 
-/// Set to true by the pull request that shows users the Timeline and Listening
-/// pages. Until then the setting alone does nothing, however it got there: a
-/// setup nobody went through must never open a microphone. The tests of this
-/// crate go through one.
-///
-/// The hotkeys of all-day listening ([`crate::hotkeys::actions`]) wait for it
-/// too: with it they are given, registered and listed on Hotkeys. (The
-/// native app's settings search then asks for entries of theirs: its test
-/// `every_setting_is_found_by_its_name` fails until they are there.)
-pub(crate) const PAGES_EXIST: bool = cfg!(test);
-
 /// How long `Core::shutdown` waits for listening to close. The shell gives
 /// the whole shutdown five seconds; what is not finished by then is put right
 /// at the next start, as after a crash.
@@ -94,7 +82,7 @@ const CLOSING_TO_DELETE: Duration = Duration::from_secs(30);
 
 /// Whether the user completed the setup of all-day listening.
 pub fn is_set_up(settings: &AppSettings) -> bool {
-    PAGES_EXIST && settings.listening_set_up
+    settings.listening_set_up
 }
 
 /// The folder all-day listening keeps to itself, with its database and audio.
@@ -474,10 +462,6 @@ impl Listening {
                 "Everyone you record has to know and agree first.",
             ));
         }
-        // Nothing is saved that a later version would take for a yes.
-        if !PAGES_EXIST {
-            return Err(not_ready());
-        }
         let patch = serde_json::json!({
             "listeningSetUp": true,
             "listeningSavesAudio": setup.saves_audio,
@@ -549,7 +533,7 @@ pub struct Setup {
 fn not_ready() -> CommandError {
     CommandError::new(
         "listening_not_ready",
-        "All-day listening doesn't work in this version of Scribe yet.",
+        "All-day listening hasn't started yet. Try again in a moment.",
     )
 }
 
@@ -584,7 +568,7 @@ fn remove(folder: &Path) -> io::Result<()> {
 /// the shell of it as of any other.
 fn the_key_did(turned: Turned, host: &dyn Host) {
     log::info!("The key of all-day listening: {turned:?}");
-    if turned == Turned::SetupFirst && PAGES_EXIST {
+    if turned == Turned::SetupFirst {
         if let Err(error) = host.open_dashboard(Some(pages::SET_UP_ROUTE)) {
             log::error!("The setup can't be opened: {}", error.message);
         }

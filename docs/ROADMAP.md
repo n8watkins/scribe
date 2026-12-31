@@ -2,7 +2,7 @@
 
 Written on December 28, 2026.
 This is a plan, not a go-ahead: start a piece only when the owner asks for it.
-Built, but not in a release yet: the recording times and hotkey counts, the note key, the assistant tools with their page, the word fix in History, Home's local day, and the first [Android app](../android/README.md), without sync.
+Built, but not in a release yet: the recording times and hotkey counts, the note key, the assistant tools with their page, the word fix in History, Home's local day, all-day listening, and the first [Android app](../android/README.md), without sync.
 [To do](#to-do) says what is left.
 
 Where to look:
@@ -225,7 +225,7 @@ History has no undo, so the Timeline's copy is erased at once, without the 10 se
 If that fails, History's delete stands and you are told that the Timeline still has its copy.
 Only the entry's own copy goes: a conversation stays, also when the deleted note was made from it.
 **Clear all**, the deletes on Your data and undoing a note that an assistant saved leave the Timeline alone too.
-(Built in the native app and hidden until the rest of all-day listening is in.
+(Built in the native app.
 The setting is `deleteFromTimelineToo`, on the Listening page.)
 History's own timers never ask and never touch the Timeline, which has its own **Keep** setting.
 
@@ -316,7 +316,7 @@ Any key or the mouse answers that one, so its card stays about five seconds afte
 - It comes up with the mark switched off too, where the mark would be.
 - It goes as soon as the question is answered anywhere or is over. A click that comes too late never answers the next question.
 
-It is built and hidden, like the pages (`native/src/question_window.rs`).
+It is built (`native/src/question_window.rs`).
 
 ### Your controls
 
@@ -422,7 +422,7 @@ v 14:02-14:31  "so the article idea is"        29 min   [Write it up]
 
 **First-time setup** has four short steps: what listening does, the notice about other people, what is kept, and a room test. The test asks you to speak from the farthest seat you use and shows the text it heard.
 
-The page and the setup are built and hidden, like the Timeline: only a test copy shows them.
+The page and the setup are built and shown, like the Timeline, and listening stays off until the setup is finished.
 The two rows about Claude and offers to act are not on the page yet.
 
 The tray menu gains, above dictation's own items:
@@ -782,13 +782,14 @@ Up to three pieces can be built side by side, each in its own session and branch
 | --- | --- | --- |
 | 1 | Timestamps and counts (done) · Windows trial of all-day recording · Shared names that the later pieces code against (done for the assistant tools) | The owner gives the go-ahead |
 | 2 | Note key · Assistant tools for dictations and notes · Local-day totals on Home (all three done) | Timestamps and shared names are merged |
-| 3 | Two-way note syncing · Assistants page and installer, with the word fix in History and the shared approval list (done) · Timeline and Listening screens, hidden | Step 2 is merged |
+| 3 | Two-way note syncing · Assistants page and installer, with the word fix in History and the shared approval list (done) · Timeline and Listening screens (done) | Step 2 is merged |
 | 4 | Android app for notes · Recording engine, off by default · Tray, away and call signals | Note syncing works; the engine also needs good trial results |
 | 5 | Screens connected to real recording · Write it up · Importing a recording | The engine works on the owner's PC |
 | 6 | Hotkeys for listening, then settings per app · Assistant access to conversations · Recording conversations on the phone | The new screens are visible |
 | 7 | PC calls with call notes, then Earshot's browser extension, then its notetaker | Everything above works |
 
-The Assistants page is shown. Timeline and Listening are shown at the end of step 5, by a small pull request of their own, so unfinished screens never reach a release.
+The Assistants page, the Timeline and the Listening page are shown.
+All-day listening is off for everyone until they finish its setup.
 
 - **The Windows trial is the slowest step, so it starts first.** It runs on the owner's PC with the installed speech engine and model. It measures how long a dictation waits while room speech is being transcribed, and whether two microphone streams last an hour.
 - **Only one piece at a time changes the history database.** The timestamps added version 5, and the assistant tools version 6.
@@ -809,7 +810,9 @@ This order comes from reading the code on December 28, 2026. The later steps may
 - [ ] Build two-way note syncing: [the design](NOTE-SYNC.md) splits it into 9 pull requests, and the Android app follows
 - [x] Build the first Android app for notes: the record widget, text made on the phone, and the list
 - [ ] Time the speech models on the real phone, pick the default one, and go through the widget's checks there
-- [x] Build the Listening page and its four setup steps, hidden until all of all-day listening is in
+- [x] Build the Listening page and its four setup steps
+- [x] Show all-day listening to users: the two pages, the two hotkeys, the marks and the questions, off until set up
+- [ ] Try all-day listening on a real PC: the list is in [the Windows checklist](V1_WINDOWS_QA_CHECKLIST.md#all-day-listening)
 - [ ] Try the room test on the owner's PC, from the farthest seat
 - [ ] Run the Windows trial of all-day recording on the owner's PC
 - [ ] Try Earshot's notetaker on one real call

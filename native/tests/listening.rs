@@ -193,7 +193,6 @@ fn the_listening_page_works_on_the_fixture_engine() {
         Arc::new(FixtureTimeline::showing(Scene::Off)),
         Arc::new(FixturePlayer::new(None, true)),
     );
-    main.show_unfinished_pages();
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
     ui.window().set_size(slint::LogicalSize::new(1120.0, 760.0));

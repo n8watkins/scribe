@@ -133,13 +133,6 @@ impl ThisCopy {
         self.is_installed() || args.updates
     }
 
-    /// Whether the sidebar has the pages still being built
-    /// (`nav::unfinished`): never in the installed copy, whatever it was
-    /// started with, else only with `--unfinished-pages`.
-    pub fn unfinished_pages(self, args: &Args) -> bool {
-        !self.is_installed() && args.unfinished_pages
-    }
-
     /// What the engine's start may do: the pre-rebrand migration (whose
     /// clean-up deletes the old folder) always in the installed copy, as the
     /// Tauri app runs it, else only with `--updates`, as before the switch.
@@ -349,29 +342,6 @@ mod tests {
             );
             // A test copy's data is never the user's: never marked.
             assert!(!copy.start_options(&args).record_native_opened, "{line}");
-        }
-    }
-
-    /// The installed Scribe ignores `--unfinished-pages`: the flag makes no
-    /// test copy of it, and with it the pages stay hidden. A test copy shows
-    /// them only when asked.
-    #[test]
-    fn the_installed_copy_never_shows_an_unfinished_page() {
-        for line in PLAIN {
-            let asked = args(&format!("{line} --unfinished-pages"));
-            assert!(asked.unfinished_pages, "{line}");
-            let copy = ThisCopy::decide(&asked, || true);
-            assert_eq!(copy, ThisCopy::Installed, "{line}");
-            assert!(!copy.unfinished_pages(&asked), "{line}");
-        }
-        for line in TEST_RUNS {
-            let plain = args(line);
-            let copy = ThisCopy::decide(&plain, || true);
-            assert!(!copy.unfinished_pages(&plain), "{line}");
-            let asked = args(&format!("{line} --unfinished-pages"));
-            let copy = ThisCopy::decide(&asked, || true);
-            assert_eq!(copy, ThisCopy::Test, "{line}");
-            assert!(copy.unfinished_pages(&asked), "{line}");
         }
     }
 
