@@ -13,14 +13,14 @@
  * @typedef {{ view: "list", kind: Shown } | { view: "entry" | "edit", id: string } | { view: "new" } | { view: "record" } | { view: "settings" }} Route
  * @typedef {{ id: string, base: number, kind: Kind, text: string }} Draft
  * @typedef {Kind | "all"} Shown
- * @typedef {{ add(id: string, piece: Blob): Promise<void>, find(id: string): Promise<{ seconds: number, open(): Promise<Blob | null> } | null>, drop(id: string): Promise<void> }} Sounds
- * @typedef {{ stop(): Promise<void>, cancel(): void }} Recording
- * @typedef {(to: { onLevel: (level: number) => void, onPiece: (sound: Blob) => void, onEnd?: () => void }) => Promise<Recording>} Microphone
+ * @typedef {typeof openMicrophone} MicrophoneOpener
  * @typedef {{ when: "" | "today" | "7" | "30" | "pick", from: string, to: string, source: string, length: "" | "short" | "long", exact: boolean, without: string, order: "newest" | "oldest" }} Filters
  */
 
 /** Said to the user as it is. */
 class Trouble extends Error {}
+/** The same, but it may well work a moment later. */
+class Passing extends Trouble {}
 
 /**
  * An element. Texts are added as text.
@@ -119,7 +119,7 @@ function readPath(path) {
 /** @returns {Filters} */
 const noFilters = () => ({ when: "", from: "", to: "", source: "", length: "", exact: false, without: "", order: "newest" });
 
-/** @param {Api} api @param {Microphone} [openMicrophone] @param {Sounds} [sounds] */
+/** @param {Api} api @param {MicrophoneOpener} [openMicrophone] @param {Sounds} [sounds] */
 function startHub(api, openMicrophone, sounds) {
   const app = /** @type {HTMLElement} */ (document.getElementById("app"));
   const wide = matchMedia("(min-width: 900px)");
@@ -132,7 +132,7 @@ function startHub(api, openMicrophone, sounds) {
     try {
       answer = await api(method, path, body);
     } catch {
-      throw new Trouble("No connection to your hub. Check your internet and try again.");
+      throw new Passing("No connection to your hub. Check your internet and try again.");
     }
     const { status, data } = answer;
     if (status === 401 && data.error === "sign_in") {
@@ -143,7 +143,7 @@ function startHub(api, openMicrophone, sounds) {
       showNotReady(data.problems);
       throw new Trouble("Your hub isn't set up yet.");
     }
-    if (status >= 500) throw new Trouble("Your hub can't answer right now. Try again in a few minutes.");
+    if (status >= 500) throw new Passing("Your hub can't answer right now. Try again in a few minutes.");
     return answer;
   }
 
@@ -162,8 +162,9 @@ function startHub(api, openMicrophone, sounds) {
     toast.textContent = words;
     toast.classList.add("shown");
     clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => toast.classList.remove("shown"), 4000);
+    toastTimer = window.setTimeout(sayNothing, 4000);
   }
+  const sayNothing = () => toast.classList.remove("shown");
 
   /**
    * A question with two answers. Escape and a press outside mean no.
@@ -312,7 +313,8 @@ function startHub(api, openMicrophone, sounds) {
   const searchRow = h("div", { class: "search-row", role: "search" }, searchBox, filterButton);
   const chips = h("ul", { class: "chips", "aria-label": "Filters in use", hidden: true });
   const tabs = { all: tab("all"), note: tab("note"), dictation: tab("dictation") };
-  const recordButton = h("button", { class: "button main record", type: "button", hidden: true, onclick: () => go({ view: "record" }) }, icon("mic"), "Record");
+  const recordButton = h("button", { class: "button main record", type: "button", hidden: true, onclick: () => here().view !== "record" && go({ view: "record" }) }, icon("mic"), "Record");
+  const unfinished = h("ul", { class: "panel items unfinished", "aria-label": "Recordings that aren't text yet", hidden: true });
   const listPane = h(
     "section",
     { class: "list-pane", "aria-label": "Your entries" },
@@ -332,6 +334,7 @@ function startHub(api, openMicrophone, sounds) {
       searchRow,
       chips,
     ),
+    unfinished,
     rows,
     more,
   );
@@ -491,6 +494,7 @@ function startHub(api, openMicrophone, sounds) {
     canHear = openMicrophone !== undefined && data.can_hear === true;
     searchMic.hidden = !canHear;
     recordButton.hidden = !canHear;
+    void drawUnfinished();
   }
 
   /** After a change that this page made itself. */
@@ -673,7 +677,7 @@ function startHub(api, openMicrophone, sounds) {
   // ---- Talking: the sound goes to the hub, which sends back the words and keeps no sound ----
 
   let canHear = false;
-  /** The microphone in use: only one at a time. @type {{ cancel(): void, leave(): void, stayAwake?: () => Promise<void> } | null} */
+  /** What is being recorded or saved: only one at a time. @type {{ leave(): void } | null} */
   let listening = null;
 
   /** @param {unknown} error */
@@ -691,25 +695,56 @@ function startHub(api, openMicrophone, sounds) {
     if (status === 429) {
       const next = new Date();
       next.setUTCHours(24, 0, 0, 0);
-      throw new Trouble(`Today's free talking time is used up. It starts again at ${new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(next)}.`);
+      throw new Trouble(`Today's free talking time is used up. It starts again ${next.getDate() === new Date().getDate() ? "" : "tomorrow "}at ${new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(next)}.`);
     }
     if (status !== 200) throw new Trouble("Couldn't turn that into text. Try again.");
     return data.text.trim();
   }
 
+  /** @param {number} time */
+  const wait = (time) => new Promise((/** @type {(nothing?: unknown) => void} */ resolve) => setTimeout(resolve, time));
+  /** It tries again by itself for half a minute, before it asks somebody to. */
+  const TRIES = 4;
+
+  /**
+   * One failure must not stop a long recording: waits a little longer each time.
+   * @param {Blob} sound
+   * @param {{ failures?: { count: number }, goOn?: () => boolean, pause?: (time: number) => Promise<unknown> }} [how]
+   *   `goOn` says whether to try for as long as it takes
+   */
+  async function hearPatiently(sound, { failures = { count: 0 }, goOn = () => false, pause = wait } = {}) {
+    failures.count = 0;
+    for (;;) {
+      try {
+        return await hear(sound);
+      } catch (error) {
+        if (!(error instanceof Passing) || (++failures.count > TRIES && !goOn())) throw error;
+        await pause(Math.min(30, 2 ** failures.count) * 1000);
+      }
+    }
+  }
+
+  /** @param {string} text @param {string} more */
+  const join = (text, more) => (text && more ? `${text} ${more}` : text || more);
+
   /**
    * From opening the microphone until the last word is there. What was said
    * and isn't text yet is kept, so that a failure loses nothing.
-   * @param {{ onState: (state: "listening" | "working" | "failed", why: string) => void, onLevel: (level: number) => void, onSeconds: (seconds: number) => void, onPiece?: (sound: Blob) => void, onText: (text: string) => void, onEnd: (heard: boolean) => void }} to
+   * @param {{ onState: (state: "listening" | "behind" | "working" | "failed", why: string) => void, onLevel: (level: number) => void, onSeconds: (seconds: number) => void, onPiece?: (sound: Blob) => void, onText: (text: string) => void, onEnd: (heard: boolean) => void }} to
    */
   function listen({ onState, onLevel, onSeconds, onPiece, onText, onEnd }) {
     /** @type {Blob[]} */
     const waiting = [];
-    /** @type {Recording | null} */
+    /** @type {OpenMicrophone | null} */
     let recording = null;
     let over = false;
     let stopped = false;
+    /** The microphone has delivered its last piece. */
+    let complete = false;
     let working = false;
+    const failures = { count: 0 };
+    /** Ends a pause between two tries. @type {(nothing?: unknown) => void} */
+    let wake = () => undefined;
     let timer = 0;
 
     /** @param {boolean} heard */
@@ -725,22 +760,30 @@ function startHub(api, openMicrophone, sounds) {
       try {
         while (waiting[0] && !over) {
           if (stopped) onState("working", "");
-          const text = await hear(waiting[0]);
+          const text = await hearPatiently(waiting[0], {
+            failures,
+            // While somebody talks there is time. After that, somebody waits.
+            goOn: () => !stopped,
+            pause: async (time) => {
+              await Promise.race([wait(time), new Promise((resolve) => (wake = resolve))]);
+              if (over) throw new Trouble("Not needed anymore.");
+            },
+          });
           if (over) return;
           waiting.shift();
-          if (text) onText(text);
+          onText(text);
         }
-        if (stopped) end(true);
+        if (complete) end(true);
       } catch (error) {
         const why = wordsOf(error);
         // While somebody still talks, the next piece tries again.
-        if (stopped && !over) onState("failed", why);
+        if (!over) onState(stopped ? "failed" : "behind", why);
       } finally {
         working = false;
       }
     };
 
-    /** @type {Microphone} */ (openMicrophone)({
+    /** @type {MicrophoneOpener} */ (openMicrophone)({
       onLevel,
       onPiece: (sound) => {
         waiting.push(sound);
@@ -753,7 +796,7 @@ function startHub(api, openMicrophone, sounds) {
       (opened) => {
         if (over) return opened.cancel();
         recording = opened;
-        if (stopped) return void opened.stop().then(work);
+        if (stopped) return void finish(opened);
         const since = Date.now();
         onState("listening", "");
         timer = window.setInterval(() => onSeconds(Math.floor((Date.now() - since) / 1000)), 250);
@@ -769,8 +812,14 @@ function startHub(api, openMicrophone, sounds) {
       stopped = true;
       clearInterval(timer);
       onState("working", "");
-      if (!recording) return;
-      await recording.stop();
+      failures.count = 0;
+      wake();
+      if (recording) await finish(recording);
+    };
+    /** @param {OpenMicrophone} opened */
+    const finish = async (opened) => {
+      await opened.stop();
+      complete = true;
       await work();
     };
     return {
@@ -807,23 +856,17 @@ function startHub(api, openMicrophone, sounds) {
   function drawRecorder() {
     document.title = "Recording - Scribe";
     listening?.leave();
+    sayNothing();
     const id = newId();
     let text = "";
     let seconds = 0;
     let asNote = false;
     let discarded = false;
-    /** @type {{ release(): Promise<void> } | null} */
-    let awake = null;
-    // The screen stays on: with it off, a browser stops listening.
-    const stayAwake = async () => {
-      try {
-        const lock = await /** @type {any} */ (navigator).wakeLock?.request("screen");
-        if (listening === self) awake = lock ?? null;
-        else void lock?.release();
-      } catch {
-        // Not allowed here, or the battery is low.
-      }
-    };
+    /** Something went wrong, and somebody has to press "Try again". */
+    let stuck = false;
+    /** How many pieces are text. */
+    let done = 0;
+    let soundFails = false;
 
     const meter = drawMeter(40);
     const time = h("p", { class: "record-time", role: "timer" }, "0:00");
@@ -836,7 +879,7 @@ function startHub(api, openMicrophone, sounds) {
       sayWhere();
     } });
     const where = h("p", { class: "soft record-note", role: "status" });
-    const sayWhere = () => (where.textContent = `Goes to your ${asNote ? "notes" : "transcriptions"}.${sounds ? " The sound stays on this phone." : ""}`);
+    const sayWhere = () => (where.textContent = `Goes to your ${asNote ? "notes" : "transcriptions"}.${sounds ? " The sound stays on this device." : ""}`);
     sayWhere();
     const noteButton = h("label", { class: "pill note-pill" }, noteTick, h("span", {}, icon("note"), "Note"));
     const stopButton = h("button", { class: "button stop", type: "button", "data-focus": true, onclick: () => heard.stop() }, icon("stop"), "Stop");
@@ -847,6 +890,14 @@ function startHub(api, openMicrophone, sounds) {
       }
       discarded = true;
       heard.cancel();
+      forget();
+      say("Discarded");
+    };
+    /** Nothing of it stays. */
+    const forget = () => {
+      if (listening === self) listening = null;
+      sounds?.drop(id).catch(() => undefined);
+      if (box.isConnected) leaveEntry();
     };
 
     /** @param {string} why */
@@ -855,10 +906,21 @@ function startHub(api, openMicrophone, sounds) {
       state.classList.add("problem");
       againButton.hidden = false;
       stopButton.hidden = true;
-      if (!live.isConnected) say(why);
+      stuck = true;
+      if (sounds) hint.textContent = "What you said is kept on this device.";
+      if (live.isConnected) return;
+      say(sounds ? `${why} Your recording waits in the Timeline.` : why);
+      giveUp();
+    };
+    /** Nobody looks at it anymore: what is there can be finished from the Timeline. */
+    const giveUp = () => {
+      if (listening === self) listening = null;
+      heard.cancel();
+      void sounds?.leave(id).then(drawUnfinished, () => undefined);
     };
     let unsaved = false;
     const again = async () => {
+      stuck = false;
       againButton.hidden = true;
       state.classList.remove("problem");
       if (unsaved) await save();
@@ -868,28 +930,29 @@ function startHub(api, openMicrophone, sounds) {
     const began = Date.now();
     const save = async () => {
       unsaved = true;
-      const shown = live.isConnected;
       if (!text) {
-        void sounds?.drop(id);
-        say("Nobody spoke, so nothing was saved.");
-        if (shown) leaveEntry();
-        return;
+        forget();
+        return say("Nobody spoke, so nothing was saved.");
       }
       state.textContent = "Saving";
       try {
         const { status, data } = await ask("PUT", `entries/${encodeURIComponent(id)}`, { base: 0, kind: asNote ? "note" : "dictation", text, started: began, stopped: began + seconds * 1000, offset: -new Date().getTimezoneOffset() });
+        if (discarded) return void ask("DELETE", `entries/${encodeURIComponent(id)}`).then(refresh, () => undefined);
         if (status !== 200) throw new Trouble("Couldn't save. Your recording is still here. Try again.");
+        if (listening === self) listening = null;
+        sounds?.saved(id).catch(() => undefined);
         refresh();
         if (live.isConnected) go({ view: "entry", id: data.entry.id }, { replace: true });
         say(asNote ? "Saved to your notes" : "Saved to your transcriptions");
       } catch (error) {
-        failed(wordsOf(error));
+        if (!discarded) failed(wordsOf(error));
       }
     };
 
     const heard = listen({
       onState: (now, why) => {
         if (now === "failed") return failed(why);
+        if (now === "behind") return void (where.textContent = sounds ? `${why} Go on talking: the sound is kept on this device.` : why);
         state.textContent = now === "listening" ? "Listening" : "Turning the last words into text";
         box.dataset.state = now;
         if (now !== "listening") stopButton.setAttribute("aria-disabled", "true");
@@ -899,31 +962,35 @@ function startHub(api, openMicrophone, sounds) {
         seconds = now;
         time.textContent = clock(now);
       },
-      onPiece: (sound) => void sounds?.add(id, sound),
+      onPiece: (sound) => {
+        sounds?.add(id, sound).catch((error) => {
+          if (soundFails) return;
+          soundFails = true;
+          where.textContent = error?.name === "QuotaExceededError" ? "This device is full, so it can't keep more of the sound. Your words go on." : "This browser can't keep the sound. Your words go on.";
+        });
+      },
       onText: (more) => {
-        text = text ? `${text} ${more}` : more;
+        text = join(text, more);
+        done += 1;
+        sounds?.heard(id, done, text).catch(() => undefined);
+        if (!text) return;
         hint.hidden = true;
         words.textContent = text;
         live.scrollTop = live.scrollHeight;
       },
       onEnd: (all) => {
-        if (listening === self) listening = null;
-        void awake?.release();
         if (all) void save();
-        else {
-          void sounds?.drop(id);
-          if (discarded) say("Discarded");
-          if (box.isConnected) leaveEntry();
-        }
+        // Not when it is given up: then its sound waits in the Timeline.
+        else if (!stuck && !discarded) forget();
       },
     });
-    const self = { cancel: heard.cancel, leave: () => void heard.stop(), stayAwake };
+    const self = { leave: () => (stuck ? giveUp() : void heard.stop()) };
     listening = self;
-    void stayAwake();
 
     const box = h(
       "div",
       { class: "recorder", "data-state": "starting" },
+      h("h1", { class: "hidden" }, "Recording"),
       h("div", { class: "record-top" }, time, meter.element, state),
       live,
       h("div", { class: "record-buttons" }, h("button", { class: "button", type: "button", onclick: discard }, "Discard"), stopButton, againButton, noteButton),
@@ -935,9 +1002,104 @@ function startHub(api, openMicrophone, sounds) {
   addEventListener("beforeunload", (event) => {
     if (listening) event.preventDefault();
   });
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void listening?.stayAwake?.();
-  });
+
+  // ---- Recordings that were cut off: by a crash, an empty battery or no connection ----
+
+  /** What this page is turning into text now, each with its line. @type {Map<string, HTMLElement>} */
+  const finishing = new Map();
+  let unfinishedTurn = 0;
+  /** What another tab works on, or a crashed one: the browser takes a moment to notice that. @type {Set<string>} */
+  const elsewhere = new Set();
+
+  async function drawUnfinished() {
+    const turn = ++unfinishedTurn;
+    const all = await sounds?.list().catch(() => []);
+    if (turn !== unfinishedTurn) return;
+    for (const { id, saved, busy } of all ?? []) {
+      if (saved || !busy || finishing.has(id) || elsewhere.has(id)) continue;
+      elsewhere.add(id);
+      void sounds?.free(id).then(
+        () => {
+          elsewhere.delete(id);
+          return drawUnfinished();
+        },
+        () => undefined,
+      );
+    }
+    const left = (all ?? []).filter(({ id, saved, busy }) => finishing.has(id) || (!saved && !busy));
+    unfinished.replaceChildren(...left.map((one) => finishing.get(one.id) ?? drawCutOff(one)));
+    unfinished.hidden = left.length === 0 || list.kind !== "all";
+  }
+
+  /** @param {Recording} recording */
+  function drawCutOff(recording) {
+    const { id, made, seconds } = recording;
+    const state = h("span", { class: "soft", role: "status" }, `${clock(Math.round(seconds))} long, not turned into text yet`);
+    const finishButton = button(
+      { class: "button main", hidden: !canHear },
+      async () => {
+        finishing.set(id, item);
+        deleteButton.hidden = true;
+        try {
+          await finishRecording(recording, (words) => (state.textContent = words));
+        } catch (error) {
+          state.textContent = wordsOf(error);
+          deleteButton.hidden = false;
+          await sounds?.leave(id);
+        } finally {
+          finishing.delete(id);
+        }
+      },
+      "Turn into text",
+    );
+    const deleteButton = button(
+      {},
+      async () => {
+        if (!(await question({ title: "Delete this recording?", text: "It isn't text yet, and its sound is only on this device. You can't undo this.", yes: "Delete" }))) return;
+        await sounds?.drop(id);
+        say("Deleted");
+        await drawUnfinished();
+      },
+      "Delete",
+    );
+    const item = h(
+      "li",
+      { class: "item" },
+      h("div", { class: "item-words" }, h("b", {}, `Recording from ${shortDay(made)}, ${timeOf({ made, offset: null })}`), state),
+      h("div", { class: "item-buttons" }, finishButton, deleteButton),
+    );
+    return item;
+  }
+
+  /** Goes on after the last piece that is text. @param {Recording} recording @param {(words: string) => void} tell */
+  async function finishRecording({ id, made, seconds, pieces }, tell) {
+    if (!sounds) return;
+    // Another tab may have it, or it came further since the line was drawn.
+    const now = (await sounds.list()).find((one) => one.id === id);
+    if (!now || now.saved || now.busy) throw new Trouble("Another tab has it already.");
+    let { heard: at, text } = now;
+    await sounds.heard(id, at, text);
+    for (; at < pieces; at += 1) {
+      tell(`Turning it into text, ${at + 1} of ${pieces}`);
+      const piece = await sounds.piece(id, at);
+      text = join(text, piece ? await hearPatiently(piece) : "");
+      await sounds.heard(id, at + 1, text);
+    }
+    if (!text) {
+      await sounds.drop(id);
+      say("Nobody spoke, so nothing was saved.");
+    } else {
+      tell("Saving");
+      const { status } = await ask("PUT", `entries/${encodeURIComponent(id)}`, { base: 0, kind: "dictation", text, started: Math.round(made), stopped: Math.round(made + seconds * 1000), offset: -new Date(made).getTimezoneOffset() });
+      if (status === 410) throw new Trouble("Your hub doesn't take it: it was deleted, or it is older than what you keep there.");
+      if (status !== 200) throw new Trouble("Couldn't save it. Try again.");
+      await sounds.saved(id);
+      say("Saved to your transcriptions");
+      refresh();
+    }
+    finishing.delete(id);
+    await drawUnfinished();
+  }
 
   const searchMic = h("button", { class: "button plain square search-mic", type: "button", "aria-label": "Say what to search for", title: "Say what to search for", hidden: true }, icon("mic"));
   searchBox.append(searchMic);
@@ -953,6 +1115,7 @@ function startHub(api, openMicrophone, sounds) {
     let said = "";
     const heard = listen({
       onState: (now, why) => {
+        if (now === "behind") return;
         const open = now === "listening";
         meter.element.hidden = !open;
         time.hidden = !open;
@@ -966,7 +1129,7 @@ function startHub(api, openMicrophone, sounds) {
       onSeconds: (seconds) => (time.textContent = clock(seconds)),
       onText: (text) => {
         // A search has no full stop.
-        said = `${said} ${text}`.replace(/[.!?\u2026]+$/u, "").trim();
+        said = join(said, text).replace(/[.!?\u2026]+$/u, "").trim();
       },
       onEnd: (all) => {
         if (listening === self) listening = null;
@@ -979,7 +1142,7 @@ function startHub(api, openMicrophone, sounds) {
         void load();
       },
     });
-    const self = { cancel: heard.cancel, leave: heard.cancel };
+    const self = { leave: heard.cancel };
     listening = self;
     searchRow.classList.add("busy");
     searchRow.append(place);
@@ -1010,6 +1173,7 @@ function startHub(api, openMicrophone, sounds) {
   function show() {
     const turn = ++viewTurn;
     const route = here();
+    silence();
     if (route.view !== "record") listening?.leave();
     if (!main.isConnected) app.replaceChildren(main);
     main.dataset.view = route.view;
@@ -1018,6 +1182,7 @@ function startHub(api, openMicrophone, sounds) {
       const changed = list.kind !== route.kind || !list.fresh;
       list.kind = route.kind;
       drawNoDetail();
+      void drawUnfinished();
       if (changed) {
         list.rows = [];
         list.next = null;
@@ -1139,7 +1304,10 @@ function startHub(api, openMicrophone, sounds) {
     );
   }
 
-  /** The sound, if this is the phone it was recorded on. @param {string} id @param {HTMLElement} place */
+  /** Stops what is playing. */
+  let silence = () => undefined;
+
+  /** The sound, if this is the device it was recorded on. @param {string} id @param {HTMLElement} place */
   async function drawSound(id, place) {
     const sound = await sounds?.find(id).catch(() => null);
     if (!sound) return;
@@ -1151,8 +1319,14 @@ function startHub(api, openMicrophone, sounds) {
       if (!player.paused) return player.pause();
       if (!player.src) {
         const blob = await sound.open();
-        if (!blob) throw new Trouble("This preview has no sound to play.");
-        player.src = URL.createObjectURL(blob);
+        if (!blob) throw new Trouble("There is no sound to play here.");
+        const address = URL.createObjectURL(blob);
+        player.src = address;
+        silence = () => {
+          player.pause();
+          URL.revokeObjectURL(address);
+          silence = () => undefined;
+        };
       }
       await player.play();
     }, icon("play"), label);
@@ -1166,7 +1340,7 @@ function startHub(api, openMicrophone, sounds) {
       line.value = player.currentTime / sound.seconds;
       now.textContent = clock(Math.floor(player.currentTime));
     });
-    place.replaceChildren(play, h("div", { class: "sound-words" }, line, h("span", { class: "soft" }, "Sound on this phone")), now);
+    place.replaceChildren(play, h("div", { class: "sound-words" }, line, h("span", { class: "soft" }, "Sound on this device")), now);
     place.hidden = false;
   }
 
@@ -1188,7 +1362,7 @@ function startHub(api, openMicrophone, sounds) {
     const { status } = await ask("DELETE", `entries/${encodeURIComponent(entry.id)}`);
     if (status !== 200) throw new Trouble("Couldn't delete it. Try again.");
     dropDraft(entry.id);
-    void sounds?.drop(entry.id);
+    sounds?.drop(entry.id).catch(() => undefined);
     say("Deleted");
     list.opened = "";
     list.rows = list.rows.filter(({ id }) => id !== entry.id);
@@ -1586,7 +1760,9 @@ function startHub(api, openMicrophone, sounds) {
     ready = false;
     viewTurn += 1;
     list.turn += 1;
-    listening?.cancel();
+    listening?.leave();
+    unfinishedTurn += 1;
+    unfinished.hidden = true;
     Object.assign(list, { rows: [], next: null, fresh: false, words: "", filters: noFilters() });
     drawFilters();
     search.value = "";

@@ -9,7 +9,7 @@ const HEARD = [
   "Press Stop and it is saved by itself. Press Note first, and it goes to your notes instead.",
 ];
 
-/** A microphone that only looks like one. @type {Microphone} */
+/** A microphone that only looks like one. @param {Parameters<typeof openMicrophone>[0]} to @returns {Promise<OpenMicrophone>} */
 export async function fakeMicrophone({ onLevel, onPiece }) {
   await new Promise((resolve) => setTimeout(resolve, 250));
   let at = 0;
@@ -36,7 +36,15 @@ export function fakeSounds() {
   return {
     add: async (id) => void seconds.set(id, (seconds.get(id) ?? 0) + 4),
     find: async (id) => (seconds.has(id) ? { seconds: seconds.get(id) ?? 0, open: async () => null } : null),
+    piece: async () => null,
     drop: async (id) => void seconds.delete(id),
+    // Nothing was cut off here.
+    list: async () => [],
+    heard: async () => undefined,
+    saved: async () => undefined,
+    leave: async () => undefined,
+    free: async () => undefined,
+    room: async () => null,
   };
 }
 
@@ -131,7 +139,7 @@ export function fakeHub() {
           .filter(({ text, summary }) => {
             const has = split(`${text} ${summary}`);
             if (phrase && !` ${has.join(" ")}`.includes(` ${phrase}`)) return false;
-            return (phrase !== "" || words.every((word) => has.some((one) => one.startsWith(word)))) && !split(asked("without")).some((word) => has.some((one) => one.startsWith(word)));
+            return (phrase !== "" || words.every((word) => has.some((one) => one.startsWith(word)))) && !split(asked("without")).some((word) => has.includes(word));
           })
           .filter((one) => (!asked("from") || day(one) >= asked("from")) && (!asked("to") || day(one) <= asked("to")))
           .filter((one) => !asked("source") || placeOf(one) === asked("source"))

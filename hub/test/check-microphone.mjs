@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { chromium } from "playwright-core";
+import { bytesOf, speech, wave } from "./made-up-sound.mjs";
 
 const page = join(import.meta.dirname, "..", "page");
 const port = Number(process.env.PORT ?? 47704);
@@ -22,47 +23,6 @@ const step = (words) => console.log(`- ${words}`);
 
 // ---- Made-up sounds ----
 
-/** The same numbers every time, from -1 to 1. */
-function random(seed) {
-  let state = seed;
-  return () => {
-    state = (Math.imul(state, 1_664_525) + 1_013_904_223) | 0;
-    return state / 2 ** 31;
-  };
-}
-
-/** Noise below 2 kHz that comes in syllables, with silence wherever `isPause` says so. */
-function speech(seconds, rate, isPause) {
-  const next = random(7);
-  const samples = new Int16Array(Math.round(seconds * rate));
-  const every = rate / 4000;
-  let [from, to, index] = [next(), next(), 0];
-  for (let at = 0; at < samples.length; at += 1) {
-    while (at >= (index + 1) * every) [from, to, index] = [to, next(), index + 1];
-    if (isPause(at / rate)) continue;
-    const part = at / every - index;
-    samples[at] = (from + (to - from) * part) * 9000 * (0.55 + 0.45 * Math.sin((at / rate) * 25));
-  }
-  return samples;
-}
-
-function wave(samples, rate) {
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0);
-  header.writeUInt32LE(36 + samples.byteLength, 4);
-  header.write("WAVEfmt ", 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(rate, 24);
-  header.writeUInt32LE(rate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write("data", 36);
-  header.writeUInt32LE(samples.byteLength, 40);
-  return Buffer.concat([header, bytesOf(samples)]);
-}
-const bytesOf = (samples) => Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 /** The samples of a WAV, after a look at its header: exactly what `src/hear.ts` takes. */
@@ -416,7 +376,7 @@ try {
             if (status === 200) {
               texts.push(data.text);
               await kept[number - 1];
-              return sounds.heard("tx_long", number);
+              return sounds.heard("tx_long", number, texts.join(" "));
             }
             if (status !== 503) throw new Error(`${status} ${data.error}`);
             await new Promise((resolve) => setTimeout(resolve, 2));
@@ -467,7 +427,7 @@ try {
   assert.ok(Math.abs(long.length - 2400) < 0.1, `the player says ${long.length}`);
   assert.equal(long.list.length, 1);
   const { made, ...rest } = long.list[0];
-  assert.deepEqual(rest, { id: "tx_long", seconds: 2400, pieces: 100, heard: 100 });
+  assert.deepEqual(rest, { id: "tx_long", seconds: 2400, pieces: 100, heard: 100, text: long.texts.join(" "), saved: false, busy: true });
   assert.ok(Math.abs(Date.now() - made) < 120_000);
   assert.ok(long.room.used > 70e6 && long.room.free > 0, JSON.stringify(long.room));
   // Each cut lies in a pause.
@@ -529,22 +489,26 @@ try {
   await browser.tab.evaluate(async () => {
     const wave = (samples) => new Blob([new Uint8Array(44), new Int16Array(samples)], { type: "audio/wav" });
     for (const seconds of [15, 16, 17]) await handed[2].add("tx_cut", wave(seconds * 16_000));
-    await handed[2].heard("tx_cut", 1);
-    await handed[2].heard("tx_nobody", 1);
+    await handed[2].heard("tx_cut", 1, "so far");
+    await handed[2].heard("tx_nobody", 1, "nothing to keep it with");
+    await handed[2].saved("tx_long");
   });
   await browser.tab.goto("chrome://crash").catch(() => undefined);
   await browser.context.close();
   browser = await open();
   const cut = await browser.tab.evaluate(async () => {
     const sounds = handed[2];
+    const before = (await sounds.list()).map(({ id, text, saved, busy }) => ({ id, text: text.slice(0, 6), saved, busy }));
     // One more piece, in a page that knows nothing of the others yet.
     await sounds.add("tx_cut", new Blob([new Uint8Array(44), new Int16Array(16_000)], { type: "audio/wav" }));
     const list = await sounds.list();
     const { seconds } = await sounds.find("tx_cut");
     await sounds.drop("tx_long");
-    return { list: list.map(({ id, pieces, heard }) => ({ id, pieces, heard })), seconds, gone: [await sounds.find("tx_long"), await sounds.piece("tx_long", 0)], left: (await sounds.list()).map(({ id }) => id) };
+    return { before, list: list.map(({ id, pieces, heard }) => ({ id, pieces, heard })), seconds, gone: [await sounds.find("tx_long"), await sounds.piece("tx_long", 0)], left: (await sounds.list()).map(({ id }) => id) };
   });
   assert.deepEqual(cut, {
+    // Nobody works on them anymore, whatever the page did when it crashed.
+    before: [{ id: "tx_cut", text: "so far", saved: false, busy: false }, { id: "tx_long", text: long.texts.join(" ").slice(0, 6), saved: true, busy: false }],
     list: [{ id: "tx_cut", pieces: 4, heard: 1 }, { id: "tx_long", pieces: 100, heard: 100 }],
     seconds: 49,
     gone: [null, null],

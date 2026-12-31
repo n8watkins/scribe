@@ -15,7 +15,9 @@
  *
  * @typedef {Blob & { wave?: ArrayBuffer }} Piece with its bytes at hand, if it comes from `microphone.js`
  * @typedef {{ id: string, seconds: number, made: number, pieces: number }} Kept
- * @typedef {Kept & { heard: number }} Recording `heard` is how many of its pieces are text already
+ * @typedef {{ pieces: number, text: string, saved: boolean }} Heard
+ * @typedef {Kept & { heard: number, text: string, saved: boolean, busy: boolean }} Recording
+ *   `heard` of its pieces are `text` already, `saved` once the hub has all of it, `busy` while a page works on it
  * @typedef {{ seconds: number, open(): Promise<Blob | null> }} Sound
  *
  * @typedef {object} Sounds
@@ -24,7 +26,10 @@
  * @property {(id: string, at: number) => Promise<Blob | null>} piece one piece as it was added, the first is 0
  * @property {(id: string) => Promise<void>} drop
  * @property {() => Promise<Recording[]>} list newest first
- * @property {(id: string, howMany: number) => Promise<void>} heard
+ * @property {(id: string, howMany: number, text: string) => Promise<void>} heard so many pieces are text now, and this is all of it
+ * @property {(id: string) => Promise<void>} saved the hub has its words
+ * @property {(id: string) => Promise<void>} leave this page stops working on it, finished or not
+ * @property {(id: string) => Promise<void>} free once no page works on it
  * @property {() => Promise<{ used: number, free: number } | null>} room in bytes, as far as the browser tells. Chrome may say 10 GB are free when they aren't: only `add` knows
  */
 const openSounds = (() => {
@@ -141,6 +146,38 @@ const openSounds = (() => {
     /** The piece before, so that none is written after one that failed. @type {Promise<unknown>} */
     let before = Promise.resolve();
 
+    /**
+     * What this page works on. Other tabs see it by the browser's locks, which
+     * go away by themselves when a page does.
+     * @type {Map<string, { release: () => void, released: Promise<unknown> }>}
+     */
+    const mine = new Map();
+    /** @param {string} id */
+    const lockOf = (id) => `recording ${id}`;
+    /** @param {string} id */
+    const hold = (id) => {
+      if (mine.has(id)) return;
+      /** @type {() => void} */
+      let release = () => undefined;
+      /** @type {Promise<void>} */
+      const until = new Promise((resolve) => (release = resolve));
+      mine.set(id, { release, released: Promise.resolve(navigator.locks?.request(lockOf(id), () => until)).catch(() => undefined) });
+    };
+    /** @param {string} id */
+    const leave = async (id) => {
+      const lock = mine.get(id);
+      mine.delete(id);
+      lock?.release();
+      await lock?.released;
+    };
+
+    /** @param {string} id @param {(now: Heard) => Heard} change */
+    const note = (id, change) =>
+      step("readwrite", async ({ recordings, heard }) => {
+        const [has, now] = await Promise.all([answer(recordings.getKey(id)), answer(heard.get(id))]);
+        if (has) heard.put(change(now ?? { pieces: 0, text: "", saved: false }), id);
+      });
+
     /** @param {string} id @param {Piece} piece */
     const write = async (id, piece) => {
       if (broken.has(id)) throw broken.get(id);
@@ -169,7 +206,7 @@ const openSounds = (() => {
      * @param {string} id @param {ArrayBuffer} bytes @param {Kept | undefined} has nothing for a new recording
      */
     const put = async (id, bytes, has) => {
-      const { seconds, made, pieces: count } = has ?? { seconds: 0, made: Date.now(), pieces: 0 };
+      const { seconds, made, pieces: count } = has ?? { seconds: 0, made: Date.now() - ((bytes.byteLength - HEADER) / BYTES_A_SECOND) * 1000, pieces: 0 };
       const now = { id, seconds: seconds + (bytes.byteLength - HEADER) / BYTES_A_SECOND, made, pieces: count + 1 };
       await step("readwrite", async ({ recordings, pieces }) => {
         if (has) recordings.put(now);
@@ -182,6 +219,7 @@ const openSounds = (() => {
 
     return {
       add(id, piece) {
+        hold(id);
         const written = before.then(() => write(id, piece));
         before = written.catch(() => undefined);
         return written;
@@ -217,22 +255,44 @@ const openSounds = (() => {
         });
         known.delete(id);
         broken.delete(id);
+        await leave(id);
       },
 
       async list() {
-        const [all, counts] = await step("readonly", ({ recordings, heard }) =>
+        const [all, ids, notes] = await step("readonly", ({ recordings, heard }) =>
           Promise.all([
             answer(/** @type {IDBRequest<Kept[]>} */ (recordings.getAll())),
-            Promise.all([answer(heard.getAllKeys()), answer(heard.getAll())]).then(([ids, numbers]) => new Map(ids.map((id, at) => [id, Number(numbers[at])]))),
+            answer(heard.getAllKeys()),
+            answer(/** @type {IDBRequest<Heard[]>} */ (heard.getAll())),
           ]),
         );
-        return all.map((one) => ({ ...one, heard: Math.min(counts.get(one.id) ?? 0, one.pieces) })).sort((a, b) => b.made - a.made);
+        const byId = new Map(ids.map((id, at) => [id, notes[at]]));
+        const locks = new Set((await navigator.locks?.query())?.held?.filter(({ mode }) => mode === "exclusive").map(({ name }) => name));
+        return all
+          .map((one) => {
+            const { pieces = 0, text = "", saved = false } = byId.get(one.id) ?? {};
+            return { ...one, heard: Math.min(pieces, one.pieces), text, saved, busy: mine.has(one.id) || locks.has(lockOf(one.id)) };
+          })
+          .sort((a, b) => b.made - a.made);
       },
 
-      heard: (id, howMany) =>
-        step("readwrite", async ({ recordings, heard }) => {
-          if (await answer(recordings.getKey(id))) heard.put(howMany, id);
-        }),
+      heard(id, howMany, text) {
+        hold(id);
+        return note(id, (now) => ({ ...now, pieces: howMany, text }));
+      },
+
+      async saved(id) {
+        await note(id, (now) => ({ ...now, saved: true }));
+        await leave(id);
+      },
+
+      leave,
+
+      // Shared: any number of pages may wait, and none of them counts as working on it.
+      async free(id) {
+        if (!navigator.locks) throw new DOMException("This browser can't tell.", "NotSupportedError");
+        await navigator.locks.request(lockOf(id), { mode: "shared" }, () => undefined);
+      },
 
       async room() {
         const { usage, quota } = (await navigator.storage?.estimate?.().catch(() => null)) ?? {};

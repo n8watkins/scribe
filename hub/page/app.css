@@ -833,6 +833,32 @@ mark {
 .item .button.plain {
   padding: 0 10px;
 }
+/* Above the list, on phones and in the narrow column: the buttons go below the words. */
+.unfinished {
+  margin-top: 8px;
+}
+.unfinished .item {
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  gap: 10px;
+}
+.unfinished .item + .item {
+  border-top: 1px solid var(--border);
+}
+.unfinished .item-words {
+  flex: 1 1 240px;
+  gap: 2px;
+}
+.unfinished b {
+  font-weight: 600;
+}
+.unfinished:not([hidden]) + .rows > .day:first-child {
+  margin-top: 18px;
+}
+.unfinished .item-buttons {
+  display: flex;
+  gap: 8px;
+}
 .item .field {
   flex: 1;
   margin-right: 6px;

@@ -314,11 +314,20 @@ The page records with the browser's microphone, for a few words or for an hour.
 1. `page/microphone.js` cuts the sound into pieces of 15 to 28 seconds, where nobody speaks. Without a pause it cuts at the quietest moment. No sample is lost or doubled at a cut.
 2. `page/sounds.js` writes each piece into the browser's own storage (IndexedDB) as soon as it exists.
 3. The page sends each piece to `POST /api/hear`, one after the other, and gets its words. A piece that is refused is sent again, and the ones after it wait.
-4. At the end the words are saved as one entry.
+4. The words so far are kept next to the sound.
+5. At the end the words are saved as one entry, with the time when the recording started and stopped.
+
+**A recording that isn't text yet.**
+It is one line at the top of the Timeline, on the device that has it, with "Turn into text" and "Delete".
+That happens after a crash, without a connection, or when the day's free amount is gone.
+"Turn into text" goes on after the last piece that was heard, so nothing is paid for twice, and saves it as a transcription.
+A recording that another tab works on isn't offered.
 
 **Where the sound is.**
 The hub holds no sound.
 It is on the phone that recorded it, in that browser, and nowhere else.
+Deleting the entry on that phone deletes its sound there too, and deleting it anywhere else doesn't.
+Signing out leaves the sound where it is.
 It goes away if the browser's data for the page is cleared, if the browser is removed, or if it was recorded in a private window.
 The page asks the browser to keep it when space gets low, but a browser may say no.
 An hour is about 115 MB.
@@ -350,12 +359,12 @@ Words it makes up beside real speech can't be told apart, and a list of forbidde
 
 | What | What is lost |
 | --- | --- |
-| The connection fails, or the hub is busy | Nothing: the pieces wait |
+| The connection fails, or the hub is busy | Nothing: the pieces wait, and the page tries again by itself. After Stop it asks after half a minute |
 | The page crashes, or the phone switches it off | The piece being spoken, 28 seconds at most |
 | The page is closed or left | Mostly nothing: the last piece is still written, but no browser promises it |
 | The phone is full | The sound from there on. Recording and turning it into text go on |
 
-This was checked in Chrome on a PC with a made-up sound as the microphone (`npm run check-microphone`), and with a stand-in for Workers AI.
+This was checked in Chrome on a PC with a made-up sound as the microphone (`npm run check-microphone` and `npm run check-page`), and with a stand-in for Workers AI.
 It hasn't been tried on a phone, in Safari or in Firefox, or with the real model.
 
 ## Sources, read on December 30, 2026

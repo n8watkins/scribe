@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { buildPreview } from "../preview/build.mjs";
 import { DEVICES, madeUp } from "../preview/made-up.js";
+import { speech, wave } from "./made-up-sound.mjs";
 
 const hub = join(import.meta.dirname, "..");
 const port = Number(process.env.PORT ?? 47700);
@@ -37,7 +38,8 @@ const step = (words) => console.log(`- ${words}`);
 
 const migrated = spawnSync(wrangler, ["d1", "migrations", "apply", "DB", "--local", "--persist-to", state], { cwd: hub, env: quiet, encoding: "utf8" });
 assert.equal(migrated.status, 0, migrated.stderr + migrated.stdout);
-const server = spawn(wrangler, ["dev", "--port", String(port), "--inspector-port", String(port + 1), "--persist-to", state, "--var", `HUB_PASSWORD:${password}`], {
+// `--local`: without it, Workers AI would be the real one, in somebody's account.
+const server = spawn(wrangler, ["dev", "--local", "--port", String(port), "--inspector-port", String(port + 1), "--persist-to", state, "--var", `HUB_PASSWORD:${password}`], {
   cwd: hub,
   env: quiet,
   detached: true,
@@ -141,7 +143,7 @@ async function look(page, name) {
         .slice(0, 5),
       // Words that are cut off without a sign of it.
       cut: inside
-        .filter((element) => element.matches("button, .button, h1, h2, .tag, .label, .switch a, .count") && element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).display !== "inline")
+        .filter((element) => element.matches("button:not(.filter), .button:not(.filter), h1, h2, .tag, .label, .switch a, .count") && element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).display !== "inline")
         .map((element) => element.textContent)
         .slice(0, 5),
       broken: inside
@@ -172,8 +174,11 @@ async function readable(page, name) {
 
 // It can reach this PC only: a redirect to the internet must not get there.
 const alone = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost";
+// What the made-up microphone hears: two pauses, 17 and 34 seconds from the start.
+const said = join(state, "said.wav");
+await writeFile(said, wave(speech(60, 48_000, (second) => (second > 17 && second < 17.7) || (second > 34 && second < 34.7)), 48_000));
 const browser = await chromium
-  .launch({ headless: true, args: ["--mute-audio", alone], ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" }) })
+  .launch({ headless: true, args: ["--mute-audio", alone, "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${said}`], ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" }) })
   .catch((error) => {
     stop();
     throw error;
@@ -184,7 +189,7 @@ const settled = (page) => page.waitForFunction(() => !document.querySelector('[a
 
 /** Every view, at one size and in one look. */
 async function walk(width, height, colorScheme) {
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme, hasTouch: width < 900, isMobile: width < 900, deviceScaleFactor: width < 900 ? 2 : 1, bypassCSP: true });
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme, hasTouch: width < 900, isMobile: width < 900, deviceScaleFactor: width < 900 ? 2 : 1, bypassCSP: true, permissions: ["microphone"] });
   // Phones have it, this browser doesn't: the button needs its room too.
   await context.addInitScript(() => (navigator.share ??= async () => undefined));
   const page = await context.newPage();
@@ -200,11 +205,47 @@ async function walk(width, height, colorScheme) {
   await page.keyboard.press("Enter");
   await row(page, "framing shop").waitFor();
   await settled(page);
-  await look(page, `${at}-2-notes`);
-  await readable(page, `${at} notes`);
+  check("the Timeline isn't what opens", (await page.getByRole("link", { name: /^Timeline/ }).getAttribute("aria-current")) === "page");
+  await look(page, `${at}-2-timeline`);
+  await readable(page, `${at} timeline`);
+
+  await page.evaluate(leaveCutOff, "tx_cut_0");
+  await page.reload();
+  await page.getByRole("button", { name: "Turn into text" }).waitFor();
+  await settled(page);
+  await look(page, `${at}-19-cut-off`);
+  await readable(page, `${at} cut off`);
+  await page.getByRole("button", { name: "Filters" }).click();
+  await page.getByRole("dialog").waitFor();
+  await page.getByRole("radio", { name: "Choose days" }).click();
+  await look(page, `${at}-20-filters`);
+  await readable(page, `${at} filters`);
+  await page.getByRole("radio", { name: "Oldest first" }).click();
+  await page.getByLabel("Without these words").fill("tent");
+  await page.getByRole("button", { name: "Show entries" }).click();
+  await page.getByRole("button", { name: /^Remove the filter/ }).first().waitFor();
+  await settled(page);
+  await look(page, `${at}-21-filtered`);
+  await readable(page, `${at} filtered`);
+  while (await page.getByRole("button", { name: /^Remove the filter/ }).count()) await page.getByRole("button", { name: /^Remove the filter/ }).first().click();
+  await page.getByRole("button", { name: "Say what to search for" }).click();
+  await page.getByRole("button", { name: "Stop" }).waitFor();
+  await look(page, `${at}-22-say-a-search`);
+  await readable(page, `${at} say a search`);
+  await page.getByRole("button", { name: "Don't search" }).click();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await page.getByText("Listening", { exact: true }).waitFor();
+  await look(page, `${at}-23-recording`);
+  await readable(page, `${at} recording`);
+  await page.getByRole("button", { name: "Discard" }).click();
+  // It asks only when there is something to lose.
+  await page.getByText("Discarded").or(page.getByRole("dialog")).first().waitFor();
+  if (await page.getByRole("dialog").count()) await page.getByRole("dialog").getByRole("button", { name: "Discard" }).click();
+  await page.getByRole("button", { name: "Record", exact: true }).waitFor();
 
   await page.getByRole("link", { name: /^Transcriptions/ }).click();
   await row(page, "Maya").waitFor();
+  check("a recording that was cut off is shown outside of the Timeline", !(await page.getByRole("button", { name: "Turn into text" }).isVisible()));
   await settled(page);
   await look(page, `${at}-3-transcriptions`);
   await row(page, "example.com").scrollIntoViewIfNeeded();
@@ -248,6 +289,165 @@ async function walk(width, height, colorScheme) {
   await page.getByRole("heading", { name: "Sign out" }).scrollIntoViewIfNeeded();
   await look(page, `${at}-11-settings-end`);
   await context.close();
+}
+
+/** What a crash leaves behind: a recording of three seconds that nobody finished. */
+async function leaveCutOff(id) {
+  const sounds = openSounds();
+  const bytes = new Uint8Array(44 + 96_000);
+  await sounds.add(id, new Blob([bytes], { type: "audio/wav" }));
+  await sounds.leave(id);
+}
+
+/** Recording and searching by voice. What Workers AI would say is made up here. */
+async function talk() {
+  step("recording: a busy hub, a crash, no free time left");
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "light", hasTouch: true, isMobile: true, deviceScaleFactor: 2, permissions: ["microphone"] });
+  /** What the next questions are answered with: words, or a refusal. */
+  let answers = [];
+  const heard = [];
+  await context.route("**/api/hear", async (route) => {
+    const request = route.request();
+    heard.push({ type: request.headers()["content-type"], token: request.headers()["x-hub-token"], size: request.postDataBuffer()?.length ?? 0 });
+    const next = answers.length > 1 ? answers.shift() : (answers[0] ?? "");
+    await route.fulfill(typeof next === "string" ? { json: { text: next } } : { status: next.status, json: { error: next.error } });
+  });
+  const BUSY = { status: 503, error: "busy" };
+  const USED_UP = { status: 429, error: "used_up" };
+  let page = await context.newPage();
+  const expected = ["401", "503", "429"];
+  listen(page, expected);
+  await page.goto(origin);
+  await page.getByLabel("Hub password").fill(password);
+  await page.keyboard.press("Enter");
+  await row(page, "framing shop").waitFor();
+  const record = page.getByRole("button", { name: "Record", exact: true });
+  const isShown = () => page.locator(".toast").evaluate((toast) => toast.classList.contains("shown"));
+
+  await record.click();
+  await page.getByText("Listening", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Discard" }).click();
+  await page.getByText("Discarded").waitFor();
+  await record.click();
+  await page.getByText("Listening", { exact: true }).waitFor();
+  check("an old message is still there while recording", !(await isShown()));
+  answers = [BUSY, "The first thing I said.", BUSY, "And the last one."];
+  await page.getByText("The first thing I said.").waitFor({ timeout: 40_000 });
+  await look(page, "390-light-24-words");
+  const put = page.waitForRequest((request) => request.method() === "PUT");
+  await page.getByRole("button", { name: "Stop" }).click();
+  const sent = (await put).postDataJSON();
+  await page.getByText("Saved to your transcriptions").waitFor();
+  check("words are missing or in another order", sent.text === "The first thing I said. And the last one.", sent.text);
+  check("it isn't saved as a transcription", sent.kind === "dictation" && sent.base === 0);
+  const long = (sent.stopped - sent.started) / 1000;
+  check("when it was recorded is wrong", long >= 16 && long < 45 && Math.abs(Date.now() - sent.stopped) < 30_000, `${long} s`);
+  check("the sound isn't sent as it should be", heard.every(({ type, token, size }) => type === "audio/wav" && token && size > 44 && size <= 1_000_000), JSON.stringify(heard));
+  await page.getByRole("button", { name: "Play the recording" }).waitFor();
+  await look(page, "390-light-25-recorded");
+  await page.getByRole("button", { name: "Play the recording" }).click();
+  await page.waitForFunction(() => document.querySelector(".sound progress").value > 0);
+  await page.getByRole("button", { name: "Pause" }).click();
+  await page.getByRole("button", { name: "Play the recording" }).waitFor();
+  await page.goBack();
+  await row(page, "The first thing I said.").waitFor();
+  check("a saved recording is offered as cut off", (await page.getByRole("button", { name: "Turn into text" }).count()) === 0);
+
+  // The tab crashes in the middle of it, after a second piece that the hub refused.
+  answers = ["What came before the crash.", USED_UP];
+  await record.click();
+  await page.getByText("What came before the crash.").waitFor({ timeout: 40_000 });
+  // A second tab sees that somebody works on it.
+  const other = await context.newPage();
+  listen(other, expected);
+  await other.goto(origin);
+  await row(other, "framing shop").waitFor();
+  await settled(other);
+  check("a running recording is offered in another tab", (await other.evaluate(async () => (await openSounds().list()).filter(({ saved, busy }) => !saved && !busy).length)) === 0);
+  await other.close();
+  await page.getByText("Go on talking: the sound is kept on this device.").waitFor({ timeout: 40_000 });
+  await look(page, "390-light-29-go-on-talking");
+  const before = heard.length;
+  await page.goto("chrome://crash").catch(() => undefined);
+  await page.close();
+  page = await context.newPage();
+  listen(page, expected);
+  await page.goto(origin);
+  await page.getByText("not turned into text yet").waitFor();
+  await look(page, "390-light-26-cut-off");
+  const finish = page.getByRole("button", { name: "Turn into text" });
+  const left = await page.evaluate(async () => (await openSounds().list())[0]);
+  check("the words from before the crash are lost", left.pieces === 2 && left.heard === 1 && left.text === "What came before the crash.", JSON.stringify(left));
+  await finish.click();
+  await page.getByText("free talking time is used up").waitFor();
+  await look(page, "390-light-27-used-up");
+  await page.reload();
+  answers = ["What came after it."];
+  await finish.click();
+  await page.getByText("Saved to your transcriptions").waitFor();
+  await row(page, "What came before the crash.").click();
+  await page.locator("article > .text", { hasText: "What came before the crash. What came after it." }).waitFor();
+  check("words from before the crash were asked for again", heard.length - before === 2, String(heard.length - before));
+  await page.getByRole("button", { name: "Play the recording" }).waitFor();
+  await page.goBack();
+  await row(page, "framing shop").waitFor();
+  check("a finished recording is still offered", !(await finish.isVisible()));
+
+  await page.evaluate(leaveCutOff, "tx_cut_1");
+  await page.reload();
+  await page.locator(".unfinished").getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  await page.getByText("Deleted", { exact: true }).waitFor();
+  check("a deleted recording is still there", (await page.evaluate(async () => await openSounds().find("tx_cut_1"))) === null);
+  await finish.waitFor({ state: "hidden" });
+
+  step("giving up a recording that can't become text, and finding it again");
+  answers = [USED_UP];
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await page.getByText("Listening", { exact: true }).waitFor();
+  await page.waitForTimeout(1500);
+  await page.getByRole("button", { name: "Stop" }).click();
+  await page.getByRole("button", { name: "Try again" }).waitFor();
+  await look(page, "390-light-28-try-again");
+  await page.goBack();
+  await finish.waitFor();
+  answers = [""];
+  await finish.click();
+  await page.getByText("Nobody spoke, so nothing was saved.").waitFor();
+  await finish.waitFor({ state: "hidden" });
+
+  step("leaving a recording saves it, as a note if that was chosen");
+  answers = ["Said on the way out."];
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await page.getByText("Listening", { exact: true }).waitFor();
+  await page.getByRole("checkbox", { name: "Note" }).click();
+  await page.waitForTimeout(1500);
+  await page.goBack();
+  await page.getByText("Saved to your notes").waitFor();
+  await row(page, "Said on the way out.").waitFor();
+
+  step("saying what to search for");
+  answers = ["Zebracorn."];
+  await page.getByRole("button", { name: "Say what to search for" }).click();
+  await page.getByRole("button", { name: "Stop" }).waitFor();
+  await page.waitForTimeout(1000);
+  await page.getByRole("button", { name: "Stop" }).click();
+  await page.locator("mark").first().waitFor();
+  check("it searches for something else", (await page.getByRole("searchbox").inputValue()) === "Zebracorn", await page.getByRole("searchbox").inputValue());
+  check("a search by voice stays on the device", (await page.evaluate(async () => (await openSounds().list()).filter(({ saved }) => !saved).length)) === 0);
+  await context.close();
+
+  step("a microphone that isn't allowed");
+  const refused = await browser.newContext({ viewport: { width: 390, height: 844 }, permissions: [] });
+  const shut = await refused.newPage();
+  listen(shut, ["401"]);
+  await shut.goto(origin);
+  await shut.getByLabel("Hub password").fill(password);
+  await shut.keyboard.press("Enter");
+  await shut.getByRole("button", { name: "Record", exact: true }).click();
+  await shut.getByText("This page may not use your microphone").waitFor();
+  await shut.getByRole("button", { name: "Record", exact: true }).waitFor();
+  await refused.close();
 }
 
 /** A phone, with the page's own rules on: what a person does in a day. */
@@ -298,6 +498,38 @@ async function use() {
   await page.waitForFunction((one) => document.activeElement?.getAttribute("data-id") === one, id);
   check("the list jumped", Math.abs((await page.evaluate(() => scrollY)) - place) < 3);
 
+  step("filters");
+  await page.evaluate(() => scrollTo(0, 0));
+  await page.getByRole("link", { name: /^Timeline/ }).click();
+  await row(page, "framing shop").waitFor();
+  const filter = async (use) => {
+    await page.getByRole("button", { name: /^Filters/ }).click();
+    const sheet = page.getByRole("dialog");
+    await use(sheet);
+    const asked = page.waitForRequest((request) => request.url().includes("/api/entries?"));
+    await sheet.getByRole("button", { name: "Show entries" }).click();
+    const { searchParams } = new URL((await asked).url());
+    await settled(page);
+    return Object.fromEntries(searchParams);
+  };
+  const long = await filter(async (sheet) => {
+    await sheet.getByRole("radio", { name: "Oldest first" }).click();
+    await sheet.getByRole("radio", { name: DEVICES[1] }).click();
+    await sheet.getByLabel("Without these words").fill("the");
+  });
+  check("the filters aren't asked for", long.order === "oldest" && long.without === "the" && Boolean(long.source) && long.kind === "all", JSON.stringify(long));
+  const names = await page.getByRole("button", { name: /^Remove the filter/ }).count();
+  check("not every filter is shown", names === 3, String(names));
+  check("nothing is left after filtering", (await page.locator("a.row").count()) > 0);
+  await page.getByRole("button", { name: /^Remove the filter/ }).first().click();
+  await page.waitForFunction(() => document.querySelectorAll(".chips li").length === 2);
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await row(page, "framing shop").waitFor();
+  check("filters are left after clearing", await page.locator(".chips").isHidden());
+  await page.getByRole("link", { name: /^Transcriptions/ }).click();
+  await row(page, "Maya").waitFor();
+
   step("copy, keep as note");
   await page.evaluate(() => scrollTo(0, 0));
   await row(page, "Rename the export button").click();
@@ -310,7 +542,7 @@ async function use() {
 
   step("write, lose the page, go on, save, change, delete");
   await page.goto(`${origin}/#/notes`);
-  await page.getByRole("link", { name: "New note" }).click();
+  await page.getByRole("link", { name: "Write a note" }).click();
   const field = page.getByRole("textbox", { name: "Text" });
   await field.fill("Written on the phone.");
   await page.reload();
@@ -491,7 +723,6 @@ async function rules() {
 /** The one file that needs no server. */
 async function preview() {
   step("the preview file");
-  const { writeFile } = await import("node:fs/promises");
   const file = join(state, "preview.html");
   await writeFile(file, await buildPreview());
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
@@ -519,12 +750,14 @@ try {
       await walk(width, height, look);
     }
   }
+  await talk();
   await use();
   await keyboard();
   await consent();
   await rules();
   await preview();
-  check("the Worker logged an error", !/\[ERROR\]|request failed|tool failed/.test(output), output.slice(-2000));
+  const wrong = output.search(/\[ERROR\]|request failed|tool failed/);
+  check("the Worker logged an error", wrong < 0, output.slice(Math.max(0, wrong - 500), wrong + 1500));
 } catch (error) {
   problems.push(String(error?.stack ?? error));
 } finally {

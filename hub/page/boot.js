@@ -29,7 +29,5 @@
     return { status: response.status, data };
   };
 
-  /** @type {(talk: Api, microphone: typeof openMicrophone, sounds: ReturnType<typeof openSounds>) => void} */
-  const start = startHub;
-  start(talk, openMicrophone, openSounds());
+  startHub(talk, openMicrophone, openSounds());
 }
