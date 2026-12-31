@@ -190,6 +190,48 @@ pub const INDEX: &[Entry] = &[
         "maximum duration length limit cap ceiling safety stuck key forgotten minutes milliseconds ms advanced",
     ),
     e(
+        "Listen all day",
+        Listening,
+        "listening always on room record timeline turn off set up",
+    ),
+    e(
+        "Start listening when Scribe starts",
+        Listening,
+        "launch startup automatically pause",
+    ),
+    t(
+        "Microphone for listening",
+        Listening,
+        "Microphone",
+        "mic input device room",
+    ),
+    e(
+        "When I'm not using the PC",
+        Listening,
+        "listening away idle still here ask pause keep lock",
+    ),
+    e(
+        "Sound when the microphone opens",
+        Listening,
+        "listening beep chime tone mute",
+    ),
+    e(
+        "Save audio",
+        Listening,
+        "listening recordings sound disk space keep",
+    ),
+    e(
+        "Keep text and audio",
+        Listening,
+        "listening retention forever 30 days timeline",
+    ),
+    t(
+        "Delete all listening data",
+        Listening,
+        "All listening data",
+        "erase remove clear timeline text recordings",
+    ),
+    e(
         "Models",
         ModelsLanguage,
         "whisper download speech model accuracy speed size",
@@ -481,7 +523,20 @@ const FILLER: &[&str] = &[
 /// on a page the sidebar does not show are left out, so a result always
 /// lands somewhere (today's index has none on the Developer page).
 pub fn search(query: &str, developer: bool) -> Vec<&'static Entry> {
-    let hits = search_exactly(query, developer);
+    search_on(query, |page| crate::nav::shown(page, developer))
+}
+
+/// The same in a test copy with `--unfinished-pages`, which also finds the
+/// settings on the pages still being built.
+pub fn search_with_unfinished(query: &str, developer: bool) -> Vec<&'static Entry> {
+    search_on(query, |page| {
+        crate::nav::shown_with_unfinished(page, developer)
+    })
+}
+
+/// The search among the settings of the pages that `shown` has.
+fn search_on(query: &str, shown: impl Fn(Page) -> bool) -> Vec<&'static Entry> {
+    let hits = search_exactly(query, &shown);
     if !hits.is_empty() {
         return hits;
     }
@@ -494,15 +549,15 @@ pub fn search(query: &str, developer: bool) -> Vec<&'static Entry> {
     if named.len() == all.len() {
         return hits;
     }
-    search_exactly(&named.join(" "), developer)
+    search_exactly(&named.join(" "), &shown)
 }
 
 /// The settings that match every word of `query`.
-fn search_exactly(query: &str, developer: bool) -> Vec<&'static Entry> {
+fn search_exactly(query: &str, shown: &impl Fn(Page) -> bool) -> Vec<&'static Entry> {
     let mut hits: Vec<(u32, usize, &'static Entry)> = INDEX
         .iter()
         .enumerate()
-        .filter(|(_, entry)| crate::nav::shown(entry.page, developer))
+        .filter(|(_, entry)| shown(entry.page))
         .map(|(position, entry)| (score(entry, query), position, entry))
         .filter(|(score, _, _)| *score > 0)
         .collect();
@@ -529,6 +584,7 @@ mod tests {
             Dictation => &["ui/pages/dictation_page.slint"],
             Words => &["ui/pages/words.slint"],
             Microphone => &["ui/pages/microphone.slint"],
+            Listening => &["ui/pages/listening.slint"],
             ModelsLanguage => &["ui/pages/models.slint"],
             Hotkeys => &["ui/pages/hotkeys.slint", "src/pages/hotkeys/model.rs"],
             LocalAi => &["ui/pages/local_ai.slint"],
@@ -651,6 +707,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A test copy with the unfinished pages finds each setting of Listening
+    /// by its name, and everything a user finds as well.
+    #[test]
+    fn a_test_copy_finds_the_settings_of_listening() {
+        let names = setting_names(Listening);
+        assert!(names.len() >= 8, "only {names:?} were read");
+        for name in names {
+            assert!(
+                search_with_unfinished(&name, false)
+                    .iter()
+                    .any(|entry| entry.page == Listening),
+                "{name:?}"
+            );
+        }
+        for (query, wanted) in [
+            ("listen", "Listen all day"),
+            ("listening microphone", "Microphone for listening"),
+            ("delete listening", "Delete all listening data"),
+        ] {
+            let hits = search_with_unfinished(query, false);
+            assert_eq!(
+                hits.first().map(|entry| entry.label),
+                Some(wanted),
+                "{query:?}"
+            );
+        }
+        let launch = search_with_unfinished("launch at startup", false);
+        assert_eq!(launch[0].label, "Launch at startup");
     }
 
     /// The Assistants page is found by its name and by the names of what

@@ -19,6 +19,7 @@ pub enum Page {
     Dictation,
     Words,
     Microphone,
+    Listening,
     ModelsLanguage,
     Hotkeys,
     LocalAi,
@@ -68,7 +69,7 @@ const GROUPS: [(&str, &[Page]); 4] = [
 impl Page {
     /// Every page, Developer and the unfinished ones included, in the
     /// sidebar's order.
-    pub const ALL: [Page; 18] = [
+    pub const ALL: [Page; 19] = [
         Page::Home,
         Page::History,
         Page::Timeline,
@@ -77,6 +78,7 @@ impl Page {
         Page::Dictation,
         Page::Words,
         Page::Microphone,
+        Page::Listening,
         Page::ModelsLanguage,
         Page::Hotkeys,
         Page::LocalAi,
@@ -100,6 +102,7 @@ impl Page {
             Page::Dictation => "Dictation",
             Page::Words => "Words",
             Page::Microphone => "Microphone",
+            Page::Listening => "Listening",
             Page::ModelsLanguage => "Models & language",
             Page::Hotkeys => "Hotkeys",
             Page::LocalAi => "Local AI",
@@ -142,6 +145,7 @@ impl Page {
             Page::Dictation => "mic",
             Page::Words => "book-open",
             Page::Microphone => "radio",
+            Page::Listening => "clock",
             Page::ModelsLanguage => "database",
             Page::Hotkeys => "keyboard",
             Page::LocalAi => "sparkles",
@@ -175,19 +179,25 @@ pub fn groups(developer: bool) -> Vec<Group> {
 /// no user can open it. Only a test copy started with `--unfinished-pages`
 /// shows it (`this_copy::ThisCopy::unfinished_pages`). A finished page goes
 /// into `GROUPS`, gets its route and is no longer named here or in
-/// [`groups_with_unfinished`]. The Timeline is shown together with the other
-/// screens of listening (`docs/ROADMAP.md`, "Screens").
+/// [`groups_with_unfinished`]. The screens of all-day listening are shown
+/// together (`docs/ROADMAP.md`, "Screens").
 pub fn unfinished(page: Page) -> bool {
-    page == Page::Timeline
+    matches!(page, Page::Timeline | Page::Listening)
 }
 
 /// [`groups`] with the unfinished pages where they will stand: Timeline
-/// under Use, after History.
+/// under Use, after History, and Listening under Dictation setup, after
+/// Microphone.
 pub fn groups_with_unfinished(developer: bool) -> Vec<Group> {
     let mut groups = groups(developer);
-    for group in &mut groups {
-        if let Some(history) = group.pages.iter().position(|p| *p == Page::History) {
-            group.pages.insert(history + 1, Page::Timeline);
+    for (page, before) in [
+        (Page::Timeline, Page::History),
+        (Page::Listening, Page::Microphone),
+    ] {
+        for group in &mut groups {
+            if let Some(at) = group.pages.iter().position(|p| *p == before) {
+                group.pages.insert(at + 1, page);
+            }
         }
     }
     groups
@@ -196,7 +206,12 @@ pub fn groups_with_unfinished(developer: bool) -> Vec<Group> {
 /// Whether the sidebar shows `page` to a user: every finished page but
 /// Developer, and Developer while developer settings are on.
 pub fn shown(page: Page, developer: bool) -> bool {
-    !unfinished(page) && (page != Page::Developer || developer)
+    !unfinished(page) && shown_with_unfinished(page, developer)
+}
+
+/// The same for a test copy with `--unfinished-pages`.
+pub fn shown_with_unfinished(page: Page, developer: bool) -> bool {
+    page != Page::Developer || developer
 }
 
 /// The page a route names (`routeToView`): the tray, the hotkeys and the
@@ -311,26 +326,34 @@ mod tests {
         assert_eq!(route_to_page("plug"), None);
     }
 
-    /// The Timeline is still being built: no user's sidebar has it, with or
-    /// without developer settings, and no route leads to it.
+    /// The Timeline and Listening are still being built: no user's sidebar
+    /// has them, with or without developer settings, and no route leads to
+    /// them.
     #[test]
-    fn the_timeline_is_hidden_and_stands_after_history() {
-        assert!(unfinished(Page::Timeline));
+    fn the_pages_of_listening_are_hidden_and_have_their_places() {
+        for page in [Page::Timeline, Page::Listening] {
+            assert!(unfinished(page));
+            for developer in [false, true] {
+                assert!(!shown(page, developer));
+                assert!(shown_with_unfinished(page, developer));
+                assert!(!groups(developer).iter().any(|g| g.pages.contains(&page)));
+            }
+        }
         for developer in [false, true] {
-            assert!(!shown(Page::Timeline, developer));
-            assert!(
-                !groups(developer)
-                    .iter()
-                    .any(|g| g.pages.contains(&Page::Timeline))
-            );
-            // With it, the sidebar is the user's own but for that entry.
+            // With them, the sidebar is the user's own but for these entries.
             let mut with = groups_with_unfinished(developer);
             assert_eq!(with[0].title, "Use");
             assert_eq!(
                 with[0].pages[..4],
                 [Page::Home, Page::History, Page::Timeline, Page::Stats]
             );
+            assert_eq!(with[1].title, "Dictation setup");
+            assert_eq!(
+                with[1].pages[2..5],
+                [Page::Microphone, Page::Listening, Page::ModelsLanguage]
+            );
             with[0].pages.remove(2);
+            with[1].pages.remove(3);
             assert_eq!(with, groups(developer));
         }
         for route in ["timeline", "Timeline", "listening", "ambient"] {

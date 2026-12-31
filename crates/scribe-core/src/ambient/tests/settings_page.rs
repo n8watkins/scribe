@@ -153,7 +153,7 @@ fn the_room_test_shows_what_was_said_and_keeps_nothing() {
     assert_eq!(test.level(), 0.0);
     drop(test);
 
-    assert_eq!(bench.files_with("plum pudding"), [PathBuf::new(); 0]);
+    assert_eq!(bench.files_with("plum pudding"), Vec::<PathBuf>::new());
     assert!(!bench.folder().exists());
     assert!(!bench.settings().listening_set_up);
     assert!(bench.listening().status().is_none());
@@ -380,7 +380,7 @@ fn delete_all_leaves_nothing_but_history_and_the_settings() {
     assert!(!bench.files_with(&words(0)).is_empty());
 
     bench.listening().delete_everything(bench.core()).unwrap();
-    assert_eq!(bench.files_with(&words(0)), [PathBuf::new(); 0]);
+    assert_eq!(bench.files_with(&words(0)), Vec::<PathBuf>::new());
     assert!(!deleted_folder(&bench.folder()).exists());
     assert_eq!(bench.last_text(), "A lemon tree in a pot.");
     assert!(bench.settings().listening_set_up);

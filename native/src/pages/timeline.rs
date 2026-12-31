@@ -553,14 +553,6 @@ impl TimelineController {
         self.control(|engine| engine.pause());
     }
 
-    /// The place for "Set up listening": it opens the setup, which comes
-    /// with a page of its own.
-    pub fn set_up(&self) {
-        self.inner
-            .notices
-            .say(Tone::Info, "Listening can't be set up here yet.".into());
-    }
-
     /// Resume, and "Turn on" while it is off.
     pub fn resume(&self) {
         self.control(|engine| engine.resume());
