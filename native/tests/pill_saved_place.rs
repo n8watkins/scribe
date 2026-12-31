@@ -2,9 +2,8 @@
 //! or just inside that edge when only a sliver of it showed. On the real
 //! engine in a temporary folder, whose stored settings the next start reads.
 //! Its own test binary with one test: the testing backend is set up on one
-//! thread only. Off Windows only: there the test says which monitors there
-//! are and where the pointer is.
-#![cfg(not(windows))]
+//! thread only. The test says which monitors there are and where the pointer
+//! is (`floating`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

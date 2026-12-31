@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle, ElementRoot};
+use scribe_core::ambient::pages::DELETE_LAST_ROUTE;
 use scribe_native::{
     nav::Page,
     pages::history::fixtures::{FixtureHistory, FixturePlayer},
@@ -20,7 +21,7 @@ use scribe_native::{
     pages::timeline::model::hours_west,
     state::ShellState,
     ui::TimelineData,
-    window::MainWindow,
+    window::{MainWindow, Way},
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Model};
@@ -131,9 +132,22 @@ fn the_timeline_works_on_the_fixture_engine() {
     );
     // Without the switch the key's question has no page to stand on.
     assert!(!main.ask_delete_last_minutes(now()));
+    assert_eq!(main.page(), Page::Home);
     main.show_unfinished_pages();
-    main.open_without_focus().unwrap();
-    let ui = main.window().unwrap();
+    // The key, with the window closed. The minutes count back from the press,
+    // however long the window took: the fixture's clock is past it.
+    let pressed = now() - chrono::TimeDelta::minutes(4);
+    main.go(Way::of(Some(DELETE_LAST_ROUTE), pressed)).unwrap();
+    let ui = main.window().expect("the key opened it");
+    pump(&main);
+    assert_eq!(main.page(), Page::Timeline);
+    assert!(dialog(&ui, LAST));
+    let asked = main.timeline().unwrap().model().last.unwrap().asked;
+    assert_eq!(asked, pressed);
+    press(&ui, Key::Escape);
+    pump(&main);
+    assert!(engine.calls().iter().all(|call| !call.contains("delete")));
+    main.navigate(Page::Home);
     // Tall enough for an open conversation's 65 lines: what is scrolled out
     // of the list can't be found.
     ui.window()

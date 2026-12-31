@@ -78,6 +78,54 @@ pub fn grown_left(monitors: &[Rect], small: Rect, width: i32) -> Rect {
     }
 }
 
+/// Where the card with listening's question goes, of `size`: `gap` over the
+/// mark at `mark`, their middles in line, and under it where there is no room
+/// over it. All of it is on the mark's monitor, `gap` from the edges, and as
+/// far from the pill, while that is on the screen.
+pub fn over_mark(
+    monitors: &[Rect],
+    mark: Rect,
+    pill: Option<Rect>,
+    gap: i32,
+    size: (i32, i32),
+) -> Rect {
+    let (w, h) = size;
+    let middle = (mark.x + mark.w / 2, mark.y + mark.h / 2);
+    let monitor = monitors
+        .iter()
+        .find(|m| on_screen(&[**m], middle.0, middle.1))
+        .or(monitors.first());
+    // On a monitor too small for it, its left and its top are there.
+    let inside = |at: i32, start: i32, long: i32, size: i32| {
+        at.min(start + long - gap - size).max(start + gap)
+    };
+    let x = middle.0 - w / 2;
+    let x = monitor.map_or(x, |m| inside(x, m.x, m.w, w));
+    let over = |other: Rect| other.y - gap - h;
+    let under = |other: Rect| other.y + other.h + gap;
+    let clear = |y: i32, other: Rect| {
+        x + w + gap <= other.x
+            || other.x + other.w + gap <= x
+            || y + h + gap <= other.y
+            || other.y + other.h + gap <= y
+    };
+    let y = [
+        Some(over(mark)),
+        pill.map(over),
+        Some(under(mark)),
+        pill.map(under),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|y| monitor.is_none_or(|m| inside(*y, m.y, m.h, h) == *y))
+    .find(|y| clear(*y, mark) && pill.is_none_or(|pill| clear(*y, pill)))
+    .unwrap_or_else(|| {
+        let y = over(mark);
+        monitor.map_or(y, |m| inside(y, m.y, m.h, h))
+    });
+    Rect { x, y, w, h }
+}
+
 /// Keeps the bottom edge where it was when the height changes (grows upward).
 pub fn anchored_y(y: i32, old_h: i32, new_h: i32) -> i32 {
     y + (old_h - new_h)
@@ -162,6 +210,70 @@ mod tests {
         assert_eq!(wide(20).x, 0);
         // On the second monitor it stops at that one's edge.
         assert_eq!(wide(2570).x, 2560);
+    }
+
+    /// The small mark with its corner at `x`, `y`.
+    fn mark(x: i32, y: i32) -> Rect {
+        Rect { x, y, w: 32, h: 32 }
+    }
+
+    #[test]
+    fn the_card_stands_over_the_mark_and_on_the_screen_at_every_edge() {
+        let card = |x, y| over_mark(&[PRIMARY, SECOND], mark(x, y), None, 8, (340, 130));
+        let at = |x, y| (card(x, y).x, card(x, y).y);
+        assert_eq!(at(1000, 700), (1016 - 170, 700 - 8 - 130));
+        // The corners: under the mark at the top, over it at the bottom.
+        assert_eq!(at(0, 0), (8, 40));
+        assert_eq!(at(2528, 0), (2560 - 8 - 340, 40));
+        assert_eq!(at(0, 1408), (8, 1408 - 138));
+        assert_eq!(at(2528, 1408), (2212, 1270));
+        // Room over it, to the pixel.
+        assert_eq!(at(1000, 146).1, 8);
+        assert_eq!(at(1000, 145).1, 145 + 40);
+        // On the second monitor, whose top is higher.
+        assert_eq!(at(2560, 100), (2568, -38));
+        assert_eq!(at(4448, -200), (4480 - 348, -160));
+        assert_eq!((card(0, 0).w, card(0, 0).h), (340, 130));
+    }
+
+    #[test]
+    fn the_card_keeps_clear_of_the_pill() {
+        // Both in their first places: the pill reaches higher than the mark.
+        let pill = Rect {
+            x: 1120,
+            y: 1270,
+            w: 320,
+            h: 80,
+        };
+        let (x, y) = beside_pill(PRIMARY, (320, 80), 8, (32, 32));
+        let card = |mark, pill| over_mark(&[PRIMARY], mark, Some(pill), 8, (340, 130));
+        assert_eq!(card(mark(x, y), pill).y, 1270 - 138);
+        // The mark far from it.
+        assert_eq!(card(mark(300, 700), pill).y, 700 - 138);
+        // Both at the top.
+        let high = Rect { y: 10, ..pill };
+        assert_eq!(card(mark(1080, 20), high).y, 98);
+        // The pill where the card would be, with room over both.
+        let over = Rect { y: 600, ..pill };
+        assert_eq!(card(mark(1200, 700), over).y, 600 - 138);
+        // And with none: under the mark.
+        let over = Rect { y: 50, ..pill };
+        assert_eq!(card(mark(1200, 150), over).y, 190);
+    }
+
+    /// A monitor it has no room on, and none that is known.
+    #[test]
+    fn the_card_shows_its_top_left_when_nothing_else_works() {
+        let tiny = Rect {
+            x: 100,
+            y: 100,
+            w: 300,
+            h: 120,
+        };
+        let card = over_mark(&[tiny], mark(200, 150), None, 8, (340, 130));
+        assert_eq!((card.x, card.y), (108, 108));
+        let card = over_mark(&[], mark(200, 150), None, 8, (340, 130));
+        assert_eq!((card.x, card.y), (46, 12));
     }
 
     #[test]

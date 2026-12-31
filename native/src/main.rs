@@ -26,6 +26,7 @@ use scribe_native::{
     host::{APP_VERSION, NativeHost, WindowPort, built_flavor, sign_in_for_this_copy},
     mark_window, pill_window,
     proof::ProofScreen,
+    question_window,
     shutdown::{AfterStop, EngineShutdown, QuitWait, RunEnd, after_engine_stopped, quit_wait},
     start_failure,
     state::ShellState,
@@ -337,6 +338,8 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
         move |main| tray_menu::listening_clicked(&host, main)
     };
     mark_window::start_on(&core, host.cell().clone(), host.state(), clicked);
+    // It stands by the mark, so the mark hears each event first.
+    question_window::start_on(&core, host.cell().clone(), host.state());
     #[cfg(windows)]
     if let Err(error) = scribe_native::tray::start(&host) {
         log::error!("The tray icon could not be added: {error}");
@@ -548,7 +551,7 @@ fn launch_setup(pending: updates::PendingInstall) -> Result<(), String> {
     updates::launch_pending_logged(pending, LogPaths::ByKind)
 }
 
-/// The pill, the listening mark and the tray icon, ended when `run` returns
+/// The pill, the listening mark, its question and the tray icon, ended when `run` returns
 /// on any path. The process ends with `exit`, which runs no thread-local
 /// destructor, so the tray icon is taken out here, or Windows would keep a
 /// dead one.
@@ -557,6 +560,7 @@ struct Surfaces;
 impl Drop for Surfaces {
     fn drop(&mut self) {
         pill_window::stop();
+        question_window::stop();
         mark_window::stop();
         #[cfg(windows)]
         scribe_native::tray::stop();

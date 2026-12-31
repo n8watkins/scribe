@@ -34,6 +34,7 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use crate::floating::{self, Floating, Press, phys};
 use crate::pill::{MOVE_PERSIST_DEBOUNCE, layout_for};
 use crate::place::{self, Rect};
+use crate::question_window;
 use crate::state::ShellState;
 use crate::ui::{MarkShape, MarkWindow};
 
@@ -181,6 +182,15 @@ pub fn busy() -> bool {
     MARK.with(|mark| mark.try_borrow_mut().is_err())
 }
 
+/// The small mark is the right end of a wide one.
+fn small_end(bounds: Rect) -> Rect {
+    Rect {
+        x: bounds.x + bounds.w - bounds.h,
+        w: bounds.h,
+        ..bounds
+    }
+}
+
 /// The mark, on the UI thread.
 pub struct Controller {
     cell: CoreCell,
@@ -223,6 +233,38 @@ impl Controller {
     /// Where the window is, in physical screen pixels.
     pub fn bounds(&self) -> Rect {
         self.native.bounds(self.slint_window())
+    }
+
+    /// Where the small mark is, or would be while it is not on the screen: the
+    /// card with a question stands beside it (`question_window`). `scale_at`
+    /// is the scale at a point of the screen, for a mark without a window.
+    pub fn spot(&self, scale_at: impl Fn((i32, i32)) -> f32) -> Rect {
+        if self.shown {
+            return small_end(self.bounds());
+        }
+        let main = floating::primary();
+        let middle = (main.x + main.w / 2, main.y + main.h / 2);
+        self.small(&floating::monitors(), scale_at(self.own.unwrap_or(middle)))
+    }
+
+    /// Where the small mark goes: the user's own place when it can be seen
+    /// there, else beside the pill on the main monitor.
+    fn small(&self, monitors: &[Rect], scale: f32) -> Rect {
+        let size = (phys(SIZE, scale), phys(SIZE, scale));
+        let own = self
+            .own
+            .and_then(|own| place::own_place(monitors, own, size));
+        let (x, y) = own.unwrap_or_else(|| {
+            let (w, h) = self.settings.pill;
+            let pill = (phys(w, scale), phys(h, scale));
+            place::beside_pill(floating::primary(), pill, phys(GAP, scale), size)
+        });
+        Rect {
+            x,
+            y,
+            w: size.0,
+            h: size.1,
+        }
     }
 
     /// Takes in one engine event.
@@ -332,10 +374,9 @@ impl Controller {
         ui.set_hint(click.into());
     }
 
-    /// Gives the window its words, its size and its place: the user's own
-    /// when it can be seen there, else beside the pill on the main monitor.
-    /// The own place is kept, so the mark goes back to it with its monitor.
-    /// Not while the user holds it.
+    /// Gives the window its words, its size and its place
+    /// ([`Controller::small`]). The own place is kept, so the mark goes back
+    /// to it with its monitor. Not while the user holds it.
     fn place(&self) {
         let Some(ui) = &self.ui else { return };
         if self.press.is_some() {
@@ -344,28 +385,13 @@ impl Controller {
         ui.set_words(if self.opened { OPENED } else { "" }.into());
         let width = if self.opened { ui.get_wide() } else { SIZE };
         let monitors = floating::monitors();
-        let main = floating::primary();
         // Twice at most: a move to a monitor with another scale changes the
         // size.
         for _ in 0..2 {
             let scale = self.native.scale(self.slint_window());
-            let size = (phys(SIZE, scale), phys(SIZE, scale));
-            let own = self
-                .own
-                .and_then(|own| place::own_place(&monitors, own, size));
-            let (x, y) = own.unwrap_or_else(|| {
-                let (w, h) = self.settings.pill;
-                let pill = (phys(w, scale), phys(h, scale));
-                place::beside_pill(main, pill, phys(GAP, scale), size)
-            });
-            let small = Rect {
-                x,
-                y,
-                w: size.0,
-                h: size.1,
-            };
+            let small = self.small(&monitors, scale);
             let wide = (width * scale).ceil() as i32;
-            let next = place::grown_left(&monitors, small, wide.max(size.0));
+            let next = place::grown_left(&monitors, small, wide.max(small.w));
             if next != self.bounds() {
                 log::debug!(
                     "The listening mark is placed at {},{}, {} wide ({} monitor(s))",
@@ -375,6 +401,7 @@ impl Controller {
                     monitors.len()
                 );
                 self.native.set_bounds(self.slint_window(), next);
+                question_window::follow();
             }
             if self.native.scale(self.slint_window()) == scale {
                 break;
@@ -408,13 +435,8 @@ impl Controller {
         let scale = self.native.scale(self.slint_window());
         if let Some((x, y)) = press.follow(floating::pointer(), scale) {
             self.native.move_to(self.slint_window(), x, y);
-            let bounds = self.bounds();
-            // The small mark is the right end of a wide one.
-            let small = Rect {
-                x: bounds.x + bounds.w - bounds.h,
-                w: bounds.h,
-                ..bounds
-            };
+            question_window::follow();
+            let small = small_end(self.bounds());
             self.own = Some((small.x, small.y));
             log::info!(
                 "The listening mark was dragged to {},{} ({} moves seen)",
@@ -546,7 +568,7 @@ impl Controller {
         log::info!("The listening mark is shown");
         #[cfg(windows)]
         if let Some(hwnd) = self.native.hwnd() {
-            crate::win::show_mark(hwnd);
+            crate::win::show_on_top(hwnd);
             return;
         }
         if let Some(ui) = &self.ui

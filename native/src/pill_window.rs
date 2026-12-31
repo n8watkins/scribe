@@ -48,12 +48,12 @@ use crate::pill::{
     TEXT_MAX_HEIGHT, Tone, browser_text_height, hex_rgb,
 };
 use crate::place::{self, Rect};
+use crate::question_window;
 use crate::state::ShellState;
 use crate::ui::{PillLayout, PillTone, PillWindow};
 use crate::wave::{BAR_COUNT, Wave};
 
 /// The seams of the headless tests: the monitors, and the pointer.
-#[cfg(not(windows))]
 pub use crate::floating::{set_monitors, set_pointer};
 
 /// One animation frame of the waveform (`requestAnimationFrame`).
@@ -581,6 +581,7 @@ impl Controller {
         let released = floating::pointer();
         if let Some((x, y)) = press.follow(released, self.scale()) {
             self.move_to(x, y);
+            question_window::follow();
             let bounds = self.bounds();
             self.own = Some((bounds.x, bounds.y + bounds.h));
             log::info!(
@@ -792,8 +793,15 @@ impl Controller {
         self.native.bounds(self.slint_window())
     }
 
+    /// Where the pill is while it is on the screen, for what keeps clear of it
+    /// (`question_window`, which is told whenever that is somewhere else).
+    pub fn on_screen(&self) -> Option<Rect> {
+        self.shown.then(|| self.bounds())
+    }
+
     fn set_bounds(&self, r: Rect) {
         self.native.set_bounds(self.slint_window(), r);
+        question_window::follow();
     }
 
     fn move_to(&self, x: i32, y: i32) {
@@ -805,6 +813,7 @@ impl Controller {
             return;
         }
         self.shown = true;
+        question_window::follow();
         log::info!("The pill is shown");
         #[cfg(windows)]
         if let Some(hwnd) = self.native.hwnd() {
@@ -833,6 +842,7 @@ impl Controller {
             return;
         }
         self.shown = false;
+        question_window::follow();
         log::info!("The pill is hidden");
         #[cfg(windows)]
         if let Some(hwnd) = self.native.hwnd() {

@@ -10,8 +10,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use scribe_core::{
     ambient::{
-        pages::About,
-        shown::{Known, shown},
+        pages::{About, audio::Time},
+        shown::{Asked, Known, shown},
     },
     error::CommandError,
 };
@@ -322,7 +322,11 @@ impl ListeningEngine for FixtureListening {
         let shown = state.status.map(|status| {
             let known = Known {
                 status,
-                asked: state.asked.then_some(&About::Guest),
+                asked: state.asked.then_some(Asked {
+                    number: 1,
+                    about: &About::Guest,
+                    since: Time(0),
+                }),
                 apps: &["Discord".to_string()],
                 since: None,
                 asks_when_away: state.settings.asks_when_away,
