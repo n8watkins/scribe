@@ -17,6 +17,7 @@ use scribe_ambient::{
     App, MicrophoneUser, NoText, Phrase, Said, Speech, Stop, Turned,
 };
 
+mod copies;
 mod questions;
 mod settings_page;
 mod shown;

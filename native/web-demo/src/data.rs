@@ -16,7 +16,7 @@ use scribe_core::transcript::{Transcript, TranscriptSearchResult};
 use scribe_core::usage_stats::{DayTotal, DictatedDays, Kind};
 
 use crate::pages::history::engine::{
-    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, WrittenBy,
+    EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, TimelineCopies, WrittenBy,
 };
 use crate::pages::history::fixtures::{self as history, FixtureHistory};
 use crate::pages::home::fixtures as home;
@@ -241,6 +241,12 @@ impl HistoryEngine for DemoHistory {
     }
     fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError> {
         self.0.delete_audio(ids)
+    }
+    fn timeline_copies(&self, ids: &[String]) -> Result<TimelineCopies, CommandError> {
+        self.0.timeline_copies(ids)
+    }
+    fn delete_on_timeline(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.0.delete_on_timeline(ids)
     }
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.0.clear_history(confirmed)

@@ -218,6 +218,15 @@ There is one delete action for every case, from one phrase to "last 10 minutes".
 **Deleting in History never touches the Timeline by itself.**
 When you delete a dictation or a note that the Timeline also has, the confirmation shows a box, "Also delete it from the Timeline", which is not ticked.
 A setting changes that for good: **Ask** (the default), **Never** or **Always**.
+With **Always** the box is gone and a line says that the copy goes too.
+For several entries the words say how many of them the Timeline has.
+Deleting only the audio in History never touches the Timeline's audio, and a line says that it is still there.
+History has no undo, so the Timeline's copy is erased at once, without the 10 seconds above.
+If that fails, History's delete stands and you are told that the Timeline still has its copy.
+Only the entry's own copy goes: a conversation stays, also when the deleted note was made from it.
+**Clear all**, the deletes on Your data and undoing a note that an assistant saved leave the Timeline alone too.
+(Built in the native app and hidden until the rest of all-day listening is in.
+The setting is `deleteFromTimelineToo`; its place is the Listening page.)
 History's own timers never ask and never touch the Timeline, which has its own **Keep** setting.
 
 Crash recovery checks `deletions` first, so an audio file that was locked during a delete is erased, not transcribed again.

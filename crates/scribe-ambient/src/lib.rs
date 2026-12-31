@@ -56,7 +56,7 @@ pub use engine::{Away, Engine, Error, Parts, Problem, Status, Turned};
 pub use questions::{About, Answer, MicrophoneUser, Question, QuestionId};
 pub use running::Running;
 pub use still_there::Stay;
-pub use timeline::{Day, DeleteToo, Matching, Open};
+pub use timeline::{Day, Open};
 
 pub use scribe_ambient_audio as audio;
 pub use scribe_ambient_store as store;

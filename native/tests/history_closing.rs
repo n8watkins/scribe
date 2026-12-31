@@ -17,12 +17,16 @@ use chrono::{DateTime, Utc};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use scribe_core::{
     error::CommandError,
+    settings::DeleteFromTimelineToo,
     transcript::{Transcript, TranscriptSearchResult},
 };
 use scribe_native::{
     nav::Page,
     pages::history::{
-        engine::{EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, WrittenBy},
+        engine::{
+            EveryTime, HistoryEngine, HistorySettings, Place, SearchQuery, Space, TimelineCopies,
+            WrittenBy,
+        },
         fixtures::{FixtureHistory, FixturePlayer},
     },
     shutdown::{EngineShutdown, Outcome, QUIT_WAIT, quit_wait},
@@ -110,6 +114,12 @@ impl HistoryEngine for Slow {
     fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError> {
         self.deletes.pass();
         self.fixture.delete_audio(ids)
+    }
+    fn timeline_copies(&self, ids: &[String]) -> Result<TimelineCopies, CommandError> {
+        self.fixture.timeline_copies(ids)
+    }
+    fn delete_on_timeline(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.fixture.delete_on_timeline(ids)
     }
     fn clear_history_audio(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
         self.deletes.pass();
@@ -471,6 +481,28 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
         close(&main, &main.window().unwrap());
     });
 
+    // The entry went and the Timeline's copy did not: told the same way.
+    case("the Timeline fails after the close", &|_| {
+        let (slow, ui) = open(&main, false);
+        let copies = [("fx00001", true)];
+        slow.fixture.listen(DeleteFromTimelineToo::Always, &copies);
+        close(&main, &ui);
+        show(&main);
+        let ui = main.window().unwrap();
+        slow.deletes.shut(true);
+        ui.global::<HistoryData>().invoke_delete("fx00001".into());
+        confirm_all_of_it(&ui, "Delete this dictation?");
+        close(&main, &ui);
+        slow.fixture.fail_timeline(true);
+        slow.deletes.shut(false);
+        let call = "delete-on-timeline fx00001".to_string();
+        assert!(soon(|| slow.fixture.calls().contains(&call)));
+        show(&main);
+        assert!(soon(|| error_shown(&main).as_deref() == Some(COPY_KEPT)));
+        assert!(!slow.has("fx00001"), "it is gone from History");
+        close(&main, &main.window().unwrap());
+    });
+
     // History opened again before the delete is done: that page is told.
     case("reopened, and the entry goes", &|_| {
         let (slow, ui) = open(&main, false);
@@ -565,6 +597,9 @@ fn a_confirmed_delete_happens_when_the_window_closes_at_once() {
 
 /// What History says when the disk refuses to delete one entry.
 const REFUSED: &str = "The entry could not be deleted. The database is busy.";
+
+/// And when the Timeline refuses, once the entry is gone.
+const COPY_KEPT: &str = "It is gone from History, but its copy on the Timeline could not be deleted. You can delete it there.";
 
 fn error_shown(main: &MainWindow) -> Option<String> {
     main.history()?.model().error

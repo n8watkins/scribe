@@ -11,7 +11,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-use scribe_core::{events::CoreEvent, settings::AppSettings};
+use scribe_core::{
+    events::CoreEvent,
+    settings::{AppSettings, DeleteFromTimelineToo},
+};
 use scribe_native::{
     nav::Page,
     pages::history::fixtures::{FixtureHistory, FixturePlayer},
@@ -873,6 +876,74 @@ fn the_history_page_works_on_the_fixture_engine() {
     assert!(with_role(&ui, "Fix a word", AccessibleRole::Groupbox).is_none());
     assert_eq!(records(&ui), "1-12 of 12 local records");
     drop(page);
+    main.navigate(Page::Home);
+    pump(&main);
+
+    // ---- all-day listening set up: a delete asks about the Timeline ----
+    let heard = Arc::new(FixtureHistory::new(12, None));
+    let copies = [("fx00001", true), ("fx00002", false), ("fx00004", true)];
+    heard.listen(DeleteFromTimelineToo::Ask, &copies);
+    main.use_history(heard.clone(), player.clone());
+    main.navigate(Page::History);
+    pump(&main);
+    let boxed = |label: &str| {
+        let tick = with_role(&ui, label, AccessibleRole::Checkbox);
+        tick.filter(|_| !data.get_removal_also().is_empty())
+    };
+    let also = "Also delete it from the Timeline";
+    let on = || boxed(also).unwrap().accessible_checked().unwrap();
+    data.invoke_delete("fx00001".into());
+    pump(&main);
+    assert!(question("Delete this dictation?"));
+    // The audio only: no box, and Tab goes from the choice to Cancel as ever.
+    assert!(boxed(also).is_none());
+    let stays = "The Timeline still has its own audio. You can delete that there.";
+    assert!(find(&ui, stays).is_some());
+    press(&ui, Key::Backtab);
+    press(&ui, Key::DownArrow);
+    pump(&main);
+    assert!(choice("Text and audio").0 && find(&ui, stays).is_none());
+    assert!(!on(), "the box is not ticked by itself");
+    // Tab comes to the box next, Space ticks it, and Shift+Tab leaves it.
+    press(&ui, Key::Tab);
+    press(&ui, Key::Space);
+    pump(&main);
+    assert!(on());
+    press(&ui, Key::Space);
+    pump(&main);
+    assert!(!on());
+    // A click on its words is a click on it.
+    let at = boxed(also).unwrap().absolute_position();
+    let words = slint::LogicalPosition::new(at.x + 60.0, at.y + 8.0);
+    drag(&ui, words, words);
+    pump(&main);
+    assert!(on());
+    press(&ui, Key::Tab);
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!question("Delete this dictation?"));
+    let calls = heard.calls();
+    assert!(calls.contains(&"delete-on-timeline fx00001".to_string()));
+    assert_eq!(heard.on_timeline(), ["fx00002", "fx00004"]);
+
+    // Without a recording the same dialog asks, with words for the choices;
+    // from Cancel, Shift+Tab comes to the box.
+    data.invoke_delete("fx00002".into());
+    pump(&main);
+    assert!(!ui.get_dialog_open() && question("Delete this note?"));
+    assert!(with_role(&ui, "Audio only", AccessibleRole::RadioButton).is_none());
+    press(&ui, Key::Backtab);
+    press(&ui, Key::Space);
+    pump(&main);
+    assert!(on());
+    // Around the other way: over the red button to Cancel.
+    press(&ui, Key::Backtab);
+    press(&ui, Key::Backtab);
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!question("Delete this note?"));
+    assert_eq!(heard.on_timeline(), ["fx00002", "fx00004"], "Cancel");
     main.navigate(Page::Home);
     pump(&main);
 

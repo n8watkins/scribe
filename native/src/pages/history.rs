@@ -63,6 +63,10 @@ pub const DEBOUNCE: Duration = Duration::from_millis(180);
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce() + Send>;
 
+/// What a delete has to tell besides whether it was done, shown as an error
+/// is: that the Timeline kept its copies.
+type StillToSay = Option<String>;
+
 /// Whether the space is being measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Measuring {
@@ -122,6 +126,23 @@ impl WeakHistory {
     pub fn upgrade(&self) -> Option<HistoryController> {
         self.0.upgrade().map(|inner| HistoryController { inner })
     }
+}
+
+/// The Timeline could not erase its copies of these entries. They are gone
+/// from History, or, when it `stopped` before the last, some of them are.
+fn copies_kept(entries: usize, stopped: bool) -> StillToSay {
+    let says = if stopped {
+        // One that could not go is still there, and so is its copy.
+        if entries == 1 {
+            return None;
+        }
+        "The Timeline may still have copies of those that are gone."
+    } else if entries == 1 {
+        "It is gone from History, but its copy on the Timeline could not be deleted. You can delete it there."
+    } else {
+        "They are gone from History, but their copies on the Timeline could not be deleted. You can delete them there."
+    };
+    Some(says.into())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -246,15 +267,17 @@ impl HistoryController {
     }
 
     /// Runs a delete (or a change of kind) the user confirmed, now, on a
-    /// thread of its own that holds the engine. Its answer goes to `then` on the page's thread, a
-    /// failure as what to show (`refused` says what did not happen); with
+    /// thread of its own that holds the engine. Its answer goes to `then` on
+    /// the page's thread: a failure as what to show (`refused` says what did
+    /// not happen, and what else there is to say follows), or, when it was
+    /// done, only what else there is to say; with
     /// the page closed, to the one open by then, or to the next
     /// ([`Outstanding::settled`]). `done` runs after either.
     fn run_confirmed(
         &self,
         refused: &'static str,
-        act: impl FnOnce(&dyn HistoryEngine) -> Result<(), CommandError> + Send + 'static,
-        then: impl FnOnce(&HistoryController, Result<(), String>) + Send + 'static,
+        act: impl FnOnce(&dyn HistoryEngine) -> (Result<(), CommandError>, StillToSay) + Send + 'static,
+        then: impl FnOnce(&HistoryController, Result<StillToSay, String>) + Send + 'static,
         done: impl FnOnce() + Send + 'static,
     ) {
         let engine = self.inner.engine.clone();
@@ -265,18 +288,25 @@ impl HistoryController {
         let work = move || {
             let act = std::panic::AssertUnwindSafe(|| act(engine.as_ref()));
             // A panic is a refusal, so the dialog closes and says so.
-            let result = std::panic::catch_unwind(act).unwrap_or_else(|_| {
+            let (result, also) = std::panic::catch_unwind(act).unwrap_or_else(|_| {
                 let message = crate::friendly_error::NOTHING_TO_SHOW;
-                Err(CommandError::new("internal_error", message))
+                (Err(CommandError::new("internal_error", message)), None)
             });
-            let result = result.map_err(|error| {
-                log::warn!("A confirmed change to History failed ({})", error.code);
-                format!("{refused} {}", error_text(&error))
-            });
+            let result = match result {
+                Ok(()) => Ok(also),
+                Err(error) => {
+                    log::warn!("A confirmed change to History failed ({})", error.code);
+                    let mut says = format!("{refused} {}", error_text(&error));
+                    if let Some(also) = also {
+                        says = format!("{says} {also}");
+                    }
+                    Err(says)
+                }
+            };
             let answer: Job = Box::new(move || {
                 match weak.upgrade() {
                     Some(inner) => then(&HistoryController { inner }, result),
-                    None => deletes.settled(result.err()),
+                    None => deletes.settled(result.unwrap_or_else(Some)),
                 }
                 done();
             });
@@ -711,6 +741,33 @@ impl HistoryController {
         self.change(|m| m.removal = Some(removal));
     }
 
+    /// Asks before these entries are deleted, once it is known what the
+    /// Timeline has of them ([`HistoryModel::timeline_matters`]).
+    pub fn ask_with_timeline(&self, ids: Vec<String>) {
+        self.run(move |this| {
+            let copies = this.inner.engine.timeline_copies(&ids);
+            let copies = copies.map_err(|error| {
+                log::warn!("History could not ask the Timeline ({})", error.code);
+            });
+            this.change(|m| {
+                if m.removal.is_none() {
+                    m.removal = m.ask_with_timeline(&ids, copies.ok());
+                }
+            });
+        });
+    }
+
+    /// The box "Also delete it from the Timeline".
+    pub fn tick_timeline(&self, on: bool) {
+        self.change(|m| {
+            if let Some(removal) = m.removal.as_mut().filter(|removal| !removal.busy)
+                && let Some(timeline) = removal.timeline.as_mut()
+            {
+                timeline.ticked = on;
+            }
+        });
+    }
+
     /// One of the two choices.
     pub fn choose_removal(&self, with_text: bool) {
         self.change(|m| {
@@ -738,6 +795,7 @@ impl HistoryController {
             removal.busy = true;
             removal.clone()
         };
+        let timeline_too = removal.timeline_too();
         let weak = self.downgrade();
         let done = move || {
             if let Some(this) = weak.upgrade() {
@@ -745,7 +803,7 @@ impl HistoryController {
             }
         };
         match (removal.target, removal.with_text) {
-            (Target::Entries(ids), true) => self.delete(&ids, done),
+            (Target::Entries(ids), true) => self.delete_entries(&ids, timeline_too, done),
             (Target::Entries(ids), false) => self.delete_audio(&ids, done),
             (Target::Tab, true) => self.clear(done),
             (Target::Tab, false) => self.clear_audio(done),
@@ -755,8 +813,20 @@ impl HistoryController {
     /// Deletes entries (after the question), also when the page closes
     /// meanwhile; `done` runs once they are gone and the page, if still
     /// open, is fresh, whatever happened, as today's dialog closes in
-    /// `finally`.
+    /// `finally`. The Timeline keeps its copies.
     pub fn delete(&self, ids: &[String], done: impl FnOnce() + Send + 'static) {
+        self.delete_entries(ids, false, done);
+    }
+
+    /// [`Self::delete`], and after it the Timeline's copies of what is gone,
+    /// when the user wants that. That those could not go is told, and
+    /// changes nothing here.
+    fn delete_entries(
+        &self,
+        ids: &[String],
+        timeline_too: bool,
+        done: impl FnOnce() + Send + 'static,
+    ) {
         let refused = if ids.len() == 1 {
             "The entry could not be deleted."
         } else {
@@ -764,21 +834,39 @@ impl HistoryController {
         };
         let gone = ids.to_vec();
         self.change(|m| m.analyzing.retain(|a| !gone.contains(a)));
-        self.delete_from(ids, refused, |engine, ids| engine.delete(ids), done);
+        let act = move |engine: &dyn HistoryEngine, ids: &[String]| {
+            let deleted = engine.delete(ids);
+            if !timeline_too {
+                return (deleted, None);
+            }
+            // Also when not every entry could go: those before it did.
+            let also = engine.delete_on_timeline(ids).err().and_then(|error| {
+                log::warn!(
+                    "The Timeline kept its copies of a History delete ({})",
+                    error.code
+                );
+                copies_kept(ids.len(), deleted.is_err())
+            });
+            (deleted, also)
+        };
+        self.delete_from(ids, refused, act, done);
     }
 
     /// Deletes the recordings of entries and keeps their text. As
     /// [`Self::delete`].
     pub fn delete_audio(&self, ids: &[String], done: impl FnOnce() + Send + 'static) {
         let refused = "The audio could not be deleted.";
-        self.delete_from(ids, refused, |engine, ids| engine.delete_audio(ids), done);
+        let act = |engine: &dyn HistoryEngine, ids: &[String]| (engine.delete_audio(ids), None);
+        self.delete_from(ids, refused, act, done);
     }
 
     fn delete_from(
         &self,
         ids: &[String],
         refused: &'static str,
-        act: fn(&dyn HistoryEngine, &[String]) -> Result<(), CommandError>,
+        act: impl FnOnce(&dyn HistoryEngine, &[String]) -> (Result<(), CommandError>, StillToSay)
+        + Send
+        + 'static,
         done: impl FnOnce() + Send + 'static,
     ) {
         let ids = ids.to_vec();
@@ -804,7 +892,7 @@ impl HistoryController {
                 this.reload_now();
                 this.measure();
                 this.change(|m| {
-                    if let Err(error) = result {
+                    if let Err(error) | Ok(Some(error)) = result {
                         m.error = Some(error);
                     }
                     for id in &rows {
@@ -833,7 +921,7 @@ impl HistoryController {
         let asked = id.clone();
         self.run_confirmed(
             refused,
-            move |engine| engine.set_kind(&asked, note),
+            move |engine| (engine.set_kind(&asked, note), None),
             move |this, result| {
                 if result.is_ok() && this.model().notes_only() {
                     // It leaves the list, and takes its playback along.
@@ -919,10 +1007,10 @@ impl HistoryController {
         });
         self.run_confirmed(
             refused,
-            move |engine| act(engine, confirmed),
+            move |engine| (act(engine, confirmed), None),
             move |this, result| {
                 match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         this.change(cleared);
                         this.reload_now();
                     }

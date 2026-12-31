@@ -5,8 +5,8 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{
-    erase, ms, stored_as_text, talk, AmbientStore, DeletionId, DictationId, DraftId, Error, Item,
-    Moment, Result, Stretch, StretchId, LONGEST_DICTATION,
+    erase, ms, stored_as_text, talk, AmbientStore, DeletionId, Dictation, DictationId, DraftId,
+    Error, Item, Moment, Result, Stretch, StretchId, LONGEST_DICTATION,
 };
 
 stored_as_text!(
@@ -263,8 +263,8 @@ impl AmbientStore {
         })
     }
 
-    /// Remembers which phrases a note in History was made from, so deleting
-    /// the note can offer to delete them too ([`Self::copy_of`]).
+    /// Remembers which phrases a note in History was made from
+    /// ([`Self::copy_of`]).
     pub fn note_made(
         &mut self,
         history_id: &str,
@@ -283,8 +283,8 @@ impl AmbientStore {
 
     /// What the Timeline has of a dictation or a note in History: its copy,
     /// or the phrases a note was made from. Empty when it has nothing.
-    /// Deleting in History does not touch any of it: the app asks, and calls
-    /// [`Self::delete`] with these.
+    /// Deleting in History does not touch any of it by itself, and offers
+    /// only the copies ([`Self::copies_of`]).
     pub fn copy_of(&self, history_id: &str) -> Result<Vec<Item>> {
         self.snapshot(|conn| {
             let copy: Option<i64> = conn
@@ -309,6 +309,19 @@ impl AmbientStore {
                 .query_map([history_id], |row| Ok(Item::from_key(row.get(0)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(made_from)
+        })
+    }
+
+    /// The Timeline's own copies of these entries of History, each a
+    /// dictation, a note or pasted audio. Not the talk a note was made from,
+    /// and none that is being deleted.
+    pub fn copies_of(&self, history_ids: &[String]) -> Result<Vec<Dictation>> {
+        self.snapshot(|conn| {
+            let mut copies = Vec::new();
+            for id in history_ids {
+                copies.extend(Dictation::list(conn, "history_id = ?1", [id])?);
+            }
+            Ok(copies)
         })
     }
 
