@@ -209,6 +209,23 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
   Nothing is asked, and Windows is never asked for the last input.
 - A change works at once, also while a question waits.
 
+### Delete the Timeline's copy with a History entry (`deleteFromTimelineToo`)
+
+- Connects to: the delete questions on the native History page (`native/src/pages/history/space.rs`) and the Timeline's store (`crates/scribe-core/src/ambient/copies.rs`).
+- Values: `ask` (the default), `never` and `always`.
+  No page has it yet; its place is the Listening page.
+  Like everything of all-day listening it does nothing until the pages exist and listening is set up: until then History asks as it always did.
+- `ask`: when the Timeline has a copy of what is deleted, the question shows a box, "Also delete it from the Timeline", which is not ticked.
+- `always`: the copy goes too, and the question says so.
+- `never`: the copy stays, and nothing is asked.
+- Implications:
+  - It decides only about a delete of the whole entry, one or several, on the History page.
+    Deleting only the audio leaves the Timeline's own audio with every value, and the question says that it is still there.
+  - Clear all, Your data's deletes, History's timers and the old Tauri app never touch the Timeline.
+  - The copy is erased for good, at once.
+    When that fails the entry is gone from History all the same, and History says that the Timeline still has its copy.
+  - Conversations and notes made from them are no copies: neither goes with the other.
+
 ### All-day listening and Delete the last 10 minutes (`hotkeys.toggleListening`, `hotkeys.deleteLastMinutes`)
 
 - Connects to: the all-day listening engine.
