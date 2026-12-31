@@ -321,14 +321,17 @@ It is built (`native/src/question_window.rs`).
 ### Your controls
 
 - **On or off:** `Ctrl+Alt+L`, the tray, or a click on the mark. One press closes the microphone, the next opens it again. Off this way is the Paused state, and it stays off after a restart until you turn it back on.
-  - Until setup is finished, neither this key nor the one that deletes is Scribe's: other apps get them, as `Ctrl+Alt+L` reformats code in JetBrains editors. Finishing setup takes both at once, without a restart. Hotkeys lists them before that too, and says when they work.
+  - Until setup is finished, neither this key nor the one that deletes is Scribe's: other apps get them, as `Ctrl+Alt+L` reformats code in JetBrains editors.
+    Finishing setup takes both at once, without a restart.
+    Hotkeys lists them before that too, and says when they work.
   - While the guest check waits, the key brings its question back on the screen, also after **Stay paused** put it away. It never answers it.
   - It works during a dictation too, and doesn't touch the dictation.
 - **Off for a while:** the tray also offers **Pause for 15 minutes** and **Pause for 1 hour**, after which listening comes back by itself.
 - **Pause for a guest:** starts the guest check from the tray or the Timeline.
 - **Delete the last 10 minutes:** `Ctrl+Alt+Backspace`, the tray's **Delete the last 10 minutes...** and the Timeline's button all open the same question in Scribe. None of them deletes by itself.
   The ten minutes count back from the moment you asked, however long the window or your answer takes.
-  When there is nothing to delete, it says so and only has **Close**. If something is said while it is open, it offers **Delete** again.
+  When there is nothing to delete, it says so and only has **Close**.
+  If something is said while it is open, it offers **Delete** again.
   After the delete there is a 10-second undo.
 - **Private:** mark a phrase, a selection or a whole conversation. Private text never goes to Claude, workflows or backup, but you can still search and play it.
 - **If a hotkey is already taken,** Scribe leaves it empty and says so in Settings.
