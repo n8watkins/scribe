@@ -458,11 +458,13 @@ On the PC, Claude or another assistant uses Scribe's own tools, which cover note
 ## PC calls and speaker labels
 
 PC calls are the easy kind: Windows lets Scribe capture what the PC plays, so both sides of Zoom, Discord or Meet can be recorded.
+[`CALLS.md`](CALLS.md) is the design, and says which part is built: the sound and storing it, with no way to start a recording yet.
 
 - **Two tracks, never mixed.** Your microphone is **Me** and the PC's sound is **Them**. This needs no speaker recognition, though Them may be several people.
 - **The call prompt gains Record.** You confirm that everyone on the call agreed, and a red dot shows while recording. It asks every time.
 - **Wear a headset.** With speakers, the other person also lands on your microphone and appears twice.
-- **It records everything the PC plays,** including music and notification sounds. Capturing only the call app is a later option.
+- **It records only the call app** where Windows allows that, which every Windows 11 does. In a browser that includes its other tabs.
+  Elsewhere it records everything the PC plays, including music and notification sounds, and says so.
 - **A long call counts as you being there,** so the away question doesn't interrupt it. Locking the PC still stops recording.
 
 **Room speech has no speaker names at first.** Published tests with one distant microphone get about 18–20% of speaking time wrong, and a TV makes it worse. A later option could recognize only your voice, giving Me and Not me, and would stay off unless Me is right at least 95% of the time in your room. Storing guests' voiceprints is not planned, because some laws restrict it.

@@ -4,8 +4,8 @@ How Scribe records a video call: what the other people say, and what you say, as
 This page is the design, and it says which part is built.
 The plan it belongs to is in [`ROADMAP.md`](ROADMAP.md), under "PC calls and speaker labels" and "Calls".
 
-**Built so far:** the sound, in `crates/scribe-ambient-audio`.
-**Not built:** the question, the database, the pages and the tray.
+**Built so far:** the sound, in `crates/scribe-ambient-audio`, and storing it, in `crates/scribe-ambient-store`.
+**Not built:** the question, the engine that starts and ends a call, the pages and the tray.
 Nothing in Scribe starts a call recording yet.
 
 ## What it does
@@ -128,7 +128,7 @@ Rules for leaving matter most in a browser: without them the next video you watc
 | The call app closes | Them ends with "the call app has closed", in the fallback too. The engine ends the call. When Windows doesn't let Scribe watch the app (it runs as administrator), only the microphone rule above ends it |
 | Less than 1 GB is free | Both sides stop with the reason, and what was recorded stays |
 | A file can't be written | That side has a gap and is tried again. The other side goes on |
-| Scribe crashes | At the next start `recover_call` finishes the open files of both sides. At most about a second is lost. Recording doesn't start again without a new yes |
+| Scribe crashes | At the next start `recover_calls` finishes the open files of both sides and ends the call. At most about a second is lost. Recording doesn't start again without a new yes |
 | One driver hangs | Each side has its own thread, so the other side goes on |
 
 `Reason::NoMicrophone` on the Them side means that the call's sound could not be captured.
@@ -170,25 +170,83 @@ Two other ways were not tried:
   It needs the speech engine, and it is the one to try next.
 - The echo cancellation some Windows PCs offer for microphones.
 
+## In the database
+
+Built, in `crates/scribe-ambient-store` (`src/calls.rs`), since version 5 of the database.
+An older Scribe refuses to open a database of a newer version, so nobody can go back to one from before it with the same folder.
+
+**What is stored**
+
+- The `calls` table has one row for each call: its uuid, the app's key and name, when the yes was given, the start, the end and why it ended, and whether one app or everything was captured.
+- A phrase and a gap name their call and their side, `me` or `them`.
+  The database refuses one without the other.
+- The path of a phrase's file is `calls/<uuid>/<me or them>/audio/<folder>/<file>`.
+  `check_path` accepts this form and the room's `audio/<folder>/<file>`, and nothing else.
+  A phrase can't have a file of another side or another call.
+
+**One call is one conversation**
+
+- Neither quiet nor the two hour limit splits it, nobody can split or join it by hand, and nothing said in the room gets into it.
+- Talk in the room goes on around a call as it does around a dictation: what was said just before and just after a short call can be one conversation.
+- The two sides overlap in time.
+  The Timeline, a search and the text queue put phrases in the order they began.
+  A line of a call in a note begins with "Me: " or "Them: ".
+- What one side missed is not in the Timeline's own list of stretches without listening, because the other side may have been heard.
+  `whole_call` has it.
+
+**The end of a call**
+
+- The first end counts.
+- A phrase that was mostly said after the end is erased on both sides, also one that is stored later.
+  One that was mostly said before it stays whole.
+- A call in which nobody spoke is not kept.
+
+**Deleting**
+
+- Deleting a call (`What::Call`) erases both sides, their text, the search entries, the row with the app's name, and the folder with everything in it.
+- A dictation made during the call is the user's own and stays, without the call's sound of it.
+- Deleting a stretch of time covers both sides, also what is still being said.
+- When the last phrase of a call that is over goes, for whatever reason, the call goes too.
+- Undo brings back all of it.
+  Erasing that was interrupted is finished at the next start.
+- Only the uuid of a deleted call is remembered, so its folder is erased again if a backup brings it back.
+- The Keep setting counts for calls as for the rest.
+- A folder under `calls/` that the database has never heard of is left alone.
+
+**After a crash**
+
+- `recover_calls` in `crates/scribe-ambient` finishes the files, stores the phrases and ends the call as `crashed`.
+- The end is then the last thing known of the call: the end of its last phrase or gap.
+  Quiet after that is not counted.
+- The newest call and those from the three days before it are looked at again at every start, because another program may have held a file.
+- Sound that nobody can read keeps a call that would otherwise be empty.
+  It isn't shown, and the Keep setting removes it.
+
 ## What the later parts must do
-
-### Database (`scribe-ambient-store`)
-
-- A `calls` table: id, app key and name, when the yes was given, start, end, why it ended, and whether one app or everything was captured.
-- Two new columns on a phrase: the call, and the side (`me` or `them`).
-  A gap needs both too.
-- `check_path` allows only `audio/<folder>/<file>` today.
-  It needs exactly one more form: `calls/<uuid>/<me or them>/audio/<folder>/<file>`.
-- One call is one conversation.
-  The five minutes of quiet and the two hour limit don't split it, and nothing said in the room joins it.
-- Phrases of the two sides overlap in time.
-  Whatever assumes that phrases follow each other has to look at one side at a time.
-- Deleting a call erases both sides and the folder.
-  Deleting a stretch of time covers both sides.
-- At a start, a call without an end is one that Scribe crashed in: `recover_call`, then store its phrases, then end the call.
 
 ### Engine (`scribe-ambient`, `scribe-core`)
 
+What it has to call, in this order:
+
+| When | Call |
+| --- | --- |
+| At a start | `recover_calls`, after `take_in` and before `AmbientStore::recover`. `Engine::open` doesn't do it yet |
+| On the yes | `begin_call`, and only when that worked make the `Call`: without the row, nobody knows whose files they are after a crash |
+| Whenever the sound of Them opens | `set_captures`. Once it was everything, the call keeps saying so |
+| For each phrase a side tells | `add_call_phrase`, with `call_folder` in front of the audio side's path |
+| For each gap a side tells | `add_call_gap`. With the same start it is the same gap, so an open one is closed by telling it again |
+| At the end | Stop the `Call`, store everything both sides told, then `end_call` with the moment it ended and why |
+| When a call is deleted | If it is still being recorded, stop and end it first, then `What::Call` |
+
+What it has to heed:
+
+- Everything `questions.rs` holds back is erased by its time, on every side.
+  So no such stretch may be open while a call is recorded, or the call's minutes go with it.
+- "Delete the last 10 minutes" reaches up to now, or half a second less when nothing was heard in it (`last_phrase` in `core.rs`).
+  Phrases of both sides have to move that.
+- The store never lets a dictation take anything from Them.
+  A phrase of Me that belongs to a dictation arrives as `Held`, as one of the room does.
+- The text queue needs nothing: `next_pending` has the phrases of calls in it.
 - `mic_users.rs` names the call app by its path or package, not by its process.
   `CallSound` needs the process id: of the running processes of that app, the one whose parent is not the same app.
   It is asked again at every try, because an app can restart.
@@ -204,10 +262,11 @@ Two other ways were not tried:
 - The question: everyone on the call has to agree, what is captured (one app, a browser with its other tabs, or everything the PC plays), and a recommendation to wear a headset.
 - The red dot in the tray and on the screen while recording, with Stop in one click.
 - Me and Them as labels, and gaps with their reason.
+  `whole_call` has all of it for one call, `calls` lists those of a day, `call_of` says whether a conversation is one, and `side_of` says who said a line that a search found.
 
 ## Tests
 
-No test here needs a sound device, except those in `tests/call_sound_windows.rs`.
+No test of the sound needs a sound device, except those in `tests/call_sound_windows.rs`.
 One captures a program that plays nothing.
 The other plays a tone in a second program and captures it, with the pause in the tone.
 They run only on GitHub's Windows machines, never on a PC someone uses, and say so when they are skipped.
@@ -217,6 +276,10 @@ Capturing one app opens there all the same, and the first test passes with it.
 The tone test is skipped, so **nobody has heard this capture real sound yet**.
 Neither has the fallback run anywhere.
 Before a user can reach this, a person has to record a real call on a real PC: with a headset, in a browser, with the headset plugged in halfway, and with the app closed at the end.
+
+The store is tested with made-up words (`tests/calls.rs` and `src/erase_tests.rs` in `scribe-ambient-store`).
+One test reads the bytes of every file after calls were deleted, and one cuts an erase off at every step.
+`tests/calls.rs` in `scribe-ambient` crashes in the middle of a made-up call and starts again, with real files.
 
 ## Measured
 
