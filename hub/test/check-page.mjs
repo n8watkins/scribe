@@ -357,6 +357,8 @@ async function talk() {
   answers = ["What came before the crash.", USED_UP];
   await record.click();
   await page.getByText("What came before the crash.").waitFor({ timeout: 40_000 });
+  await page.locator(".note-pill").click();
+  await page.getByText("Goes to your notes.").waitFor();
   // A second tab sees that somebody works on it.
   const other = await context.newPage();
   listen(other, expected);
@@ -384,7 +386,8 @@ async function talk() {
   await page.reload();
   answers = ["What came after it."];
   await finish.click();
-  await page.getByText("Saved to your transcriptions").waitFor();
+  // It was to be a note, and the crash doesn't change that.
+  await page.getByText("Saved to your notes").waitFor();
   await row(page, "What came before the crash.").click();
   await page.locator("article > .text", { hasText: "What came before the crash. What came after it." }).waitFor();
   check("words from before the crash were asked for again", heard.length - before === 2, String(heard.length - before));

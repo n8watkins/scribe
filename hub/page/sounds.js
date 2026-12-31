@@ -14,7 +14,7 @@
  * written while the page is being left, and stores bytes.
  *
  * @typedef {Blob & { wave?: ArrayBuffer }} Piece with its bytes at hand, if it comes from `microphone.js`
- * @typedef {{ id: string, seconds: number, made: number, pieces: number }} Kept
+ * @typedef {{ id: string, seconds: number, made: number, pieces: number, note: boolean }} Kept `note` if it is to be one
  * @typedef {{ pieces: number, text: string, saved: boolean }} Heard
  * @typedef {Kept & { heard: number, text: string, saved: boolean, busy: boolean }} Recording
  *   `heard` of its pieces are `text` already, `saved` once the hub has all of it, `busy` while a page works on it
@@ -22,6 +22,7 @@
  *
  * @typedef {object} Sounds
  * @property {(id: string, piece: Piece) => Promise<void>} add writes the next piece of a recording, a WAV from `microphone.js`. Rejects with a `QuotaExceededError` when the device is full. After that it takes no more of this recording, so what is kept has no gap
+ * @property {(id: string, note: boolean) => Promise<void>} mark whether it is to be a note, at any time, also before its first piece
  * @property {(id: string) => Promise<Sound | null>} find
  * @property {(id: string, at: number) => Promise<Blob | null>} piece one piece as it was added, the first is 0
  * @property {(id: string) => Promise<void>} drop
@@ -143,6 +144,8 @@ const openSounds = (() => {
     const broken = new Map();
     /** What this page has written pieces of. @type {Map<string, Kept>} */
     const known = new Map();
+    /** Which are to be notes. @type {Map<string, boolean>} */
+    const notes = new Map();
     /** The piece before, so that none is written after one that failed. @type {Promise<unknown>} */
     let before = Promise.resolve();
 
@@ -207,7 +210,7 @@ const openSounds = (() => {
      */
     const put = async (id, bytes, has) => {
       const { seconds, made, pieces: count } = has ?? { seconds: 0, made: Date.now() - ((bytes.byteLength - HEADER) / BYTES_A_SECOND) * 1000, pieces: 0 };
-      const now = { id, seconds: seconds + (bytes.byteLength - HEADER) / BYTES_A_SECOND, made, pieces: count + 1 };
+      const now = { id, seconds: seconds + (bytes.byteLength - HEADER) / BYTES_A_SECOND, made, pieces: count + 1, note: notes.get(id) ?? has?.note ?? false };
       await step("readwrite", async ({ recordings, pieces }) => {
         if (has) recordings.put(now);
         else recordings.add(now);
@@ -221,6 +224,20 @@ const openSounds = (() => {
       add(id, piece) {
         hold(id);
         const written = before.then(() => write(id, piece));
+        before = written.catch(() => undefined);
+        return written;
+      },
+
+      mark(id, note) {
+        notes.set(id, note);
+        const written = before.then(async () => {
+          const has = known.get(id);
+          // Its first piece will say it.
+          if (!has || has.note === note) return;
+          const now = { ...has, note };
+          await step("readwrite", async ({ recordings }) => void recordings.put(now));
+          known.set(id, now);
+        });
         before = written.catch(() => undefined);
         return written;
       },
@@ -254,6 +271,7 @@ const openSounds = (() => {
           heard.delete(id);
         });
         known.delete(id);
+        notes.delete(id);
         broken.delete(id);
         await leave(id);
       },

@@ -36,6 +36,7 @@ export function fakeSounds() {
   return {
     add: async (id) => void seconds.set(id, (seconds.get(id) ?? 0) + 4),
     find: async (id) => (seconds.has(id) ? { seconds: seconds.get(id) ?? 0, open: async () => null } : null),
+    mark: async () => undefined,
     piece: async () => null,
     drop: async (id) => void seconds.delete(id),
     // Nothing was cut off here.

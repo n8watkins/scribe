@@ -876,6 +876,7 @@ function startHub(api, openMicrophone, sounds) {
     const live = h("div", { class: "record-words", tabindex: 0, role: "region", "aria-label": "What you said" }, hint, words);
     const noteTick = h("input", { type: "checkbox", onchange: () => {
       asNote = noteTick.checked;
+      sounds?.mark(id, asNote).catch(() => undefined);
       sayWhere();
     } });
     const where = h("p", { class: "soft record-note", role: "status" });
@@ -1072,7 +1073,7 @@ function startHub(api, openMicrophone, sounds) {
   }
 
   /** Goes on after the last piece that is text. @param {Recording} recording @param {(words: string) => void} tell */
-  async function finishRecording({ id, made, seconds, pieces }, tell) {
+  async function finishRecording({ id, made, seconds, pieces, note }, tell) {
     if (!sounds) return;
     // Another tab may have it, or it came further since the line was drawn.
     const now = (await sounds.list()).find((one) => one.id === id);
@@ -1090,11 +1091,11 @@ function startHub(api, openMicrophone, sounds) {
       say("Nobody spoke, so nothing was saved.");
     } else {
       tell("Saving");
-      const { status } = await ask("PUT", `entries/${encodeURIComponent(id)}`, { base: 0, kind: "dictation", text, started: Math.round(made), stopped: Math.round(made + seconds * 1000), offset: -new Date(made).getTimezoneOffset() });
+      const { status } = await ask("PUT", `entries/${encodeURIComponent(id)}`, { base: 0, kind: note ? "note" : "dictation", text, started: Math.round(made), stopped: Math.round(made + seconds * 1000), offset: -new Date(made).getTimezoneOffset() });
       if (status === 410) throw new Trouble("Your hub doesn't take it: it was deleted, or it is older than what you keep there.");
       if (status !== 200) throw new Trouble("Couldn't save it. Try again.");
       await sounds.saved(id);
-      say("Saved to your transcriptions");
+      say(note ? "Saved to your notes" : "Saved to your transcriptions");
       refresh();
     }
     finishing.delete(id);
