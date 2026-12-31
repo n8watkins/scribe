@@ -1077,6 +1077,79 @@ mod tests {
         assert!(questions.holds(ms(8), ms(10)) && !questions.holds(ms(2), ms(5)));
     }
 
+    /// The app "a" is recorded since second 20, and nothing is open yet.
+    fn recorded() -> (Questions, Uuid) {
+        let mut calls = listening();
+        calls.microphone_users(&[user("a", 10)], at(10));
+        calls.closed(at(10).time);
+        calls.tick(at(13).steady);
+        let (id, uuid) = (calls.asked().unwrap().id, Uuid::new_v4());
+        assert!(!calls.may_record());
+        let app = calls.record(id, uuid, at(20)).unwrap();
+        assert_eq!(app, ("a".to_string(), "A".to_string()));
+        assert!(calls.may_record());
+        (calls, uuid)
+    }
+
+    #[test]
+    fn the_room_and_a_call_exclude_each_other() {
+        let (mut calls, uuid) = recorded();
+        assert!(!calls.may_open(at(21).time));
+        // What was heard before the yes goes, and nothing is held after it,
+        // also when another app comes.
+        assert_eq!(fates(&calls), [Fate::Erase]);
+        calls.microphone_users(&[user("a", 10), user("b", 30)], at(30));
+        assert!(!calls.may_record() && !calls.may_open(at(30).time));
+        assert_eq!(calls.held.len(), 1);
+        calls.tick(at(33).steady);
+        let other = calls.asked().unwrap().id;
+        assert!(calls.record(other, Uuid::new_v4(), at(34)).is_none());
+        assert!(calls.answer(other, Answer::KeepListening, at(35)));
+        assert!(calls.may_record() && !calls.may_open(at(35).time));
+        // It ended, and until its sound is closed the room is not opened.
+        calls.end_this_recording(Uuid::new_v4(), at(39).time, CallEnd::Problem);
+        assert!(calls.may_record(), "another one");
+        calls.end_this_recording(uuid, at(40).time, CallEnd::AppClosed);
+        assert!(!calls.may_record() && !calls.may_open(at(40).time));
+        calls.microphone_users(&[], at(41));
+        calls.recording_is_over(true, at(45));
+        assert!(!calls.may_open(at(50).time), "a side does not answer");
+        calls.call_is_closed(at(51).time);
+        assert!(calls.may_open(at(51).time));
+        // The other way around: the room is heard, so nothing is recorded.
+        calls.microphone_users(&[user("c", 60)], at(60));
+        calls.tick(at(63).steady);
+        let third = calls.asked().unwrap().id;
+        assert!(calls.record(third, Uuid::new_v4(), at(64)).is_none());
+    }
+
+    #[test]
+    fn the_first_end_of_a_recording_counts() {
+        let (mut calls, uuid) = recorded();
+        calls.set_locked(true, at(50).time);
+        calls.end_recording(at(40).time, CallEnd::Quit);
+        assert!(!calls.stop_recording(uuid, at(60)));
+        let end = Some((at(50).time, CallEnd::Locked));
+        assert_eq!(calls.recording_end(), end);
+        // Never before its beginning, whatever the clock says.
+        let (mut calls, _) = recorded();
+        calls.end_recording(at(5).time, CallEnd::Stopped);
+        assert_eq!(calls.recording_end().unwrap().0, at(20).time);
+    }
+
+    #[test]
+    fn what_was_agreed_to_in_a_call_is_never_held() {
+        let (mut calls, _) = recorded();
+        calls.end_recording(at(40).time, CallEnd::AppClosed);
+        calls.microphone_users(&[], at(40));
+        calls.recording_is_over(false, at(41));
+        calls.tick(at(43).steady);
+        assert!(calls.may_open(at(44).time));
+        // This one says that it has had the microphone since long before.
+        calls.microphone_users(&[user("b", 25)], at(45));
+        assert_eq!(calls.held.last().unwrap().since, at(41).time);
+    }
+
     #[test]
     fn a_yes_for_one_guest_is_none_for_the_next() {
         let mut questions = listening();

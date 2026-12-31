@@ -422,6 +422,15 @@ fn a_dictation_is_left_out_of_me_and_never_touches_them() {
         let after = world.say(2.0);
         world.quiet_call(5.0);
         let mut expected = vec![me(&before), them("theirs"), me(&after)];
+        // Mine waits to see what becomes of the dictation. Theirs does not.
+        let middle = Time(from.0 + 1_000_000);
+        let phrases = whole(&world).phrases.into_iter();
+        let then = phrases.filter(|line| {
+            let (from, to) = common::span(&line.phrase);
+            (from..to).contains(&middle)
+        });
+        let then: Vec<_> = then.map(|line| line.side).collect();
+        assert_eq!(then, [Side::Them]);
         if saved {
             world.save_dictation("one", from, to);
         } else {
@@ -527,6 +536,22 @@ fn deleting_the_last_minutes_takes_the_newest_words_of_both() {
     assert!(world.engine().undo(deletion.id).unwrap());
     let all = [me(&first), me(&mine), them(&theirs), them(&last)];
     assert_eq!(lines(&world), all);
+}
+
+/// The last half second is spared when nothing was said in it, and a word that
+/// begins with the yes is not even that long.
+#[test]
+fn deleting_the_last_minutes_takes_a_word_said_just_now() {
+    for side in Side::BOTH {
+        let mut world = a_recorded_call();
+        match side {
+            Side::Me => world.say(0.4),
+            Side::Them => world.they_say(0.4),
+        };
+        let deletion = world.engine().delete_last(TEN_MINUTES).unwrap().unwrap();
+        assert_eq!(deletion.phrases, 1, "{side:?}");
+        assert!(lines(&world).is_empty(), "{side:?}");
+    }
 }
 
 /// Another program holds the database: what is told waits in line, in order.
