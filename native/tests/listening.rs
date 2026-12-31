@@ -294,10 +294,12 @@ fn left_halfway(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     pump(main);
     let model = |main: &MainWindow| main.listening().unwrap().model();
     assert!(!model(main).setup.unwrap().saves_audio);
-    assert!(says(
-        ui,
-        "Each recording is deleted once its text is ready."
-    ));
+    assert_eq!(
+        own(ui, "Save audio", AccessibleRole::Groupbox)
+            .accessible_description()
+            .as_deref(),
+        Some("Each recording is deleted once its text is ready.")
+    );
     // From the switch, the next stop is the list.
     press(ui, Key::Tab);
     press(ui, Key::DownArrow);
@@ -516,12 +518,12 @@ fn what_asks_first(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
         "About 85 MB for eight hours of talk.",
         "Each recording is deleted once its text is ready.",
     );
-    assert!(says(ui, off) && !says(ui, on));
+    assert_eq!(line(ui, "Save audio"), off);
     // On again erases nothing, so it doesn't ask.
     click(&switch(ui, "Save audio"));
     pump(main);
     assert!(!ui.get_dialog_open() && is_on(ui, "Save audio"));
-    assert!(says(ui, on) && !says(ui, off));
+    assert_eq!(line(ui, "Save audio"), on);
 
     press(ui, Key::Tab);
     press(ui, Key::DownArrow);

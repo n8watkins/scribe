@@ -127,6 +127,9 @@ function Click-El($e) { if (-not $e) { throw "nothing to click" }; $p = Center $
 function Btn($h, [string]$name) { Find-El $h $name "Button" }
 function Has-Text($h, [string]$name) { [bool](Find-El $h $name "Text") }
 function Texts($h) { @(Find-All $h "Text" | ForEach-Object { try { $_.Current.Name } catch {} }) }
+# How many rows say $LISTENING_LINE. A row's line is its description, which
+# only the COM client reads.
+function Waiting-Rows($h) { @(Uia-Elements $h | Where-Object { $_.description -eq $LISTENING_LINE }).Count }
 function Open-Page($h, [string]$name) {
   Click-El (Entry $h $name)
   [void](Wait-Until "the $name page" { (Page-Title $h) -eq $name } 10)
@@ -229,11 +232,11 @@ function Run-Proofs {
     Open-Page $h "Home"
     Request "hotkeys-listening off"
     Open-Page $h "Hotkeys"
-    [void](Wait-Shown $h { param($w) [bool](Has-Text $h $LISTENING_LINE) } "the two rows' line" 15)
+    [void](Wait-Shown $h { param($w) [bool]((Waiting-Rows $w) -eq 2) } "the two rows' line" 15)
     Mouse-Away
     Shot-Client $h "hotkeys-before-setup" | ForEach-Object { $_.Dispose() }
     $said = @(Texts $h)
-    $lines = @($said | Where-Object { $_ -eq $LISTENING_LINE }).Count
+    $lines = Waiting-Rows $h
     $bad = @($said | Where-Object { $_ -like "Not registered*" -or $_ -like "Could not register*" })
     $facts = [ordered]@{
       "both rows say '$LISTENING_LINE'" = @([bool]($lines -eq 2), "$lines such lines")
@@ -581,6 +584,11 @@ function Machine-Traces {
 }
 function Run-Real {
   $tracesBefore = Machine-Traces
+  # The voice detector's model where an installed copy has it: all-day
+  # listening does not start without it.
+  $models = Join-Path (Split-Path $exePath) "models"
+  New-Item -ItemType Directory -Force $models | Out-Null
+  Copy-Item (Join-Path $PSScriptRoot "..\..\app\src-tauri\resources\models\ggml-silero-v5.1.2.bin") $models
   Start-Real "real-hotkeys" @("--hotkeys")
   $h = Wait-Window; Start-Sleep -Seconds 4
   [void](Bring-Front $h)
@@ -661,9 +669,9 @@ function Run-Real {
   Try-Check "R" "listening-keys-before" "Before the setup another program can register both keys of all-day listening, and Scribe does nothing on them" {
     $h = Hwnd
     Open-Page $h "Hotkeys"
-    [void](Wait-Shown $h { param($w) [bool](Has-Text $h $LISTENING_LINE) } "the two rows' line" 15)
+    [void](Wait-Shown $h { param($w) [bool]((Waiting-Rows $w) -eq 2) } "the two rows' line" 15)
     $said = @(Texts $h)
-    $lines = @($said | Where-Object { $_ -eq $LISTENING_LINE }).Count
+    $lines = Waiting-Rows $h
     $bad = @($said | Where-Object { $_ -like "Not registered*" -or $_ -like "Could not register*" })
     Shot-Client $h "hotkeys-real-before-setup" | ForEach-Object { $_.Dispose() }
     # Scribe's Open Scribe key is the control: this probe sees what it holds.
@@ -706,9 +714,9 @@ function Run-Real {
       Open-Page $h "Hotkeys"
       $refusal = [bool](Wait-Shown $h { param($w) [bool](@(Texts $w | Where-Object { $_ -like "Could not register *Backspace*" }).Count -eq 1) } "the held key on its row" 10)
       $texts = @(Texts $h)
+      $lines = Waiting-Rows $h
       Shot-Client $h "hotkeys-real-key-held" | ForEach-Object { $_.Dispose() }
     } finally { [void][HK]::Release(9103) }
-    $lines = @($texts | Where-Object { $_ -eq $LISTENING_LINE }).Count
     $errors = @($texts | Where-Object { $_ -like "Not registered*" -or $_ -like "Could not register*" })
     Check-All "listening-keys-setup" "The end of the setup registers them without a restart; one that another program holds shows on Hotkeys" ([ordered]@{
       "another program registered Ctrl+Alt+Shift+Backspace first" = $held
