@@ -6,13 +6,14 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use scribe_ambient_audio::{read_phrase, Clock, For, Sound, Time};
 use scribe_ambient_store::{
-    self as store, AmbientStore, Behind, Conversation, ConversationId, Deletion, DeletionId,
-    Dictation, Found, Item, NoteText, PhraseId, Search, Timeline, TitleBy, What,
+    self as store, AmbientStore, Behind, Call, Conversation, ConversationId, Deletion, DeletionId,
+    Dictation, Found, Item, NoteText, PhraseId, Search, Side, Timeline, TitleBy, Uuid, What,
+    WholeCall,
 };
 
 use crate::{
     core::{utc, Core},
-    engine::{lock, Engine, Error},
+    engine::{lock, log_error, Engine, Error},
     memory::OpenGap,
 };
 
@@ -96,6 +97,32 @@ impl Engine {
         self.read(|store| store.copies_of(history_ids))
     }
 
+    /// The recorded calls that reach into this local day, oldest first. One
+    /// without an end may be one that a crash cut off:
+    /// [`Engine::recording`] says whether it still goes on.
+    pub fn calls(&self, day: NaiveDate) -> Result<Vec<Call>, Error> {
+        let clock = &*self.parts.clock;
+        let from = midnight(clock, day);
+        let to = day.succ_opt().map_or(from, |next| midnight(clock, next));
+        self.read(|store| store.calls(from, to))
+    }
+
+    /// A recorded call as one conversation of Me and Them, with what each
+    /// side missed and why.
+    pub fn whole_call(&self, call: Uuid) -> Result<Option<WholeCall>, Error> {
+        self.read(|store| store.whole_call(call))
+    }
+
+    /// The recorded call that a conversation is, if it is one.
+    pub fn call_of(&self, conversation: ConversationId) -> Result<Option<Call>, Error> {
+        self.read(|store| store.call_of(conversation))
+    }
+
+    /// The recorded call that a phrase is from, and whose words it has.
+    pub fn side_of(&self, phrase: PhraseId) -> Result<Option<(Uuid, Side)>, Error> {
+        self.read(|store| store.side_of(phrase))
+    }
+
     fn read<T>(&self, what: impl FnOnce(&AmbientStore) -> store::Result<T>) -> Result<T, Error> {
         Ok(what(&lock(&self.reader))?)
     }
@@ -125,6 +152,15 @@ impl Engine {
     pub fn delete_last(&self, length: Duration) -> Result<Option<Deletion>, Error> {
         self.cut();
         self.write(|core| core.delete_last(length))
+    }
+
+    /// Deletes a recorded call: both sides, the text and the app's name. One
+    /// that is still recorded is stopped first. As with [`Self::delete`],
+    /// [`Self::undo`] brings it back, but the recording does not go on.
+    pub fn delete_call(&self, call: Uuid) -> Result<Option<Deletion>, Error> {
+        // What a side that does not answer tells later is erased as well.
+        log_error("A call can't be ended yet", self.stop_recording(call));
+        self.write(|core| core.delete(What::Call(call)))
     }
 
     /// Whether it was still in time.
