@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::FixedOffset;
-use scribe_core::settings::{AppSettings, AudioRetention};
+use scribe_core::settings::{AppSettings, AudioRetention, DeleteFromTimelineToo};
 use scribe_native::nav::Page;
 use scribe_native::pages::history::{
     engine::Space,
@@ -48,7 +48,7 @@ const PIXEL_SHARE: f64 = 0.001;
 
 /// The states pictured: the window opened on History, then what the scene
 /// does to it.
-pub const SCENES: [&str; 13] = [
+pub const SCENES: [&str; 18] = [
     "empty",
     "filled",
     "search",
@@ -61,6 +61,14 @@ pub const SCENES: [&str; 13] = [
     "delete",
     "delete-several",
     "clear",
+    // The same with all-day listening set up: the box about the Timeline's
+    // copy for one and for several, the copy that goes by itself, an entry
+    // without a recording, and the audio only.
+    "delete-timeline",
+    "delete-timeline-several",
+    "delete-timeline-always",
+    "delete-timeline-plain",
+    "delete-timeline-audio",
     // The question before a dictation is made a note, with all it can say.
     "kind",
     // The space button's menu, and one with the space not read yet.
@@ -198,6 +206,14 @@ fn draw_all() -> Vec<(String, Picture)> {
                 };
                 engine.set_settings((&settings).into());
             }
+            if scene.starts_with("delete-timeline") {
+                let rule = match scene {
+                    "delete-timeline-always" => DeleteFromTimelineToo::Always,
+                    _ => DeleteFromTimelineToo::Ask,
+                };
+                let copies = [("fx00001", true), ("fx00002", true), ("fx00003", false)];
+                engine.listen(rule, &copies);
+            }
             main.use_history(engine, Arc::new(FixturePlayer::new(None, true)));
             main.set_history_zone(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
             main.open_without_focus().unwrap();
@@ -255,6 +271,23 @@ fn draw_all() -> Vec<(String, Picture)> {
                     data.invoke_delete_selected();
                     page.choose_removal(true);
                 }
+                // Asked once the Timeline has answered.
+                "delete-timeline" | "delete-timeline-always" => {
+                    data.invoke_delete("fx00001".into());
+                    page.wait_idle();
+                    page.choose_removal(true);
+                }
+                "delete-timeline-several" => {
+                    for id in ["fx00001", "fx00003", "fx00004"] {
+                        page.toggle_select(id);
+                    }
+                    data.invoke_delete_selected();
+                    page.wait_idle();
+                    page.choose_removal(true);
+                    page.tick_timeline(true);
+                }
+                "delete-timeline-plain" => data.invoke_delete("fx00002".into()),
+                "delete-timeline-audio" => data.invoke_delete("fx00001".into()),
                 "clear" => data.invoke_clear_all(),
                 "kind" => data.invoke_change_kind("fx00001".into()),
                 "space" | "space-loading" => data.set_space_open(true),

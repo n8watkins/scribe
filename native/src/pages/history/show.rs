@@ -223,8 +223,12 @@ fn show_space(data: &HistoryData, space: &SpaceView) {
 fn show_removal(data: &HistoryData, removal: Option<&RemovalView>) {
     if let Some(removal) = removal {
         data.set_removal_title(removal.title.as_str().into());
+        data.set_removal_message(removal.message.as_str().into());
         data.set_removal_audio_note(removal.audio_note.as_str().into());
         data.set_removal_text_note(removal.text_note.as_str().into());
+        data.set_removal_also(removal.also.as_str().into());
+        data.set_removal_also_note(removal.also_note.as_str().into());
+        data.set_removal_also_on(removal.also_on);
         data.set_removal_foot(removal.foot.as_str().into());
         data.set_removal_confirm(removal.confirm.as_str().into());
         data.set_removal_with_text(removal.with_text);
@@ -283,9 +287,13 @@ pub fn show(ui: &ScribeWindow, view: &HistoryView) {
 }
 
 /// Asks before these entries are deleted: the page's own question when there
-/// is audio, else the window's dialog.
+/// is audio or something to say of the Timeline, else the window's dialog.
 fn ask_delete(controller: &HistoryController, ids: Vec<String>, shell: &dyn PageShell) {
-    let confirm = match controller.model().ask_delete(&ids) {
+    let model = controller.model();
+    if model.timeline_matters(&ids) {
+        return controller.ask_with_timeline(ids);
+    }
+    let confirm = match model.ask_delete(&ids) {
         Some(Ask::Choice(removal)) => return controller.ask(removal),
         Some(Ask::Plain(confirm)) => confirm,
         None => return,
@@ -545,6 +553,12 @@ pub fn bind_with(
     data.on_choose_removal(move |with_text| {
         if let Some(c) = with(&w) {
             c.choose_removal(with_text);
+        }
+    });
+    let w = controller.downgrade();
+    data.on_tick_timeline(move |on| {
+        if let Some(c) = with(&w) {
+            c.tick_timeline(on);
         }
     });
     let w = controller.downgrade();

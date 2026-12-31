@@ -6,14 +6,15 @@
 //! (`fixtures::FixtureHistory`) and the tests their own.
 
 use chrono::{DateTime, Utc};
-#[cfg(not(target_arch = "wasm32"))]
-use scribe_core::{assistants::suggestions, data_hygiene, output, storage};
 use scribe_core::{
+    ambient,
     core::Core,
     error::CommandError,
-    settings::{AppSettings, BackupKinds, RetentionWindows},
+    settings::{AppSettings, BackupKinds, DeleteFromTimelineToo, RetentionWindows},
     transcript::{Transcript, TranscriptSearchResult, TranscriptSort},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use scribe_core::{ambient::copies, assistants::suggestions, data_hygiene, output, storage};
 
 /// One page of the history, as `search_transcripts` takes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -31,13 +32,18 @@ pub struct SearchQuery {
 }
 
 /// The settings the page reads (`data.settings` in today's view, and what it
-/// lacks: how long the audio and the text are kept, and what is backed up).
+/// lacks: how long the audio and the text are kept, what is backed up, and
+/// what a delete does on the Timeline).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistorySettings {
     pub history_enabled: bool,
     pub notes_analysis_enabled: bool,
     pub keep: RetentionWindows,
     pub backup: BackupKinds,
+    /// What becomes of the Timeline's copy of an entry that is deleted here.
+    /// None while all-day listening is not set up: then nothing on this page
+    /// speaks of the Timeline.
+    pub timeline: Option<DeleteFromTimelineToo>,
 }
 
 impl From<&AppSettings> for HistorySettings {
@@ -47,6 +53,7 @@ impl From<&AppSettings> for HistorySettings {
             notes_analysis_enabled: settings.notes_analysis_enabled,
             keep: settings.retention_windows(),
             backup: settings.backup_kinds(),
+            timeline: ambient::is_set_up(settings).then_some(settings.delete_from_timeline_too),
         }
     }
 }
@@ -72,6 +79,15 @@ pub struct Space {
     pub loose_audio: u64,
     /// Every text, dictations and notes: they are in one file.
     pub text: u64,
+}
+
+/// How many of some entries the Timeline has a copy of
+/// (`scribe_core::ambient::copies`, which the web demo does not have).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimelineCopies {
+    pub entries: usize,
+    /// Those whose copy has audio of its own.
+    pub with_audio: usize,
 }
 
 // Fixing a word (`scribe_core::assistants::suggestions`), in types of the
@@ -124,6 +140,12 @@ pub trait HistoryEngine: Send + Sync + 'static {
     fn delete(&self, ids: &[String]) -> Result<(), CommandError>;
     /// The recordings of these entries; every text is kept.
     fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError>;
+    /// What the Timeline has of these entries; an error when it can't be
+    /// read right now. Not in the Tauri app.
+    fn timeline_copies(&self, ids: &[String]) -> Result<TimelineCopies, CommandError>;
+    /// Erases the Timeline's copies of those of these entries that are gone
+    /// from here, for good.
+    fn delete_on_timeline(&self, ids: &[String]) -> Result<(), CommandError>;
     /// `clear_transcript_history` ("Clear all" on Dictations): what was
     /// there when the user agreed to it, at `confirmed`.
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError>;
@@ -216,6 +238,18 @@ impl HistoryEngine for CoreHistory {
 
     fn delete_audio(&self, ids: &[String]) -> Result<(), CommandError> {
         data_hygiene::delete_audio(self.0.backend(), ids).map(|_| ())
+    }
+
+    fn timeline_copies(&self, ids: &[String]) -> Result<TimelineCopies, CommandError> {
+        let copies = copies::copies(&self.0, ids)?;
+        Ok(TimelineCopies {
+            entries: copies.len(),
+            with_audio: copies.iter().filter(|copy| copy.has_audio).count(),
+        })
+    }
+
+    fn delete_on_timeline(&self, ids: &[String]) -> Result<(), CommandError> {
+        copies::erase_copies(&self.0, ids).map(drop)
     }
 
     fn clear_history(&self, confirmed: DateTime<Utc>) -> Result<(), CommandError> {
