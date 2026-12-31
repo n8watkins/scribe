@@ -733,7 +733,9 @@ export component ListeningSetupRoom inherits SetupStep {
             Label {
                 text: "Scribe heard";
                 font-size: Theme.text-small;
-                color: Theme.p.accent-bright;
+                // On a light theme the accent on its own tint is too faint
+                // for small words.
+                color: Theme.p.light ? Theme.p.text-secondary : Theme.p.accent-bright;
             }
             Words {
                 text: ListeningData.heard;

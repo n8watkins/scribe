@@ -14,7 +14,7 @@ use scribe_core::events::CoreEvent;
 use scribe_core::settings::AppSettings;
 use scribe_native::{
     host::WindowPort,
-    nav::Page,
+    nav::{Page, unfinished},
     state::ShellState,
     update_view::{
         UpdateScreens,
@@ -129,7 +129,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     for page in Page::ALL {
         assert_eq!(
             entry(page.label()).is_some(),
-            page != Page::Developer && page != Page::Timeline,
+            page != Page::Developer && !unfinished(page),
             "{}",
             page.label()
         );
@@ -139,7 +139,7 @@ fn the_frame_works_by_keyboard_and_by_the_accessibility_tree() {
     // Every entry opens its page, by the accessibility tree's default action.
     for page in Page::ALL
         .into_iter()
-        .filter(|p| *p != Page::Developer && *p != Page::Timeline)
+        .filter(|p| *p != Page::Developer && !unfinished(*p))
     {
         entry(page.label())
             .unwrap_or_else(|| panic!("no entry for {}", page.label()))
