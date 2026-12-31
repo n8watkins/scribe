@@ -111,11 +111,13 @@ The runners have no microphone, no game and one monitor, so a person tries these
 Everyone in the room has to know and agree first.
 
 - Update an installed Scribe and don't set listening up: Windows shows no microphone in use, and the tray icon and its menu are as before.
-- Press `Ctrl+Alt+L` before the setup: Scribe opens on the first step, and nothing records.
+- Press `Ctrl+Alt+L` before the setup, in an app that uses it (a JetBrains editor reformats the code): the app gets the key, and Scribe does nothing.
 - Go through the four steps with the real microphone.
   In the room test, speak from the farthest seat you use and read what Scribe heard.
+- Right after "Start listening", without a restart, `Ctrl+Alt+L` is Scribe's and no longer the other app's.
 - With listening on, press `Ctrl+Alt+L` twice, once in another app: listening goes off and on again, the mark and the tray icon say so, and a dictation in between works as ever.
 - Press `Ctrl+Alt+Backspace` after saying something: the Timeline asks "Delete the last 10 minutes?", Cancel is chosen, and Delete removes what was said.
+- Pause for an hour, wait ten minutes and press it again: the question says that there is nothing to delete, and Enter closes it.
 - Bring up all three questions for real, and answer each once on its card and once in Scribe:
   - the guest check, with "Pause for a guest" in the tray menu;
   - the call question, with a call in Discord or Zoom;

@@ -161,8 +161,9 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// `appearance-fail <message>` (its next command fails) and
 /// `appearance-custom <five hex colors>` (its stored custom colors); for the
 /// Hotkeys page `hotkeys-fail <message>` (its next command fails),
-/// `hotkeys-refuse <shortcut>` (a shortcut Windows refuses) and
-/// `hotkeys-local-ai on|off` (Transform selection registered); for the
+/// `hotkeys-refuse <shortcut>` (a shortcut Windows refuses),
+/// `hotkeys-local-ai on|off` (Transform selection registered) and
+/// `hotkeys-listening on|off` (all-day listening set up); for the
 /// Home page `home <scene>` (a scene [`FixtureHome`] knows), `home-fail
 /// <command> <message>` (its next such command fails), `home-words <n>`
 /// (the custom words become "Scribe" n times, and the open page hears an
@@ -3822,14 +3823,20 @@ impl Inner {
                     },
                     None => log::warn!("Proof run: no Local AI fixture"),
                 },
-                ("hotkeys-fail" | "hotkeys-refuse" | "hotkeys-local-ai", words) => {
+                (
+                    "hotkeys-fail" | "hotkeys-refuse" | "hotkeys-local-ai" | "hotkeys-listening",
+                    words,
+                ) => {
                     // The fixture is made here if the page has not opened.
                     let _ = self.hotkeys_engine();
                     if let Some(fixture) = self.hotkeys_fixture.borrow().as_ref() {
                         match verb {
                             "hotkeys-fail" => fixture.fail_next(&words.join(" ")),
                             "hotkeys-refuse" => fixture.refuse(&words.join(" ")),
-                            _ => fixture.set_local_ai(words.first() == Some(&"on")),
+                            "hotkeys-local-ai" => {
+                                fixture.set_local_ai(words.first() == Some(&"on"));
+                            }
+                            _ => fixture.set_listening(words.first() == Some(&"on")),
                         }
                     }
                 }

@@ -548,6 +548,46 @@ fn a_new_key_another_app_holds_is_marked_on_its_row() {
     );
 }
 
+/// Before all-day listening is set up its two keys are nobody's: the rows say
+/// when they work, in no warning color, and the shortcut can be changed and
+/// cleared all the same. One another app holds shows once they are Scribe's.
+#[test]
+fn before_the_setup_the_listening_rows_say_when_they_work() {
+    let engine = FixtureHotkeys::new(None);
+    engine.refuse("Ctrl+Alt+Backspace");
+    let rows = |engine: &FixtureHotkeys| loaded(engine).rows()[8..].to_vec();
+    for row in rows(&engine) {
+        assert_eq!(row.line, "Works once all-day listening is set up");
+        assert!(!row.failed && !row.line_is_error, "{}", row.label);
+        assert!(row.bind_enabled && row.can_clear, "{}", row.label);
+    }
+    let status = engine
+        .rebind(HotkeyAction::ToggleListening, "Ctrl+Alt+K")
+        .unwrap();
+    assert!(!status.bindings[8].registered);
+    engine.rebind(HotkeyAction::ToggleListening, "").unwrap();
+    assert!(!rows(&engine)[0].can_clear, "it has none now");
+    engine
+        .rebind(HotkeyAction::ToggleListening, "Ctrl+Alt+K")
+        .unwrap();
+
+    engine.set_listening(true);
+    let after = rows(&engine);
+    let [listening, delete] = &after[..] else {
+        panic!("two rows");
+    };
+    assert_eq!(listening.line, "Turn listening off, and back on");
+    assert!(!listening.failed);
+    assert!(delete.failed && delete.line_is_error);
+    assert!(
+        delete
+            .line
+            .starts_with("Could not register Ctrl+Alt+Backspace."),
+        "{}",
+        delete.line
+    );
+}
+
 /// Waits, with a deadline, for `done` (a background call).
 fn until(what: &str, done: impl Fn() -> bool) {
     let start = std::time::Instant::now();

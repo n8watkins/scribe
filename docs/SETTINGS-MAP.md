@@ -286,14 +286,16 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 
 - Connects to: the all-day listening engine.
 - Only the native app has them; the old Tauri app neither lists nor registers them.
-  They are registered before the setup too, because the first is one way to it.
+  They are registered with Windows only once listening is set up, from the moment the setup is finished, and let go of when it is no longer set up.
+  Before that other apps get these keys.
+  Hotkeys lists both all the same, with "Works once all-day listening is set up", and they can be changed and cleared there.
+  One that another app holds when the setup is finished shows on Hotkeys like any other key that can't be registered.
 - Values: as for Paste last audio and Paste last note below, and given in the same way: `Ctrl+Alt+L` and `Ctrl+Alt+Backspace` (Scribe Dev: with Shift).
 - The first turns listening on and off, during a dictation too, and never touches the dictation.
-  Before setup, and while the guest check waits, it turns nothing on.
-  Before setup it opens Scribe on the Listening page with the setup.
-  While the guest check waits it brings the question back on the screen.
+  While the guest check waits it turns nothing on, and brings the question back on the screen.
 - The second deletes nothing by itself: it opens Scribe on the Timeline with "Delete the last 10 minutes?".
   The minutes count back from the moment the key was pressed.
+  With nothing to delete the question says so and has one button, "Close", until something is said.
 - Neither counts on Stats.
 
 ## Dictation output

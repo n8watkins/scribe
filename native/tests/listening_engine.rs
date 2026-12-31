@@ -40,8 +40,8 @@ fn the_page_runs_on_the_real_engine() {
 
     // As they start out: everything on but listening itself.
     let first = page.settings().unwrap();
-    // Its key is there before the setup: it is one way to it. Only Windows
-    // tells what the user's keyboards type, so only there is it given
+    // Its key is chosen before the setup, which names it. Only Windows tells
+    // what the user's keyboards type, so only there is it given
     // (`hotkeys::give_new_keys`).
     let given = ListeningSettings {
         key: if cfg!(windows) {
