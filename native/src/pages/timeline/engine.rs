@@ -5,27 +5,30 @@
 //!
 //! Every call may block: the controller makes them off the interface thread.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
 pub use scribe_core::ambient::pages::audio::{Reason as Silence, Time};
 pub use scribe_core::ambient::pages::store::{
-    Conversation, ConversationId, Deletion, DeletionId, Dictation, DictationId, Disclosure, Found,
-    HistoryCopy, Item, Moment, NoteText, Phrase, PhraseId, Reason, SavedAs, Source,
-    State as PhraseState, Stretch, StretchId, StretchKind, Timeline, TitleBy,
+    Call, CallEnd, CallGap, Captures, Conversation, ConversationId, Deletion, DeletionId, Dictation,
+    DictationId, Disclosure, Found, HistoryCopy, Item, Moment, NoteText, Phrase, PhraseId, Reason,
+    SavedAs, Side, Source, State as PhraseState, Stretch, StretchId, StretchKind, Timeline, TitleBy,
+    Uuid,
 };
 pub use scribe_core::ambient::pages::{About, Answer, Away, Day, Open, Problem, Status, Stay};
 use scribe_core::{
     ambient::{
         pages::{self, Error, Running, Turned, audio::Sound, store},
-        shown::Shown,
+        shown::{Recording, Shown},
     },
     core::Core,
     data_hygiene::{self, effective_data_dir},
     error::CommandError,
 };
 
+use crate::mark_window;
 use crate::pages::your_data::engine::{pick, write_export};
 
 /// A question that waits for an answer.
@@ -49,11 +52,25 @@ pub struct Now {
     pub key: String,
 }
 
+/// A recorded call of a day, with what the [`Timeline`] doesn't say of its
+/// conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallOnDay {
+    pub call: Call,
+    /// Whose words each phrase has, by its id.
+    pub sides: HashMap<i64, Side>,
+    /// What one side missed. The other may have been heard.
+    pub gaps: Vec<CallGap>,
+}
+
 pub trait TimelineEngine: Send + Sync + 'static {
     fn time(&self) -> DateTime<Utc>;
     fn now(&self) -> Now;
     fn read_day(&self, day: NaiveDate) -> Result<Day, CommandError>;
-    /// The lines with these words, on every day.
+    /// The recorded calls that reach into the day, the oldest first.
+    fn calls(&self, day: NaiveDate) -> Result<Vec<CallOnDay>, CommandError>;
+    /// The lines with these words, on every day. One of a recorded call begins
+    /// with who said it, as in a note.
     fn search(&self, words: &str, limit: usize) -> Result<Vec<Found>, CommandError>;
     fn conversation_items(&self, id: ConversationId) -> Result<Vec<Item>, CommandError>;
 
@@ -67,9 +84,15 @@ pub trait TimelineEngine: Send + Sync + 'static {
     fn answer(&self, asked: &Asked, answer: Answer) -> Result<(), CommandError>;
     /// "Don't ask if I'm still here", for how long.
     fn stay(&self, stay: Stay) -> Result<(), CommandError>;
+    /// Ends the recording of the call, not the call.
+    fn stop_recording(&self, recording: &Recording) -> Result<(), CommandError>;
+    /// "Still on the call": its app let go of the microphone.
+    fn still_on_the_call(&self, call: Uuid) -> Result<(), CommandError>;
 
     // What was said.
     fn delete(&self, items: &[Item]) -> Result<Option<Deletion>, CommandError>;
+    /// A recorded call, both sides. One that is still recorded is stopped.
+    fn delete_call(&self, call: Uuid) -> Result<Option<Deletion>, CommandError>;
     /// The last `length`, with the sentence being said just now.
     fn delete_last(&self, length: Duration) -> Result<Option<Deletion>, CommandError>;
     /// Whether it was still in time.
@@ -201,6 +224,25 @@ impl TimelineEngine for CoreTimeline {
         }
     }
 
+    fn calls(&self, day: NaiveDate) -> Result<Vec<CallOnDay>, CommandError> {
+        let Some(engine) = self.0.listening().engine() else {
+            return Ok(Vec::new());
+        };
+        let mut calls = Vec::new();
+        for call in engine.calls(day).map_err(failed)? {
+            // `None`: it was deleted a moment ago.
+            if let Some(whole) = engine.whole_call(call.uuid).map_err(failed)? {
+                let phrases = whole.phrases.into_iter();
+                calls.push(CallOnDay {
+                    call: whole.call,
+                    sides: phrases.map(|line| (line.phrase.id.0, line.side)).collect(),
+                    gaps: whole.gaps,
+                });
+            }
+        }
+        Ok(calls)
+    }
+
     fn search(&self, words: &str, limit: usize) -> Result<Vec<Found>, CommandError> {
         let Some(engine) = self.0.listening().engine() else {
             return Ok(Vec::new());
@@ -212,7 +254,15 @@ impl TimelineEngine for CoreTimeline {
             private: true,
             limit,
         };
-        engine.search(&search).map_err(failed)
+        let mut found = engine.search(&search).map_err(failed)?;
+        for line in &mut found {
+            if let Item::Phrase(phrase) = line.item
+                && let Some((_, side)) = engine.side_of(phrase).map_err(failed)?
+            {
+                line.text = format!("{}: {}", side.label(), line.text);
+            }
+        }
+        Ok(found)
     }
 
     fn conversation_items(&self, id: ConversationId) -> Result<Vec<Item>, CommandError> {
@@ -264,8 +314,28 @@ impl TimelineEngine for CoreTimeline {
         engine.stay(Some(stay)).map_err(failed)
     }
 
+    /// As the mark's own Stop, which says so when the microphone may still be
+    /// open.
+    fn stop_recording(&self, recording: &Recording) -> Result<(), CommandError> {
+        let (core, call, app) = (self.0.clone(), recording.id, recording.app.clone());
+        // Fails only once the event loop is gone, and the engine with it.
+        let _ = slint::invoke_from_event_loop(move || {
+            mark_window::stop_recording(&core, call, app);
+        });
+        Ok(())
+    }
+
+    fn still_on_the_call(&self, call: Uuid) -> Result<(), CommandError> {
+        self.0.listening().still_on_the_call(call);
+        Ok(())
+    }
+
     fn delete(&self, items: &[Item]) -> Result<Option<Deletion>, CommandError> {
         self.engine()?.delete(items).map_err(failed)
+    }
+
+    fn delete_call(&self, call: Uuid) -> Result<Option<Deletion>, CommandError> {
+        self.engine()?.delete_call(call).map_err(failed)
     }
 
     fn delete_last(&self, length: Duration) -> Result<Option<Deletion>, CommandError> {

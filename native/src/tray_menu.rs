@@ -19,6 +19,7 @@ use scribe_core::{
 };
 
 use crate::host::NativeHost;
+use crate::mark_window::{self, Clicked};
 
 /// One thing the tray menu does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,10 +89,12 @@ pub fn listening_menu(shown: &Shown) -> Vec<Line> {
     // Off there is nothing to pause, and a question that keeps the microphone
     // closed comes first.
     let may_pause = matches!(shown.main, Main::Pause | Main::Resume | Main::KeepListening);
+    // A guest ends the recording of a call too: nobody asked them.
+    let may_meet = may_pause || shown.main == Main::StopRecording;
     let mut more = vec![
         item(TrayAction::PauseFor15Minutes, may_pause),
         item(TrayAction::PauseForAnHour, may_pause),
-        item(TrayAction::PauseForGuest, may_pause),
+        item(TrayAction::PauseForGuest, may_meet),
     ];
     if shown.asks_when_away {
         // Turned off, nobody is asked anyway.
@@ -139,6 +142,7 @@ impl TrayAction {
             TrayAction::Listening(Main::Resume) => "Resume Listening",
             TrayAction::Listening(Main::Answer) => "Answer in Scribe",
             TrayAction::Listening(Main::KeepListening) => "Keep Listening",
+            TrayAction::Listening(Main::StopRecording) => "Stop Recording the Call",
             TrayAction::PauseFor15Minutes => "Pause for 15 minutes",
             TrayAction::PauseForAnHour => "Pause for 1 hour",
             TrayAction::PauseForGuest => "Pause for a guest",
@@ -218,12 +222,31 @@ pub fn perform(
     None
 }
 
-/// The first item of all-day listening, and a click on its mark on the
-/// screen: does what the state offered. Where only an answer helps, it opens
-/// the question.
-pub fn listening_clicked(host: &NativeHost, main: Main) {
-    if let Some(core) = host.cell().get() {
-        core.listening().click(main);
+/// A click on the mark on the screen.
+pub fn mark_clicked(host: &NativeHost, clicked: Clicked) {
+    match clicked {
+        Clicked::Listening(main) => listening_clicked(host, main),
+        Clicked::OpenRecording => open(host, Some(TIMELINE)),
+        Clicked::Stop { call, app } => {
+            if let Some(core) = host.cell().get() {
+                mark_window::stop_recording(&core, call, app);
+            }
+        }
+    }
+}
+
+/// The first item of all-day listening, and a click on its mark: does what
+/// the state offered. Where only an answer helps, it opens the question.
+fn listening_clicked(host: &NativeHost, main: Main) {
+    let recording = host.state().view().listening.and_then(|now| now.recording);
+    match (host.cell().get(), main, recording) {
+        (Some(core), Main::StopRecording, Some(call)) => {
+            mark_window::stop_recording(&core, call.id, call.app);
+        }
+        // It has ended by itself meanwhile.
+        (_, Main::StopRecording, _) => {}
+        (Some(core), ..) => core.listening().click(main),
+        (None, ..) => {}
     }
     if main == Main::Answer {
         open(host, Some(TIMELINE));
@@ -442,6 +465,27 @@ mod tests {
         assert_eq!(listening.len(), 14);
         let off = words(&listening_menu(&asks(Main::TurnOn)));
         assert_eq!(off[8], "  (For 1 hour)");
+    }
+
+    /// The guest alone ends it as Stop does; a pause by the clock would
+    /// only be about the room.
+    #[test]
+    fn a_recorded_call_can_be_stopped_first() {
+        let shown = shown("Recording Discord since 7:32 PM", Main::StopRecording);
+        assert_eq!(
+            words(&listening_menu(&shown)),
+            [
+                "(Recording Discord since 7:32 PM)",
+                "Stop Recording the Call",
+                "Listening Options >",
+                "  (Pause for 15 minutes)",
+                "  (Pause for 1 hour)",
+                "  Pause for a guest",
+                "Delete the last 10 minutes...",
+                "Open Timeline",
+                "-",
+            ]
+        );
     }
 
     #[test]

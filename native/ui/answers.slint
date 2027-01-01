@@ -1,0 +1,154 @@
+// The answers of a question that say what they do, one under the other: on
+// the card over other apps (listening-question.slint) and in the Timeline's
+// box (pages/timeline.slint). Their words come from scribe-core
+// (`ambient::shown::Choice`).
+import { FocusRing, Icon, IconName, Pressable, SpokenLabel, Theme, WrapLabel } from "kit/kit.slint";
+
+// What the small mark before an answer shows: recording is the tray's red
+// dot, listening its blue one, a pause its two bars.
+export enum AnswerLook { record, listen, pause }
+
+export struct CardAnswer {
+    text: string,
+    // What it does, and what it also does, in amber. Or "".
+    does: string,
+    also: string,
+    look: AnswerLook,
+    // The one that stands out where they are buttons in a row.
+    primary: bool,
+}
+
+export component ExplainedAnswer {
+    in property <CardAnswer> answer;
+    callback clicked <=> press.clicked;
+
+    property <bool> records: root.answer.look == AnswerLook.record;
+    property <bool> lifted: press.hovered || press.pressed;
+    property <length> side: 10px + Theme.hairline;
+    property <length> start: root.side + 10px + 11px;
+    property <length> room: root.width - root.start - root.side;
+
+    height: 2 * (7px + Theme.hairline) + title.height + does.height + (root.answer.also == "" ? 0px : also.height);
+    accessible-role: button;
+    accessible-label: root.answer.text;
+    accessible-description: root.answer.also == "" ? root.answer.does : root.answer.does + ". " + root.answer.also;
+    accessible-action-default => {
+        press.activate(true);
+    }
+
+    press := Pressable {
+        width: 100%;
+        height: 100%;
+        face := Rectangle {
+            width: 100%;
+            height: 100%;
+            border-width: Theme.hairline;
+            border-radius: Theme.radius-control;
+            background: root.records ? Theme.red(root.lifted ? 0.2 : 0.13) : Theme.p.surface-solid;
+            border-color: root.records ? Theme.red(root.lifted ? 1 : 0.65) : root.lifted ? Theme.p.accent-soft : Theme.line(0.28);
+            animate background, border-color { duration: Theme.quick; easing: ease; }
+
+            if root.answer.look != AnswerLook.pause: Rectangle {
+                x: root.side;
+                y: title.y + (Theme.text-body * Theme.line-height - self.height) / 2;
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: root.records ? Theme.red(1) : Theme.listening;
+            }
+            if root.answer.look == AnswerLook.pause: Rectangle {
+                x: root.side;
+                y: title.y + (Theme.text-body * Theme.line-height - self.height) / 2;
+                width: 10px;
+                height: 10px;
+                for x in [1px, 6px]: Rectangle {
+                    x: x;
+                    width: 3px;
+                    height: 10px;
+                    border-radius: 1px;
+                    background: Theme.p.text-secondary;
+                }
+            }
+            title := WrapLabel {
+                x: root.start;
+                y: 7px + Theme.hairline;
+                width: root.room;
+                height: self.preferred-height;
+                text: root.answer.text;
+                font-weight: Theme.weight-bold;
+            }
+            does := WrapLabel {
+                x: root.start;
+                y: title.y + title.height;
+                width: root.room;
+                height: self.preferred-height;
+                text: root.answer.does;
+                font-size: Theme.text-small;
+                color: Theme.p.text-secondary;
+            }
+            also := WrapLabel {
+                x: root.start;
+                y: does.y + does.height;
+                width: root.room;
+                height: self.preferred-height;
+                text: root.answer.also;
+                font-size: Theme.text-small;
+                color: Theme.p.warning;
+            }
+            FocusRing {
+                width: 100%;
+                height: 100%;
+                shown: press.focus-visible;
+            }
+        }
+    }
+}
+
+// What to do before answering.
+export component AnswerTip {
+    in property <string> text;
+    height: label.height;
+    Icon {
+        x: 0px;
+        y: (Theme.text-small * Theme.line-height - self.height) / 2;
+        name: IconName.headphones;
+        size: 15px;
+        colorize: Theme.p.warning;
+    }
+    label := SpokenLabel {
+        x: 23px;
+        y: 0px;
+        width: root.width - 23px;
+        height: self.preferred-height;
+        text: root.text;
+        font-size: Theme.text-small;
+        color: Theme.p.text-secondary;
+    }
+}
+
+// Why it is still asked: an answer that could not be taken.
+export component AnswerFailed {
+    in property <string> text;
+    height: label.height;
+    Text {
+        x: 2px;
+        y: 0px;
+        height: Theme.text-small * Theme.line-height;
+        text: "!";
+        font-family: Theme.font-family;
+        font-size: Theme.text-body;
+        font-weight: 900;
+        color: Theme.p.warning;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    label := WrapLabel {
+        x: 14px;
+        y: 0px;
+        width: root.width - 14px;
+        height: self.preferred-height;
+        text: root.text;
+        font-size: Theme.text-small;
+        color: Theme.p.warning;
+    }
+}

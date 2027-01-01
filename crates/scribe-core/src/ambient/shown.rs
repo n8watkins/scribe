@@ -15,7 +15,7 @@ use scribe_ambient::{
 use serde::Serialize;
 
 use super::recorded::{self, Beside};
-pub use super::recorded::{Concern, Recording, Warning};
+pub use super::recorded::{not_stopped, Concern, Recording, Warning};
 
 /// Listening goes on for this long while it asks whether anybody is still
 /// there ([`About::StillThere`]).

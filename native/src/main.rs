@@ -328,7 +328,7 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     // Not on the screen until all-day listening is set up.
     let clicked = {
         let host = host.clone();
-        move |main| tray_menu::listening_clicked(&host, main)
+        move |clicked| tray_menu::mark_clicked(&host, clicked)
     };
     mark_window::start_on(&core, host.cell().clone(), host.state(), clicked);
     // It stands by the mark, so the mark hears each event first.

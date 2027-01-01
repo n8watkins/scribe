@@ -1,8 +1,9 @@
 //! What all-day listening asks, on the screen (`ui/listening-question.slint`):
-//! a small card over other apps with the question and its two answers, for
-//! when Scribe's window is closed. The words, the answers and which question
-//! it is come from scribe-core (`ambient::shown`), like the Timeline's and the
-//! mark's.
+//! a small card over other apps with the question and its answers, for when
+//! Scribe's window is closed. The words, the answers and which question it is
+//! come from scribe-core (`ambient::shown`), like the Timeline's and the
+//! mark's. While nothing is asked, it says what is wrong with a call that is
+//! being recorded (`ambient::shown::Warning`).
 //!
 //! It is the mark's kind of window (`mark_window`, `floating`, `win`): made
 //! once, off screen, then only shown, hidden and moved with Windows calls,
@@ -17,8 +18,14 @@
 //!   (`Shown::just_over`), its card stays a moment more ([`STAYS_FOR`]), and
 //!   as long as the pointer is on it, with both buttons working.
 //! - A click names the question it answers, so a late one answers nothing
-//!   (`Listening::answer_asking`). One that comes right after the card did
-//!   was meant for what was there before, and does nothing.
+//!   (`Listening::answer_asking`). One that comes right after the card did,
+//!   or after its answers changed, was meant for what was there before, and
+//!   does nothing. Nor do the ones that follow it without a pause.
+//! - The window never has the keyboard, so no key that is meant for another
+//!   app answers anything. A screen reader reaches its buttons.
+//! - An answer that could not be taken brings the card back, and it says so.
+//! - A warning that was put away stays away until its reason has gone and
+//!   comes again.
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
@@ -26,15 +33,22 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use scribe_core::{
-    ambient::shown::Asking, core::Core, core::CoreCell, events::CoreEvent, settings::AppSettings,
+    ambient::{
+        Answered,
+        pages::store::Uuid,
+        shown::{self, Asking, Choice, Concern, Pick, Recording, Warning},
+    },
+    core::{Core, CoreCell},
+    events::CoreEvent,
+    settings::AppSettings,
 };
 use slint::platform::WindowEvent;
-use slint::{ComponentHandle, Timer, TimerMode};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode};
 
 use crate::floating::{self, Floating, phys};
 use crate::place::{self, Rect};
 use crate::state::ShellState;
-use crate::ui::{QuestionWindow, Theme};
+use crate::ui::{AnswerLook, CardAnswer, QuestionWindow, Theme};
 use crate::window::{Look, custom_colors, text_stroke, theme_name};
 use crate::{mark_window, pill_window};
 
@@ -46,13 +60,27 @@ const GAP: f32 = 8.0;
 /// covers. As long as Windows waits for a second click.
 pub const SETTLES_IN: Duration = Duration::from_millis(500);
 /// A question that still waits this long after a click comes back: the answer
-/// could not be saved.
+/// got lost. So does "Still on the call?".
 pub const COMES_BACK_AFTER: Duration = Duration::from_secs(5);
+/// The same for "Yes, record this call", which opens two devices first.
+pub const RECORD_COMES_BACK_AFTER: Duration = Duration::from_secs(15);
 /// For so long the card of "Are you still here?" stays after a touch of the
 /// PC answered it: enough to reach a button from anywhere on the screen.
 pub const STAYS_FOR: Duration = Duration::from_secs(5);
 /// If the pointer is on it then, how often to look whether it still is.
 pub const LOOKS_AGAIN: Duration = Duration::from_secs(1);
+/// A side of a call that is missing for less than this is not worth a card: a
+/// headset was plugged in, and Scribe went along.
+pub const WARNS_AFTER: Duration = Duration::from_secs(2);
+
+/// What a click on the card says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// To the question of this number.
+    Answer { number: u64, pick: Pick },
+    /// This recorded call goes on, though its app let go of the microphone.
+    StillOn(Uuid),
+}
 
 thread_local! {
     static CARD: RefCell<Option<Controller>> = const { RefCell::new(None) };
@@ -66,17 +94,24 @@ pub fn creating() -> bool {
     CREATING.with(Cell::get)
 }
 
-/// Starts the card on the UI thread, after the mark. `answer` is told which
-/// question was clicked, by its number, and whether the answer is its yes.
-pub fn start(settings: &AppSettings, answer: impl Fn(u64, bool) + 'static) {
+/// Starts the card on the UI thread, after the mark. `says` is told what was
+/// clicked, and [`answered`] what became of an answer.
+pub fn start(settings: &AppSettings, says: impl Fn(Said) + 'static) {
     let controller = Controller {
-        answer: Rc::new(answer),
+        says: Rc::new(says),
         look: Look::from_settings(settings),
         asking: None,
         over: None,
         leaves: Timer::default(),
         answered: None,
+        failed: None,
         comes_back: Timer::default(),
+        recording: None,
+        put_away: Vec::new(),
+        still_waits: Timer::default(),
+        lasting: Vec::new(),
+        lasts: Timer::default(),
+        not_stopped: None,
         settling: false,
         settles: Timer::default(),
         ui: None,
@@ -87,6 +122,7 @@ pub fn start(settings: &AppSettings, answer: impl Fn(u64, bool) + 'static) {
         followed: false,
         full_screen: false,
         shown: None,
+        content: None,
     };
     CARD.with(|card| *card.borrow_mut() = Some(controller));
 }
@@ -115,9 +151,15 @@ pub fn start_on(core: &Core, cell: CoreCell, state: &ShellState) {
         );
         AppSettings::default()
     });
-    start(&settings, move |number, yes| {
-        if let Some(core) = cell.get() {
-            core.listening().answer_asking(number, yes);
+    start(&settings, move |said| {
+        let Some(core) = cell.get() else { return };
+        match said {
+            Said::Answer { number, pick } => {
+                core.listening().answer_asking(number, pick, move |became| {
+                    let _ = slint::invoke_from_event_loop(move || answered(number, became));
+                });
+            }
+            Said::StillOn(call) => core.listening().still_on_the_call(call),
         }
     });
     // It may have been told before the card followed.
@@ -141,6 +183,28 @@ pub fn with<R>(f: impl FnOnce(&mut Controller) -> R) -> Option<R> {
             .ok()
             .and_then(|mut card| card.as_mut().map(f))
     })
+}
+
+/// What became of the answer to question `number`. One that failed brings its
+/// card back.
+pub fn answered(number: u64, became: Answered) {
+    with(|card| {
+        if became == Answered::Failed && card.answered == Some(number) {
+            card.comes_back.stop();
+            card.answered = None;
+            card.failed = Some(number);
+            card.refresh();
+        }
+    });
+}
+
+/// "Stop" could not close both sides of the recorded call in `app`: the
+/// microphone may still be open, and the card says so until it is put away.
+pub fn not_stopped(app: &str) {
+    with(|card| {
+        card.not_stopped = Some(shown::not_stopped(app));
+        card.refresh();
+    });
 }
 
 /// The mark or the pill is somewhere else now, or the pill came or went: a
@@ -184,9 +248,94 @@ pub fn busy() -> bool {
     CARD.with(|card| card.try_borrow_mut().is_err())
 }
 
+/// Which card is on the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Card {
+    /// The question of this number.
+    Question(u64),
+    Warning(Concern),
+}
+
+impl std::fmt::Display for Card {
+    /// As the log has it, which CI's proofs read.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Card::Question(number) => write!(f, "question {number}"),
+            Card::Warning(about) => write!(f, "the warning {about:?}"),
+        }
+    }
+}
+
+/// Everything the card says.
+#[derive(Clone, Debug, PartialEq)]
+struct Content {
+    title: SharedString,
+    words: SharedString,
+    failed: SharedString,
+    answers: Vec<CardAnswer>,
+    tip: SharedString,
+}
+
+impl Content {
+    fn of_question(asking: &Asking, failed: bool) -> Self {
+        let question = &asking.question;
+        Self {
+            title: question.title.as_str().into(),
+            words: question.words.as_str().into(),
+            failed: if failed { question.failed } else { "" }.into(),
+            answers: question.answers.iter().map(card_answer).collect(),
+            tip: question.tip.into(),
+        }
+    }
+
+    fn of_warning(warning: &Warning) -> Self {
+        Self {
+            title: warning.title.as_str().into(),
+            words: warning.words.as_str().into(),
+            failed: "".into(),
+            answers: vec![CardAnswer {
+                text: warning.button.into(),
+                primary: warning.about == Concern::StillOn,
+                ..CardAnswer::default()
+            }],
+            tip: "".into(),
+        }
+    }
+}
+
+/// An answer as the card and the Timeline draw it (`ui/answers.slint`).
+pub fn card_answer(choice: &Choice) -> CardAnswer {
+    CardAnswer {
+        text: choice.text.into(),
+        does: choice.does.as_str().into(),
+        also: choice.also.into(),
+        look: match choice.pick {
+            Pick::Record => AnswerLook::Record,
+            Pick::Yes => AnswerLook::Listen,
+            Pick::No => AnswerLook::Pause,
+        },
+        primary: choice.pick == Pick::Yes,
+    }
+}
+
+/// Once put away it stays away for the whole call: that everything the PC
+/// plays is recorded doesn't change, and the silence may be a false alarm
+/// that comes and goes.
+fn is_said_once(about: Concern) -> bool {
+    matches!(about, Concern::Everything | Concern::NoSound)
+}
+
+/// It may be over in a moment ([`WARNS_AFTER`]).
+fn may_pass(about: Concern) -> bool {
+    matches!(
+        about,
+        Concern::Waits | Concern::BothSides | Concern::MySide | Concern::TheirSide
+    )
+}
+
 /// The card, on the UI thread.
 pub struct Controller {
-    answer: Rc<dyn Fn(u64, bool)>,
+    says: Rc<dyn Fn(Said)>,
     look: Look,
     /// What the engine asks now.
     asking: Option<Asking>,
@@ -196,8 +345,21 @@ pub struct Controller {
     /// The question that was clicked: its card is gone before the engine has
     /// taken the answer.
     answered: Option<u64>,
+    /// The question whose answer could not be taken.
+    failed: Option<u64>,
     comes_back: Timer,
-    /// The question came up a moment ago.
+    /// The call that is being recorded.
+    recording: Option<Recording>,
+    /// What the user has read about it.
+    put_away: Vec<Concern>,
+    /// "Still on the call" was clicked, and the engine has not taken it yet.
+    still_waits: Timer,
+    /// What has been wrong with it for [`WARNS_AFTER`].
+    lasting: Vec<Concern>,
+    lasts: Timer,
+    /// "Stop" failed.
+    not_stopped: Option<Warning>,
+    /// The card came up, or changed, a moment ago.
     settling: bool,
     settles: Timer,
     ui: Option<QuestionWindow>,
@@ -210,8 +372,10 @@ pub struct Controller {
     /// The app in front is followed: there is something to show.
     followed: bool,
     full_screen: bool,
-    /// The question whose card is on the screen, by its number.
-    shown: Option<u64>,
+    /// What is on the screen.
+    shown: Option<Card>,
+    /// What was last written into the window.
+    content: Option<Content>,
 }
 
 impl Controller {
@@ -241,8 +405,13 @@ impl Controller {
                 let asking = state.as_ref().and_then(|state| state.question.as_ref());
                 let over = state.as_ref().and_then(|state| state.just_over);
                 let ends = self.over.as_ref().is_some_and(|o| Some(o.number) != over);
-                if asking == self.asking.as_ref() && !ends {
+                let recording = state.as_ref().and_then(|state| state.recording.as_ref());
+                let is_news = recording != self.recording.as_ref();
+                if asking == self.asking.as_ref() && !ends && !is_news {
                     return;
+                }
+                if is_news {
+                    self.follow_recording(recording);
                 }
                 if ends {
                     self.over = None;
@@ -250,7 +419,7 @@ impl Controller {
                 let last = std::mem::replace(&mut self.asking, asking.cloned());
                 let stays = |last: &Asking| {
                     // Not when it was answered on the card, or is not there.
-                    Some(last.number) == over && Some(last.number) == self.shown
+                    Some(last.number) == over && self.shown == Some(Card::Question(last.number))
                 };
                 if let Some(last) = last.filter(stays) {
                     self.over = Some(last);
@@ -266,6 +435,59 @@ impl Controller {
     fn waits(&self) -> Option<&Asking> {
         let asking = self.asking.as_ref().or(self.over.as_ref())?;
         (self.answered != Some(asking.number)).then_some(asking)
+    }
+
+    /// Takes in what is known of the recorded call now.
+    fn follow_recording(&mut self, recording: Option<&Recording>) {
+        let id = |recording: Option<&Recording>| recording.map(|recording| recording.id);
+        if id(recording) != id(self.recording.as_ref()) {
+            self.put_away.clear();
+            self.lasting.clear();
+        }
+        let now: Vec<Concern> = recording
+            .iter()
+            .flat_map(|recording| &recording.warnings)
+            .map(|warning| warning.about)
+            .collect();
+        self.put_away
+            .retain(|about| now.contains(about) || is_said_once(*about));
+        self.lasting.retain(|about| now.contains(about));
+        self.recording = recording.cloned();
+        let is_new = |about: &Concern| may_pass(*about) && !self.lasting.contains(about);
+        if !now.iter().any(is_new) {
+            self.lasts.stop();
+        } else if !self.lasts.running() {
+            self.lasts.start(TimerMode::SingleShot, WARNS_AFTER, || {
+                with(|card| {
+                    let now = card.recording.iter().flat_map(|now| &now.warnings);
+                    card.lasting = now.map(|warning| warning.about).collect();
+                    card.refresh();
+                });
+            });
+        }
+    }
+
+    /// The most urgent thing to know about the recorded call that was not put
+    /// away yet.
+    fn warning(&self) -> Option<&Warning> {
+        self.recording.as_ref()?.warnings.iter().find(|warning| {
+            !self.put_away.contains(&warning.about)
+                && (!may_pass(warning.about) || self.lasting.contains(&warning.about))
+        })
+    }
+
+    /// The card there is to show.
+    fn card(&self) -> Option<(Card, Content)> {
+        let of = |warning: &Warning| (Card::Warning(warning.about), Content::of_warning(warning));
+        if let Some(warning) = &self.not_stopped {
+            return Some(of(warning));
+        }
+        if let Some(asking) = self.waits() {
+            let failed = self.failed == Some(asking.number);
+            let content = Content::of_question(asking, failed);
+            return Some((Card::Question(asking.number), content));
+        }
+        self.warning().map(of)
     }
 
     /// Takes the card of a question that is over away after `time`, or once
@@ -293,11 +515,11 @@ impl Controller {
             // Nothing waits any more that could come up after the game.
             self.over = None;
         }
-        let waits = self.waits().map(|asking| asking.number);
-        if waits.is_some() != self.followed {
-            self.follow_app_in_front(waits.is_some());
+        let card = self.card();
+        if card.is_some() != self.followed {
+            self.follow_app_in_front(card.is_some());
         }
-        let wanted = waits.filter(|_| !self.full_screen);
+        let wanted = card.filter(|_| !self.full_screen);
         if self.ui.is_none() {
             if wanted.is_none() {
                 return;
@@ -311,7 +533,7 @@ impl Controller {
             // The window is still being made; it calls back when it is.
             return;
         }
-        let Some(number) = wanted else {
+        let Some((card, content)) = wanted else {
             self.hide_window();
             return;
         };
@@ -323,12 +545,17 @@ impl Controller {
             // old theme and remember no mouse.
             window.dispatch_event(WindowEvent::PointerExited);
         }
-        self.write();
+        let changed = self.content.as_ref() != Some(&content);
+        self.write(&content, changed);
+        self.content = Some(content);
         self.place();
-        if self.shown != Some(number) {
+        if changed || self.shown.is_none() {
+            // Another button may be under the pointer now.
             self.settle();
-            let up = self.shown.replace(number).is_some();
-            log::info!("The card for question {number} is shown");
+        }
+        if self.shown != Some(card) {
+            let up = self.shown.replace(card).is_some();
+            log::info!("The card for {card} is shown");
             if !up {
                 self.show_window();
                 // Windows may tell a hidden window of a new scale only now.
@@ -337,7 +564,7 @@ impl Controller {
         }
     }
 
-    /// Follows the app in front only while a question waits.
+    /// Follows the app in front only while there is a card to show.
     fn follow_app_in_front(&mut self, on: bool) {
         self.followed = on;
         #[cfg(windows)]
@@ -353,19 +580,26 @@ impl Controller {
         });
     }
 
-    /// Writes the question and the user's theme into the window.
-    fn write(&self) {
-        let (Some(ui), Some(asking)) = (&self.ui, self.waits()) else {
-            return;
-        };
+    /// Writes the user's theme into the window, and the card when it is
+    /// another one: new buttons forget the keyboard and the mouse.
+    fn write(&self, content: &Content, changed: bool) {
+        let Some(ui) = &self.ui else { return };
         let theme = ui.global::<Theme>();
         theme.set_name(theme_name(&self.look.theme));
         theme.set_custom(custom_colors(&self.look.custom));
-        let question = &asking.question;
-        ui.set_question(question.title.as_str().into());
-        ui.set_words(question.words.as_str().into());
-        ui.set_no(question.no.into());
-        ui.set_yes(question.yes.into());
+        if changed {
+            ui.set_question(content.title.clone());
+            ui.set_words(content.words.clone());
+            ui.set_failed(content.failed.clone());
+            ui.set_tip(content.tip.clone());
+            let explains = content.answers.iter().any(|answer| !answer.does.is_empty());
+            let (row, explained) = match explains {
+                true => (&[][..], &content.answers[..]),
+                false => (&content.answers[..], &[][..]),
+            };
+            ui.set_answers(ModelRc::from(row));
+            ui.set_explained(ModelRc::from(explained));
+        }
         ui.set_asks(true);
     }
 
@@ -413,37 +647,81 @@ impl Controller {
         }
     }
 
-    /// A click on one of the two answers, or a screen reader's. The card goes
-    /// at once.
-    fn on_answer(&mut self, yes: bool) {
-        let Some(asking) = self.waits() else { return };
+    /// A click on one of the answers, by its place, or a screen reader's. The
+    /// card goes at once.
+    fn on_answer(&mut self, index: usize) {
+        let Some((card, _)) = self.card().filter(|_| self.shown.is_some()) else {
+            return;
+        };
         if self.settling {
-            log::info!("A click on the question's card came too soon and does nothing");
+            log::info!("A click on the card for {card} came too soon and does nothing");
+            // Somebody who clicks on and on means none of them.
+            self.settle();
             return;
         }
-        let number = asking.number;
-        let question = &asking.question;
-        log::info!(
-            "Question {number} was answered on its card: {}",
-            if yes { question.yes } else { question.no }
-        );
-        if self.over.take().is_some() && yes {
-            // The touch said so already.
-            self.refresh();
+        match card {
+            Card::Question(number) => self.on_pick(number, index),
+            Card::Warning(about) => self.on_read(about),
+        }
+        self.refresh();
+    }
+
+    fn on_pick(&mut self, number: u64, index: usize) {
+        let answers = self.waits().map(|asking| &asking.question.answers);
+        let Some(choice) = answers.and_then(|answers| answers.get(index)) else {
             return;
+        };
+        let pick = choice.pick;
+        log::info!("Question {number} was answered on its card: {}", choice.text);
+        if self.over.take().is_some() && pick == Pick::Yes {
+            // The touch said so already.
+            return;
+        }
+        if self.recording.is_some() && pick == Pick::No {
+            // The answer said that the recording waits now.
+            self.put_away.push(Concern::Waits);
         }
         self.answered = Some(number);
-        self.comes_back
-            .start(TimerMode::SingleShot, COMES_BACK_AFTER, || {
-                with(|card| {
-                    card.answered = None;
-                    card.refresh();
-                });
+        self.failed = None;
+        let after = match pick {
+            Pick::Record => RECORD_COMES_BACK_AFTER,
+            _ => COMES_BACK_AFTER,
+        };
+        self.comes_back.start(TimerMode::SingleShot, after, || {
+            with(|card| {
+                card.answered = None;
+                card.refresh();
             });
-        // On the next turn of the event loop, out of the card.
-        let answer = self.answer.clone();
-        Timer::single_shot(Duration::ZERO, move || answer(number, yes));
-        self.refresh();
+        });
+        self.say(Said::Answer { number, pick });
+    }
+
+    /// The button of a warning.
+    fn on_read(&mut self, about: Concern) {
+        log::info!("The warning {about:?} was put away");
+        if self.not_stopped.take().is_some() {
+            return;
+        }
+        let Some(call) = self.recording.as_ref().map(|recording| recording.id) else {
+            return;
+        };
+        self.put_away.push(about);
+        if about == Concern::StillOn {
+            self.still_waits
+                .start(TimerMode::SingleShot, COMES_BACK_AFTER, || {
+                    with(|card| {
+                        card.put_away.retain(|about| *about != Concern::StillOn);
+                        card.refresh();
+                    });
+                });
+            self.say(Said::StillOn(call));
+        }
+    }
+
+    /// On the next turn of the event loop, out of the card.
+    fn say(&self, said: Said) {
+        let says = self.says.clone();
+        Timer::single_shot(Duration::ZERO, move || says(said));
     }
 
     // ----- the native window -----
@@ -454,8 +732,8 @@ impl Controller {
         // card's attributes.
         CREATING.set(crate::window::on_winit());
         let ui = QuestionWindow::new().inspect_err(|_| CREATING.set(false))?;
-        ui.on_answer(|yes| {
-            with(|card| card.on_answer(yes));
+        ui.on_answer(|index| {
+            with(|card| card.on_answer(index as usize));
         });
         #[cfg(windows)]
         if crate::window::on_winit() {
@@ -517,10 +795,10 @@ impl Controller {
     }
 
     fn hide_window(&mut self) {
-        let Some(number) = self.shown.take() else {
+        let Some(card) = self.shown.take() else {
             return;
         };
-        log::info!("The card for question {number} is hidden");
+        log::info!("The card for {card} is hidden");
         if let Some(ui) = &self.ui {
             ui.set_asks(false);
         }

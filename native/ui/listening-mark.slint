@@ -4,10 +4,12 @@
 // the window and takes the clicks.
 //
 // Nothing in it moves by itself: it is on the screen all day, and a still
-// mark costs nothing.
+// mark costs nothing. While a call is recorded (docs/CALLS.md) it is a red
+// one with the app's name, how long it has been, and Stop; then its clock is
+// written once a second.
 import { Theme } from "kit/kit.slint";
 
-// scribe-core's `ambient::shown::Mark`.
+// scribe-core's `ambient::shown::Mark`, but for a recorded call's.
 export enum MarkShape { none, listening, paused, away, answer, problem }
 
 // The mark itself, 12 px, in the tray icon's colors for a dark taskbar
@@ -52,6 +54,57 @@ component Shape {
     }
 }
 
+// One line of the red mark, as `label` below sets the words.
+component Word inherits Text {
+    y: -1px;
+    height: 32px;
+    vertical-alignment: center;
+    overflow: elide;
+    font-size: 12.5px;
+    color: #ffffff;
+    accessible-role: none;
+}
+
+// Ends the recording in one click.
+component Stop {
+    // Pressed, and both sides are not closed yet.
+    in property <bool> stopping;
+    callback pressed();
+    width: 9px + 9px + 6px + label.preferred-width + 9px;
+    height: 24px;
+    accessible-role: button;
+    accessible-label: root.stopping ? "Stopping the recording" : "Stop recording the call";
+    accessible-enabled: !root.stopping;
+    accessible-action-default => {
+        root.pressed();
+    }
+    Rectangle {
+        border-radius: 5px;
+        background: area.has-hover && !root.stopping ? #ef4444 : #dc2626;
+    }
+    area := TouchArea {
+        enabled: !root.stopping;
+        mouse-cursor: pointer;
+        clicked => {
+            root.pressed();
+        }
+    }
+    Rectangle {
+        x: 9px;
+        y: (parent.height - self.height) / 2;
+        width: 9px;
+        height: 9px;
+        border-radius: 1.5px;
+        background: #ffffff;
+    }
+    label := Word {
+        x: 24px;
+        height: parent.height;
+        text: root.stopping ? "Stopping" : "Stop";
+        font-weight: 700;
+    }
+}
+
 export component MarkWindow inherits Window {
     title: "Scribe Listening";
     no-frame: true;
@@ -68,23 +121,35 @@ export component MarkWindow inherits Window {
     in property <string> state;
     in property <string> hint;
 
+    // A call is being recorded: in which app, for how long, and "!" or "?"
+    // when something about it needs a look, or "".
+    in property <bool> recording;
+    in property <string> app;
+    in property <string> time;
+    // As wide as the time is with that many digits, so that nothing moves
+    // from one second to the next.
+    in property <string> time-room;
+    in property <string> warns;
+    in property <bool> stopping;
+
     // How wide the window has to be to show the words.
-    out property <length> wide: 10px + 12px + 8px + label.preferred-width + 10px;
+    out property <length> wide: root.recording ? stop.x + stop.width + 4px : 10px + 12px + 8px + label.preferred-width + 10px;
 
     callback press();
     callback drag-moved();
     callback release();
     // A screen reader's "click" on the mark: the same as a click.
     callback activate();
+    callback stop-pressed();
 
     default-font-family: Theme.font-family;
     default-font-size: 11.5px;
 
     Rectangle {
         border-width: 1px;
-        border-radius: self.height / 2;
-        border-color: rgba(56, 189, 248, area.has-hover ? 0.6 : 0.3);
-        background: rgba(15, 30, 56, 0.92);
+        border-radius: root.recording ? 8px : self.height / 2;
+        border-color: root.recording ? rgba(248, 113, 113, area.has-hover ? 1 : 0.75) : rgba(56, 189, 248, area.has-hover ? 0.6 : 0.3);
+        background: root.recording ? #3a0f16 : rgba(15, 30, 56, 0.92);
         accessible-role: button;
         accessible-label: root.state;
         accessible-description: root.hint;
@@ -106,7 +171,7 @@ export component MarkWindow inherits Window {
             }
         }
 
-        Shape {
+        if !root.recording: Shape {
             x: 10px;
             y: 10px;
             shape: root.shape;
@@ -118,11 +183,56 @@ export component MarkWindow inherits Window {
             y: -1px;
             height: parent.height;
             vertical-alignment: center;
-            text: root.words;
+            text: root.recording ? "" : root.words;
             font-size: 11.5px;
             font-weight: 600;
             color: #e2e8f0;
             accessible-role: none;
+        }
+
+        if root.recording: Rectangle {
+            x: 11px;
+            y: (parent.height - self.height) / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: #ef4444;
+        }
+        name := Word {
+            x: 29px;
+            // A long name leaves the rest on the screen.
+            width: min(self.preferred-width, 150px);
+            text: root.recording ? root.app : "";
+            font-weight: 700;
+        }
+        room := Word {
+            visible: false;
+            text: root.time-room;
+        }
+        time := Word {
+            x: name.x + name.width + 8px;
+            width: max(room.preferred-width, self.preferred-width);
+            text: root.recording ? root.time : "";
+            color: #fecaca;
+        }
+        warning := Word {
+            x: time.x + time.width + 8px;
+            width: self.preferred-width;
+            text: root.recording ? root.warns : "";
+            font-size: 15px;
+            font-weight: 900;
+            color: #fcd34d;
+        }
+    }
+
+    // Beside the mark's own button, not in it.
+    stop := Stop {
+        x: warning.x + (root.warns == "" ? 0px : warning.width + 8px) + 3px;
+        y: 4px;
+        visible: root.recording;
+        stopping: root.stopping;
+        pressed => {
+            root.stop-pressed();
         }
     }
 }

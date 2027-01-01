@@ -59,6 +59,8 @@ impl Look {
             (Mark::Away, true) => [0x47, 0x55, 0x69],
             (Mark::Answer | Mark::Problem, false) => [0xfc, 0xd3, 0x4d],
             (Mark::Answer | Mark::Problem, true) => [0xb4, 0x53, 0x09],
+            (Mark::Recording, false) => [0xef, 0x44, 0x44],
+            (Mark::Recording, true) => [0xdc, 0x26, 0x26],
         }
     }
 }
@@ -194,8 +196,13 @@ impl Badge {
         // microphone keeps away from.
         let (shape, around) = match self.mark {
             Mark::None => return (0.0, 0.0),
-            Mark::Listening | Mark::Away => {
-                let radius = whole(10.0, 8.0) / 2.0;
+            Mark::Listening | Mark::Away | Mark::Recording => {
+                // A recorded call's is the larger dot, for whoever can't tell
+                // red from blue.
+                let radius = match self.mark {
+                    Mark::Recording => whole(12.0, 10.0),
+                    _ => whole(10.0, 8.0),
+                } / 2.0;
                 let disc = (x - (right - radius)).hypot(y - (bottom - radius)) - radius;
                 let hole = disc + whole(2.2, 2.0);
                 match self.mark {

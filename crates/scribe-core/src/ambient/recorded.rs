@@ -22,6 +22,8 @@ pub struct Recording {
     pub since: i64,
     /// Sound of one side or both is being saved right now.
     pub hears: bool,
+    /// Both sides are closed until another app is answered for ([`waits`]).
+    pub waits: bool,
     /// What is being saved: "Saving your microphone and Discord's sound."
     pub saves: String,
     /// What the user should know, the most urgent first.
@@ -58,6 +60,8 @@ pub enum Concern {
     Everything,
     /// The app plays nothing. It may be a false alarm.
     NoSound,
+    /// The recording was stopped and may go on all the same ([`not_stopped`]).
+    NotStopped,
 }
 
 /// What is known beside [`RecordedCall`].
@@ -82,8 +86,23 @@ pub fn recording(
         app: call.app.clone(),
         since: call.since.0,
         hears: is_heard(call.me) || is_heard(call.them),
+        waits: waits(call),
         saves: saves(call, beside.browser),
         warnings: warnings(call, beside, clock),
+    }
+}
+
+/// What to say when "Stop" could not close both sides of a call in `app`
+/// ([`super::Listening::stop_recording`]).
+pub fn not_stopped(app: &str) -> Warning {
+    Warning {
+        about: Concern::NotStopped,
+        title: "The microphone may still be open".into(),
+        words: format!(
+            "Scribe could not end the recording of {app} properly. Quit Scribe from its tray icon \
+             to be sure that nothing is recorded."
+        ),
+        button: "OK",
     }
 }
 
