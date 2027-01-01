@@ -16,6 +16,7 @@ pub use scribe_core::ambient::pages::store::{
     State as PhraseState, Stretch, StretchId, StretchKind, Timeline, TitleBy,
 };
 pub use scribe_core::ambient::pages::{About, Answer, Away, Day, Open, Problem, Status, Stay};
+pub use scribe_core::ambient::{StartState, shown::CannotStart};
 use scribe_core::{
     ambient::{
         pages::{self, Error, Running, Turned, audio::Sound, store},
@@ -38,7 +39,10 @@ pub struct Asked {
 /// How listening is doing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Now {
-    /// `None` before the setup is complete.
+    /// Why there is no status, if there is none.
+    pub start: StartState,
+    /// `None` while there is no engine: before the setup is complete, or
+    /// when it could not start.
     pub status: Option<Status>,
     /// The same as the tray and the mark on the screen show it.
     pub shown: Option<Shown>,
@@ -60,6 +64,7 @@ pub trait TimelineEngine: Send + Sync + 'static {
     // Listening itself.
     fn pause(&self) -> Result<(), CommandError>;
     fn pause_for(&self, length: Duration) -> Result<(), CommandError>;
+    /// Also tries again what could not start.
     fn resume(&self) -> Result<(), CommandError>;
     /// "Pause for a guest".
     fn guest(&self) -> Result<(), CommandError>;
@@ -158,10 +163,23 @@ pub fn wav(sound: &Sound) -> Result<Vec<u8>, CommandError> {
 impl CoreTimeline {
     /// The engine. To be let go of soon: closing Scribe waits for that.
     fn engine(&self) -> Result<Arc<Running>, CommandError> {
-        self.0
-            .listening()
-            .engine()
-            .ok_or_else(|| CommandError::new("timeline_off", "All-day listening isn't set up yet."))
+        self.0.listening().engine().ok_or_else(|| self.why_none())
+    }
+
+    /// Why there is no engine.
+    fn why_none(&self) -> CommandError {
+        let (code, words) = match self.0.listening().start_state() {
+            StartState::NotSetUp => ("timeline_off", "All-day listening isn't set up yet."),
+            StartState::Opening | StartState::Open => (
+                "timeline_starting",
+                "Listening is still starting. Try again in a moment.",
+            ),
+            StartState::CannotStart(_) => (
+                "timeline_cannot_start",
+                "Listening couldn't start, so the Timeline can't be read or changed.",
+            ),
+        };
+        CommandError::new(code, words)
     }
 }
 
@@ -174,6 +192,7 @@ impl TimelineEngine for CoreTimeline {
         let listening = self.0.listening();
         let settings = self.0.backend().db().and_then(|db| db.get_settings()).ok();
         Now {
+            start: listening.start_state(),
             status: listening.status(),
             shown: listening.shown(),
             question: listening.question().map(|question| Asked {
@@ -190,7 +209,8 @@ impl TimelineEngine for CoreTimeline {
         }
     }
 
-    /// Before the setup there is nothing on any day.
+    /// Before the setup there is nothing on any day. What can't be read
+    /// because nothing started, the model knows from [`Now::start`].
     fn read_day(&self, day: NaiveDate) -> Result<Day, CommandError> {
         match self.0.listening().engine() {
             Some(engine) => engine.read_day(day).map_err(failed),
@@ -202,8 +222,12 @@ impl TimelineEngine for CoreTimeline {
     }
 
     fn search(&self, words: &str, limit: usize) -> Result<Vec<Found>, CommandError> {
-        let Some(engine) = self.0.listening().engine() else {
-            return Ok(Vec::new());
+        let listening = self.0.listening();
+        let Some(engine) = listening.engine() else {
+            return match listening.start_state() {
+                StartState::NotSetUp => Ok(Vec::new()),
+                _ => Err(self.why_none()),
+            };
         };
         let search = store::Search {
             words,
@@ -233,6 +257,10 @@ impl TimelineEngine for CoreTimeline {
     }
 
     fn resume(&self) -> Result<(), CommandError> {
+        if let StartState::CannotStart(_) = self.0.listening().start_state() {
+            self.0.listening().try_again(&self.0);
+            return Ok(());
+        }
         let engine = self.engine()?;
         // Paused for a call it is still turned on. Off and on again, it asks
         // about that call once more; the microphone stays closed until the

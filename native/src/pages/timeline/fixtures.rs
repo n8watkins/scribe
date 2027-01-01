@@ -17,10 +17,11 @@ use scribe_core::{
 };
 
 use super::engine::{
-    About, Answer, Asked, Away, Conversation, ConversationId, Day, Deletion, DeletionId, Dictation,
-    DictationId, Disclosure, Found, HistoryCopy, Item, Moment, NoteText, Now, Open, Phrase,
-    PhraseId, PhraseState, Problem, Reason, SavedAs, Silence, Source, Status, Stay, Stretch,
-    StretchId, StretchKind, Time, Timeline, TimelineEngine, TitleBy,
+    About, Answer, Asked, Away, CannotStart, Conversation, ConversationId, Day, Deletion,
+    DeletionId, Dictation, DictationId, Disclosure, Found, HistoryCopy, Item, Moment, NoteText,
+    Now, Open, Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, Silence, Source,
+    StartState, Status, Stay, Stretch, StretchId, StretchKind, Time, Timeline, TimelineEngine,
+    TitleBy,
 };
 use super::model::{clock, hours_west, of_time};
 use crate::pages::history::{model::Zone, player::tone_wav};
@@ -59,6 +60,19 @@ impl Scene {
 /// How listening is doing, by the name a proof gives it: it listens since
 /// 2:50 PM, or does something else since 3:05 PM.
 pub fn now_named(name: &str) -> Option<Now> {
+    let start = match name {
+        "starting" => StartState::Opening,
+        "no-detector" => StartState::CannotStart(CannotStart::VoiceDetector),
+        "no-list" => StartState::CannotStart(CannotStart::MicrophoneList),
+        _ => StartState::Open,
+    };
+    if start != StartState::Open {
+        return Some(Now {
+            start,
+            key: KEY.into(),
+            ..Now::default()
+        });
+    }
     let since = time(at(28, 15, 5, 0).to_utc());
     let (status, about) = match name {
         "listening" | "behind" => (Status::Listening, None),
@@ -110,6 +124,7 @@ pub fn now_named(name: &str) -> Option<Now> {
     };
     let zone = Zone::Fixed(hours_west(8));
     Some(Now {
+        start,
         status: Some(status),
         shown: Some(shown(&known, |at| clock(of_time(at, zone)))),
         question: about.map(|about| Asked { about, since }),

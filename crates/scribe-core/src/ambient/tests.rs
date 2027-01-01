@@ -1225,3 +1225,88 @@ fn an_engine_that_does_not_open_leaves_dictation_alone() {
     assert_eq!(notices.count(), 1);
     core.shutdown();
 }
+
+/// What keeps it from starting is known, and it can be tried again: what was
+/// heard before was there all the time.
+#[test]
+fn listening_that_could_not_start_says_why_and_can_try_again() {
+    struct NoList(Arc<Room>, Arc<AtomicBool>);
+
+    impl Microphones for NoList {
+        fn users(&self) -> Result<Vec<MicrophoneUser>, String> {
+            match self.1.load(Ordering::SeqCst) {
+                true => Err("no list".into()),
+                false => RoomMicrophones(Arc::clone(&self.0)).users(),
+            }
+        }
+
+        fn watch(&self, tell: TellUsers) -> Result<Box<dyn Send>, String> {
+            RoomMicrophones(Arc::clone(&self.0)).watch(tell)
+        }
+
+        fn friendly_name(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    let bench = Bench::new();
+    let core = bench.core();
+    let listening = core.listening();
+    assert_eq!(listening.start_state(), StartState::NotSetUp);
+    bench.listen();
+    assert_eq!(listening.start_state(), StartState::Open);
+    listening.turn(true);
+    until("the microphone is open", || bench.room.is_open());
+    bench.room.sounds(true, 1.0);
+    until("it has text", || {
+        bench.room.sounds(false, 0.05);
+        bench.room.transcribed.load(Ordering::SeqCst) == 1
+    });
+    let Bench { test, room } = bench;
+    test.core.shutdown();
+    let TestCore { core, dir, .. } = test;
+    drop(core);
+
+    // The next start of Scribe, without the detector's file, then without
+    // Windows' list.
+    let test = TestCore::with_note_sync_in(dir, NoteSyncWorker::spawn);
+    let core = &test.core;
+    let listening = core.listening();
+    let [no_detector, no_list] = [(); 2].map(|()| Arc::new(AtomicBool::new(true)));
+    let mut devices = room.devices();
+    devices.microphones = Arc::new(NoList(Arc::clone(&room), Arc::clone(&no_list)));
+    let (load, missing) = (devices.load_voice_detector, Arc::clone(&no_detector));
+    devices.load_voice_detector = Arc::new(move || match missing.load(Ordering::SeqCst) {
+        true => Err("no model".into()),
+        false => load(),
+    });
+    no_list.store(false, Ordering::SeqCst);
+    listening.start_with(core, devices);
+    let stops_at = |why| {
+        until("it gave up", || {
+            listening.start_state() == StartState::CannotStart(why)
+        });
+        assert!(listening.status().is_none() && listening.shown().is_none());
+        assert!(!core.backend().reports().listened_to());
+    };
+    stops_at(CannotStart::VoiceDetector);
+    no_list.store(true, Ordering::SeqCst);
+    listening.try_again(core);
+    stops_at(CannotStart::MicrophoneList);
+    let folder = super::folder(core.paths());
+    assert_eq!(read(&folder).phrases.len(), 1, "it is on the disk");
+
+    no_list.store(false, Ordering::SeqCst);
+    no_detector.store(false, Ordering::SeqCst);
+    listening.try_again(core);
+    until("it is open", || listening.start_state() == StartState::Open);
+    // One that runs is left alone.
+    let engine = Arc::as_ptr(&listening.engine().unwrap());
+    listening.try_again(core);
+    assert_eq!(Arc::as_ptr(&listening.engine().unwrap()), engine);
+    let today = chrono::Local::now().date_naive();
+    let day = listening.engine().unwrap().read_day(today).unwrap();
+    assert_eq!(day.timeline.phrases.len(), 1);
+    core.shutdown();
+    assert_eq!(listening.start_state(), StartState::NotSetUp);
+}
