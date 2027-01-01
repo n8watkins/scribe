@@ -30,7 +30,7 @@ pub const DPI_REQUEST_FILE: &str = "proof-dpi.txt";
 
 /// The states `scripts/dictation.ps1` has all-day listening show, by the word
 /// a second launch brings (`--show-listening=paused`), in the test-only build
-/// alone (`e2e-audio`): on CI nothing listens all day. `Some(None)` is not
+/// alone (`e2e-audio`): on CI nothing listens all day. Any other word is not
 /// set up. `ask-guest`, `ask-call` and `ask-still-here` are Scribe's questions,
 /// each time a new one, in the words the Timeline has for them. `touched` is
 /// listening after a touch of the PC answered the last one. `recording` and
@@ -38,27 +38,28 @@ pub const DPI_REQUEST_FILE: &str = "proof-dpi.txt";
 /// twelve minutes ([`crate::made_up::listening`]), and so are `ask-call-records`,
 /// `ask-call-browser` and `ask-call-alone` for the question before it.
 #[cfg(feature = "e2e-audio")]
-pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient::shown::Shown>> {
+pub fn made_up_listening(args: &[String]) -> Option<crate::on_screen::Told> {
     use scribe_core::ambient::shown::{Main, Mark, Shown};
     use std::sync::atomic::{AtomicU64, Ordering};
     let word = args
         .iter()
         .find_map(|arg| arg.strip_prefix("--show-listening="))?;
     static NUMBER: AtomicU64 = AtomicU64::new(1);
-    if let Some(about) = word.strip_prefix("ask-") {
-        let mut shown = crate::made_up::listening(about)?.shown;
-        shown.question.as_mut()?.number = NUMBER.fetch_add(1, Ordering::Relaxed);
-        return Some(Some(shown));
-    }
-    if word.starts_with("recording") {
-        let mut shown = crate::made_up::listening(word)?.shown;
-        if let Some(question) = &mut shown.question {
-            question.number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    let asks = word.strip_prefix("ask-");
+    if asks.is_some() || word.starts_with("recording") {
+        let mut told = crate::made_up::listening(asks.unwrap_or(word))?.told;
+        let listening = told.listening.as_mut();
+        let asked = listening.and_then(|now| Some(&mut now.question.as_mut()?.number));
+        let call = told.calls.question.as_mut().map(|asked| &mut asked.number);
+        if let Some(number) = asked.or(call) {
+            *number = NUMBER.fetch_add(1, Ordering::Relaxed);
         }
-        // The clock on the mark is the PC's.
-        let twelve_minutes = chrono::TimeDelta::seconds(12 * 60 + 4);
-        shown.recording.as_mut()?.since = (chrono::Utc::now() - twelve_minutes).timestamp_micros();
-        return Some(Some(shown));
+        if let Some(recording) = &mut told.calls.recording {
+            // The clock on the mark is the PC's.
+            let twelve_minutes = chrono::TimeDelta::seconds(12 * 60 + 4);
+            recording.since_ms = (chrono::Utc::now() - twelve_minutes).timestamp_millis();
+        }
+        return Some(told);
     }
     let (mark, text, main) = match word {
         "listening" | "touched" => (Mark::Listening, "Listening since 9:00 AM", Main::Pause),
@@ -78,18 +79,21 @@ pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient:
             "Not listening: no microphone works",
             Main::Pause,
         ),
-        _ => return Some(None),
+        _ => return Some(crate::on_screen::Told::default()),
     };
-    Some(Some(Shown {
+    let listening = Some(Shown {
         mark,
         text: text.into(),
         main,
         hears: mark == Mark::Listening,
         asks_when_away: true,
         question: None,
-        recording: None,
         just_over: (word == "touched").then(|| NUMBER.load(Ordering::Relaxed) - 1),
-    }))
+    });
+    Some(crate::on_screen::Told {
+        listening,
+        ..Default::default()
+    })
 }
 
 const TEXTS: [&str; 12] = [

@@ -41,19 +41,23 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use scribe_core::{ambient::shown, error::CommandError};
+use scribe_core::{
+    ambient::{on_calls, shown},
+    error::CommandError,
+};
 
 use engine::{
-    STILL_OPEN, ConversationId, Deletion, Dictation, Item, NoteText, PhraseId, SavedAs, Timeline,
-    TimelineEngine,
+    Answer, Asked, ConversationId, Deletion, Dictation, Item, NoteText, PhraseId, STILL_OPEN,
+    SavedAs, Timeline, TimelineEngine,
 };
 use model::{
-    Choice, Edit, Editing, FOUND, LastMinutes, MenuOf, TimelineModel, conversation_of, deleted_text,
-    error_text, left_out, local, phrase_of,
+    Choice, Edit, Editing, FOUND, LastMinutes, MenuOf, TimelineModel, Waiting, conversation_of,
+    deleted_text, error_text, left_out, local, phrase_of,
 };
 
 use crate::jobs;
 use crate::mark_window::how_long;
+use crate::on_screen::Pick;
 use crate::pages::history::model::{Tab, Zone};
 use crate::pages::history::outstanding::{Outstanding, Running};
 use crate::pages::history::player::ClipPlayer;
@@ -61,6 +65,12 @@ use crate::toasts::model::Tone;
 
 /// How often the open page looks for new phrases and another status.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
+/// An answer, and which question it is for.
+enum Given {
+    Call(u64, on_calls::Choice),
+    Listening(Asked, Answer),
+}
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 type Job = Box<dyn FnOnce(&Task) + Send>;
@@ -597,25 +607,36 @@ impl TimelineController {
     /// The question's answer `at`, as it stands on the page.
     pub fn answer(&self, at: usize) {
         let model = self.model();
-        let (Some(question), Some(asked)) = (model.question(), model.now.question) else {
+        let (Some(question), Some(waiting)) = (model.question(), model.waiting()) else {
             return;
         };
         let Some(choice) = question.answers.get(at) else {
             return;
         };
-        let Some(answer) = shown::answer(&asked.about, choice.pick) else {
-            return self.pause();
+        let given = match (&waiting, choice.pick) {
+            (Waiting::Call(number), Pick::Call(choice)) => Given::Call(*number, choice),
+            (Waiting::Listening(asked), Pick::Listening(yes)) => {
+                match shown::answer(&asked.about, yes) {
+                    Some(answer) => Given::Listening(asked.clone(), answer),
+                    None => return self.pause(),
+                }
+            }
+            _ => return,
         };
         self.change(|m| {
             m.error = None;
             m.not_taken = None;
         });
         self.run(On::Controls, move |task| {
-            if let Err(error) = task.engine.answer(&asked, answer) {
+            let answered = match given {
+                Given::Call(number, choice) => task.engine.answer_call(number, choice),
+                Given::Listening(asked, answer) => task.engine.answer(&asked, answer),
+            };
+            if let Err(error) = answered {
                 log::warn!("An answer was not taken ({})", error.code);
                 // It is still asked, and the question itself says so. That the
                 // microphone may be open is news all the same.
-                task.change(|m| m.not_taken = Some(asked));
+                task.change(|m| m.not_taken = Some(waiting));
                 if error.code == STILL_OPEN {
                     task.failed(&error);
                 }
@@ -635,7 +656,7 @@ impl TimelineController {
             return String::new();
         };
         let now = self.inner.engine.time().timestamp_micros();
-        how_long(recording.since, now).0
+        how_long(recording.since_ms, now).0
     }
 
     /// Ends the recording, not the call.
@@ -1199,7 +1220,12 @@ impl TimelineController {
                     task.change(|m| m.last = None);
                     match deletion {
                         Some(deletion) => {
-                            task.offer_back("Last 10 minutes deleted.", deletion, &in_history, running);
+                            task.offer_back(
+                                "Last 10 minutes deleted.",
+                                deletion,
+                                &in_history,
+                                running,
+                            );
                         }
                         None => task.notices.say(
                             Tone::Info,

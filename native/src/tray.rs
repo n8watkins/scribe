@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use scribe_core::ambient::shown::{Mark, Shown};
+use crate::on_screen::{Mark, Shown};
 use scribe_core::host::Host;
 use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::menu::{PredefinedMenuItem, Submenu};
@@ -386,7 +386,7 @@ fn follow(view: &View) {
         if tray.launch_at_startup.is_checked() != view.launch_at_startup {
             tray.launch_at_startup.set_checked(view.launch_at_startup);
         }
-        tray.follow_listening(view.listening.as_ref());
+        tray.follow_listening(view.marked());
         tray.mark = mark_of(view);
         tray.redraw(Look {
             mark: tray.mark,
@@ -396,14 +396,12 @@ fn follow(view: &View) {
 }
 
 fn mark_of(view: &View) -> Mark {
-    view.listening
-        .as_ref()
-        .map_or(Mark::None, |shown| shown.mark)
+    view.marked().map_or(Mark::None, |shown| shown.mark)
 }
 
 fn tooltip_for(app_name: &str, view: &View) -> String {
     let engine = (!view.engine.is_empty()).then_some(view.engine.as_str());
-    let listening = view.listening.as_ref().map(|shown| shown.text.as_str());
+    let listening = view.marked().map(|shown| shown.text.as_str());
     tooltip_text(app_name, &view.status, listening, engine)
 }
 

@@ -813,7 +813,7 @@ fn is_light(color: u32) -> bool {
 /// taskbar is light. Windows keeps the taskbar's theme apart from the apps'
 /// ("Choose your default Windows mode"); where it says nothing, as Windows
 /// 10 did before it had the choice, the taskbar is dark. The mark is passed on.
-pub fn taskbar_look(mark: scribe_core::ambient::shown::Mark) -> crate::tray_picture::Look {
+pub fn taskbar_look(mark: crate::on_screen::Mark) -> crate::tray_picture::Look {
     use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
     use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
     // SAFETY: plain numbers in and out.

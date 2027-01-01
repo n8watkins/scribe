@@ -5,12 +5,13 @@
 //! What the user chose in the setup is here and nowhere else until its last
 //! button is pressed: leaving it halfway stores nothing.
 
-use scribe_core::error::CommandError;
+use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
-    Change, DeleteFromTimelineToo, ListeningSettings, Main, Mark, Mic, Now, RoomState, SHORT_KEEP,
-    Setup, Speech, Status, Turned,
+    Change, DeleteFromTimelineToo, ListeningSettings, Mic, Now, RoomState, SHORT_KEEP, Setup,
+    Speech, Status, Turned,
 };
+use crate::on_screen::{Main, Mark};
 use crate::pages::history::model::Confirm;
 pub use crate::pages::microphone::model::error_text;
 use crate::pages::microphone::model::{Resolved, clean_mic_name, resolve};
@@ -346,7 +347,7 @@ impl ListeningModel {
         let shown = self.now.shown.as_ref();
         let state = shown.filter(|_| self.settings.set_up && self.wanted.is_none());
         match state {
-            Some(shown) if shown.main == Main::Answer => {
+            Some(shown) if shown.main == Main::Listening(shown::Main::Answer) => {
                 format!("{}. The question is on the Timeline.", shown.text)
             }
             Some(shown) if self.keeps_it_from_listening(shown.mark) => format!("{}.", shown.text),

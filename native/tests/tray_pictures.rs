@@ -11,8 +11,10 @@
 
 use std::path::{Path, PathBuf};
 
-use scribe_core::ambient::shown::Mark;
-use scribe_native::tray_picture::{Look, draw};
+use scribe_native::{
+    on_screen::Mark,
+    tray_picture::{Look, draw},
+};
 
 /// Floating point may round the edge of a curve one step differently on
 /// another processor.

@@ -580,9 +580,10 @@ fn process_second_launch(launch: SecondLaunch) {
     };
     let rest = args::parse(launch.args.into_iter().map(Into::into)).rest;
     #[cfg(feature = "e2e-audio")]
-    if let Some(shown) = scribe_native::proof::made_up_listening(&rest) {
-        host.state()
-            .apply(&scribe_core::events::CoreEvent::Listening(shown));
+    if let Some(told) = scribe_native::proof::made_up_listening(&rest) {
+        for event in told.events() {
+            host.state().apply(&event);
+        }
         return;
     }
     if let Some(command) = RemoteCommand::parse(&rest) {

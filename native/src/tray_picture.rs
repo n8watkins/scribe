@@ -12,7 +12,7 @@
 //! makes room for it.
 #![forbid(unsafe_code)]
 
-use scribe_core::ambient::shown::Mark;
+use crate::on_screen::Mark;
 
 /// The smallest and the largest picture drawn: the small icon at 100
 /// percent, and at 400 percent.

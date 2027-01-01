@@ -5,10 +5,10 @@
 //! a test or a proof never opens a microphone and never deletes anything
 //! real.
 
+use crate::on_screen::{self, Shown};
 pub use scribe_core::ambient::{
     RoomState, Setup,
     pages::{Away, Problem, Status, Turned, audio::Reason as Silence},
-    shown::{Main, Mark, Shown},
 };
 pub use scribe_core::settings::DeleteFromTimelineToo;
 use scribe_core::{
@@ -222,7 +222,7 @@ impl ListeningEngine for CoreListening {
         let listening = self.0.listening();
         Now {
             status: listening.status(),
-            shown: listening.shown(),
+            shown: on_screen::join(listening.shown().as_ref(), &listening.calls()),
         }
     }
 

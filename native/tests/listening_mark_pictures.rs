@@ -20,11 +20,11 @@ use std::time::Duration;
 use scribe_core::{
     ambient::shown::{Main, Mark, Shown},
     core::CoreCell,
-    events::CoreEvent,
     settings::AppSettings,
 };
 use scribe_native::made_up;
 use scribe_native::mark_window::{self, OPENED_FOR};
+use scribe_native::on_screen::Told;
 use scribe_native::ui::Theme;
 use scribe_native::update_fonts::UpdateFonts;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -104,38 +104,42 @@ fn render(window: &MinimalSoftwareWindow) -> Picture {
     }
 }
 
-const SCENES: [(&str, Mark); 15] = [
-    ("off", Mark::None),
-    ("recording-room", Mark::Listening),
-    ("listening", Mark::Listening),
-    ("paused", Mark::Paused),
-    ("away", Mark::Away),
-    ("answer", Mark::Answer),
-    ("problem", Mark::Problem),
+/// With its mark, or none for a recorded call.
+const SCENES: [(&str, Option<Mark>); 15] = [
+    ("off", Some(Mark::None)),
+    ("recording-room", Some(Mark::Listening)),
+    ("listening", Some(Mark::Listening)),
+    ("paused", Some(Mark::Paused)),
+    ("away", Some(Mark::Away)),
+    ("answer", Some(Mark::Answer)),
+    ("problem", Some(Mark::Problem)),
     // A recorded call (`src/made_up.rs`), 12 minutes and 4 seconds after its
     // start.
-    ("recording", Mark::Recording),
-    ("recording-browser", Mark::Recording),
-    ("recording-silent", Mark::Recording),
-    ("recording-still-on", Mark::Recording),
-    ("recording-stopping", Mark::Recording),
-    ("recording-long-name", Mark::Recording),
-    ("recording-an-hour", Mark::Recording),
-    ("recording-starts", Mark::Recording),
+    ("recording", None),
+    ("recording-browser", None),
+    ("recording-silent", None),
+    ("recording-still-on", None),
+    ("recording-stopping", None),
+    ("recording-long-name", None),
+    ("recording-an-hour", None),
+    ("recording-starts", None),
 ];
 
 /// What the mark is told for a scene, and sets its clock.
-fn shown(name: &str, mark: Mark) -> Shown {
-    if mark != Mark::Recording {
-        return Shown {
+fn told(name: &str, mark: Option<Mark>) -> Told {
+    if let Some(mark) = mark {
+        let shown = Shown {
             mark,
             text: name.into(),
             main: Main::Pause,
             hears: mark == Mark::Listening,
             asks_when_away: false,
             question: None,
-            recording: None,
             just_over: None,
+        };
+        return Told {
+            listening: Some(shown),
+            ..Told::default()
         };
     }
     let seconds = match name {
@@ -144,15 +148,15 @@ fn shown(name: &str, mark: Mark) -> Shown {
         _ => 12 * 60 + 4,
     };
     mark_window::set_now(made_up::recorded_since().0 + seconds * 1_000_000);
-    let mut shown = made_up::listening(name)
+    let mut told = made_up::listening(name)
         .or_else(|| made_up::listening("recording"))
         .expect("a state")
-        .shown;
+        .told;
     if name == "recording-long-name" {
-        let recording = shown.recording.as_mut().expect("it records");
+        let recording = told.calls.recording.as_mut().expect("it records");
         recording.app = "A Meeting App With a Very Long Name".into();
     }
-    shown
+    told
 }
 
 fn draw_all() -> Vec<(String, Picture)> {
@@ -178,8 +182,9 @@ fn draw_all() -> Vec<(String, Picture)> {
             // The words of the scene before are over.
             advance(OPENED_FOR);
         }
-        let shown = shown(name, mark);
-        mark_window::with(|on| on.on_event(&CoreEvent::Listening(Some(shown)))).unwrap();
+        for event in told(name, mark).events() {
+            mark_window::with(|on| on.on_event(&event)).unwrap();
+        }
         let window = windows.borrow().last().expect("the mark's adapter").clone();
         let ui = mark_window::with(|on| on.window().map(ComponentHandle::clone_strong))
             .flatten()
@@ -190,12 +195,16 @@ fn draw_all() -> Vec<(String, Picture)> {
         });
         let words = name == "recording-room";
         assert_eq!(!ui.get_words().is_empty(), words, "{name}");
-        let records = mark == Mark::Recording;
+        let records = mark.is_none();
         if name == "recording-stopping" {
             ui.set_stopping(true);
         }
         // Measured in Inter now, not in the font it was first placed with.
-        let width = if words || records { ui.get_wide().ceil() } else { 32.0 };
+        let width = if words || records {
+            ui.get_wide().ceil()
+        } else {
+            32.0
+        };
         window.set_size(PhysicalSize::new(width as u32 * SCALE, 32 * SCALE));
         let picture = render(&window);
         assert!(

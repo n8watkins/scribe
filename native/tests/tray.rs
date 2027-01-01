@@ -5,11 +5,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use scribe_core::{ambient::shown::Main, host::Flavor};
+use scribe_core::{ambient::shown, host::Flavor};
 use scribe_native::{
     data_folder::Folders,
     engine,
     host::{NativeHost, NoWindow},
+    on_screen::Main,
     state::ShellState,
     tray_menu::{TrayAction, follow_windows_switch, perform},
 };
@@ -69,8 +70,8 @@ fn the_menu_items_reach_the_engine() {
     // All-day listening is not set up, so there is no engine behind its
     // items and nothing of it is shown: they do nothing, and never panic.
     for action in [
-        TrayAction::Listening(Main::TurnOn),
-        TrayAction::Listening(Main::Answer),
+        TrayAction::Main(Main::Listening(shown::Main::TurnOn)),
+        TrayAction::Main(Main::Listening(shown::Main::Answer)),
         TrayAction::PauseFor15Minutes,
         TrayAction::PauseForAnHour,
         TrayAction::PauseForGuest,

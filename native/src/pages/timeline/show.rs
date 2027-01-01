@@ -13,10 +13,10 @@ use super::model::{
     conversation_of, day_text, local,
 };
 use super::{LOOK_AGAIN, TimelineController, engine::Side};
-use crate::question_window::card_answer;
+use crate::on_screen::NoticeKind;
 use crate::pages::history::model::Tab;
-use scribe_core::ambient::shown::Concern;
 use crate::pages::history::show::{date, day};
+use crate::question_window::card_answer;
 use crate::ui::{
     CardAnswer, ScribeWindow, TimelineData, TimelineKind, TimelineMain, TimelineMark,
     TimelineMenuItem, TimelineRow, TimelineSaid, TimelineSide, TimelineTag, TimelineWarning,
@@ -161,7 +161,7 @@ pub fn show(ui: &ScribeWindow, model: &TimelineModel) {
     });
     data.set_behind(model.behind_text().into());
     data.set_key(model.key_text().into());
-    data.set_can_delete_last(model.now.status.is_some());
+    data.set_can_delete_last(model.now.can_read);
     let question = model.question();
     let question = question.as_ref();
     data.set_question_words(text(question.map(|question| question.words.as_str())));
@@ -234,15 +234,15 @@ fn show_recording(data: &TimelineData<'_>, model: &TimelineModel) {
     data.set_recording_stops(
         recording.is_some_and(|recording| model.stopping == Some(recording.id)),
     );
-    let warnings = recording.map_or(&[][..], |recording| &recording.warnings);
-    let warnings = warnings
+    let notices = recording.map_or(&[][..], |recording| &recording.notices);
+    let warnings = notices
         .iter()
-        .map(|warning| TimelineWarning {
-            title: warning.title.as_str().into(),
-            words: warning.words.as_str().into(),
+        .map(|notice| TimelineWarning {
+            title: notice.title.as_str().into(),
+            words: notice.words.as_str().into(),
             // The other ones only put the card on the screen away.
-            button: match warning.about {
-                Concern::StillOn => warning.button.into(),
+            button: match notice.kind {
+                NoticeKind::StillOnTheCall => notice.button.into(),
                 _ => SharedString::new(),
             },
         })

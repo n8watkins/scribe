@@ -15,9 +15,9 @@ use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
 use scribe_core::error::CommandError;
 
 use super::engine::{
-    Answer, Asked, Away, Call, CallEnd, CallGap, CallOnDay, CannotStart, Captures, Conversation,
-    ConversationId, Day, Deletion, DeletionId, Dictation, DictationId, Disclosure, Found,
-    HistoryCopy, Item, Moment, NoteText, Now, Open, Phrase, PhraseId, PhraseState, Reason,
+    Answer, Asked, Away, Call, CallEnd, CallGap, CallOnDay, CannotStart, Captures, Choice,
+    Conversation, ConversationId, Day, Deletion, DeletionId, Dictation, DictationId, Disclosure,
+    Found, HistoryCopy, Item, Moment, NoteText, Now, Open, Phrase, PhraseId, PhraseState, Reason,
     Recording, SavedAs, Side, Source, StartState, Status, Stay, Stretch, StretchId, StretchKind,
     Timeline, TimelineEngine, TitleBy, Uuid,
 };
@@ -78,16 +78,25 @@ pub fn now_named(name: &str) -> Option<Now> {
         return Some(Now {
             start,
             key: KEY.into(),
+            can_read: start == StartState::Open,
             ..Now::default()
         });
     }
     let made_up = made_up::listening(name)?;
     let since = made_up.since;
     Some(Now {
-        start,
-        status: Some(made_up.status),
+        // Calls alone: listening is not set up.
+        start: match made_up.shown.is_set_up {
+            true => start,
+            false => StartState::NotSetUp,
+        },
+        can_read: true,
+        status: made_up.status.filter(|_| made_up.shown.is_set_up),
+        question: made_up
+            .about
+            .filter(|_| made_up.shown.is_set_up)
+            .map(|about| Asked { about, since }),
         shown: Some(made_up.shown),
-        question: made_up.about.map(|about| Asked { about, since }),
         behind: if name == "behind" { 4 } else { 0 },
         key: KEY.into(),
     })
@@ -446,13 +455,17 @@ fn the_call(scene: Scene) -> (Timeline, CallOnDay, DateTime<Utc>) {
         }
         Scene::CallLater => {
             more(&mut say, at(28, 19, 32, 34), 61);
-            (made_up::during_the_call().with_timezone(&hours_west(8)), None)
+            (
+                made_up::during_the_call().with_timezone(&hours_west(8)),
+                None,
+            )
         }
         _ => (at(28, 19, 32, 40), None),
     };
     let last = day.phrases.last().expect("somebody spoke").ended_at;
     let from = day.phrases[2].started_at;
-    day.conversations.push(conversation(CALL_ID, from, last, None));
+    day.conversations
+        .push(conversation(CALL_ID, from, last, None));
     // All-day listening was away for it a little longer than it was recorded.
     day.stretches.push(gap(
         60,
@@ -534,7 +547,10 @@ struct State {
 impl State {
     /// "Me: " and "Them: " before what was said on a recorded call.
     fn with_side(&self, phrase: &Phrase, text: &str) -> String {
-        let side = self.calls.iter().find_map(|one| one.sides.get(&phrase.id.0));
+        let side = self
+            .calls
+            .iter()
+            .find_map(|one| one.sides.get(&phrase.id.0));
         match side {
             Some(side) => format!("{}: {text}", side.label()),
             None => text.into(),
@@ -622,8 +638,11 @@ impl FixtureTimeline {
             Some(Status::Problem(_)) => Some(Reason::Unplugged),
             _ => None,
         };
-        let recording = now.shown.as_ref().and_then(|shown| shown.recording.as_ref());
-        let recorded = recording.and_then(|call| DateTime::from_timestamp_micros(call.since));
+        let recording = now
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.recording.as_ref());
+        let recorded = recording.and_then(|call| DateTime::from_timestamp_millis(call.since_ms));
         state.open = reason.map(|reason| Open {
             reason,
             since: recorded.unwrap_or(at(28, 15, 5, 0).to_utc()),
@@ -676,7 +695,7 @@ impl FixtureTimeline {
         let mut now = now_named("recording").expect("a state");
         let shown = now.shown.as_mut();
         if let Some(recording) = shown.and_then(|shown| shown.recording.as_mut()) {
-            recording.since = time.timestamp_micros();
+            recording.since_ms = time.timestamp_millis();
         }
         self.set_now(now);
         let call = Call {
@@ -961,13 +980,21 @@ impl TimelineEngine for FixtureTimeline {
             Answer::KeepListening => self.listen("answer keep-listening", "listening"),
             Answer::StayPaused => self.listen("answer stay-paused", "paused"),
             Answer::PauseForThisCall => self.listen("answer pause-for-this-call", "call-paused"),
-            Answer::RecordThisCall => {
+            Answer::RecordThisCall => self.answer_call(1, Choice::Record),
+            Answer::StillHere => self.listen("answer still-here", "listening"),
+            Answer::Stay(stay) => self.stay(stay),
+        }
+    }
+
+    fn answer_call(&self, _number: u64, choice: Choice) -> Result<(), CommandError> {
+        match choice {
+            Choice::Record => {
                 self.record("answer record-this-call".into())?;
                 self.record_call();
                 Ok(())
             }
-            Answer::StillHere => self.listen("answer still-here", "listening"),
-            Answer::Stay(stay) => self.stay(stay),
+            Choice::GoOn => self.listen("answer keep-listening", "listening"),
+            Choice::NotThisCall => self.listen("answer pause-for-this-call", "call-paused"),
         }
     }
 
@@ -1000,7 +1027,10 @@ impl TimelineEngine for FixtureTimeline {
             };
             found.call.conversation
         };
-        let recorded = self.now().shown.is_some_and(|shown| shown.recording.is_some());
+        let recorded = self
+            .now()
+            .shown
+            .is_some_and(|shown| shown.recording.is_some());
         if recorded {
             self.set_now(now_named("listening").expect("a state"));
             self.end_call();

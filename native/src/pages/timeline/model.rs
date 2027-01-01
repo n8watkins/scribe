@@ -8,14 +8,15 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeDelta, Timelike, Utc};
-pub use scribe_core::ambient::shown::{Mark, Recording};
 use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
-    About, Asked, Call, CallEnd, CallOnDay, Captures, Conversation, ConversationId, Deletion, Dictation,
-    Found, Item, Moment, Now, Open, Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, Side,
-    StartState, Status, Stay, Stretch, StretchKind, Time, Timeline, Uuid,
+    About, Asked, Call, CallEnd, CallOnDay, Captures, Conversation, ConversationId, Deletion,
+    Dictation, Found, Item, Moment, Now, Open, Phrase, PhraseId, PhraseState, Problem, Reason,
+    SavedAs, Side, StartState, Status, Stay, Stretch, StretchKind, Time, Timeline, Uuid,
 };
+use crate::on_screen::{self, Pick, Question};
+pub use crate::on_screen::{Mark, Recording};
 use crate::pages::history::model::{Zone, format_count};
 
 /// How many entries of an open conversation show first, and how many more
@@ -706,6 +707,14 @@ pub fn left_out(private: usize, missing: usize) -> String {
 
 // ---- the page's state --------------------------------------------------------
 
+/// A question, by what an answer to it names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    /// About a call that can be recorded.
+    Call(u64),
+    Listening(Asked),
+}
+
 #[derive(Clone, Debug)]
 pub struct TimelineModel {
     pub zone: Zone,
@@ -723,7 +732,7 @@ pub struct TimelineModel {
     /// The recording was told to stop.
     pub stopping: Option<Uuid>,
     /// The question whose last answer could not be taken.
-    pub not_taken: Option<Asked>,
+    pub not_taken: Option<Waiting>,
     pub query: String,
     /// What the search found; `None` while there is none.
     pub found: Option<Vec<Found>>,
@@ -1008,14 +1017,26 @@ impl TimelineModel {
     // ---- the header ----
 
     /// The words and the mark are the tray's and the mark's on the screen
-    /// (`scribe_core::ambient::shown`), and so is what the button does, but
+    /// (`on_screen`), and so is what the button does, but
     /// for two things: a question has its own two answers right below, and
     /// this page is where the others lead to.
     pub fn header(&self) -> Header {
         if !self.known {
             return Header::default();
         }
-        let Some(shown) = &self.now.shown else {
+        let shown = self.now.shown.as_ref();
+        if let Some(recording) = self.recording() {
+            return Header {
+                mark: Mark::Recording,
+                // Since when is what the clock beside it says.
+                text: match recording.paused {
+                    true => recording.text.clone(),
+                    false => format!("Recording {}", recording.app),
+                },
+                main: Main::StopRecording,
+            };
+        }
+        let Some(shown) = shown.filter(|shown| shown.has_a_mark()) else {
             let (mark, text, main) = match self.now.start {
                 StartState::CannotStart(why) => (Mark::Problem, why.text(), Main::TryAgain),
                 StartState::Opening => (Mark::None, "Starting to listen", Main::None),
@@ -1027,27 +1048,17 @@ impl TimelineModel {
             let text = text.into();
             return Header { mark, text, main };
         };
-        if let Some(recording) = &shown.recording {
-            return Header {
-                mark: shown.mark,
-                // Since when is what the clock beside it says.
-                text: match recording.waits {
-                    true => shown.text.clone(),
-                    false => format!("Recording {}", recording.app),
-                },
-                main: Main::StopRecording,
-            };
-        }
         let asked = self.now.question.as_ref().map(|asked| &asked.about);
         let main = match (asked, shown.main) {
             (Some(About::Guest | About::Call { .. }), _) => Main::None,
-            (_, shown::Main::TurnOn) => Main::TurnOn,
-            // "Are you still here?" can be answered below, or with a pause.
-            (_, shown::Main::Pause | shown::Main::KeepListening) => Main::Pause,
-            // The question was put away; Resume brings it back.
-            (_, shown::Main::Resume | shown::Main::Answer) => Main::Resume,
-            // Only while a call is recorded.
-            (_, shown::Main::StopRecording) => Main::None,
+            (_, on_screen::Main::Listening(offers)) => match offers {
+                shown::Main::TurnOn => Main::TurnOn,
+                // "Are you still here?" can be answered below, or with a pause.
+                shown::Main::Pause | shown::Main::KeepListening => Main::Pause,
+                // The question was put away; Resume brings it back.
+                shown::Main::Resume | shown::Main::Answer => Main::Resume,
+            },
+            (_, on_screen::Main::StopRecording | on_screen::Main::OpenTimeline) => Main::None,
         };
         Header {
             mark: shown.mark,
@@ -1059,23 +1070,42 @@ impl TimelineModel {
     /// Why the question is still there, or "".
     pub fn answer_failed(&self) -> &'static str {
         match self.question() {
-            Some(question) if self.not_taken == self.now.question => question.failed,
+            Some(question) if self.not_taken == self.waiting() => question.failed,
             _ => "",
         }
     }
 
+    /// The question about a call that the card on the screen has, for an
+    /// answer to the call.
+    fn call_question(&self) -> Option<&on_screen::Asking> {
+        let asking = self.now.shown.as_ref()?.question.as_ref()?;
+        let mut answers = asking.question.answers.iter();
+        answers
+            .any(|one| matches!(one.pick, Pick::Call(_)))
+            .then_some(asking)
+    }
+
+    /// Which question waits, for an answer that names it.
+    pub fn waiting(&self) -> Option<Waiting> {
+        match self.call_question() {
+            Some(asking) => Some(Waiting::Call(asking.number)),
+            None => self.now.question.clone().map(Waiting::Listening),
+        }
+    }
+
     /// The question that waits, in the words the card on the screen has.
-    pub fn question(&self) -> Option<shown::Question> {
+    pub fn question(&self) -> Option<Question> {
+        if let Some(asking) = self.call_question() {
+            let mut question = asking.question.clone();
+            if self.recording().is_some() {
+                // The line above it says already that the recording waits.
+                question.words.clear();
+            }
+            return Some(question);
+        }
         let asked = self.now.question.as_ref()?;
         let words = |at| clock(of_time(at, self.zone));
-        let plain = shown::question(&asked.about, asked.since, shown::Call::default(), words);
-        // Whether the call can be recorded only the card knows. The two are
-        // read one after the other and may be about two calls.
-        let card = self.now.shown.as_ref()?.question.as_ref();
-        let same = card.map(|card| &card.question).filter(|card| {
-            matches!(asked.about, About::Call { .. }) && card.title == plain.title
-        });
-        Some(same.cloned().unwrap_or(plain))
+        Some((&shown::question(&asked.about, asked.since, words)).into())
     }
 
     /// "Text is 4 min behind", or "" while it keeps up.
@@ -1288,13 +1318,7 @@ impl TimelineModel {
 
     /// The lines that show of an open conversation, and how many more there
     /// are on both sides of them.
-    fn part_rows(
-        &self,
-        id: ConversationId,
-        lines: &[Line<'_>],
-        part: Part,
-        rows: &mut Vec<Row>,
-    ) {
+    fn part_rows(&self, id: ConversationId, lines: &[Line<'_>], part: Part, rows: &mut Vec<Row>) {
         let said = |lines: &[Line<'_>]| lines.iter().filter(|line| line.is_said()).count() as u64;
         let more = |kind: char, text: String| Row {
             id: format!("{kind}{}", id.0),
@@ -1474,7 +1498,8 @@ impl TimelineModel {
             )
         );
         let asks = self.now.question.as_ref();
-        let call = asks.is_some_and(|asked| matches!(asked.about, About::Call { .. }));
+        let call = self.call_question().is_some()
+            || asks.is_some_and(|asked| matches!(asked.about, About::Call { .. }));
         // The status of a recorded call is the room's.
         let recorded = self.recording().is_some();
         !self.known || !closed || call || recorded || self.now.start == StartState::Opening
@@ -1539,9 +1564,15 @@ impl TimelineModel {
             )
         } else if self.now.start == StartState::Opening {
             "Listening is starting. What was heard before shows up in a moment.".into()
-        } else if self.now.status.is_none() {
+        } else if !self.now.can_read {
             "Nothing here yet. What is said in the room shows up here once you set up listening."
                 .into()
+        } else if self.now.status.is_none() {
+            // Only calls are recorded.
+            match self.is_today() {
+                true => "No call was recorded yet today.".into(),
+                false => "No call was recorded on this day.".into(),
+            }
         } else if self.is_today() {
             "Nothing was heard yet today.".into()
         } else {

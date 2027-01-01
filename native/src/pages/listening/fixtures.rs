@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use scribe_core::{
     ambient::{
         pages::{About, audio::Time},
-        shown::{Asked, Known, User, shown},
+        shown::{Asked, Known, shown},
     },
     error::CommandError,
 };
@@ -21,6 +21,7 @@ use super::engine::{
     Away, Change, Ear, ListeningEngine, ListeningSettings, Mic, Now, Problem, RoomState, Setup,
     Silence, Speech, Status, Turned,
 };
+use crate::on_screen::join;
 use crate::pages::microphone::fixtures::{devices, write_journal};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -328,21 +329,15 @@ impl ListeningEngine for FixtureListening {
                     since: Time(0),
                 }),
                 just_over: None,
-                apps: &[User {
-                    name: "Discord".into(),
-                    is_browser: false,
-                    is_known: true,
-                }],
+                apps: &["Discord".into()],
                 since: None,
                 asks_when_away: state.settings.asks_when_away,
-                records_calls: false,
-                recording: None,
             };
             shown(&known, |_| "3:30 PM".into())
         });
         Now {
             status: state.status,
-            shown,
+            shown: join(shown.as_ref(), &Default::default()),
         }
     }
 

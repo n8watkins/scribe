@@ -1531,7 +1531,10 @@ fn a_call_is_deleted_whole_and_comes_back() {
     assert_eq!(text, "Call deleted, both sides.");
     // The room was not listened to all the same.
     let rest = open.rows().pop().unwrap();
-    assert_eq!((rest.kind, rest.time.as_str()), (Kind::Gap, "7:31 - 8:14 PM"));
+    assert_eq!(
+        (rest.kind, rest.time.as_str()),
+        (Kind::Gap, "7:31 - 8:14 PM")
+    );
     undo();
     open.wait_for("undo 1");
     open.wait_until("the call", || !open.page.model().calls.is_empty());

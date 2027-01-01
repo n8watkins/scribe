@@ -5,19 +5,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use scribe_core::ambient::shown;
 use scribe_core::error::CommandError;
 use scribe_core::events::CoreEvent;
 use scribe_core::settings::AppSettings;
 
 use super::ListeningController;
 use super::engine::{
-    Away, Change, DeleteFromTimelineToo, ListeningEngine, Main, Mark, Now, Problem, RoomState,
-    Shown, Silence, Speech, Status, Turned,
+    Away, Change, DeleteFromTimelineToo, ListeningEngine, Now, Problem, RoomState, Silence, Speech,
+    Status, Turned,
 };
 use super::fixtures::{FixtureListening, HEARD, LIST_FAILURE, READ_FAILURE, SCENES, room_named};
 use super::model::{
     ListeningModel, Step, history_choice, history_row, keep_days, keep_row, key_cap,
 };
+use crate::on_screen::{Main, Mark, Shown};
 use crate::pages::history::outstanding::Outstanding;
 
 fn page(scene: &str) -> (Arc<FixtureListening>, ListeningController) {
@@ -288,12 +290,11 @@ fn being_asked_whether_anybody_is_there_is_no_note() {
         shown: Some(Shown {
             mark: Mark::Answer,
             text: "Needs your answer: are you still here?".into(),
-            main: Main::KeepListening,
+            main: Main::Listening(shown::Main::KeepListening),
             hears: true,
             asks_when_away: true,
-            just_over: None,
-            question: None,
-            recording: None,
+            is_set_up: true,
+            ..Shown::default()
         }),
     });
     assert_eq!(model.note(), "");

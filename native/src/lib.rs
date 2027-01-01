@@ -20,6 +20,7 @@ pub mod jobs;
 pub mod made_up;
 pub mod mark_window;
 pub mod nav;
+pub mod on_screen;
 pub mod pages;
 pub mod pill;
 pub mod pill_window;

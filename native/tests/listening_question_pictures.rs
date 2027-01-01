@@ -20,15 +20,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use scribe_core::{
-    ambient::Answered,
-    core::CoreCell,
-    events::CoreEvent,
-    settings::AppSettings,
-};
+use scribe_core::{ambient::Answered, core::CoreCell, events::CoreEvent, settings::AppSettings};
 use scribe_native::floating::set_monitors;
-use scribe_native::place::Rect;
 use scribe_native::made_up::listening;
+use scribe_native::on_screen::Told;
+use scribe_native::place::Rect;
 use scribe_native::question_window::{SETTLES_IN, WARNS_AFTER};
 use scribe_native::ui::{QuestionWindow, Theme};
 use scribe_native::update_fonts::UpdateFonts;
@@ -196,11 +192,16 @@ fn draw_all() -> Vec<(String, Picture)> {
                     question_window::not_stopped("Discord");
                 } else {
                     let state = listening(scene.trim_end_matches("-failed"));
-                    let mut shown = state.expect("a state").shown;
-                    if let Some(asking) = &mut shown.question {
+                    let mut told = state.expect("a state").told;
+                    if let Some(asked) = &mut told.calls.question {
+                        asked.number = number;
+                    }
+                    if let Some(now) = &mut told.listening
+                        && let Some(asking) = &mut now.question
+                    {
                         asking.number = number;
                     }
-                    send(CoreEvent::Listening(Some(shown)));
+                    told.events().into_iter().for_each(send);
                     advance(WARNS_AFTER);
                 }
                 let window = windows.borrow().last().expect("its adapter").clone();
@@ -237,7 +238,7 @@ fn draw_all() -> Vec<(String, Picture)> {
                 if scene == NOT_STOPPED {
                     ui.invoke_answer(0);
                 }
-                send(CoreEvent::Listening(None));
+                Told::default().events().into_iter().for_each(send);
             }
         }
     }
