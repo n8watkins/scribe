@@ -572,7 +572,7 @@ impl TimelineController {
         self.control(|engine| engine.pause());
     }
 
-    /// Resume, and "Turn on" while it is off.
+    /// Resume, "Turn on" while it is off, and "Try again".
     pub fn resume(&self) {
         self.control(|engine| engine.resume());
     }

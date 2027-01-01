@@ -144,6 +144,7 @@ pub fn show(ui: &ScribeWindow, model: &TimelineModel) {
         Main::Resume => TimelineMain::Resume,
         Main::TurnOn => TimelineMain::TurnOn,
         Main::SetUp => TimelineMain::SetUp,
+        Main::TryAgain => TimelineMain::TryAgain,
     });
     data.set_behind(model.behind_text().into());
     data.set_key(model.key_text().into());
@@ -221,7 +222,7 @@ fn show_last(data: &TimelineData<'_>, model: &TimelineModel) {
         data.set_last_said(list);
     }
     data.set_last_text(model.last_text().into());
-    data.set_last_nothing(model.nothing_to_delete());
+    data.set_last_nothing(model.no_delete());
     // Until the range was read the question can't say what goes; when that
     // failed it says so, and Delete still deletes.
     data.set_last_ready(last.is_some_and(|last| last.said.is_some() || last.error.is_some()));

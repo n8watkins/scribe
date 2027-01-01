@@ -268,6 +268,65 @@ fn the_header_says_why_and_never_marks_two_things_alike() {
     assert_eq!(header.main, Main::SetUp);
 }
 
+/// Listening is set up and could not start: the page says so and why, offers
+/// to try again, and never says that there is nothing.
+#[test]
+fn listening_that_could_not_start_says_why_and_offers_to_try_again() {
+    for (state, why, help) in [
+        (
+            "no-detector",
+            "Listening couldn't start: its voice detector can't be read",
+            "install Scribe again",
+        ),
+        (
+            "no-list",
+            "Listening couldn't start: Windows' microphone list is missing",
+            "restart your PC",
+        ),
+    ] {
+        let open = open(Scene::Quiet);
+        open.engine.set_now(now_named(state).unwrap());
+        open.page.refresh();
+        open.page.ask_last_minutes_now();
+        open.page.wait_idle();
+        let model = open.page.model();
+        let header = model.header();
+        assert_eq!(
+            (header.mark, header.text.as_str(), header.main),
+            (Mark::Problem, why, Main::TryAgain)
+        );
+        let empty = model.empty_text().unwrap();
+        assert!(empty.contains("still on this PC") && empty.contains(help));
+        // Close is the only button, and the words don't say it is empty.
+        assert!(model.no_delete() && !model.nothing_to_delete());
+        assert!(model.last_text().starts_with("Listening couldn't start"));
+
+        open.page.keep_last_minutes();
+        open.page.resume();
+        open.page.wait_idle();
+        assert_eq!(open.page.model().header().main, Main::Pause);
+        assert_eq!(open.engine.calls().last().unwrap(), "resume");
+    }
+}
+
+#[test]
+fn while_listening_starts_nothing_is_said_to_be_missing() {
+    let open = open(Scene::Quiet);
+    open.engine.set_now(now_named("starting").unwrap());
+    open.page.refresh();
+    open.page.ask_last_minutes_now();
+    open.page.wait_idle();
+    let model = open.page.model();
+    let header = model.header();
+    assert_eq!(
+        (header.mark, header.text.as_str(), header.main),
+        (Mark::None, "Starting to listen", Main::None)
+    );
+    assert!(!model.no_delete());
+    assert!(!model.last_text().starts_with("Nothing to delete"));
+    assert!(model.empty_text().unwrap().contains("in a moment"));
+}
+
 #[test]
 fn the_header_says_how_far_text_is_behind() {
     let open = open(Scene::Day);

@@ -63,7 +63,7 @@ use self::{
     app::Scribe,
     pc::{Following, Pc},
     reports::Report,
-    shown::{Main, Shown},
+    shown::{CannotStart, Main, Shown},
     watch::{Eyes, Look},
 };
 use crate::{
@@ -119,6 +119,8 @@ struct State {
 struct Open {
     /// The engine, once it is open.
     engine: Arc<Mutex<Option<Arc<Running>>>>,
+    /// Why there will be none. By then nothing of it runs or is held any more.
+    cannot_start: Arc<Mutex<Option<CannotStart>>>,
     orders: Sender<Order>,
     set_up: Arc<AtomicBool>,
     look: Look,
@@ -170,7 +172,7 @@ impl Listening {
         };
         match &mut state.open {
             None if set_up => {
-                state.open = open(core, devices, settings);
+                state.open = Some(open(core, devices, settings));
             }
             None => {}
             Some(open) => {
@@ -408,6 +410,33 @@ impl Listening {
         look.now(self.engine().as_deref(), &set_up)
     }
 
+    /// How far it got with its start. Never waits either.
+    pub fn start_state(&self) -> StartState {
+        let state = lock(&self.0);
+        let open = state.open.as_ref();
+        let Some(open) = open.filter(|open| open.set_up.load(Ordering::SeqCst)) else {
+            return StartState::NotSetUp;
+        };
+        let cannot_start = *lock(&open.cannot_start);
+        match cannot_start {
+            Some(why) => StartState::CannotStart(why),
+            None if lock(&open.engine).is_some() => StartState::Open,
+            None => StartState::Opening,
+        }
+    }
+
+    /// Opens it once more, if it could not start. Returns at once.
+    pub fn try_again(&self, core: &Core) {
+        {
+            let mut state = lock(&self.0);
+            let failed = |open: &mut Open| lock(&open.cannot_start).is_some();
+            if state.open.take_if(failed).is_none() {
+                return;
+            }
+        }
+        self.follow_now(core);
+    }
+
     /// The engine, for the pages. Let go of it soon: closing Scribe waits for
     /// that.
     pub fn engine(&self) -> Option<Arc<Running>> {
@@ -511,6 +540,20 @@ impl Listening {
     }
 }
 
+/// How far all-day listening got with its start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StartState {
+    #[default]
+    NotSetUp,
+    /// Its files are being opened. After a crash that may take seconds.
+    Opening,
+    /// There is an engine, whatever it does.
+    Open,
+    /// There is none, and what was heard before is still on the disk. Until
+    /// [`Listening::try_again`], or the next start.
+    CannotStart(CannotStart),
+}
+
 /// What the user chose and said in the setup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Setup {
@@ -568,12 +611,13 @@ fn the_key_did(turned: Turned, host: &dyn Host) {
     }
 }
 
-fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
+fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Open {
     let asks_when_away = settings.listening_asks_when_away;
     let keep = Arc::new(Mutex::new(app::keep(settings)));
     let (orders, todo) = unbounded();
     let (end, ended) = unbounded::<()>();
     let place = Arc::new(Mutex::new(None));
+    let cannot_start = Arc::default();
     let set_up = Arc::new(AtomicBool::new(true));
     let (look, eyes) = watch::look(asks_when_away);
     let work = Work {
@@ -589,6 +633,7 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
         reports: core.backend().reports().connect(),
         orders: todo,
         engine: Arc::clone(&place),
+        cannot_start: Arc::clone(&cannot_start),
         look: look.clone(),
         eyes,
     };
@@ -601,10 +646,11 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
     if let Err(error) = started {
         log::error!("All-day listening can't start its thread: {error}");
         core.backend().reports().disconnect();
-        return None;
+        *lock(&cannot_start) = Some(CannotStart::Other);
     }
-    Some(Open {
+    Open {
         engine: place,
+        cannot_start,
         orders,
         set_up,
         look,
@@ -612,7 +658,7 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Option<Open> {
         asks_when_away,
         keep,
         ended,
-    })
+    }
 }
 
 /// The engine, what it asks of Scribe, and what tells it of the PC and of
@@ -633,6 +679,7 @@ struct Work {
     reports: Receiver<Report>,
     orders: Receiver<Order>,
     engine: Arc<Mutex<Option<Arc<Running>>>>,
+    cannot_start: Arc<Mutex<Option<CannotStart>>>,
     look: Look,
     eyes: Eyes,
 }
@@ -641,13 +688,15 @@ impl Work {
     fn run(self) {
         let (engine, app, following) = match self.open() {
             Ok(open) => open,
-            Err(error) => {
+            Err((why, error)) => {
                 log::error!("All-day listening can't open: {error}");
                 self.backend.reports().disconnect();
+                // From here on it may be tried again.
+                *lock(&self.cannot_start) = Some(why);
                 app::notify(
                     self.host.as_ref(),
                     "All-day listening couldn't start",
-                    "Dictation works as usual. Restart Scribe to try again.",
+                    "Dictation works as usual. The Timeline says why, and can try again.",
                 );
                 return;
             }
@@ -703,12 +752,16 @@ impl Work {
         }
     }
 
-    fn open(&self) -> Result<Opened, String> {
+    fn open(&self) -> Result<Opened, (CannotStart, String)> {
+        let other = |error| (CannotStart::Other, error);
         let pc = self.devices.pc.as_ref();
         let away = pc.is_locked().then_some(Away::Locked);
         let microphones = &self.devices.microphones;
-        let microphone_users = microphones.users()?;
-        let voice_detector = (self.devices.load_voice_detector)()?;
+        let microphone_users = microphones
+            .users()
+            .map_err(|error| (CannotStart::MicrophoneList, error))?;
+        let voice_detector = (self.devices.load_voice_detector)()
+            .map_err(|error| (CannotStart::VoiceDetector, error))?;
         // Of a "Delete all" that a crash or an open file kept from the end.
         if let Err(error) = remove(&deleted_folder(&self.folder)) {
             log::error!("Deleted data of all-day listening is still there: {error}");
@@ -738,7 +791,8 @@ impl Work {
             asks_when_away: self.asks_when_away,
             resumes: self.resumes,
         };
-        let engine = Running::start(parts, on_a_thread()).map_err(|error| error.to_string())?;
+        let engine =
+            Running::start(parts, on_a_thread()).map_err(|error| other(error.to_string()))?;
         let engine = Arc::new(engine);
         let backend = self.backend.clone();
         let follows_default = move || {
@@ -747,8 +801,9 @@ impl Work {
         };
         // Without them a locked PC or a call would be listened to, so it is
         // not open.
-        let pc = pc::follow(pc, &engine, away, follows_default)?;
-        let calls = calls::follow(microphones, &engine, self.look.clone())?;
+        let pc = pc::follow(pc, &engine, away, follows_default).map_err(other)?;
+        let calls = calls::follow(microphones, &engine, self.look.clone())
+            .map_err(|error| (CannotStart::MicrophoneList, error))?;
         Ok((engine, app, (pc, calls)))
     }
 }

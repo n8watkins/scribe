@@ -19,7 +19,7 @@ import {
 // reasons.
 export enum TimelineMark { none, listening, paused, away, answer, problem }
 
-export enum TimelineMain { none, pause, resume, turn-on, set-up }
+export enum TimelineMain { none, pause, resume, turn-on, set-up, try-again }
 
 export enum TimelineKind { conversation, phrase, more, dictation, gap, found }
 
@@ -1027,8 +1027,8 @@ component Header inherits Panel {
             }
         }
         if TimelineData.main == TimelineMain.pause: PauseButton { }
-        if TimelineData.main == TimelineMain.resume || TimelineData.main == TimelineMain.turn-on: Button {
-            text: TimelineData.main == TimelineMain.resume ? "Resume" : "Turn on";
+        if TimelineData.main == TimelineMain.resume || TimelineData.main == TimelineMain.turn-on || TimelineData.main == TimelineMain.try-again: Button {
+            text: TimelineData.main == TimelineMain.resume ? "Resume" : TimelineData.main == TimelineMain.turn-on ? "Turn on" : "Try again";
             kind: ButtonKind.primary;
             clicked => {
                 TimelineData.resume();

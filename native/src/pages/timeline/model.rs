@@ -13,8 +13,8 @@ use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
     About, Conversation, ConversationId, Deletion, Dictation, Found, Item, Moment, Now, Open,
-    Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, Status, Stay, Stretch, StretchKind,
-    Time, Timeline,
+    Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, StartState, Status, Stay, Stretch,
+    StretchKind, Time, Timeline,
 };
 use crate::pages::history::model::{Zone, format_count};
 
@@ -210,6 +210,8 @@ pub enum Main {
     Resume,
     TurnOn,
     SetUp,
+    /// It could not start.
+    TryAgain,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -758,11 +760,16 @@ impl TimelineModel {
             return Header::default();
         }
         let Some(shown) = &self.now.shown else {
-            return Header {
-                mark: Mark::None,
-                text: "Listening is off".into(),
-                main: Main::SetUp,
+            let (mark, text, main) = match self.now.start {
+                StartState::CannotStart(why) => (Mark::Problem, why.text(), Main::TryAgain),
+                StartState::Opening => (Mark::None, "Starting to listen", Main::None),
+                // Open: it closes right now.
+                StartState::NotSetUp | StartState::Open => {
+                    (Mark::None, "Listening is off", Main::SetUp)
+                }
             };
+            let text = text.into();
+            return Header { mark, text, main };
         };
         let asked = self.now.question.as_ref().map(|asked| &asked.about);
         let main = match (asked, shown.main) {
@@ -1087,13 +1094,26 @@ impl TimelineModel {
         );
         let asks = self.now.question.as_ref();
         let call = asks.is_some_and(|asked| matches!(asked.about, About::Call { .. }));
-        !self.known || !closed || call
+        !self.known || !closed || call || self.now.start == StartState::Opening
+    }
+
+    /// Listening could not start: what was heard before is on the disk, and
+    /// nobody can look at it or delete it here.
+    fn cannot_look(&self) -> bool {
+        matches!(self.now.start, StartState::CannotStart(_))
+    }
+
+    /// "Delete the last 10 minutes?" has no Delete: there is nothing to
+    /// delete, or it can't be reached.
+    pub fn no_delete(&self) -> bool {
+        self.last.is_some() && self.cannot_look() || self.nothing_to_delete()
     }
 
     /// "Delete the last 10 minutes?" has nothing to delete, for sure: it only
     /// says so.
     pub fn nothing_to_delete(&self) -> bool {
-        self.last.as_ref().is_some_and(LastMinutes::is_empty) && !self.may_be_hearing()
+        let empty = self.last.as_ref().is_some_and(LastMinutes::is_empty);
+        empty && !self.may_be_hearing() && !self.cannot_look()
     }
 
     /// What "Delete the last 10 minutes?" says. While the microphone is closed
@@ -1102,6 +1122,11 @@ impl TimelineModel {
         let Some(last) = &self.last else {
             return String::new();
         };
+        if self.cannot_look() {
+            return "Listening couldn't start, so Scribe can't look at these minutes or delete them. \
+                    Nothing is heard right now. Close this and choose Try again on the Timeline first."
+                .into();
+        }
         if self.nothing_to_delete() {
             return "Nothing to delete. Scribe is not listening.".into();
         }
@@ -1124,7 +1149,14 @@ impl TimelineModel {
         if !self.loaded || !self.entries().is_empty() {
             return None;
         }
-        Some(if self.now.status.is_none() {
+        Some(if let StartState::CannotStart(why) = self.now.start {
+            format!(
+                "What was heard before is still on this PC. It can't be shown until listening starts. {}",
+                why.help()
+            )
+        } else if self.now.start == StartState::Opening {
+            "Listening is starting. What was heard before shows up in a moment.".into()
+        } else if self.now.status.is_none() {
             "Nothing here yet. What is said in the room shows up here once you set up listening."
                 .into()
         } else if self.is_today() {
