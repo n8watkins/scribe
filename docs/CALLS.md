@@ -4,9 +4,9 @@ How Scribe records a video call: what the other people say, and what you say, as
 This page is the design, and it says which part is built.
 The plan it belongs to is in [`ROADMAP.md`](ROADMAP.md), under "PC calls and speaker labels" and "Calls".
 
-**Built so far:** the sound, in `crates/scribe-ambient-audio`, storing it, in `crates/scribe-ambient-store`, the engine that starts, runs and ends a call, in `crates/scribe-ambient`, and finding the call app's process, in `crates/scribe-core`.
-**Not built:** the rest of what Scribe itself has to supply, the third button of the question, the pages and the tray.
-The engine refuses to record until Scribe says that it can (`App::records_calls`), and Scribe doesn't.
+**Built so far:** the sound, in `crates/scribe-ambient-audio`, storing it, in `crates/scribe-ambient-store`, the engine that starts, runs and ends a call, in `crates/scribe-ambient`, and what Scribe itself supplies, in `crates/scribe-core`: the setting, the words, the answers and finding the call app's process.
+**Not built:** the screens, which are the switch, the card, the red mark, the tray and the call on the Timeline.
+The setting does nothing until the app says that it has them (`Host::records_calls`), and no app says so.
 So no user can start a call recording yet.
 
 ## What it does
@@ -18,6 +18,7 @@ So no user can start a call recording yet.
 - It is sound only, no picture.
 - It asks every time, because everyone on the call has to agree.
   Before the yes nothing is opened and nothing is saved.
+- It is off until the user turns on "Ask to record calls" (`callsAsk`), which is a switch of its own: it works with all-day listening on, paused, off or never set up.
 
 ## How the sound is captured
 
@@ -167,6 +168,40 @@ The first end counts.
 When the app has let go of the microphone and nobody said "Still on the call", the call was over at that moment, whatever ends it later, also a crash.
 Only Stop and "Pause for this call" are about the call itself, so they count from the click.
 
+### With all-day listening off
+
+"Ask to record calls" is on, and listening is off, paused or was never set up:
+
+- Scribe reads Windows' list of which apps have the microphone, and nothing else.
+  No microphone is open.
+- When an app has had the microphone for about three seconds, Scribe asks, with two answers: "Yes, record this call" and "Not this call".
+  Windows' list doesn't say what an app does with the microphone, so a sound recorder is asked about like a call.
+  An app that Windows can't name can't be recorded, and is not asked about.
+- Only a call that got its yes is heard, from the yes to its end.
+  A dictation is on the Timeline only when it was made during the call.
+- "Are you still here?" and the pause when nobody is at the PC belong to listening, and don't appear.
+  A locked PC still ends the call.
+- "Pause for a guest" ends the recording.
+  Without listening there is no microphone to open again, so nothing is asked after it.
+- Turning the switch off ends the call that is recorded, and nobody is asked any more.
+  With listening on, a call is then asked about with the two answers it always had.
+- What was recorded is stored where the Timeline is, and the same Keep rules, "Delete all" and undo count for it, also after the switch is off again.
+  For that the engine opens at the start of Scribe if anything is stored, and then it reads neither Windows' list nor the state of the PC.
+- With the switch off and listening never set up, nothing exists: no engine, thread, folder or microphone.
+- No backup of Scribe's takes recorded calls, as it takes nothing else from the Timeline.
+  Only a dictation made during a call is in History too, and is backed up from there.
+
+**The key that turns listening on and off** (Ctrl+Alt+L) always means "stop" while a call is recorded, and never opens anything then:
+
+| The call is recorded with listening | The key |
+| --- | --- |
+| On | Pauses listening and ends the call |
+| Off or paused | Ends the call, and listening stays as it was |
+| Never set up | Does nothing: Windows doesn't know the key before the setup |
+
+Pressed again after that, it turns listening on, and the call is asked about once more.
+Turning listening on in another way (the switch, the tray, the end of a timed pause) lets the recording go on, and the room is heard after it.
+
 ### The room during and after a call
 
 - Always-on listening stays closed from the yes until both sides of the call are closed.
@@ -290,56 +325,77 @@ An older Scribe refuses to open a database of a newer version, so nobody can go 
 - Sound that nobody can read keeps a call that would otherwise be empty.
   It isn't shown, and the Keep setting removes it.
 
-## What the later parts must do
+## For the pages
 
-### Scribe itself (`scribe-core`)
+Everything here is on `core.listening()` (`crates/scribe-core/src/ambient/mod.rs`), and the types are in `ambient/on_calls.rs`.
+No call waits for the engine, so the window's thread may make them all.
+The words are in those types already, so the card, the mark, the tray and the pages say the same.
 
-The engine is built and asks for all of this through its `App` interface.
-Each of these has a harmless default, so nothing has to be changed before it is wanted.
+**Turning it on for the app**
 
-| What | What it has to do | Until then |
-| --- | --- | --- |
-| `App::records_calls` | Say yes once the question, the red dot and the pages exist. It is asked at every yes and once a second during a call, so a switch in the settings works at once | No: the third answer is refused |
-| `App::call_app` | **Built**, see [Them](#them): the process id of the call app, asked again at every try, because an app can restart | On another system than Windows it is `Unknown`: Them can't be captured and says so, and the call doesn't end by it |
-| `App::call_sound` | Nothing on Windows. It is there for tests | The engine makes a `CallSound` from the process id |
-| `App::microphone` | Give the microphone that is right now, also for a call's Me | Works as it is |
-| `Engine::microphone_users`, `set_away`, `sleep`, `wake`, `device_changed` | Keep telling the engine as today | Works as it is |
+`Host::records_calls` says whether this app has the screens.
+It is no by default.
+The native app's host says yes in the same change that brings the card, the red mark with Stop and the switch.
+In tests, `RecordingHost::record_calls()` does it.
 
-### Pages and tray
+**The switch "Ask to record calls"**
 
-**The question**
+- Read `settings.calls_ask`.
+- Set it as any other setting: `settings_store::patch_settings_now(core, {"callsAsk": true})`.
+  It works at once, and it needs no setup of listening.
+- `listening().calls_state()` says what came of it: `Off`, `Opening`, `On`, or `CannotStart(why)`.
+  For the last, show `why.text_for_calls()` and `why.help()`, with "Try again" (`listening().try_again(core)`).
 
-- Offer `Answer::RecordThisCall` only when `records_calls` says yes.
-- Say that everyone on the call has to agree, and what is captured: one app, a browser with its other tabs, or everything the PC plays.
-- Recommend a headset.
-- `Ok(false)` means that the question was not asked any more, and nothing was started.
-  An error means that nothing is recorded and it is still asked.
+**What to show**
+
+`CoreEvent::Calls(Calls)` (`scribe:calls`) is sent whenever it changes, and never when `records_calls` is no.
+`listening().calls()` is the same as it is right now, for a page that opens.
+
+| Field | What to do with it |
+| --- | --- |
+| `question` | The card. Show `title`, the buttons in `answers` in that order, and `hint` below them |
+| `recording` | The red mark and the tray, as long as it is there |
+| `problem` | A sentence to show as a warning: the microphone may still be open |
+
+**The card**
+
+- Each answer has a `label`, what it `saves`, and maybe a `warning` (a browser's other tabs).
+- A click is `listening().answer_call(question.number, answer.choice)`.
+  A late one does nothing.
+- With listening on there are three answers, with listening off two.
+  While a call is recorded and another app takes the microphone, the card asks about that app, with two answers, and `recording.paused` is true.
+- The card goes when `question` is gone, for whatever reason.
+- With listening on, the same question is also in `CoreEvent::Listening`, as `Shown::question`, **with the same number** and only the two old answers.
+  When `Calls::question` is there, show that one and leave the other out.
+- With listening off or paused it is only in `Calls`, and the tray and the mark of listening know nothing of it.
 
 **While a call is recorded**
 
-- `Engine::recording` says that one is, and never waits, so the window's thread may ask.
-  Only this says so: a call in the database without an end may be one that a crash cut off.
-- `Engine::status` says "on a call" meanwhile, since the room is not heard.
-  So the page and the tray look at `recording` first.
-- `RecordedCall` has the app, since when, and whether one app or everything is captured, which has to be shown.
-- For each side it says whether it is heard, and if not, why.
-  `Reason::NoMicrophone` on Them means that the call's sound can't be captured.
-  `Reason::Away` means that another app took the microphone and is asked about.
-- `them_is_silent` is the warning after a minute without any sound from Them: the wrong thing is probably being captured.
-- `let_go` says since when the app has not had the microphone and when the call ends by it.
-  Offer "Still on the call" with it (`Engine::still_on_the_call`).
-- A red dot in the tray and on the screen, with Stop in one click (`Engine::stop_recording`).
-  When that is an error, the microphone may still be open, and the page has to say so.
-- The buttons name the call's id, so a late click never touches the next call.
+- `recording.since_ms` is for the running time on the mark, and `recording.text` is for the tray ("Recording Discord since 7:32 PM").
+- "Stop" is `listening().stop_recording(recording.id)`.
+- `recording.saves` says what is saved.
+- `recording.notices` are the cards about what is wrong, the most urgent first.
+  Each has a `kind`, a `title`, `words` and one `button`.
+  For `StillOnTheCall` the button is `listening().still_on_the_call(recording.id)`.
+  For the others it only closes the card: keep the `kind` closed until it is missing from the list once.
+- With listening on, `Shown` says "Paused" for the call meanwhile, because the room is not heard.
+  Look at `recording` first.
+- The buttons name the call, so a late click never touches the next one.
 
-**Afterwards**
+**The Timeline without listening**
 
-- Me and Them as labels, and gaps with their reason.
+- `status()`, `shown()`, `question()` and `start_state()` are about listening only, and say "not set up" when only calls are recorded.
+- `listening().engine()` is there all the same once the switch is on, or when something is stored, and reads days, searches and deletes as ever.
+  So the Timeline shows a day when there is an engine, and offers "Set up listening" beside it, not instead of it.
+- Me and Them are labels, and gaps have their reason.
   `whole_call` has all of it for one call, `calls` lists those of a day, `call_of` says whether a conversation is one, and `side_of` says who said a line that a search found.
+- `Reason::NoMicrophone` on Them means that the call's sound could not be captured.
 - The Timeline's own list of stretches has "on a call" for the time the room was closed.
   Over a recorded call that must not be shown, because the call itself is there.
 - Delete a call with `Engine::delete_call`, which also stops one that is still recorded.
   `Engine::undo` brings it back as with any other delete, and it doesn't go on.
+- `Listening::delete_everything` deletes the calls with the rest.
+  The switch stays as it is.
 
 ## Tests
 
@@ -371,6 +427,11 @@ One test reads the bytes of every file after calls were deleted, and one cuts an
 - The made-up microphone refuses to be opened twice, so the room and a call can't be heard at the same time without a test failing.
 - One test copies the folder right after the yes and then every 0.3 seconds of a call, and starts Scribe from each copy as if it had crashed there.
   Every sound has its row, no call goes on, and nothing is recorded again.
+
+`tests/only_calls.rs` there has listening off, paused or never set up: what is heard, what the key does, how a call ends, what is kept, and a crash.
+
+`ambient/tests/only_calls.rs` in `scribe-core` does it in a whole Scribe with its settings, and looks at what the pages are told.
+It also looks for every thread, file and device that must not be there while the switch is off.
 
 `tests/running.rs` records a call with the real threads.
 None of them has a real call app, microphone or Windows in it.

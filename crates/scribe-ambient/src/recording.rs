@@ -252,6 +252,30 @@ impl Engine {
         Ok(stopped)
     }
 
+    /// The same for the key, which knows no call. Whether one was recorded.
+    pub(crate) fn stop_any_recording(&self) -> Result<bool, Error> {
+        let recorded = lock(&self.questions).recording();
+        match recorded {
+            Some(call) => self.stop_recording(call.uuid),
+            None => Ok(false),
+        }
+    }
+
+    /// [`crate::App::records_calls`] says something else now. Turned off, no
+    /// call is asked about to be recorded, and the one that is recorded ends
+    /// here. Turned on, the calls that go on are asked about.
+    pub fn records_calls_changed(&self) -> Result<(), Error> {
+        self.look_whether_it_records();
+        self.close_for_question()
+    }
+
+    fn look_whether_it_records(&self) -> bool {
+        let records = self.parts.app.records_calls();
+        let now = self.parts.clock.now().time;
+        lock(&self.questions).set_records(records, now);
+        records
+    }
+
     /// "Still on the call", though its app let go of the microphone. It holds
     /// until the app takes it again and lets go once more. `false` when it was
     /// too late or there was nothing to say.
@@ -265,7 +289,7 @@ impl Engine {
     /// "Record this call", as the answer to that question. `false` when it
     /// starts nothing.
     pub(crate) fn record(&self, question: QuestionId) -> Result<bool, Error> {
-        if !self.parts.app.records_calls() {
+        if !self.look_whether_it_records() {
             return Ok(false);
         }
         let now = self.parts.clock.now();

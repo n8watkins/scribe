@@ -5,6 +5,14 @@
 //! engine, no folder, no thread, no microphone, and none of its keys is
 //! registered with the system (`crate::hotkeys`).
 //!
+//! **Calls are recorded by the same engine**, and the user may want only
+//! those: the setting `calls_ask`, in an app that has the screens for it
+//! (`Host::records_calls`). Then the engine is open with listening off. It
+//! reads which apps have the microphone and hears nothing before a yes. With
+//! that setting off again the engine opens only to keep the rules for what is
+//! stored, and watches nothing. [`on_calls`] says what there is to show, and
+//! docs/CALLS.md what the pages do with it.
+//!
 //! **What a shell does:** [`Listening::start`] once at its start, and nothing
 //! else. `Core::shutdown` closes it, a settings change reaches it by itself
 //! ([`Listening::follow`]), and dictation reports to it
@@ -20,7 +28,8 @@
 //! - "ambient-windows" is told of the lock, sleep and so on, and "ambient-pc"
 //!   does what follows from it ([`pc`]).
 //! - "ambient-calls" is told which other apps have the microphone ([`calls`]).
-//! - "ambient-guest" lives for one press of "Someone's here".
+//! - "ambient-at-once" lives for one press of "Someone's here", or of "Stop"
+//!   for a recorded call.
 //! - "ambient-room-test" lives for one go at the room test of the setup, the
 //!   one thing that works without an engine ([`room_test`]).
 //! - "ambient-shown" tells the shell what to show ([`watch`]).
@@ -28,6 +37,7 @@
 mod app;
 pub(crate) mod calls;
 pub mod copies;
+pub mod on_calls;
 pub mod pages;
 pub(crate) mod pc;
 pub(crate) mod reports;
@@ -52,7 +62,7 @@ use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
     on_a_thread,
-    store::Keep,
+    store::{AmbientStore, Keep, Uuid},
     About, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running, Status, Stay,
     Turned,
 };
@@ -61,6 +71,7 @@ pub(crate) use self::app::Devices;
 pub use self::room_test::{RoomState, RoomTest};
 use self::{
     app::Scribe,
+    on_calls::{Calls, CallsState, Choice},
     pc::{Following, Pc},
     reports::Report,
     shown::{CannotStart, Main, Shown},
@@ -83,6 +94,11 @@ const CLOSING_TO_DELETE: Duration = Duration::from_secs(30);
 /// Whether the user completed the setup of all-day listening.
 pub fn is_set_up(settings: &AppSettings) -> bool {
     settings.listening_set_up
+}
+
+/// Whether Scribe asks about calls: the user wants it, and this app can.
+fn asks_about_calls(host: &dyn Host, settings: &AppSettings) -> bool {
+    settings.calls_ask && host.records_calls()
 }
 
 /// The folder all-day listening keeps to itself, with its database and audio.
@@ -121,8 +137,15 @@ struct Open {
     engine: Arc<Mutex<Option<Arc<Running>>>>,
     /// Why there will be none. By then nothing of it runs or is held any more.
     cannot_start: Arc<Mutex<Option<CannotStart>>>,
+    /// It follows the PC and who has the microphone. Otherwise it was opened
+    /// only for what is stored.
+    watches: bool,
+    /// It was opened for what is stored, and that is nothing: it has ended.
+    nothing_stored: Arc<AtomicBool>,
     orders: Sender<Order>,
     set_up: Arc<AtomicBool>,
+    /// As [`asks_about_calls`] says.
+    asks_about_calls: Arc<AtomicBool>,
     look: Look,
     /// The microphone chosen in Settings, to notice another choice.
     microphone: Option<String>,
@@ -161,23 +184,40 @@ impl Listening {
         }
     }
 
-    /// The settings are these now. Opens the engine once setup is complete,
-    /// and takes another microphone, away rule or Keep setting. (Whether it
-    /// starts with Scribe counts at the next start.)
+    /// The settings are these now. Opens the engine once setup is complete or
+    /// calls are asked about, and takes another microphone, away rule or Keep
+    /// setting. (Whether it starts with Scribe counts at the next start.)
     pub(crate) fn follow(&self, core: &Core, settings: &AppSettings) {
         let set_up = is_set_up(settings);
+        let can_record = core.host().records_calls();
+        let asks = asks_about_calls(core.host().as_ref(), settings);
+        let watches = set_up || asks;
         let mut state = lock(&self.0);
         let Some(devices) = state.devices.clone().filter(|_| !state.deleting) else {
             return;
         };
+        // What it follows is chosen when it opens. In an app without calls it
+        // stays open when the setup is taken back.
+        let other = |open: &mut Open| open.watches != watches && (watches || can_record);
+        if let Some(old) = state.open.take_if(other) {
+            state.open = Some(open(core, devices, settings, Some(old.ended)));
+            return;
+        }
         match &mut state.open {
-            None if set_up => {
-                state.open = Some(open(core, devices, settings));
+            None if watches || (can_record && folder(core.paths()).exists()) => {
+                state.open = Some(open(core, devices, settings, None));
             }
             None => {}
             Some(open) => {
                 if open.set_up.swap(set_up, Ordering::SeqCst) != set_up {
                     open.look.again();
+                }
+                if open.asks_about_calls.swap(asks, Ordering::SeqCst) != asks {
+                    let _ = open.orders.send(Box::new(|engine| {
+                        if let Err(error) = engine.records_calls_changed() {
+                            log::error!("\"Ask to record calls\" can't be followed: {error}");
+                        }
+                    }));
                 }
                 let microphone = app::chosen_microphone(settings);
                 if open.microphone.as_deref() != microphone {
@@ -235,29 +275,48 @@ impl Listening {
         });
     }
 
-    /// "Someone's here": closes the microphone until everyone said yes.
-    /// Returns at once, and waits for nothing that was asked before.
+    /// "Someone's here": closes the microphone until everyone said yes. Where
+    /// only calls are recorded there is no microphone to open again, so it
+    /// ends the recording and asks nothing. Returns at once, and waits for
+    /// nothing that was asked before.
     pub fn someone_is_here(&self) {
-        let look = self.look();
-        let ask = move |engine: &Engine| {
-            if let Err(error) = engine.someone_is_here() {
+        let Some(set_up) = self.of_open(|open| Arc::clone(&open.set_up)) else {
+            return;
+        };
+        self.at_once(move |engine| {
+            let done = match (set_up.load(Ordering::SeqCst), engine.recording()) {
+                (true, _) => engine.someone_is_here(),
+                (false, Some(call)) => engine.stop_recording(call.id).map(drop),
+                (false, None) => Ok(()),
+            };
+            if let Err(error) = done {
                 log::error!("The guest check: {error}");
             }
-            if let Some(look) = &look {
-                look.again();
-            }
-        };
+        });
+    }
+
+    /// Like [`Self::order`], but for what closes a microphone: it waits for
+    /// nothing that was asked before.
+    fn at_once(&self, what: impl Fn(&Engine) + Clone + Send + 'static) {
         let Some(engine) = self.engine() else {
             // It is still being opened, or there is none.
-            return self.order(ask);
+            return self.order(what);
         };
-        let asked = thread::Builder::new().name("ambient-guest".into()).spawn({
-            let ask = ask.clone();
-            move || ask(&engine)
-        });
-        if let Err(error) = asked {
-            log::error!("The guest check has no thread of its own: {error}");
-            self.order(ask);
+        let look = self.look();
+        let done = thread::Builder::new()
+            .name("ambient-at-once".into())
+            .spawn({
+                let what = what.clone();
+                move || {
+                    what(&engine);
+                    if let Some(look) = look {
+                        look.again();
+                    }
+                }
+            });
+        if let Err(error) = done {
+            log::error!("All-day listening has no thread to do it at once: {error}");
+            self.order(what);
         }
     }
 
@@ -275,6 +334,13 @@ impl Listening {
                 Main::Pause if matches!(status, Status::Off | Status::Paused { .. }) => Ok(()),
                 Main::Pause => engine.toggle().map(drop),
                 Main::TurnOn => engine.turn_on().map(drop),
+                // Paused by the user. A call that is recorded meanwhile goes
+                // on, and the room is heard after it.
+                Main::Resume if matches!(status, Status::Paused { .. }) => {
+                    engine.turn_on().map(drop)
+                }
+                // That would end the recording.
+                Main::Resume if engine.recording().is_some() => Ok(()),
                 // Paused for a call it is still turned on. Off and on again,
                 // it asks about that call once more, and the microphone stays
                 // closed until the answer.
@@ -312,9 +378,13 @@ impl Listening {
         });
     }
 
-    /// What waits for an answer. Never waits itself, like [`Self::status`].
+    /// What listening waits for an answer to; a call that is asked about only
+    /// to record it is in [`Self::calls`]. Never waits itself, like
+    /// [`Self::status`].
     pub fn question(&self) -> Option<Question> {
-        self.engine()?.question()
+        let engine = self.engine_set_up()?;
+        let asked = engine.question()?;
+        shown::is_for_listening(&asked.about, engine.status()).then_some(asked)
     }
 
     /// The user answers what is asked, or was a moment ago. For a page that
@@ -326,7 +396,11 @@ impl Listening {
     }
 
     fn look(&self) -> Option<Look> {
-        lock(&self.0).open.as_ref().map(|open| open.look.clone())
+        self.of_open(|open| open.look.clone())
+    }
+
+    fn of_open<T>(&self, get: impl FnOnce(&Open) -> T) -> Option<T> {
+        lock(&self.0).open.as_ref().map(get)
     }
 
     /// The answer to that question. One that is not asked any more is left
@@ -393,24 +467,117 @@ impl Listening {
         }
     }
 
-    /// What to show, or `None` when there is no engine. Never waits, so the
-    /// window's thread may ask.
+    /// What to show, or `None` when there is no engine or listening is not set
+    /// up. Never waits, so the window's thread may ask.
     pub fn status(&self) -> Option<Status> {
-        self.engine().map(|engine| engine.status())
+        self.engine_set_up().map(|engine| engine.status())
+    }
+
+    fn engine_set_up(&self) -> Option<Arc<Running>> {
+        let set_up = self.of_open(|open| open.set_up.load(Ordering::SeqCst))?;
+        self.engine().filter(|_| set_up)
     }
 
     /// What the tray and the mark show, as it is right now, for the Timeline;
     /// `None` before the setup. Never waits either.
     pub fn shown(&self) -> Option<Shown> {
-        let (look, set_up) = {
-            let state = lock(&self.0);
-            let open = state.open.as_ref()?;
-            (open.look.clone(), Arc::clone(&open.set_up))
-        };
+        let (look, set_up) = self.look_and_set_up()?;
         look.now(self.engine().as_deref(), &set_up)
     }
 
-    /// How far it got with its start. Never waits either.
+    fn look_and_set_up(&self) -> Option<(Look, Arc<AtomicBool>)> {
+        self.of_open(|open| (open.look.clone(), Arc::clone(&open.set_up)))
+    }
+
+    // ---- Calls ----
+
+    /// What there is to show of calls, as it is right now. A shell is told of
+    /// every change ([`crate::events::CoreEvent::Calls`]), so this is for a
+    /// page that opens. Never waits.
+    pub fn calls(&self) -> Calls {
+        let Some((look, set_up)) = self.look_and_set_up() else {
+            return Calls::default();
+        };
+        look.calls_now(self.engine().as_deref(), &set_up)
+    }
+
+    /// Whether Scribe asks about calls, beside the switch that says it should.
+    /// Never waits either.
+    pub fn calls_state(&self) -> CallsState {
+        let state = self.of_open(|open| {
+            let asks = open.asks_about_calls.load(Ordering::SeqCst);
+            let cannot_start = *lock(&open.cannot_start);
+            match cannot_start {
+                Some(why) if asks || !open.watches => CallsState::CannotStart(why),
+                _ if !asks => CallsState::Off,
+                _ if lock(&open.engine).is_some() => CallsState::On,
+                _ => CallsState::Opening,
+            }
+        });
+        state.unwrap_or_default()
+    }
+
+    /// Whether there may be recorded calls, or what else the Timeline kept,
+    /// without listening being set up.
+    fn may_have_calls(&self, core: &Core) -> bool {
+        let stored = self.of_open(|open| !open.nothing_stored.load(Ordering::SeqCst));
+        core.host().records_calls() && stored == Some(true)
+    }
+
+    /// A click on one of the buttons of [`on_calls::CallQuestion`], which has
+    /// that number. One that comes too late, or meets another question by now,
+    /// answers nothing. Returns at once.
+    pub fn answer_call(&self, number: u64, choice: Choice) {
+        let host = lock(&self.0).host.clone();
+        let (Some(look), Some(host)) = (self.look(), host) else {
+            return;
+        };
+        self.order(move |engine| {
+            let asked = look.asked(number);
+            let Some(asked) = asked.filter(|asked| matches!(asked.about, About::Call { .. }))
+            else {
+                return log::info!("A click on a question about a call came too late");
+            };
+            look.answered();
+            match engine.answer(asked.id, choice.answer()) {
+                Ok(true) => log::info!("A question about a call was answered: {choice:?}"),
+                Ok(false) => log::info!("An answer about a call came too late"),
+                Err(error) => {
+                    log::error!("An answer about a call failed: {error}");
+                    if choice == Choice::Record {
+                        app::notify(
+                            host.as_ref(),
+                            "The call is not being recorded",
+                            "Something went wrong. Try again, or restart Scribe.",
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    /// "Stop" for the recorded call with that id. What was recorded stays.
+    /// Returns at once, and waits for nothing that was asked before.
+    pub fn stop_recording(&self, call: Uuid) {
+        self.at_once(move |engine| match engine.stop_recording(call) {
+            Ok(stopped) => log::info!("Stop for a recorded call: {stopped}"),
+            Err(error) => log::error!("A recorded call can't be stopped: {error}"),
+        });
+    }
+
+    /// "Still on the call", for [`on_calls::NoticeKind::StillOnTheCall`].
+    /// Returns at once.
+    pub fn still_on_the_call(&self, call: Uuid) {
+        self.at_once(move |engine| {
+            if !engine.still_on_the_call(call) {
+                log::info!("\"Still on the call\" came too late");
+            }
+        });
+    }
+
+    // ---- Its start ----
+
+    /// How far listening got with its start. Never waits either.
     pub fn start_state(&self) -> StartState {
         let state = lock(&self.0);
         let open = state.open.as_ref();
@@ -425,7 +592,8 @@ impl Listening {
         }
     }
 
-    /// Opens it once more, if it could not start. Returns at once.
+    /// Opens it once more, if it could not start, for listening and for calls.
+    /// Returns at once.
     pub fn try_again(&self, core: &Core) {
         {
             let mut state = lock(&self.0);
@@ -611,26 +779,44 @@ fn the_key_did(turned: Turned, host: &dyn Host) {
     }
 }
 
-fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Open {
+/// `after` is closed when the engine that this one replaces has let go of the
+/// files.
+fn open(
+    core: &Core,
+    devices: Devices,
+    settings: &AppSettings,
+    after: Option<Receiver<()>>,
+) -> Open {
+    let host = core.host();
     let asks_when_away = settings.listening_asks_when_away;
     let keep = Arc::new(Mutex::new(app::keep(settings)));
     let (orders, todo) = unbounded();
     let (end, ended) = unbounded::<()>();
     let place = Arc::new(Mutex::new(None));
     let cannot_start = Arc::default();
-    let set_up = Arc::new(AtomicBool::new(true));
-    let (look, eyes) = watch::look(asks_when_away);
+    let nothing_stored = Arc::default();
+    let set_up = Arc::new(AtomicBool::new(is_set_up(settings)));
+    let asks = asks_about_calls(host.as_ref(), settings);
+    let watches = is_set_up(settings) || asks;
+    let asks_about_calls = Arc::new(AtomicBool::new(asks));
+    let (look, eyes) = watch::look(asks_when_away, host.records_calls());
+    // From here on every dictation is written down for it.
+    let (connection, reports) = core.backend().reports().connect();
     let work = Work {
-        host: core.host().clone(),
+        after,
+        host: host.clone(),
         backend: core.backend().clone(),
         devices,
         folder: folder(core.paths()),
+        watches,
+        nothing_stored: Arc::clone(&nothing_stored),
         set_up: Arc::clone(&set_up),
+        asks_about_calls: Arc::clone(&asks_about_calls),
         asks_when_away,
         resumes: settings.listening_starts_with_scribe,
         keep: Arc::clone(&keep),
-        // From here on every dictation is written down for it.
-        reports: core.backend().reports().connect(),
+        connection,
+        reports,
         orders: todo,
         engine: Arc::clone(&place),
         cannot_start: Arc::clone(&cannot_start),
@@ -645,14 +831,17 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Open {
         });
     if let Err(error) = started {
         log::error!("All-day listening can't start its thread: {error}");
-        core.backend().reports().disconnect();
+        core.backend().reports().disconnect_from(connection);
         *lock(&cannot_start) = Some(CannotStart::Other);
     }
     Open {
         engine: place,
         cannot_start,
+        watches,
+        nothing_stored,
         orders,
         set_up,
+        asks_about_calls,
         look,
         microphone: app::chosen_microphone(settings).map(str::to_string),
         asks_when_away,
@@ -662,20 +851,30 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Open {
 }
 
 /// The engine, what it asks of Scribe, and what tells it of the PC and of
-/// calls until that is dropped.
-type Opened = (Arc<Running>, Arc<Scribe>, (Following, Box<dyn Send>));
+/// calls until that is dropped, if anything does.
+type Opened = (
+    Arc<Running>,
+    Arc<Scribe>,
+    Option<(Following, Box<dyn Send>)>,
+);
 
 /// What the "ambient-dictations" thread works with. No [`Core`]: that would
 /// keep itself alive.
 struct Work {
+    after: Option<Receiver<()>>,
     host: Arc<dyn Host>,
     backend: BackendState,
     devices: Devices,
     folder: PathBuf,
+    watches: bool,
+    nothing_stored: Arc<AtomicBool>,
     set_up: Arc<AtomicBool>,
+    asks_about_calls: Arc<AtomicBool>,
     asks_when_away: bool,
     resumes: bool,
     keep: Arc<Mutex<Keep>>,
+    /// Names `reports`: another engine may take its place.
+    connection: u64,
     reports: Receiver<Report>,
     orders: Receiver<Order>,
     engine: Arc<Mutex<Option<Arc<Running>>>>,
@@ -686,18 +885,23 @@ struct Work {
 
 impl Work {
     fn run(self) {
+        if let Some(after) = &self.after {
+            // Nothing is ever sent: it is closed.
+            let _ = after.recv();
+        }
         let (engine, app, following) = match self.open() {
-            Ok(open) => open,
+            Ok(Some(open)) => open,
+            Ok(None) => {
+                self.backend.reports().disconnect_from(self.connection);
+                self.nothing_stored.store(true, Ordering::SeqCst);
+                return;
+            }
             Err((why, error)) => {
                 log::error!("All-day listening can't open: {error}");
-                self.backend.reports().disconnect();
+                self.backend.reports().disconnect_from(self.connection);
                 // From here on it may be tried again.
                 *lock(&self.cannot_start) = Some(why);
-                app::notify(
-                    self.host.as_ref(),
-                    "All-day listening couldn't start",
-                    "Dictation works as usual. The Timeline says why, and can try again.",
-                );
+                self.say_that_it_cannot_start();
                 return;
             }
         };
@@ -752,14 +956,46 @@ impl Work {
         }
     }
 
-    fn open(&self) -> Result<Opened, (CannotStart, String)> {
+    fn say_that_it_cannot_start(&self) {
+        let (title, body) = if self.set_up.load(Ordering::SeqCst) {
+            (
+                "All-day listening couldn't start",
+                "Dictation works as usual. The Timeline says why, and can try again.",
+            )
+        } else if self.asks_about_calls.load(Ordering::SeqCst) {
+            (
+                "Scribe can't ask about calls",
+                "Dictation works as usual. Restart Scribe to try again.",
+            )
+        } else {
+            // The user has turned all of it off.
+            return;
+        };
+        app::notify(self.host.as_ref(), title, body);
+    }
+
+    /// Whether there is anything to open it for when it watches nothing.
+    fn has_something_stored(&self) -> Result<bool, String> {
+        let store = AmbientStore::open(&self.folder).map_err(|error| error.to_string())?;
+        let is_empty = store.is_empty().map_err(|error| error.to_string())?;
+        Ok(!is_empty)
+    }
+
+    /// `None` when it would only be for what is stored, and that is nothing.
+    fn open(&self) -> Result<Option<Opened>, (CannotStart, String)> {
         let other = |error| (CannotStart::Other, error);
+        if !self.watches && !self.has_something_stored().map_err(other)? {
+            return Ok(None);
+        }
         let pc = self.devices.pc.as_ref();
-        let away = pc.is_locked().then_some(Away::Locked);
+        let away = (self.watches && pc.is_locked()).then_some(Away::Locked);
         let microphones = &self.devices.microphones;
-        let microphone_users = microphones
-            .users()
-            .map_err(|error| (CannotStart::MicrophoneList, error))?;
+        let microphone_users = match self.watches {
+            true => microphones
+                .users()
+                .map_err(|error| (CannotStart::MicrophoneList, error))?,
+            false => Vec::new(),
+        };
         let voice_detector = (self.devices.load_voice_detector)()
             .map_err(|error| (CannotStart::VoiceDetector, error))?;
         // Of a "Delete all" that a crash or an open file kept from the end.
@@ -772,7 +1008,9 @@ impl Work {
             host: Arc::clone(&self.host),
             backend: self.backend.clone(),
             set_up: Arc::clone(&self.set_up),
+            asks_about_calls: Arc::clone(&self.asks_about_calls),
             microphone: Arc::clone(&self.devices.microphone),
+            call_sound: self.devices.call_sound.clone(),
             voice_detector,
             look: self.look.clone(),
             pc: Arc::clone(&self.devices.pc),
@@ -794,6 +1032,9 @@ impl Work {
         let engine =
             Running::start(parts, on_a_thread()).map_err(|error| other(error.to_string()))?;
         let engine = Arc::new(engine);
+        if !self.watches {
+            return Ok(Some((engine, app, None)));
+        }
         let backend = self.backend.clone();
         let follows_default = move || {
             let settings = backend.db().and_then(|db| db.get_settings());
@@ -804,7 +1045,7 @@ impl Work {
         let pc = pc::follow(pc, &engine, away, follows_default).map_err(other)?;
         let calls = calls::follow(microphones, &engine, self.look.clone())
             .map_err(|error| (CannotStart::MicrophoneList, error))?;
-        Ok((engine, app, (pc, calls)))
+        Ok(Some((engine, app, Some((pc, calls)))))
     }
 }
 

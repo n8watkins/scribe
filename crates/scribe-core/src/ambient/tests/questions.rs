@@ -21,7 +21,7 @@ impl Bench {
     }
 
     /// Scribe takes it only when listening is set up.
-    fn give_the_key(&self) {
+    pub fn give_the_key(&self) {
         self.test.host.listen_all_day();
         let hotkeys = HotkeySettings {
             toggle_listening: Some("Ctrl+Alt+L".into()),
@@ -106,7 +106,7 @@ impl Bench {
     }
 
     /// Every file listening has: its database, that one's -wal, the audio.
-    fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
+    pub fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
         fn look(folder: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
             for entry in fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();

@@ -327,6 +327,7 @@ impl World {
         let ago = Duration::from_micros((self.now().0 - world.now().0) as u64);
         world.clock.forward(ago + Duration::from_secs(1));
         *world.app.records.lock().unwrap() = true;
+        *world.app.may.lock().unwrap() = *self.app.may.lock().unwrap();
         world.users.clone_from(&self.users);
         world.open();
         world
@@ -386,6 +387,15 @@ impl World {
     pub fn listening() -> Self {
         let world = Self::new();
         world.engine().toggle().unwrap();
+        world
+    }
+
+    /// Listening was never set up, and Scribe asks to record calls.
+    pub fn only_calls() -> Self {
+        let mut world = Self::closed();
+        *world.app.may.lock().unwrap() = MayListen::SetupFirst;
+        *world.app.records.lock().unwrap() = true;
+        world.open();
         world
     }
 

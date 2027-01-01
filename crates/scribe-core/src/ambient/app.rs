@@ -16,7 +16,7 @@ use chrono::FixedOffset;
 use scribe_ambient::{
     audio::{microphone::Microphone, Detector, Input, InputError, Reason, Scorer, Space},
     store::{Keep, KeepFor, NewDictation, SavedAs},
-    App, CallApp, Dictated, MayListen, News, NoText, Phrase, Said, Speech, Stop,
+    App, CallApp, Dictated, MayListen, News, NoText, OnCaptures, Phrase, Said, Speech, Stop,
 };
 
 use super::{
@@ -50,6 +50,8 @@ pub(super) const PHRASE_FILE: &str = "phrase.wav";
 const ENOUGH_VOICE: Duration = Duration::from_millis(500);
 
 pub(crate) type MakeMicrophone = Arc<dyn Fn() -> Box<dyn Input> + Send + Sync>;
+/// It is told what is really captured.
+pub(crate) type MakeCallSound = Arc<dyn Fn(OnCaptures) -> Box<dyn Input> + Send + Sync>;
 pub(crate) type MakeDetector = Box<dyn Fn() -> Box<dyn Scorer> + Send + Sync>;
 
 /// What it hears and transcribes with, and the PC it runs on. The tests bring
@@ -57,6 +59,8 @@ pub(crate) type MakeDetector = Box<dyn Fn() -> Box<dyn Scorer> + Send + Sync>;
 #[derive(Clone)]
 pub(crate) struct Devices {
     pub microphone: MakeMicrophone,
+    /// What a call app plays. `None`: Windows is asked for it.
+    pub call_sound: Option<MakeCallSound>,
     /// Reads the detector's model once, when the engine opens.
     pub load_voice_detector: Arc<dyn Fn() -> Result<MakeDetector, String> + Send + Sync>,
     pub speech: Arc<dyn Speech>,
@@ -78,6 +82,7 @@ impl Devices {
             .map(|folder| folder.join("models").join(crate::voice::VAD_MODEL));
         Self {
             microphone: Arc::new(move || Box::new(microphone(backend.clone()))),
+            call_sound: None,
             load_voice_detector: Arc::new(move || {
                 let model = model.as_ref().ok_or("the app's resources are missing")?;
                 let detector = Detector::from_file(model)
@@ -149,7 +154,10 @@ pub(super) struct Scribe {
     pub host: Arc<dyn Host>,
     pub backend: BackendState,
     pub set_up: Arc<AtomicBool>,
+    /// The user wants to be asked about calls, and the app can record them.
+    pub asks_about_calls: Arc<AtomicBool>,
     pub microphone: MakeMicrophone,
+    pub call_sound: Option<MakeCallSound>,
     pub voice_detector: MakeDetector,
     pub look: Look,
     pub pc: Arc<dyn Pc>,
@@ -234,7 +242,11 @@ impl App for Scribe {
         if let News::StillThere(_) = news {
             log::info!("All-day listening asks whether anybody is still there");
         }
-        if let Some((title, body)) = words_for(&news) {
+        let words = match self.set_up.load(Ordering::SeqCst) {
+            true => words_for(&news),
+            false => words_without_listening(&news),
+        };
+        if let Some((title, body)) = words {
             log::warn!("All-day listening: {news:?}");
             notify(self.host.as_ref(), title, body);
         }
@@ -247,10 +259,16 @@ impl App for Scribe {
         }
     }
 
-    /// Ready for recorded calls, and not asked before `records_calls` says
-    /// yes (docs/CALLS.md).
+    fn records_calls(&self) -> bool {
+        self.asks_about_calls.load(Ordering::SeqCst)
+    }
+
     fn call_app(&self, app: &str) -> CallApp {
         self.pc.call_app(app)
+    }
+
+    fn call_sound(&self, _: &str, told: OnCaptures) -> Option<Box<dyn Input>> {
+        self.call_sound.as_ref().map(|make| make(told))
     }
 }
 
@@ -314,6 +332,34 @@ fn words_for(news: &News) -> Option<(&'static str, &'static str)> {
         ),
         // It is asked, not notified.
         News::Space(Space::Enough) | News::StillThere(_) => return None,
+    })
+}
+
+/// The same while only calls are recorded: nothing is said of a feature the
+/// user never turned on. What goes wrong in a call is shown with the call.
+fn words_without_listening(news: &News) -> Option<(&'static str, &'static str)> {
+    use scribe_ambient::audio::ServiceError;
+    Some(match news {
+        News::Broken(ServiceError::Stuck) => (
+            "Your microphone may still be on",
+            "Something that records calls doesn't answer. Restart Scribe to be sure it's off.",
+        ),
+        News::Space(Space::Low) => (
+            "Your drive is filling up",
+            "Less than 20 GB is free. Scribe saves recorded calls there.",
+        ),
+        News::Space(Space::TextOnly) => (
+            "Your drive is almost full",
+            "Scribe keeps only the text of recorded calls until there is more room.",
+        ),
+        News::Space(Space::Full) => (
+            "Your drive is full",
+            "Scribe can't record calls until you free up some space.",
+        ),
+        News::NotHearing(_)
+        | News::Broken(ServiceError::Gone)
+        | News::Space(Space::Enough)
+        | News::StillThere(_) => return None,
     })
 }
 

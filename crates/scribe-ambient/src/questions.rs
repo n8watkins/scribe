@@ -44,6 +44,15 @@
 //! - When the app has let go of the microphone and nobody said that the call
 //!   goes on, it was over then, whatever ends it: only Stop and "Pause for
 //!   this call" are about the call itself and count from the click.
+//! - An app that somebody said no to before the yes does not hold it up: that
+//!   no was known. Some keep the microphone all day.
+//!
+//! **With listening off** ([`Questions::set_records`] alone) a call is asked
+//! about only to record it, and the other two questions never come up. A
+//! guest check that was put away is about listening, so it is not in the way
+//! of a call; one that is on the screen is, and "Stay paused" is then a no to
+//! the calls of that moment as well. Turning listening off ends a recording,
+//! being off does not: so one that began while it was off goes on.
 //!
 //! **Scribe's own voice** ([`Questions::prompt_begins`]) comes back through
 //! the microphone, and says the very words that are the answer. So what is
@@ -96,6 +105,9 @@ pub struct Question {
     /// When "Someone's here" was pressed, the app opened the microphone, or
     /// it was asked.
     pub since: Time,
+    /// For [`About::Call`]: what to offer, in this order, and nothing else.
+    /// The answers to the other two are always the same, so it is empty.
+    pub answers: Vec<Answer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,13 +131,16 @@ pub enum About {
 pub enum Answer {
     EveryoneSaidYes,
     StayPaused,
+    /// While another call is recorded: keep recording that one. It is no
+    /// answer when there is neither listening nor a recording to go on with.
     KeepListening,
-    /// Also after a yes, as long as the call goes on.
+    /// Also after a yes, as long as the call goes on. With listening off it
+    /// is "Not this call".
     PauseForThisCall,
     /// Everyone on the call agreed that both sides of it are recorded. The
     /// only thing that ever starts a recording. It is refused until
-    /// [`crate::App::records_calls`] says yes, so it is not to be offered
-    /// before.
+    /// [`crate::App::records_calls`] says yes, and not among
+    /// [`Question::answers`] before.
     RecordThisCall,
     /// What any key or the mouse says as well.
     StillHere,
@@ -161,6 +176,8 @@ struct Call {
     /// When it let go of the microphone.
     gone: Option<Now>,
     agreed: Option<bool>,
+    /// It had its no when a recording began, so it does not hold that up.
+    let_be: bool,
 }
 
 /// The call that is recorded.
@@ -171,6 +188,8 @@ struct Recorded {
     since: Time,
     /// "Still on the call" was said since its app let go of the microphone.
     still_on: bool,
+    /// Somebody came who was not asked.
+    guest_came: bool,
     /// It is over since then, and its sound may still have to be closed.
     end: Option<(Time, CallEnd)>,
 }
@@ -225,6 +244,8 @@ pub(crate) struct Questions {
     prompt: Option<Duration>,
     /// The user has listening on.
     on: bool,
+    /// Scribe may record calls, so it asks about them with listening off too.
+    records: bool,
     /// The microphone may be open. It is kept here so that an app that comes
     /// just as listening starts is never missed.
     open: bool,
@@ -263,6 +284,7 @@ impl Questions {
             still_there,
             prompt: None,
             on: false,
+            records: false,
             open: false,
             looked: now,
         };
@@ -302,32 +324,62 @@ impl Questions {
     /// The guest check goes first: a call can wait for it. Whether anybody is
     /// there is said by any answer to the others.
     pub fn asked(&self) -> Option<Question> {
-        if let Some(guest) = &self.guest {
-            return guest.asking.then_some(Question {
+        if let Some(guest) = self.guest.as_ref().filter(|guest| guest.asking) {
+            return Some(Question {
                 id: guest.id,
                 about: About::Guest,
                 since: guest.since,
+                answers: Vec::new(),
             });
         }
-        if !self.on {
+        // Put away, it still keeps listening closed.
+        if self.on && self.guest_waits() {
             return None;
         }
         let mut calls = self.calls.iter();
-        if let Some(call) = calls.find(|call| call.asking && call.agreed.is_none()) {
+        let waits = |call: &&Call| {
+            call.asking && call.agreed.is_none() && !self.answers_for(call).is_empty()
+        };
+        if let Some(call) = calls.find(waits) {
             return Some(Question {
                 id: call.id,
                 about: About::Call {
                     app: call.name.clone(),
                 },
                 since: call.since,
+                answers: self.answers_for(call),
             });
+        }
+        if !self.on {
+            return None;
         }
         let (id, since, by_voice) = self.still_there.asked()?;
         Some(Question {
             id,
             about: About::StillThere { by_voice },
             since,
+            answers: Vec::new(),
         })
+    }
+
+    /// What can be said about this call now. Nothing when there is nothing to
+    /// decide: it is not heard, and can't be recorded either.
+    fn answers_for(&self, call: &Call) -> Vec<Answer> {
+        let goes_on = self.on || self.recorded.is_some();
+        // Without a name from Windows there is no app to take the sound from.
+        let can_record =
+            self.records && !call.app.is_empty() && self.recorded.is_none() && !self.call_is_stuck;
+        let mut answers = Vec::new();
+        if can_record {
+            answers.push(Answer::RecordThisCall);
+        }
+        if goes_on {
+            answers.push(Answer::KeepListening);
+        }
+        if can_record || goes_on {
+            answers.push(Answer::PauseForThisCall);
+        }
+        answers
     }
 
     /// Whether what was said then, in milliseconds, is held for a call or was
@@ -349,6 +401,9 @@ impl Questions {
             asking: true,
         });
         self.pressed.push((GuestChoice::SomeoneIsHere, now));
+        if let Some(recorded) = &mut self.recorded {
+            recorded.guest_came = true;
+        }
         self.end_recording(now, CallEnd::Stopped);
         self.judge();
     }
@@ -358,6 +413,15 @@ impl Questions {
     pub fn put_guest_away(&mut self) {
         if let Some(guest) = &mut self.guest {
             guest.asking = false;
+            self.refuse_these_calls();
+        }
+    }
+
+    /// Somebody is here who did not say yes, so nobody asks about the calls
+    /// of this moment either once listening is off.
+    fn refuse_these_calls(&mut self) {
+        for call in &mut self.calls {
+            call.agreed.get_or_insert(false);
         }
     }
 
@@ -401,11 +465,18 @@ impl Questions {
                 } else {
                     guest.asking = false;
                     self.pressed.push((GuestChoice::StayPaused, now));
+                    // Turned on, the key asks about the guest again, and then
+                    // about the call.
+                    if !self.on {
+                        self.refuse_these_calls();
+                    }
                 }
             }
             Answer::KeepListening | Answer::PauseForThisCall => {
                 let yes = answer == Answer::KeepListening;
-                if yes && self.asked().is_none_or(|asked| asked.id != question) {
+                let is_offered =
+                    |asked: Question| asked.id == question && asked.answers.contains(&answer);
+                if yes && !self.asked().is_some_and(is_offered) {
                     return false;
                 }
                 let mut calls = self.calls.iter_mut();
@@ -478,6 +549,7 @@ impl Questions {
                 asking: false,
                 gone: None,
                 agreed: None,
+                let_be: false,
             });
         }
         self.looked = now.time;
@@ -510,27 +582,33 @@ impl Questions {
     /// call is recorded, though nothing is open yet. Returns its app, as
     /// Windows names it and as a person does. `None` when it can't be the
     /// answer: that is not asked any more, the app let go, another call is
-    /// recorded, the PC is locked, or the room may still be heard.
+    /// recorded, the PC is locked, the room may still be heard, or Scribe may
+    /// not record calls.
     pub fn record(
         &mut self,
         question: QuestionId,
         uuid: Uuid,
         now: Now,
     ) -> Option<(String, String)> {
-        let is_asked = self.asked().is_some_and(|asked| asked.id == question);
-        let is_busy = self.open || self.recorded.is_some() || self.call_is_stuck;
-        if !is_asked || is_busy || self.locked {
+        let is_offered = self.asked().is_some_and(|asked| {
+            asked.id == question && asked.answers.contains(&Answer::RecordThisCall)
+        });
+        if !is_offered || self.open || self.locked {
             return None;
         }
         let mut calls = self.calls.iter_mut();
         let call = calls.find(|call| call.id == question && call.gone.is_none())?;
         call.agreed = Some(true);
         let app = (call.app.clone(), call.name.clone());
+        for call in &mut self.calls {
+            call.let_be = call.agreed == Some(false);
+        }
         self.recorded = Some(Recorded {
             uuid,
             id: question,
             since: now.time,
             still_on: false,
+            guest_came: false,
             end: None,
         });
         // What was heard before the yes is no part of it.
@@ -574,10 +652,25 @@ impl Questions {
         self.recorded_call().map(|(_, call)| call.app.clone())
     }
 
-    /// Whether both sides of it may be open now.
+    /// Whether both sides of it may be open now. A guest who comes ends it, so
+    /// there is none to look for here.
     pub fn may_record(&self) -> bool {
-        let goes_on = self.recorded.as_ref().is_some_and(|one| one.end.is_none());
-        goes_on && self.on && !self.open && !self.guest_waits() && !self.not_agreed()
+        let holds_up = |call: &Call| call.agreed != Some(true) && !call.let_be;
+        self.is_recording() && !self.open && !self.calls.iter().any(holds_up)
+    }
+
+    /// One is, and nothing has ended it.
+    pub fn is_recording(&self) -> bool {
+        self.recorded.as_ref().is_some_and(|one| one.end.is_none())
+    }
+
+    /// Whether Scribe may record calls. Without that the one that is recorded
+    /// is over.
+    pub fn set_records(&mut self, records: bool, now: Time) {
+        self.records = records;
+        if !records {
+            self.end_recording(now, CallEnd::Stopped);
+        }
     }
 
     /// Since when its app has not had the microphone, unless the user said
@@ -659,7 +752,11 @@ impl Questions {
         let Some(recorded) = self.recorded.take() else {
             return;
         };
-        let asks_again = self.guest_waits() || matches!(recorded.end, Some((_, CallEnd::Locked)));
+        let was_locked = matches!(recorded.end, Some((_, CallEnd::Locked)));
+        let asks_again = recorded.guest_came || was_locked;
+        for call in &mut self.calls {
+            call.let_be = false;
+        }
         let id = self.new_id();
         if let Some(call) = self.calls.iter_mut().find(|call| call.id == recorded.id) {
             call.agreed = (!asks_again).then_some(false);
@@ -824,7 +921,12 @@ impl Questions {
         }
     }
 
-    pub fn set_on(&mut self, on: bool) {
+    /// Listening is on or off, whoever did it. Turned off, a recording ends
+    /// with it; one that began while it was off already is not touched.
+    pub fn set_on(&mut self, on: bool, now: Time) {
+        if self.on && !on {
+            self.end_recording(now, CallEnd::Stopped);
+        }
         self.on = on;
         self.judge();
     }
@@ -922,7 +1024,7 @@ mod tests {
 
     fn listening() -> Questions {
         let mut questions = questions(Vec::new(), at(0));
-        questions.set_on(true);
+        questions.set_on(true, at(0).time);
         assert!(questions.may_open(at(0).time));
         questions
     }
@@ -1047,16 +1149,16 @@ mod tests {
     #[test]
     fn nothing_is_held_when_nothing_was_heard() {
         let mut calls = questions(Vec::new(), at(0));
-        calls.set_on(true);
+        calls.set_on(true, at(0).time);
         calls.microphone_users(&[user("a", 10)], at(10));
         assert!(calls.held.is_empty() && !calls.may_open(at(10).time));
         calls.tick(at(13).steady);
         // Off or paused, nobody is asked. Turned on again, a no is no answer.
         let first = calls.asked().unwrap().id;
-        calls.set_on(false);
+        calls.set_on(false, at(13).time);
         assert_eq!(calls.asked(), None);
         assert!(!calls.answer(first, Answer::KeepListening, at(14)));
-        calls.set_on(true);
+        calls.set_on(true, at(14).time);
         assert!(calls.answer(first, Answer::PauseForThisCall, at(15)));
         assert_eq!(calls.asked(), None);
         calls.turned_on();
@@ -1080,6 +1182,7 @@ mod tests {
     /// The app "a" is recorded since second 20, and nothing is open yet.
     fn recorded() -> (Questions, Uuid) {
         let mut calls = listening();
+        calls.set_records(true, at(0).time);
         calls.microphone_users(&[user("a", 10)], at(10));
         calls.closed(at(10).time);
         calls.tick(at(13).steady);
@@ -1121,6 +1224,103 @@ mod tests {
         calls.tick(at(63).steady);
         let third = calls.asked().unwrap().id;
         assert!(calls.record(third, Uuid::new_v4(), at(64)).is_none());
+    }
+
+    /// Listening is off, and Scribe asks about calls.
+    fn only_calls() -> Questions {
+        let mut calls = questions(Vec::new(), at(0));
+        calls.set_records(true, at(0).time);
+        calls
+    }
+
+    #[test]
+    fn what_can_be_answered_depends_on_what_goes_on() {
+        use Answer::{KeepListening, PauseForThisCall, RecordThisCall};
+        let answers = |calls: &Questions| calls.asked().unwrap().answers;
+        let (a, b) = (user("a", 10), user("b", 20));
+        // Listening is on, and Scribe can't record.
+        let mut calls = listening();
+        calls.microphone_users(std::slice::from_ref(&a), at(10));
+        calls.closed(at(10).time);
+        calls.tick(at(13).steady);
+        assert_eq!(answers(&calls), [KeepListening, PauseForThisCall]);
+        // It can.
+        calls.set_records(true, at(14).time);
+        let all = [RecordThisCall, KeepListening, PauseForThisCall];
+        assert_eq!(answers(&calls), all);
+        // Listening is off: there is nothing to keep.
+        calls.set_on(false, at(15).time);
+        assert_eq!(answers(&calls), [RecordThisCall, PauseForThisCall]);
+        let id = calls.asked().unwrap().id;
+        assert!(!calls.answer(id, KeepListening, at(16)));
+        // Another app during a recorded call is no second recording.
+        calls.record(id, Uuid::new_v4(), at(17)).unwrap();
+        calls.microphone_users(&[a, b], at(20));
+        calls.tick(at(23).steady);
+        assert_eq!(answers(&calls), [KeepListening, PauseForThisCall]);
+        // Neither: nobody is asked, nor about an app Windows can't name.
+        let mut calls = questions(Vec::new(), at(0));
+        calls.microphone_users(&[user("c", 10)], at(10));
+        calls.tick(at(13).steady);
+        assert_eq!(calls.asked(), None);
+        let mut calls = only_calls();
+        calls.microphone_users(&[user("", 10)], at(10));
+        calls.tick(at(13).steady);
+        assert_eq!(calls.asked(), None);
+    }
+
+    #[test]
+    fn an_app_that_had_its_no_does_not_hold_up_a_recording() {
+        let mut calls = only_calls();
+        let (a, b, c) = (user("a", 1), user("b", 10), user("c", 30));
+        calls.microphone_users(std::slice::from_ref(&a), at(1));
+        calls.tick(at(4).steady);
+        let all_day = calls.asked().unwrap().id;
+        assert!(calls.answer(all_day, Answer::PauseForThisCall, at(5)));
+        calls.microphone_users(&[a.clone(), b.clone()], at(10));
+        calls.tick(at(13).steady);
+        let call = calls.asked().unwrap().id;
+        calls.record(call, Uuid::new_v4(), at(14)).unwrap();
+        assert!(calls.may_record());
+        // Turned on meanwhile, listening wants to know about it. The
+        // recording does not wait for that.
+        calls.turned_on();
+        calls.set_on(true, at(20).time);
+        assert_eq!(app_asked(&calls).unwrap(), "A");
+        assert!(calls.may_record() && !calls.may_open(at(20).time));
+        // One that comes later is a gap, also after a no.
+        calls.microphone_users(&[a, b, c], at(30));
+        assert!(!calls.may_record());
+        calls.tick(at(33).steady);
+        let first = calls.asked().unwrap().id;
+        assert!(calls.answer(first, Answer::PauseForThisCall, at(34)));
+        assert_eq!(app_asked(&calls).unwrap(), "C");
+        let last = calls.asked().unwrap().id;
+        assert!(calls.answer(last, Answer::PauseForThisCall, at(35)));
+        assert!(!calls.may_record() && calls.is_recording());
+    }
+
+    #[test]
+    fn a_guest_check_that_was_put_away_is_about_listening_only() {
+        let mut calls = only_calls();
+        calls.someone_is_here(at(1).time);
+        let guest = calls.asked().unwrap().id;
+        calls.microphone_users(&[user("a", 2)], at(2));
+        calls.tick(at(5).steady);
+        // On the screen it goes first, and "Stay paused" is a no to all.
+        assert_eq!(calls.asked().unwrap().id, guest);
+        assert!(calls.answer(guest, Answer::StayPaused, at(6)));
+        assert_eq!(calls.asked(), None);
+        // The next call is asked about, and can be recorded.
+        calls.microphone_users(&[user("a", 2), user("b", 20)], at(20));
+        calls.tick(at(23).steady);
+        let call = calls.asked().unwrap().id;
+        calls.record(call, Uuid::new_v4(), at(24)).unwrap();
+        assert!(calls.may_record() && calls.guest_waits());
+        // After Stop it is not asked about again.
+        calls.end_recording(at(30).time, CallEnd::Stopped);
+        calls.recording_is_over(false, at(30));
+        assert_eq!(calls.asked(), None);
     }
 
     #[test]

@@ -176,6 +176,14 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
+    /// Whether this app can record a PC call (docs/CALLS.md): it has the card
+    /// that asks, the red mark with Stop, and the switch. False unless a host
+    /// says otherwise, and then nothing of it exists, whatever the setting
+    /// `calls_ask` says.
+    fn records_calls(&self) -> bool {
+        false
+    }
+
     /// Whether the system starts this app at sign-in: the startup entry
     /// exists (on Windows, the `Run` value named after
     /// [`Flavor::product_name`], starting this exe).
@@ -286,6 +294,7 @@ pub struct RecordingHost {
     voice_on: std::sync::atomic::AtomicBool,
     letters_on: std::sync::atomic::AtomicBool,
     listens_all_day: std::sync::atomic::AtomicBool,
+    records_calls: std::sync::atomic::AtomicBool,
     levels_off: std::sync::atomic::AtomicBool,
 }
 
@@ -318,6 +327,7 @@ impl RecordingHost {
             voice_on: std::sync::atomic::AtomicBool::new(false),
             letters_on: std::sync::atomic::AtomicBool::new(false),
             listens_all_day: std::sync::atomic::AtomicBool::new(false),
+            records_calls: std::sync::atomic::AtomicBool::new(false),
             levels_off: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -355,6 +365,12 @@ impl RecordingHost {
     /// as the native app.
     pub fn listen_all_day(&self) {
         self.listens_all_day
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// From now on the host can record calls ([`Host::records_calls`]).
+    pub fn record_calls(&self) {
+        self.records_calls
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -555,6 +571,10 @@ impl Host for RecordingHost {
     fn listens_all_day(&self) -> bool {
         self.listens_all_day
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn records_calls(&self) -> bool {
+        self.records_calls.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn launch_at_login(&self) -> Result<bool, String> {

@@ -319,6 +319,11 @@ pub struct AppSettings {
     /// `None` for ever.
     #[serde(default)]
     pub listening_keep_days: Option<u16>,
+    /// "Ask to record calls": when another app takes the microphone, Scribe
+    /// asks whether to record the call, with all-day listening or without it.
+    /// It does nothing in an app that can't (`Host::records_calls`).
+    #[serde(default)]
+    pub calls_ask: bool,
     /// What becomes of the Timeline's own copy of a dictation or a note that
     /// the user deletes in History. It does nothing before all-day listening
     /// is set up.
@@ -1044,6 +1049,7 @@ impl Default for AppSettings {
             listening_open_sound: true,
             listening_saves_audio: true,
             listening_keep_days: None,
+            calls_ask: false,
             delete_from_timeline_too: DeleteFromTimelineToo::default(),
             hotkeys: HotkeySettings::default(),
         }
@@ -1887,6 +1893,7 @@ mod tests {
             "listeningOpenSound",
             "listeningSavesAudio",
             "listeningKeepDays",
+            "callsAsk",
         ] {
             // A patch can name only a key that is written.
             assert!(object.remove(key).is_some(), "{key}");
@@ -1900,6 +1907,7 @@ mod tests {
         assert!(settings.listening_open_sound);
         assert!(settings.listening_saves_audio);
         assert_eq!(settings.listening_keep_days, None);
+        assert!(!settings.calls_ask);
 
         settings.listening_keep_days = Some(30);
         assert!(settings.validate().is_ok());
