@@ -43,13 +43,24 @@ pub fn made_up_outcome(args: &[String]) -> bool {
     let is = |word: &str| args.iter().any(|arg| arg == word);
     if is("--show-listening=not-answered") {
         let last = NUMBER.load(Ordering::Relaxed) - 1;
-        question_window::answered(last, scribe_core::ambient::Answered::Failed);
+        on_the_windows_thread(move || {
+            question_window::answered(last, scribe_core::ambient::Answered::Failed);
+        });
     } else if is("--show-listening=not-stopped") {
-        mark_window::stopped(crate::made_up::CALL, "Discord", false);
+        on_the_windows_thread(|| mark_window::stopped(crate::made_up::CALL, "Discord", false));
     } else {
         return false;
     }
     true
+}
+
+/// A second launch is heard on a thread of its own, and the mark and the card
+/// live on the windows' one.
+#[cfg(feature = "e2e-audio")]
+fn on_the_windows_thread(run: impl FnOnce() + Send + 'static) {
+    if let Err(error) = slint::invoke_from_event_loop(run) {
+        log::error!("The made-up outcome could not be told: {error}");
+    }
 }
 
 /// The states `scripts/dictation.ps1` has all-day listening show, by the word

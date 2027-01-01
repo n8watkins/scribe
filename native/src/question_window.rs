@@ -616,6 +616,12 @@ impl Controller {
             ui.set_explained(ModelRc::from(explained));
         }
         ui.set_asks(true);
+        if changed {
+            // Slint makes the rows of a list when it draws or hears of an
+            // event, and a hidden window does neither: the card would be as
+            // high as the last one. No mouse is on these buttons yet.
+            ui.window().dispatch_event(WindowEvent::PointerExited);
+        }
     }
 
     /// Gives the window its size and its place beside the mark.

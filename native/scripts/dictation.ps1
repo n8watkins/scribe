@@ -410,6 +410,20 @@ function Card-Shown { $h = Card; $h -ne [IntPtr]::Zero -and [W]::IsWindowVisible
 function Card-Rect { $r = New-Object W+RECT; [void][W]::GetWindowRect((Card), [ref]$r); [ordered]@{ x = $r.L; y = $r.T; w = $r.R - $r.L; h = $r.B - $r.T } }
 function Card-Names { @(foreach ($e in (All-Els (Card))) { try { $e.Current.Name } catch {} }) }
 function Card-El([string]$name) { foreach ($e in (All-Els (Card))) { try { if ($e.Current.Name -eq $name) { return $e } } catch {} }; $null }
+# Whether the card ends just below the last thing on it: nothing is cut off,
+# and nothing is left empty.
+function Card-Fits {
+  $c = Card-Rect; $low = 0
+  foreach ($e in (All-Els (Card))) {
+    try {
+      $r = $e.Current.BoundingRectangle
+      if ($e.Current.Name -and $e.Current.ControlType.ProgrammaticName -ne "ControlType.Window" -and -not $r.IsEmpty) { $low = [Math]::Max($low, $r.Bottom) }
+    } catch {}
+  }
+  $left = ($c.y + $c.h) - $low
+  $script:cardFit = "$([int]$left) px below the last thing on it"
+  $left -ge 4 -and $left -le 30
+}
 # The card with the mark and what is around them.
 function Shot-Card([string]$name) {
   $c = Card-Rect; $m = Mark-Rect
@@ -1115,6 +1129,7 @@ try {
         $c = Card-Rect; $m = Mark-Rect
         $names = Card-Names
         Shot-Card $q.word
+        $fits = Card-Fits
         $title = "Call in $($q.app). Has everyone agreed to be recorded?"
         $missing = @(@($title, $RECORD) + $q.others | Where-Object { $names -notcontains $_ })
         $s = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -1127,7 +1142,7 @@ try {
         Wait-Until "the card to go" { -not (Card-Shown) } 3 | Out-Null
         $answers = (Count-In (Shell-Log) $said) - $before
       } finally { $seen = Stop-Watch }
-      Check "C" $q.word $what (Verdict ($missing.Count -eq 0 -and $inside -and $answers -eq 1 -and $seen.Count -eq 0)) "$($c.w)x$($c.h) at $($c.x),$($c.y), the mark at $($m.x),$($m.y), on the screen: $inside; it says: $(($names | Where-Object { $_ }) -join ' / '); missing: $($missing -join ', '); answers in the log: $answers; other windows seen in front: $($seen.Count) (picture: $($q.word).png)"
+      Check "C" $q.word $what (Verdict ($missing.Count -eq 0 -and $inside -and $fits -and $answers -eq 1 -and $seen.Count -eq 0)) "$($c.w)x$($c.h) at $($c.x),$($c.y), the mark at $($m.x),$($m.y), on the screen: $inside, it ends $($script:cardFit); it says: $(($names | Where-Object { $_ }) -join ' / '); missing: $($missing -join ', '); answers in the log: $answers; other windows seen in front: $($seen.Count) (picture: $($q.word).png)"
     }
   }
   Try-Check "C" "clicking-hand" "A hand that clicks where Record comes up answers nothing" {
@@ -1173,9 +1188,10 @@ try {
     Start-Sleep -Milliseconds 1200
     $names = Card-Names
     Shot-Card "call-not-answered"
+    $fits = Card-Fits
     $says = @($names | Where-Object { $_ -like "That didn't work, so nothing is recorded. Try again. Call in Discord.*" }).Count -gt 0
     $again = $names -contains $RECORD
-    Check "C" "not-answered" "An answer that fails brings the card back, which says that nothing is recorded" (Verdict ($says -and $again)) "it says: $(($names | Where-Object { $_ }) -join ' / ') (picture: call-not-answered.png)"
+    Check "C" "not-answered" "An answer that fails brings the card back, which says that nothing is recorded" (Verdict ($says -and $again -and $fits)) "it ends $($script:cardFit) and says: $(($names | Where-Object { $_ }) -join ' / ') (picture: call-not-answered.png)"
   }
   # Each state beside the red mark: what its card says, and the button that
   # puts it away. No title: no card.
@@ -1213,10 +1229,11 @@ try {
         $marks = Mark-Names
         $stop = $marks -contains "Stop recording the call"
         $right = -not $q.title -and -not (Card-Shown); $names = @(); $away = $true; $records = $false
+        $script:cardFit = "nowhere: no card"
         if ($q.title) {
           $names = Card-Names
           Shot-Card $q.word
-          $right = @($names | Where-Object { $_ -and $_.StartsWith($q.title) }).Count -gt 0
+          $right = @($names | Where-Object { $_ -and $_.StartsWith($q.title) }).Count -gt 0 -and (Card-Fits)
           # While a call is recorded no other app's call can be.
           $records = $names -contains $RECORD
           $b = (Card-El $q.button).Current.BoundingRectangle
@@ -1225,7 +1242,7 @@ try {
         } else { Shot-Mark $q.word }
       } finally { $seen = Stop-Watch }
       $ok = $m.h -eq 32 -and $m.w -gt 120 -and $stop -and $right -and $away -and -not $records -and $seen.Count -eq 0
-      Check "C" $q.word $what (Verdict $ok) "the mark is $($m.w)x$($m.h) at $($m.x),$($m.y) and says: $(($marks | Where-Object { $_ }) -join ' / '); the card as it should be: $right, it says: $(($names | Where-Object { $_ }) -join ' / '); '$($q.button)' puts it away: $away; it offers to record: $records; other windows seen in front: $($seen.Count) (picture: $($q.word).png)"
+      Check "C" $q.word $what (Verdict $ok) "the mark is $($m.w)x$($m.h) at $($m.x),$($m.y) and says: $(($marks | Where-Object { $_ }) -join ' / '); the card as it should be: $right, it ends $($script:cardFit) and says: $(($names | Where-Object { $_ }) -join ' / '); '$($q.button)' puts it away: $away; it offers to record: $records; other windows seen in front: $($seen.Count) (picture: $($q.word).png)"
     }
   }
   Try-Check "C" "recording-full-screen" "The red mark stays over a full-screen app, and no card comes up there" {

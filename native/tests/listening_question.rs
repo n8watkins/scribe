@@ -466,6 +466,22 @@ fn nothing() {
     tell(Told::default());
 }
 
+/// The card is as high as what is on it, whatever was on it before: looking
+/// for an element has Slint make every row, and the height is right after it.
+/// The card stays up in between, because Slint's own `show` makes the rows
+/// too, and on Windows the card is shown without it (`win::show_on_top`).
+fn is_as_high_as_its_answers(before: &str, name: &str) {
+    nothing();
+    tell(made_up(before, 900));
+    assert!(is_up());
+    tell(made_up(name, 901));
+    let given = bounds().h;
+    let _ = ElementHandle::find_by_accessible_label(&ui(), "Yes, record this call").next();
+    let needed = ui().get_tall().ceil() as i32;
+    assert_eq!(given, needed, "{name} after {before}");
+    nothing();
+}
+
 /// The card that explains what each answer does.
 fn a_call_to_record(answers: &RefCell<Vec<Said>>) {
     let asks = |name, number| tell(made_up(name, number));
@@ -474,6 +490,15 @@ fn a_call_to_record(answers: &RefCell<Vec<Said>>) {
         Said::Answer { number, pick }
     };
     let button = |text: &str| ElementHandle::find_by_accessible_label(&ui(), text).next();
+
+    for (before, name) in [
+        ("recording-silent", "call-records"),
+        ("call-records", "call-browser"),
+        ("call-browser", "call-alone"),
+        ("call-alone", "recording-second"),
+    ] {
+        is_as_high_as_its_answers(before, name);
+    }
 
     asks("call-records", 40);
     assert!(is_up());
