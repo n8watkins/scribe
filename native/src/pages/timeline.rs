@@ -44,15 +44,16 @@ use chrono::{DateTime, NaiveDate, Utc};
 use scribe_core::{ambient::shown, error::CommandError};
 
 use engine::{
-    ConversationId, Deletion, Dictation, Item, NoteText, PhraseId, SavedAs, Timeline,
+    STILL_OPEN, ConversationId, Deletion, Dictation, Item, NoteText, PhraseId, SavedAs, Timeline,
     TimelineEngine,
 };
 use model::{
-    Choice, Edit, Editing, FOUND, LastMinutes, MenuOf, SHOWN, TimelineModel, conversation_of,
-    deleted_text, error_text, left_out, local, phrase_of,
+    Choice, Edit, Editing, FOUND, LastMinutes, MenuOf, TimelineModel, conversation_of, deleted_text,
+    error_text, left_out, local, phrase_of,
 };
 
 use crate::jobs;
+use crate::mark_window::how_long;
 use crate::pages::history::model::{Tab, Zone};
 use crate::pages::history::outstanding::{Outstanding, Running};
 use crate::pages::history::player::ClipPlayer;
@@ -244,7 +245,11 @@ impl Task {
         page.inner.reading.store(false, Ordering::SeqCst);
         let day = lock(&page.inner.model).day;
         let (now, time) = (self.engine.now(), self.engine.time());
-        let read = match self.engine.read_day(day) {
+        // The calls after the day: a call that is older than its last phrase
+        // would leave that phrase without a side.
+        let read = self.engine.read_day(day);
+        let read = read.and_then(|read| Ok((read, self.engine.calls(day)?)));
+        let (read, calls) = match read {
             Ok(read) => read,
             Err(error) => {
                 log::warn!("Could not read the Timeline ({})", error.code);
@@ -262,6 +267,7 @@ impl Task {
                 && model.now == now
                 && model.open == read.open
                 && model.timeline == read.timeline
+                && model.calls == calls
                 && model.time.timestamp() / 60 == time.timestamp() / 60
         };
         if same {
@@ -271,16 +277,27 @@ impl Task {
             m.known = true;
             m.now = now;
             m.time = time;
-            m.read(read.timeline, read.open);
+            m.read(read.timeline, read.open, calls);
         });
     }
 
     /// Deletes `items` and offers them back.
     fn delete(&self, what: &str, items: &[Item], running: Running) {
-        let answer = self.engine.delete(items);
+        let gone = format!("{what} deleted.");
+        self.deleted(what, &gone, self.engine.delete(items), running);
+    }
+
+    /// Tells what became of a delete, and offers back what is gone.
+    fn deleted(
+        &self,
+        what: &str,
+        gone: &str,
+        answer: Result<Option<Deletion>, CommandError>,
+        running: Running,
+    ) {
         self.read();
         match answer {
-            Ok(Some(deletion)) => self.offer_back(what, deletion, &[], running),
+            Ok(Some(deletion)) => self.offer_back(gone, deletion, &[], running),
             // It was gone already.
             Ok(None) => {}
             Err(error) => {
@@ -295,11 +312,11 @@ impl Task {
 
     /// Those of its dictations that are `in_history` go there too, once it
     /// can't be undone any more.
-    fn offer_back(&self, what: &str, deletion: Deletion, in_history: &[String], running: Running) {
+    fn offer_back(&self, said: &str, deletion: Deletion, in_history: &[String], running: Running) {
         let zone = self.page().map_or(Zone::Local, |page| page.model().zone);
         let gone = deletion.dictations.iter().map(|copy| &copy.history_id);
         let ids: Vec<String> = gone.filter(|id| in_history.contains(id)).cloned().collect();
-        let text = deleted_text(what, &deletion, zone, deletion.dictations.len() - ids.len());
+        let text = deleted_text(said, &deletion, zone, deletion.dictations.len() - ids.len());
         let too = (!ids.is_empty()).then(|| InHistoryToo {
             engine: self.engine.clone(),
             notices: self.notices.clone(),
@@ -577,14 +594,66 @@ impl TimelineController {
         self.control(|engine| engine.resume());
     }
 
-    /// The question's two buttons.
-    pub fn answer(&self, yes: bool) {
-        let Some(asked) = self.model().now.question else {
+    /// The question's answer `at`, as it stands on the page.
+    pub fn answer(&self, at: usize) {
+        let model = self.model();
+        let (Some(question), Some(asked)) = (model.question(), model.now.question) else {
             return;
         };
-        match shown::answer(&asked.about, yes) {
-            Some(answer) => self.control(move |engine| engine.answer(&asked, answer)),
-            None => self.pause(),
+        let Some(choice) = question.answers.get(at) else {
+            return;
+        };
+        let Some(answer) = shown::answer(&asked.about, choice.pick) else {
+            return self.pause();
+        };
+        self.change(|m| {
+            m.error = None;
+            m.not_taken = None;
+        });
+        self.run(On::Controls, move |task| {
+            if let Err(error) = task.engine.answer(&asked, answer) {
+                log::warn!("An answer was not taken ({})", error.code);
+                // It is still asked, and the question itself says so. That the
+                // microphone may be open is news all the same.
+                task.change(|m| m.not_taken = Some(asked));
+                if error.code == STILL_OPEN {
+                    task.failed(&error);
+                }
+            }
+            if let Some(page) = task.page() {
+                page.refresh();
+            }
+        });
+    }
+
+    // ---- the call that is being recorded ----
+
+    /// How long it has been recorded: "12:04". "" while none is.
+    pub fn recorded_for(&self) -> String {
+        let model = lock(&self.inner.model);
+        let Some(recording) = model.recording() else {
+            return String::new();
+        };
+        let now = self.inner.engine.time().timestamp_micros();
+        how_long(recording.since, now).0
+    }
+
+    /// Ends the recording, not the call.
+    pub fn stop_recording(&self) {
+        let recording = self.change(|m| {
+            let recording = m.recording().cloned()?;
+            m.stopping = Some(recording.id);
+            Some(recording)
+        });
+        if let Some(recording) = recording {
+            self.control(move |engine| engine.stop_recording(&recording));
+        }
+    }
+
+    pub fn still_on_the_call(&self) {
+        if let Some(recording) = self.model().recording() {
+            let call = recording.id;
+            self.control(move |engine| engine.still_on_the_call(call));
         }
     }
 
@@ -670,19 +739,9 @@ impl TimelineController {
 
     // ---- the list ----
 
-    /// A conversation's row, or "44 more phrases".
+    /// A conversation's row, "44 more phrases" or "44 phrases before this".
     pub fn toggle_open(&self, row: &str) {
-        let Some(id) = conversation_of(row) else {
-            return;
-        };
-        let more = row.starts_with('m');
-        self.change(|m| {
-            if more {
-                *m.opened.entry(id.0).or_insert(0) += 2 * SHOWN;
-            } else if m.opened.remove(&id.0).is_none() {
-                m.opened.insert(id.0, SHOWN);
-            }
-        });
+        self.change(|m| m.toggle(row));
     }
 
     pub fn tick(&self, row: &str) {
@@ -933,8 +992,18 @@ impl TimelineController {
 
     fn delete_conversation(&self, id: ConversationId) {
         self.stop_sound();
+        let model = self.model();
+        let call = model.call(id).map(|on_day| on_day.call.uuid);
+        let live = model.recording().is_some_and(|one| Some(one.id) == call);
         let running = self.inner.deletes.begin("a delete on the Timeline");
         self.run(On::Entries, move |task| {
+            if let Some(call) = call {
+                let gone = match live {
+                    true => "Recording stopped. Call deleted, both sides.",
+                    false => "Call deleted, both sides.",
+                };
+                return task.deleted("Call", gone, task.engine.delete_call(call), running);
+            }
             match task.engine.conversation_items(id) {
                 Ok(items) => task.delete("Conversation", &items, running),
                 Err(error) => task.failed(&error),
@@ -1130,7 +1199,7 @@ impl TimelineController {
                     task.change(|m| m.last = None);
                     match deletion {
                         Some(deletion) => {
-                            task.offer_back("Last 10 minutes", deletion, &in_history, running);
+                            task.offer_back("Last 10 minutes deleted.", deletion, &in_history, running);
                         }
                         None => task.notices.say(
                             Tone::Info,

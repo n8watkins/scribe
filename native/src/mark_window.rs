@@ -507,7 +507,7 @@ impl Controller {
         let (Some(ui), Some(recording)) = (&self.ui, self.recording()) else {
             return;
         };
-        let (time, next) = how_long(recording.since);
+        let (time, next) = how_long(recording.since, now());
         let room = time.replace(|digit: char| digit.is_ascii_digit(), "0");
         let wider = ui.get_time_room() != room.as_str();
         ui.set_time(time.into());

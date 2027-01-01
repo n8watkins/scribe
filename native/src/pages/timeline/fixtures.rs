@@ -5,26 +5,25 @@
 //! hears is written, one per line, to its journal (`timeline-calls.txt` in
 //! the data folder).
 
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
-use scribe_core::{
-    ambient::shown::{self, Known, shown},
-    error::CommandError,
-};
+use scribe_core::error::CommandError;
 
 use super::engine::{
-    About, Answer, Asked, Away, CannotStart, Conversation, ConversationId, Day, Deletion,
-    DeletionId, Dictation, DictationId, Disclosure, Found, HistoryCopy, Item, Moment, NoteText,
-    Now, Open, Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, Silence, Source,
-    StartState, Status, Stay, Stretch, StretchId, StretchKind, Time, Timeline, TimelineEngine,
-    TitleBy,
+    Answer, Asked, Away, Call, CallEnd, CallGap, CallOnDay, CannotStart, Captures, Conversation,
+    ConversationId, Day, Deletion, DeletionId, Dictation, DictationId, Disclosure, Found,
+    HistoryCopy, Item, Moment, NoteText, Now, Open, Phrase, PhraseId, PhraseState, Reason,
+    Recording, SavedAs, Side, Source, StartState, Status, Stay, Stretch, StretchId, StretchKind,
+    Timeline, TimelineEngine, TitleBy, Uuid,
 };
-use super::model::{clock, hours_west, of_time};
-use crate::pages::history::{model::Zone, player::tone_wav};
+use super::model::hours_west;
+use crate::made_up;
+use crate::pages::history::player::tone_wav;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -43,6 +42,12 @@ pub enum Scene {
     /// The same day with every kind of row there is, and a conversation of
     /// 300 phrases.
     Long,
+    /// A call in Discord that is being recorded, 40 seconds after its start.
+    Call,
+    /// The same call after 12 minutes.
+    CallLater,
+    /// It is over, and one side was not recorded for two minutes.
+    CallOver,
 }
 
 impl Scene {
@@ -52,13 +57,16 @@ impl Scene {
             "quiet" => Scene::Quiet,
             "day" => Scene::Day,
             "long" => Scene::Long,
+            "call" => Scene::Call,
+            "call-later" => Scene::CallLater,
+            "call-over" => Scene::CallOver,
             _ => return None,
         })
     }
 }
 
-/// How listening is doing, by the name a proof gives it: it listens since
-/// 2:50 PM, or does something else since 3:05 PM.
+/// How listening is doing, by the name a proof gives it
+/// ([`made_up::listening`], and the states without an engine).
 pub fn now_named(name: &str) -> Option<Now> {
     let start = match name {
         "starting" => StartState::Opening,
@@ -73,61 +81,13 @@ pub fn now_named(name: &str) -> Option<Now> {
             ..Now::default()
         });
     }
-    let since = time(at(28, 15, 5, 0).to_utc());
-    let (status, about) = match name {
-        "listening" | "behind" => (Status::Listening, None),
-        "paused" => (Status::Paused { until: None }, None),
-        "paused-until" => {
-            let until = time(at(28, 15, 21, 0).to_utc());
-            (Status::Paused { until: Some(until) }, None)
-        }
-        "locked" => (Status::Away(Away::Locked), None),
-        "nobody" => (Status::Away(Away::NobodyAnswered), None),
-        "call-paused" => (Status::Away(Away::Call), None),
-        "call" => {
-            let app = "Discord".into();
-            (Status::Away(Away::Call), Some(About::Call { app }))
-        }
-        "guest" => (Status::Away(Away::Guest), Some(About::Guest)),
-        // Its question was put away.
-        "guest-later" => (Status::Away(Away::Guest), None),
-        "still-here" => (
-            Status::Listening,
-            Some(About::StillThere { by_voice: true }),
-        ),
-        "no-microphone" => (
-            Status::Problem(Problem::NotHearing(Silence::NoMicrophone)),
-            None,
-        ),
-        // It hung while a guest check waited.
-        "stuck" => (Status::Problem(Problem::Stuck), Some(About::Guest)),
-        "off" => (Status::Off, None),
-        _ => return None,
-    };
-    let known = Known {
-        status,
-        asked: about.as_ref().map(|about| shown::Asked {
-            number: 1,
-            about,
-            since,
-        }),
-        apps: match status {
-            Status::Away(Away::Call) => &["Discord".into()],
-            _ => &[],
-        },
-        since: Some(match status {
-            Status::Listening => time(at(28, 14, 50, 0).to_utc()),
-            _ => since,
-        }),
-        asks_when_away: false,
-        just_over: None,
-    };
-    let zone = Zone::Fixed(hours_west(8));
+    let made_up = made_up::listening(name)?;
+    let since = made_up.since;
     Some(Now {
         start,
-        status: Some(status),
-        shown: Some(shown(&known, |at| clock(of_time(at, zone)))),
-        question: about.map(|about| Asked { about, since }),
+        status: Some(made_up.status),
+        shown: Some(made_up.shown),
+        question: made_up.about.map(|about| Asked { about, since }),
         behind: if name == "behind" { 4 } else { 0 },
         key: KEY.into(),
     })
@@ -147,10 +107,6 @@ pub fn at(day: u32, hour: u32, minute: u32, second: u32) -> Moment {
         .with_ymd_and_hms(2026, 12, day, hour, minute, second)
         .single()
         .expect("a time")
-}
-
-fn time(at: DateTime<Utc>) -> Time {
-    Time(at.timestamp_micros())
 }
 
 /// Something said at `from`, for `seconds`.
@@ -425,6 +381,118 @@ fn the_long_day() -> Timeline {
     day
 }
 
+const CALL: [(Side, u32, &str); 4] = [
+    (Side::Them, 8, "Hey, how did the move go?"),
+    (
+        Side::Me,
+        11,
+        "Good. Only one lamp broke, and the couch just fit through the door.",
+    ),
+    (
+        Side::Them,
+        19,
+        "Do you want help with the shelves on Saturday?",
+    ),
+    (Side::Me, 24, "Yes please. I'll make lunch."),
+];
+
+/// The recorded call's conversation.
+pub const CALL_ID: i64 = 6;
+
+/// A day whose evening has a recorded call, and the moment of `scene`.
+fn the_call(scene: Scene) -> (Timeline, CallOnDay, DateTime<Utc>) {
+    let mut day = Timeline::default();
+    talk(
+        &mut day,
+        5,
+        at(28, 18, 48, 0),
+        at(28, 19, 15, 0),
+        None,
+        &[
+            "The soup needs something sour",
+            "Lemon, or a little vinegar.",
+        ],
+    );
+    let mut sides = HashMap::new();
+    let mut say = |from: Moment, side: Side, text: &str| {
+        let id = CALL_ID * 1000 + sides.len() as i64;
+        sides.insert(id, side);
+        let mut said = phrase(id, CALL_ID, from, 3, text);
+        said.source = Source::Call;
+        day.phrases.push(said);
+    };
+    // One after the other from `from`, 11 seconds apart.
+    let more = |say: &mut dyn FnMut(Moment, Side, &str), from: Moment, count: usize| {
+        for n in 0..count {
+            let side = [Side::Them, Side::Me][n % 2];
+            let from = from + TimeDelta::seconds(11 * n as i64);
+            say(from, side, SMALL_TALK[n % SMALL_TALK.len()]);
+        }
+    };
+    for (side, second, text) in CALL {
+        say(at(28, 19, 32, second), side, text);
+    }
+    let (now, ended) = match scene {
+        Scene::CallOver => {
+            more(&mut say, at(28, 19, 32, 34), 90);
+            let drill = "The drill is still in a box somewhere.";
+            say(at(28, 19, 50, 58), Side::Me, drill);
+            let mine = "I can bring mine. Hello? I can't hear you.";
+            say(at(28, 19, 51, 40), Side::Them, mine);
+            let sorry = "Sorry, the cable came loose.";
+            say(at(28, 19, 53, 6), Side::Me, sorry);
+            more(&mut say, at(28, 19, 53, 20), 103);
+            (at(28, 20, 20, 0), Some(at(28, 20, 14, 0)))
+        }
+        Scene::CallLater => {
+            more(&mut say, at(28, 19, 32, 34), 61);
+            (made_up::during_the_call().with_timezone(&hours_west(8)), None)
+        }
+        _ => (at(28, 19, 32, 40), None),
+    };
+    let last = day.phrases.last().expect("somebody spoke").ended_at;
+    let from = day.phrases[2].started_at;
+    day.conversations.push(conversation(CALL_ID, from, last, None));
+    // All-day listening was away for it a little longer than it was recorded.
+    day.stretches.push(gap(
+        60,
+        Reason::Call,
+        at(28, 19, 31, 50),
+        ended.map(|at| at + TimeDelta::seconds(10)),
+    ));
+    let call = CallOnDay {
+        call: recorded_call(at(28, 19, 32, 0), ended),
+        sides,
+        gaps: match scene {
+            Scene::CallOver => vec![CallGap {
+                side: Side::Me,
+                gap: gap(
+                    61,
+                    Reason::Unplugged,
+                    at(28, 19, 51, 2),
+                    Some(at(28, 19, 53, 0)),
+                ),
+            }],
+            _ => Vec::new(),
+        },
+    };
+    (day, call, now.to_utc())
+}
+
+fn recorded_call(from: Moment, ended: Option<Moment>) -> Call {
+    Call {
+        uuid: made_up::CALL,
+        app_key: "discord.exe".into(),
+        app_name: "Discord".into(),
+        agreed_at: from,
+        started_at: from,
+        ended_at: ended,
+        ended_by: ended.map(|_| CallEnd::Stopped),
+        captures: Some(Captures::App),
+        conversation: Some(ConversationId(CALL_ID)),
+    }
+}
+
 /// Holds callers until it is opened (an engine call that takes long).
 #[derive(Default)]
 struct Gate {
@@ -454,12 +522,24 @@ struct State {
     now: Now,
     open: Option<Open>,
     timeline: Timeline,
+    calls: Vec<CallOnDay>,
     /// What each delete took.
-    deleted: Vec<(DeletionId, Timeline)>,
+    deleted: Vec<(DeletionId, Timeline, Vec<CallOnDay>)>,
     /// The deletes that can't be undone any more.
     too_late: bool,
     /// Part of what is deleted next was sent to this assistant.
     sent_to: Option<String>,
+}
+
+impl State {
+    /// "Me: " and "Them: " before what was said on a recorded call.
+    fn with_side(&self, phrase: &Phrase, text: &str) -> String {
+        let side = self.calls.iter().find_map(|one| one.sides.get(&phrase.id.0));
+        match side {
+            Some(side) => format!("{}: {text}", side.label()),
+            None => text.into(),
+        }
+    }
 }
 
 pub struct FixtureTimeline {
@@ -490,6 +570,7 @@ impl FixtureTimeline {
                 now: Now::default(),
                 open: None,
                 timeline: Timeline::default(),
+                calls: Vec::new(),
                 deleted: Vec::new(),
                 too_late: false,
                 sent_to: None,
@@ -508,21 +589,28 @@ impl FixtureTimeline {
     }
 
     pub fn set_scene(&self, scene: Scene) {
-        let mut state = lock(&self.state);
-        state.timeline = match scene {
-            Scene::Off | Scene::Quiet => Timeline::default(),
-            Scene::Day => the_day(),
-            Scene::Long => the_long_day(),
+        let (timeline, calls, time) = match scene {
+            Scene::Off | Scene::Quiet => (Timeline::default(), Vec::new(), now()),
+            Scene::Day => (the_day(), Vec::new(), now()),
+            Scene::Long => (the_long_day(), Vec::new(), now()),
+            Scene::Call | Scene::CallLater | Scene::CallOver => {
+                let (timeline, call, time) = the_call(scene);
+                (timeline, vec![call], time)
+            }
         };
-        state.now = match scene {
+        {
+            let mut state = lock(&self.state);
+            (state.timeline, state.calls, state.time) = (timeline, calls, time);
+        }
+        self.set_now(match scene {
             Scene::Off => Now::default(),
+            Scene::Call | Scene::CallLater => now_named("recording").expect("a state"),
             _ => now_named("listening").expect("a state"),
-        };
-        state.open = None;
-        state.time = now();
+        });
     }
 
-    /// How listening is doing from now on; it doesn't listen since 3:05 PM.
+    /// How listening is doing from now on; it doesn't listen since 3:05 PM, or
+    /// since the yes to a call that is recorded.
     pub fn set_now(&self, now: Now) {
         let mut state = lock(&self.state);
         let reason = match now.status {
@@ -534,9 +622,11 @@ impl FixtureTimeline {
             Some(Status::Problem(_)) => Some(Reason::Unplugged),
             _ => None,
         };
+        let recording = now.shown.as_ref().and_then(|shown| shown.recording.as_ref());
+        let recorded = recording.and_then(|call| DateTime::from_timestamp_micros(call.since));
         state.open = reason.map(|reason| Open {
             reason,
-            since: at(28, 15, 5, 0).to_utc(),
+            since: recorded.unwrap_or(at(28, 15, 5, 0).to_utc()),
         });
         state.now = now;
     }
@@ -573,11 +663,61 @@ impl FixtureTimeline {
         lock(&self.state).time += TimeDelta::seconds(seconds);
     }
 
-    /// Somebody says something now, in the last conversation.
+    /// What is known of the recorded call from now on.
+    pub fn change_call(&self, change: impl FnOnce(&mut CallOnDay)) {
+        if let Some(call) = lock(&self.state).calls.first_mut() {
+            change(call);
+        }
+    }
+
+    /// The call is being recorded from now on.
+    fn record_call(&self) {
+        let time = lock(&self.state).time;
+        let mut now = now_named("recording").expect("a state");
+        let shown = now.shown.as_mut();
+        if let Some(recording) = shown.and_then(|shown| shown.recording.as_mut()) {
+            recording.since = time.timestamp_micros();
+        }
+        self.set_now(now);
+        let call = Call {
+            conversation: None,
+            ..recorded_call(time.with_timezone(&hours_west(8)), None)
+        };
+        lock(&self.state).calls = vec![CallOnDay {
+            call,
+            sides: HashMap::new(),
+            gaps: Vec::new(),
+        }];
+    }
+
+    /// Its recording ends, if it goes on.
+    fn end_call(&self) {
+        let mut state = lock(&self.state);
+        let time = state.time.with_timezone(&hours_west(8));
+        for CallOnDay { call, .. } in &mut state.calls {
+            if call.ended_at.is_none() {
+                (call.ended_at, call.ended_by) = (Some(time), Some(CallEnd::Stopped));
+            }
+        }
+    }
+
+    /// Somebody says something now, in the last conversation or on the call
+    /// that is being recorded: there the two sides take turns.
     pub fn say(&self, text: &str) {
         let mut state = lock(&self.state);
         let id = 100_000 + state.timeline.phrases.len() as i64;
         let from = state.time.with_timezone(&hours_west(8)) - TimeDelta::seconds(3);
+        let state = &mut *state;
+        let mut calls = state.calls.iter_mut();
+        if let Some(on_day) = calls.find(|one| one.call.ended_at.is_none()) {
+            let side = [Side::Them, Side::Me][on_day.sides.len() % 2];
+            on_day.sides.insert(id, side);
+            if on_day.call.conversation.is_none() {
+                on_day.call.conversation = Some(ConversationId(CALL_ID));
+                let begins = conversation(CALL_ID, from, from, None);
+                state.timeline.conversations.push(begins);
+            }
+        }
         let conversation = state.timeline.conversations.last_mut().map(|conversation| {
             conversation.ended_at = from + TimeDelta::seconds(3);
             conversation.id.0
@@ -665,6 +805,15 @@ impl FixtureTimeline {
         (taken.dictations, state.timeline.dictations) = all
             .into_iter()
             .partition(|d| gone(Item::Dictation(d.id), d.ended_at));
+        // A call that is over goes with its last phrase.
+        let left = state.timeline.phrases.iter();
+        let left: HashSet<i64> = left.filter_map(|p| Some(p.conversation?.0)).collect();
+        let all = std::mem::take(&mut state.calls);
+        let (calls, left) = all.into_iter().partition(|one| {
+            let id = one.call.conversation;
+            one.call.ended_at.is_some() && !id.is_some_and(|id| left.contains(&id.0))
+        });
+        state.calls = left;
         let id = DeletionId(state.deleted.len() as i64 + 1);
         let sent = state.sent_to.take().map(|recipient| Disclosure {
             at: at(28, 14, 2, 0).to_utc(),
@@ -688,7 +837,7 @@ impl FixtureTimeline {
             notes: Vec::new(),
             sent: sent.into_iter().collect(),
         };
-        state.deleted.push((id, taken));
+        state.deleted.push((id, taken, calls));
         deletion
     }
 }
@@ -741,6 +890,16 @@ impl TimelineEngine for FixtureTimeline {
         })
     }
 
+    fn calls(&self, day: NaiveDate) -> Result<Vec<CallOnDay>, CommandError> {
+        let state = lock(&self.state);
+        let on = |call: &Call| {
+            let ended = call.ended_at.map(|at| at.date_naive());
+            call.started_at.date_naive() <= day && ended.is_none_or(|ended| ended >= day)
+        };
+        let calls = state.calls.iter().filter(|one| on(&one.call));
+        Ok(calls.cloned().collect())
+    }
+
     fn search(&self, words: &str, limit: usize) -> Result<Vec<Found>, CommandError> {
         let state = lock(&self.state);
         let words = words.to_lowercase();
@@ -751,7 +910,7 @@ impl TimelineEngine for FixtureTimeline {
                 item: Item::Phrase(phrase.id),
                 conversation: phrase.conversation,
                 started_at: phrase.started_at,
-                text: text.clone(),
+                text: state.with_side(phrase, text),
                 private: phrase.private,
             })
         });
@@ -802,7 +961,11 @@ impl TimelineEngine for FixtureTimeline {
             Answer::KeepListening => self.listen("answer keep-listening", "listening"),
             Answer::StayPaused => self.listen("answer stay-paused", "paused"),
             Answer::PauseForThisCall => self.listen("answer pause-for-this-call", "call-paused"),
-            Answer::RecordThisCall => self.record("answer record-this-call".into()),
+            Answer::RecordThisCall => {
+                self.record("answer record-this-call".into())?;
+                self.record_call();
+                Ok(())
+            }
             Answer::StillHere => self.listen("answer still-here", "listening"),
             Answer::Stay(stay) => self.stay(stay),
         }
@@ -815,6 +978,38 @@ impl TimelineEngine for FixtureTimeline {
             Stay::UntilLocked => "stay until-locked",
         };
         self.record(call.into())
+    }
+
+    fn stop_recording(&self, recording: &Recording) -> Result<(), CommandError> {
+        self.listen(&format!("stop-recording {}", recording.app), "listening")?;
+        self.end_call();
+        Ok(())
+    }
+
+    fn still_on_the_call(&self, _call: Uuid) -> Result<(), CommandError> {
+        self.listen("still-on-the-call", "recording")
+    }
+
+    fn delete_call(&self, call: Uuid) -> Result<Option<Deletion>, CommandError> {
+        self.record("delete-call".into())?;
+        let conversation = {
+            let state = lock(&self.state);
+            let found = state.calls.iter().find(|one| one.call.uuid == call);
+            let Some(found) = found else {
+                return Ok(None);
+            };
+            found.call.conversation
+        };
+        let recorded = self.now().shown.is_some_and(|shown| shown.recording.is_some());
+        if recorded {
+            self.set_now(now_named("listening").expect("a state"));
+            self.end_call();
+        }
+        let items = match conversation {
+            Some(id) => self.conversation_items(id)?,
+            None => Vec::new(),
+        };
+        Ok(Some(self.take(|item, _| items.contains(&item))))
     }
 
     fn delete(&self, items: &[Item]) -> Result<Option<Deletion>, CommandError> {
@@ -837,10 +1032,11 @@ impl TimelineEngine for FixtureTimeline {
         if state.too_late {
             return Ok(false);
         }
-        let Some(at) = state.deleted.iter().position(|(id, _)| *id == deletion) else {
+        let Some(at) = state.deleted.iter().position(|(id, ..)| *id == deletion) else {
             return Ok(false);
         };
-        let (_, back) = state.deleted[at].clone();
+        let (_, back, calls) = state.deleted[at].clone();
+        state.calls.extend(calls);
         state.timeline.phrases.extend(back.phrases);
         state.timeline.dictations.extend(back.dictations);
         state.timeline.phrases.sort_by_key(|p| p.started_at);
@@ -965,7 +1161,7 @@ impl TimelineEngine for FixtureTimeline {
                     if !note.text.is_empty() {
                         note.text.push('\n');
                     }
-                    note.text.push_str(text);
+                    note.text.push_str(&state.with_side(phrase, text));
                     note.started_at.get_or_insert(phrase.started_at);
                     note.items.push(Item::Phrase(phrase.id));
                 }

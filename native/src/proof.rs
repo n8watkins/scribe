@@ -33,7 +33,10 @@ pub const DPI_REQUEST_FILE: &str = "proof-dpi.txt";
 /// alone (`e2e-audio`): on CI nothing listens all day. `Some(None)` is not
 /// set up. `ask-guest`, `ask-call` and `ask-still-here` are Scribe's questions,
 /// each time a new one, in the words the Timeline has for them. `touched` is
-/// listening after a touch of the PC answered the last one.
+/// listening after a touch of the PC answered the last one. `recording` and
+/// the other names that begin with it are a call that has been recorded for
+/// twelve minutes ([`crate::made_up::listening`]), and so are `ask-call-records`,
+/// `ask-call-browser` and `ask-call-alone` for the question before it.
 #[cfg(feature = "e2e-audio")]
 pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient::shown::Shown>> {
     use scribe_core::ambient::shown::{Main, Mark, Shown};
@@ -43,8 +46,18 @@ pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient:
         .find_map(|arg| arg.strip_prefix("--show-listening="))?;
     static NUMBER: AtomicU64 = AtomicU64::new(1);
     if let Some(about) = word.strip_prefix("ask-") {
-        let mut shown = crate::pages::timeline::fixtures::now_named(about)?.shown?;
+        let mut shown = crate::made_up::listening(about)?.shown;
         shown.question.as_mut()?.number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        return Some(Some(shown));
+    }
+    if word.starts_with("recording") {
+        let mut shown = crate::made_up::listening(word)?.shown;
+        if let Some(question) = &mut shown.question {
+            question.number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        }
+        // The clock on the mark is the PC's.
+        let twelve_minutes = chrono::TimeDelta::seconds(12 * 60 + 4);
+        shown.recording.as_mut()?.since = (chrono::Utc::now() - twelve_minutes).timestamp_micros();
         return Some(Some(shown));
     }
     let (mark, text, main) = match word {
@@ -74,6 +87,7 @@ pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient:
         hears: mark == Mark::Listening,
         asks_when_away: true,
         question: None,
+        recording: None,
         just_over: (word == "touched").then(|| NUMBER.load(Ordering::Relaxed) - 1),
     }))
 }

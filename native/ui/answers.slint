@@ -28,7 +28,9 @@ export component ExplainedAnswer {
     property <length> start: root.side + 10px + 11px;
     property <length> room: root.width - root.start - root.side;
 
-    height: 2 * (7px + Theme.hairline) + title.height + does.height + (root.answer.also == "" ? 0px : also.height);
+    // Side by side, they are all as high as the highest.
+    min-height: 2 * (7px + Theme.hairline) + title.height + does.height + (root.answer.also == "" ? 0px : also.height);
+    preferred-height: self.min-height;
     accessible-role: button;
     accessible-label: root.answer.text;
     accessible-description: root.answer.also == "" ? root.answer.does : root.answer.does + ". " + root.answer.also;

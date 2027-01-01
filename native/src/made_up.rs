@@ -12,8 +12,11 @@ use scribe_core::ambient::{
     shown::{self, Asked, Call, Known, Shown, User, shown},
 };
 
-use crate::pages::timeline::model::{clock, hours_west, of_time};
 use crate::pages::history::model::Zone;
+use crate::pages::timeline::model::{clock, hours_west, of_time};
+
+/// The recorded call.
+pub const CALL: Uuid = Uuid::from_u128(0x0ca11);
 
 /// How listening is doing.
 pub struct State {
@@ -49,7 +52,7 @@ pub fn during_the_call() -> DateTime<Utc> {
 /// The recorded call, in the state of this name.
 fn recorded(name: &str) -> Option<RecordedCall> {
     let mut call = RecordedCall {
-        id: Uuid::from_u128(0x0ca11),
+        id: CALL,
         app: "Discord".into(),
         since: recorded_since(),
         captures: Some(Captures::App),

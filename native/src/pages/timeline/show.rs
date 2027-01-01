@@ -12,12 +12,14 @@ use super::model::{
     Editing, Kind, Main, Mark, MenuItem, MenuOf, Row, Tag, TimelineModel, clock_short,
     conversation_of, day_text, local,
 };
-use super::{LOOK_AGAIN, TimelineController};
+use super::{LOOK_AGAIN, TimelineController, engine::Side};
+use crate::question_window::card_answer;
 use crate::pages::history::model::Tab;
+use scribe_core::ambient::shown::Concern;
 use crate::pages::history::show::{date, day};
 use crate::ui::{
-    ScribeWindow, TimelineData, TimelineKind, TimelineMain, TimelineMark, TimelineMenuItem,
-    TimelineRow, TimelineSaid, TimelineTag,
+    CardAnswer, ScribeWindow, TimelineData, TimelineKind, TimelineMain, TimelineMark,
+    TimelineMenuItem, TimelineRow, TimelineSaid, TimelineSide, TimelineTag, TimelineWarning,
 };
 
 /// How long a list takes to have its new rows, before one of them can be
@@ -32,6 +34,7 @@ fn mark(mark: Mark) -> TimelineMark {
         Mark::Away => TimelineMark::Away,
         Mark::Answer => TimelineMark::Answer,
         Mark::Problem => TimelineMark::Problem,
+        Mark::Recording => TimelineMark::Recording,
     }
 }
 
@@ -45,6 +48,8 @@ fn row(row: Row) -> TimelineRow {
             Kind::Dictation => TimelineKind::Dictation,
             Kind::Gap => TimelineKind::Gap,
             Kind::Found => TimelineKind::Found,
+            Kind::Missing => TimelineKind::Missing,
+            Kind::End => TimelineKind::End,
         },
         inside: row.inside,
         last: row.last,
@@ -63,6 +68,13 @@ fn row(row: Row) -> TimelineRow {
         has_sound: row.has_sound,
         playing: row.playing,
         can_edit: row.can_edit,
+        side: match row.side {
+            None => TimelineSide::None,
+            Some(Side::Me) => TimelineSide::Me,
+            Some(Side::Them) => TimelineSide::Them,
+        },
+        call: row.call,
+        live: row.live,
     }
 }
 
@@ -145,6 +157,7 @@ pub fn show(ui: &ScribeWindow, model: &TimelineModel) {
         Main::TurnOn => TimelineMain::TurnOn,
         Main::SetUp => TimelineMain::SetUp,
         Main::TryAgain => TimelineMain::TryAgain,
+        Main::StopRecording => TimelineMain::StopRecording,
     });
     data.set_behind(model.behind_text().into());
     data.set_key(model.key_text().into());
@@ -152,9 +165,16 @@ pub fn show(ui: &ScribeWindow, model: &TimelineModel) {
     let question = model.question();
     let question = question.as_ref();
     data.set_question_words(text(question.map(|question| question.words.as_str())));
-    data.set_question_no(text(question.map(|question| question.no)));
-    data.set_question_yes(text(question.map(|question| question.yes)));
+    let choices = question.map_or(&[][..], |question| &question.answers);
+    let answers: Vec<CardAnswer> = choices.iter().map(card_answer).collect();
+    data.set_question_explained(choices.iter().any(|choice| !choice.does.is_empty()));
+    if let Some(answers) = anew(&data.get_question_answers(), answers) {
+        data.set_question_answers(answers);
+    }
+    data.set_question_tip(text(question.map(|question| question.tip)));
+    data.set_question_failed(model.answer_failed().into());
     data.set_question(text(question.map(|question| question.title.as_str())));
+    show_recording(&data, model);
 
     data.set_day_text(day_text(model.day, model.today()).into());
     let shown = day(Some(model.day));
@@ -206,6 +226,32 @@ pub fn show(ui: &ScribeWindow, model: &TimelineModel) {
     show_last(&data, model);
 }
 
+/// What is being saved of the call that is recorded, and what the user should
+/// know about it.
+fn show_recording(data: &TimelineData<'_>, model: &TimelineModel) {
+    let recording = model.recording();
+    data.set_recording_saves(text(recording.map(|recording| recording.saves.as_str())));
+    data.set_recording_stops(
+        recording.is_some_and(|recording| model.stopping == Some(recording.id)),
+    );
+    let warnings = recording.map_or(&[][..], |recording| &recording.warnings);
+    let warnings = warnings
+        .iter()
+        .map(|warning| TimelineWarning {
+            title: warning.title.as_str().into(),
+            words: warning.words.as_str().into(),
+            // The other ones only put the card on the screen away.
+            button: match warning.about {
+                Concern::StillOn => warning.button.into(),
+                _ => SharedString::new(),
+            },
+        })
+        .collect();
+    if let Some(warnings) = anew(&data.get_recording_warnings(), warnings) {
+        data.set_recording_warnings(warnings);
+    }
+}
+
 /// "Delete the last 10 minutes?"
 fn show_last(data: &TimelineData<'_>, model: &TimelineModel) {
     let last = model.last.as_ref();
@@ -248,6 +294,8 @@ pub fn clear(ui: &ScribeWindow) {
 /// view once it is there.
 pub fn show_page(ui: &ScribeWindow, controller: &TimelineController) {
     show(ui, &controller.model());
+    ui.global::<TimelineData>()
+        .set_recording_time(controller.recorded_for().into());
     let Some(row) = controller.take_reveal() else {
         return;
     };
@@ -263,7 +311,8 @@ pub fn show_page(ui: &ScribeWindow, controller: &TimelineController) {
 /// A proof run's request for the page (`timeline <request>` in the window's
 /// request file), on its fixture engine:
 ///
-/// - `scene off|quiet|day|long`: what is on the Timeline;
+/// - `scene off|quiet|day|long|call|call-later|call-over`: what is on the
+///   Timeline;
 /// - `now <state>`: how listening is doing ([`now_named`]);
 /// - `asks-when-away on|off`: whether Scribe asks "Are you still here?";
 /// - `say <words>`: somebody says something now;
@@ -312,7 +361,7 @@ pub fn bind(
     let data = ui.global::<TimelineData>();
     data.set_rows(ModelRc::new(VecModel::default()));
     data.set_reveal("".into());
-    show(ui, &controller.model());
+    show_page(ui, controller);
     let weak_ui = ui.as_weak();
     let weak = controller.downgrade();
     controller.on_change(move || {
@@ -336,6 +385,16 @@ pub fn bind(
     data.on_pause(act(TimelineController::pause));
     data.on_resume(act(TimelineController::resume));
     data.on_set_up(set_up);
+    data.on_stop_recording(act(TimelineController::stop_recording));
+    data.on_still_on_the_call(act(TimelineController::still_on_the_call));
+    // The page's own timer, which is there only while a call is recorded.
+    let (weak, weak_ui) = (controller.downgrade(), ui.as_weak());
+    data.on_count(move || {
+        if let (Some(controller), Some(ui)) = (weak.upgrade(), weak_ui.upgrade()) {
+            ui.global::<TimelineData>()
+                .set_recording_time(controller.recorded_for().into());
+        }
+    });
     data.on_pause_menu(act(|page| page.open_menu(MenuOf::Pause)));
     data.on_ticked_menu(act(|page| page.open_menu(MenuOf::Ticked)));
     data.on_close_menu(act(TimelineController::close_menu));
@@ -383,7 +442,6 @@ pub fn bind(
             }
         }
     };
-    data.on_answer(on(TimelineController::answer));
     data.on_show_said(on(TimelineController::show_what_was_heard));
     data.on_also_in_history(on(TimelineController::also_in_history));
 
@@ -391,6 +449,12 @@ pub fn bind(
     data.on_go_to(move |chosen| {
         if let (Some(controller), Some(day)) = (weak.upgrade(), date(&chosen)) {
             controller.go_to(day);
+        }
+    });
+    let weak = controller.downgrade();
+    data.on_answer(move |index| {
+        if let (Some(controller), Ok(index)) = (weak.upgrade(), usize::try_from(index)) {
+            controller.answer(index);
         }
     });
     let weak = controller.downgrade();

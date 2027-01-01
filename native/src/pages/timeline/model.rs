@@ -12,7 +12,7 @@ pub use scribe_core::ambient::shown::{Mark, Recording};
 use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
-    About, Call, CallEnd, CallOnDay, Captures, Conversation, ConversationId, Deletion, Dictation,
+    About, Asked, Call, CallEnd, CallOnDay, Captures, Conversation, ConversationId, Deletion, Dictation,
     Found, Item, Moment, Now, Open, Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, Side,
     StartState, Status, Stay, Stretch, StretchKind, Time, Timeline, Uuid,
 };
@@ -722,6 +722,8 @@ pub struct TimelineModel {
     pub calls: Vec<CallOnDay>,
     /// The recording was told to stop.
     pub stopping: Option<Uuid>,
+    /// The question whose last answer could not be taken.
+    pub not_taken: Option<Asked>,
     pub query: String,
     /// What the search found; `None` while there is none.
     pub found: Option<Vec<Found>>,
@@ -809,6 +811,7 @@ impl TimelineModel {
             open: None,
             calls: Vec::new(),
             stopping: None,
+            not_taken: None,
             query: String::new(),
             found: None,
             opened: HashMap::new(),
@@ -1050,6 +1053,14 @@ impl TimelineModel {
             mark: shown.mark,
             text: shown.text.clone(),
             main,
+        }
+    }
+
+    /// Why the question is still there, or "".
+    pub fn answer_failed(&self) -> &'static str {
+        match self.question() {
+            Some(question) if self.not_taken == self.now.question => question.failed,
+            _ => "",
         }
     }
 

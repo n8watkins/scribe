@@ -735,6 +735,7 @@ mod tests {
                         app: "Discord".into(),
                         since: 7,
                         hears: true,
+                        waits: false,
                         saves: "Saving your microphone.".into(),
                         warnings: vec![Warning {
                             about: Concern::NoSound,

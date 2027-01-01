@@ -360,7 +360,9 @@ impl ListeningModel {
             Mark::None | Mark::Listening | Mark::Answer => false,
             // Paused by the user it is off, which the switch says.
             Mark::Paused => self.on(),
-            Mark::Away | Mark::Problem => true,
+            // It doesn't listen to the room during a recorded call, and the red
+            // mark says what it does.
+            Mark::Away | Mark::Problem | Mark::Recording => true,
         }
     }
 

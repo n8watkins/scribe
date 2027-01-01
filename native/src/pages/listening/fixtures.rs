@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use scribe_core::{
     ambient::{
         pages::{About, audio::Time},
-        shown::{Asked, Known, shown},
+        shown::{Asked, Known, User, shown},
     },
     error::CommandError,
 };
@@ -328,9 +328,15 @@ impl ListeningEngine for FixtureListening {
                     since: Time(0),
                 }),
                 just_over: None,
-                apps: &["Discord".to_string()],
+                apps: &[User {
+                    name: "Discord".into(),
+                    is_browser: false,
+                    is_known: true,
+                }],
                 since: None,
                 asks_when_away: state.settings.asks_when_away,
+                records_calls: false,
+                recording: None,
             };
             shown(&known, |_| "3:30 PM".into())
         });

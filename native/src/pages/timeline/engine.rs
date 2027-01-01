@@ -19,10 +19,11 @@ pub use scribe_core::ambient::pages::store::{
 };
 pub use scribe_core::ambient::pages::{About, Answer, Away, Day, Open, Problem, Status, Stay};
 pub use scribe_core::ambient::{StartState, shown::CannotStart};
+pub use scribe_core::ambient::shown::Recording;
 use scribe_core::{
     ambient::{
         pages::{self, Error, Running, Turned, audio::Sound, store},
-        shown::{Recording, Shown},
+        shown::Shown,
     },
     core::Core,
     data_hygiene::{self, effective_data_dir},
@@ -127,6 +128,9 @@ pub trait TimelineEngine: Send + Sync + 'static {
     fn dictation_clip(&self, dictation: &Dictation) -> Result<Vec<u8>, CommandError>;
 }
 
+/// The code of the error that says that the microphone may still be open.
+pub const STILL_OPEN: &str = "timeline_still_open";
+
 pub struct CoreTimeline(pub Core);
 
 pub(crate) fn failed(error: Error) -> CommandError {
@@ -147,7 +151,7 @@ pub(crate) fn failed(error: Error) -> CommandError {
             "Listening can't be started right now. Try again.",
         ),
         Error::StillOpen => (
-            "timeline_still_open",
+            STILL_OPEN,
             "Your microphone may still be on. Restart Scribe to be sure it's off.",
         ),
     };

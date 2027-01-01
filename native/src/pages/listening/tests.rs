@@ -293,6 +293,7 @@ fn being_asked_whether_anybody_is_there_is_no_note() {
             asks_when_away: true,
             just_over: None,
             question: None,
+            recording: None,
         }),
     });
     assert_eq!(model.note(), "");
