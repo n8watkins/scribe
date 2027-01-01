@@ -1047,6 +1047,7 @@ impl Work {
             set_up: Arc::clone(&self.set_up),
             asks_about_calls: Arc::clone(&self.asks_about_calls),
             microphone: Arc::clone(&self.devices.microphone),
+            call_sound: self.devices.call_sound.clone(),
             voice_detector,
             look: self.look.clone(),
             pc: Arc::clone(&self.devices.pc),

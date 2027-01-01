@@ -298,8 +298,8 @@ fn listening_that_could_not_start_says_why_and_offers_to_try_again() {
             (header.mark, header.text.as_str(), header.main),
             (Mark::Problem, why, Main::TryAgain)
         );
-        let empty = model.empty_text().unwrap();
-        assert!(empty.contains("still on this PC") && empty.contains(help));
+        assert!(model.empty_text().unwrap().contains("still on this PC"));
+        assert!(model.empty_help().unwrap().contains(help));
         // Close is the only button, and the words don't say it is empty.
         assert!(model.no_delete() && !model.nothing_to_delete());
         assert!(model.last_text().starts_with("Listening couldn't start"));
@@ -308,6 +308,7 @@ fn listening_that_could_not_start_says_why_and_offers_to_try_again() {
         open.page.resume();
         open.page.wait_idle();
         assert_eq!(open.page.model().header().main, Main::Pause);
+        assert_eq!(open.page.model().empty_help(), None);
         assert_eq!(open.engine.calls().last().unwrap(), "resume");
     }
 }

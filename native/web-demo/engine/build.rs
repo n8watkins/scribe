@@ -60,6 +60,20 @@ const PICKS: &[(&str, &str, &[&str])] = &[
         "ambient/shown.rs",
         &["Mark", "Main", "Shown", "Asking", "Question"],
     ),
+    // What it asks about calls, and the one it records.
+    (
+        "on_calls",
+        "ambient/on_calls.rs",
+        &[
+            "Calls",
+            "CallQuestion",
+            "CallAnswer",
+            "Choice",
+            "Recording",
+            "Notice",
+            "NoticeKind",
+        ],
+    ),
     (
         "hotkeys",
         "hotkeys.rs",
