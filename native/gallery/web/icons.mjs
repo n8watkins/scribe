@@ -47,6 +47,8 @@ const NAMES = [
   "chart-no-axes-gantt", "pencil", "ellipsis", "chevron-left", "chevron-right",
   // Listening.
   "ear",
+  // Recorded calls.
+  "headphones",
 ];
 
 mkdirSync(out, { recursive: true });
