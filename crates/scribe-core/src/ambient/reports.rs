@@ -77,6 +77,8 @@ pub struct Reports(Mutex<Book>);
 struct Book {
     /// `None` while nobody listens.
     out: Option<Sender<Report>>,
+    /// Counts who listened.
+    connection: u64,
     recordings: VecDeque<Recording>,
 }
 
@@ -89,14 +91,25 @@ struct Recording {
 }
 
 impl Reports {
-    /// From now on every recording is reported here.
-    pub(crate) fn connect(&self) -> Receiver<Report> {
+    /// From now on every recording is reported here. The number is for
+    /// [`Self::disconnect_from`].
+    pub(crate) fn connect(&self) -> (u64, Receiver<Report>) {
         let (out, reports) = unbounded();
-        *self.book() = Book {
+        let mut book = self.book();
+        *book = Book {
             out: Some(out),
+            connection: book.connection + 1,
             recordings: VecDeque::new(),
         };
-        reports
+        (book.connection, reports)
+    }
+
+    /// Ends that one, and leaves another that took its place alone.
+    pub(crate) fn disconnect_from(&self, connection: u64) {
+        let mut book = self.book();
+        if book.connection == connection {
+            book.out = None;
+        }
     }
 
     pub(crate) fn disconnect(&self) {
