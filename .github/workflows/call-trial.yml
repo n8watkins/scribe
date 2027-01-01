@@ -1,0 +1,60 @@
+name: Call trial
+
+# Builds the small program a person runs on their own PC to see what recording
+# a call hears there (crates/scribe-ambient-audio/examples/try_call.rs). It
+# prints numbers and saves no sound. The program is a file of the workflow
+# run, kept for two weeks. Nothing is published, and nothing is recorded here:
+# what GitHub's machines can try of it is in tests/call_sound_windows.rs.
+on:
+  pull_request:
+    paths:
+      - "crates/scribe-ambient-audio/Cargo.toml"
+      - "crates/scribe-ambient-audio/src/**"
+      - "crates/scribe-ambient-audio/examples/try_call.rs"
+      - ".github/workflows/call-trial.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: call-trial-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: The program to try a call with
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - name: Build it
+        run: cargo build --locked --release -p scribe-ambient-audio --example try_call
+
+      # Without an app, and with one that doesn't run, it says so and opens
+      # nothing.
+      - name: See that it starts
+        shell: bash
+        run: |
+          code=0
+          target/release/examples/try_call.exe > usage.txt || code=$?
+          cat usage.txt
+          test "$code" -eq 2
+          grep -q "^Usage" usage.txt
+          code=0
+          target/release/examples/try_call.exe no-such-app > missing.txt || code=$?
+          cat missing.txt
+          test "$code" -eq 1
+          grep -q 'no program named "no-such-app" is running' missing.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: try-call
+          path: target/release/examples/try_call.exe
+          if-no-files-found: error
+          retention-days: 14

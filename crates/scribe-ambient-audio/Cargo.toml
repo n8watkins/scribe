@@ -43,3 +43,12 @@ windows = { version = "0.58", features = [
 tempfile = "3"
 # Another reader of Ogg files than ours, to check what we write.
 ogg = "0.9"
+
+# The list of processes, for examples/try_call.rs.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.58", features = ["Win32_System_Diagnostics_ToolHelp"] }
+
+# A person runs it on a PC. Its small tests run with the others.
+[[example]]
+name = "try_call"
+test = true
