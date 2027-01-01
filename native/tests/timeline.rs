@@ -125,6 +125,68 @@ const GARDEN: &str = "\"So if the beds go along the fence, they get sun until ab
                       2:02 - 2:31 PM, 29 min";
 const LAST: &str = "Delete the last 10 minutes?";
 
+/// A call that is asked about, recorded, stopped and deleted, by mouse and by
+/// keyboard.
+fn a_recorded_call(main: &MainWindow, ui: &Ui, engine: &FixtureTimeline) {
+    let count = |call: &str| engine.calls().iter().filter(|c| *c == call).count();
+    let refresh = || {
+        main.timeline().unwrap().refresh();
+        pump(main);
+    };
+    engine.set_scene(Scene::Day);
+    engine.set_now(now_named("call-records").unwrap());
+    refresh();
+    for answer in [
+        "Yes, record this call",
+        "Yes, keep listening",
+        "Pause for this call",
+    ] {
+        assert!(has_button(ui, answer), "{answer}");
+    }
+    // One that can't be taken says so and can be given again.
+    engine.fail_next("No.");
+    click(&button(ui, "Yes, record this call"));
+    pump(main);
+    assert!(has_button(ui, "Yes, record this call"));
+    assert_eq!(count("answer record-this-call"), 1);
+
+    // It is recorded: the page says what is saved, and has Stop.
+    engine.set_scene(Scene::Call);
+    refresh();
+    assert!(says(ui, "Recording Discord"));
+    assert!(says(
+        ui,
+        "Saving your microphone and Discord's sound. The room is not listened to."
+    ));
+    assert!(row(ui, "Them, 7:32:08, Hey, how did the move go?"));
+    assert!(row(ui, "Me, 7:32:24, Yes please. I'll make lunch."));
+    click(&button(ui, "Stop"));
+    pump(main);
+    assert_eq!(count("stop-recording Discord"), 1);
+    assert!(says(ui, "Listening since 2:50 PM"));
+    assert!(!says(ui, "Recording Discord"));
+
+    // Over: closed, with its hours; opened by keyboard; deleted whole.
+    engine.set_scene(Scene::CallOver);
+    refresh();
+    main.navigate(Page::Home);
+    main.navigate(Page::Timeline);
+    pump(main);
+    let call = "Call in Discord, 7:32 - 8:14 PM, 42 min";
+    click(&button(ui, call));
+    press(ui, Key::Return);
+    press(ui, " ");
+    pump(main);
+    assert_eq!(button(ui, call).accessible_expanded(), Some(true));
+    click(&button(ui, "More for Call in Discord"));
+    pump(main);
+    click(&button(ui, "Delete"));
+    pump(main);
+    assert_eq!(count("delete-call"), 1);
+    assert!(!has_button(ui, call));
+    engine.set_now(now_named("listening").unwrap());
+}
+
 #[test]
 fn the_timeline_works_on_the_fixture_engine() {
     i_slint_backend_testing::init_integration_test_with_mock_time();
@@ -570,6 +632,8 @@ fn the_timeline_works_on_the_fixture_engine() {
     assert!(says(&ui, "Listening is off"));
     assert!(has_button(&ui, "Set up listening"));
     assert!(!has_button(&ui, "Delete last 10 minutes"));
+
+    a_recorded_call(&main, &ui, &engine);
 
     // ---- closing: nothing of what was said stays ----
     engine.set_scene(Scene::Day);

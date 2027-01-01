@@ -675,9 +675,13 @@ mod tests {
         names
     }
 
-    /// Rows that show something and set nothing, and what the Assistants
-    /// page's dialog asks.
-    const NOT_SETTINGS: [&str; 2] = ["Connected account", "Which assistant?"];
+    /// Rows that show something and set nothing, what the Assistants page's
+    /// dialog asks, and the switch of what no user can reach yet.
+    const NOT_SETTINGS: [&str; 3] = [
+        "Connected account",
+        "Which assistant?",
+        "Ask to record calls",
+    ];
 
     /// Every setting is found by typing its name, on the page that has it.
     /// The Developer page's rows are left out: it is for working on Scribe.

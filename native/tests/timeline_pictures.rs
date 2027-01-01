@@ -19,6 +19,14 @@
 //! `last-refused`; `compact` and `last-compact` (960 x 660, the Compact
 //! window's tighter cards) and `narrow` (820 x 540, the smallest window).
 //!
+//! A recorded call: `recorded` (40 seconds in) and `recorded-later` (twelve
+//! minutes), its warnings `recorded-silent`, `recorded-still-on`,
+//! `recorded-my-side` and `recorded-second` (another app calls); over, where a
+//! side is missing (`recorded-over`), its end (`recorded-end`), its menu and
+//! its delete. The question before it: `asks-to-record`, `asks-failed` (the
+//! answer could not be taken), `asks-alone` (all-day listening is off).
+//! `-small` is 820 x 540.
+//!
 //! `-125` and `-150` are `open` and `last` on a scaled screen: at 125 percent
 //! (1120 x 760 logical px) and 150 percent (960 x 660, the most a small
 //! laptop leaves).
@@ -45,7 +53,7 @@ use scribe_native::pages::timeline::{
     show,
 };
 use scribe_native::state::ShellState;
-use scribe_native::ui::{CustomColors, ScribeWindow, Theme, ThemeName};
+use scribe_native::ui::{CustomColors, ScribeWindow, Theme, ThemeName, TimelineData};
 use scribe_native::update_fonts::UpdateFonts;
 use scribe_native::window::MainWindow;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -59,7 +67,7 @@ const WINDOW: (u32, u32) = (1120, 760);
 const COMPACT: (u32, u32) = (960, 660);
 
 /// Each picture: its name, what is on the Timeline and the window's size.
-const SCENES: [(&str, Scene, (u32, u32)); 30] = [
+const SCENES: [(&str, Scene, (u32, u32)); 45] = [
     ("day", Scene::Day, WINDOW),
     ("open", Scene::Day, WINDOW),
     ("off", Scene::Off, WINDOW),
@@ -90,6 +98,21 @@ const SCENES: [(&str, Scene, (u32, u32)); 30] = [
     ("last-cannot-start", Scene::Quiet, WINDOW),
     ("compact", Scene::Day, COMPACT),
     ("last-compact", Scene::Day, COMPACT),
+    ("recorded", Scene::Call, WINDOW),
+    ("recorded-later", Scene::CallLater, WINDOW),
+    ("recorded-silent", Scene::CallLater, WINDOW),
+    ("recorded-still-on", Scene::CallLater, WINDOW),
+    ("recorded-my-side", Scene::CallLater, WINDOW),
+    ("recorded-second", Scene::CallLater, WINDOW),
+    ("recorded-over", Scene::CallOver, WINDOW),
+    ("recorded-end", Scene::CallOver, WINDOW),
+    ("recorded-menu", Scene::CallOver, WINDOW),
+    ("recorded-deleted", Scene::CallOver, WINDOW),
+    ("recorded-small", Scene::CallOver, NARROW),
+    ("asks-to-record", Scene::Day, WINDOW),
+    ("asks-failed", Scene::Day, WINDOW),
+    ("asks-alone", Scene::Day, WINDOW),
+    ("asks-browser-small", Scene::Day, NARROW),
 ];
 
 /// The smallest window there is.
@@ -402,6 +425,13 @@ fn open_scene(
         "call" => Some("call"),
         "guest" => Some("guest"),
         "still-here" => Some("still-here"),
+        "recorded-silent" => Some("recording-silent"),
+        "recorded-still-on" => Some("recording-still-on"),
+        "recorded-my-side" => Some("recording-my-side"),
+        "recorded-second" => Some("recording-second"),
+        "asks-to-record" | "asks-failed" => Some("call-records"),
+        "asks-alone" => Some("call-alone"),
+        "asks-browser-small" => Some("call-browser"),
         _ => None,
     };
     if let Some(state) = state {
@@ -490,6 +520,22 @@ fn bring_to(
             page.toggle_open("c4");
         }
         "long" => page.toggle_open("c2"),
+        // The side that is missing for two minutes, and how it ended.
+        "recorded-over" | "recorded-small" | "recorded-end" => {
+            page.toggle_open("c6");
+            page.toggle_open("m6");
+            page.toggle_open("m6");
+            settle();
+            let row = match name {
+                "recorded-end" => "e6",
+                _ => "p6098",
+            };
+            ui.global::<TimelineData>().set_reveal(row.into());
+        }
+        "asks-failed" => {
+            engine.fail_next("No.");
+            page.answer(0);
+        }
         "search" => page.search("the"),
         "search-none" => page.search("xylophone"),
         "refused" => {
@@ -524,6 +570,12 @@ fn bring_to(
     match name {
         "pause-menu" => press(ui, "More ways to pause"),
         "ticked-menu" => press(ui, "More for the selected phrases"),
+        "recorded-menu" => press(ui, "More for Call in Discord"),
+        "recorded-deleted" => {
+            press(ui, "More for Call in Discord");
+            settle();
+            press(ui, "Delete");
+        }
         "row-menu" | "title" => press(ui, "More for \"The soup needs something sour\""),
         "last-refused" => {
             engine.fail_next("The database is locked.");

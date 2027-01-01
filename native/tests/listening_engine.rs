@@ -58,6 +58,7 @@ fn the_page_runs_on_the_real_engine() {
     assert!(first.shows_mark && first.open_sound && first.saves_audio);
     assert_eq!((first.mic_id, first.keep_days), (None, None));
     assert_eq!(first.history_deletes, DeleteFromTimelineToo::Ask);
+    assert!(!first.asks_about_calls);
     assert_eq!(page.speech(), Speech::NoModel, "a new folder has none");
     assert_eq!(page.now(), Now::default());
 
@@ -75,6 +76,8 @@ fn the_page_runs_on_the_real_engine() {
         Change::KeepDays(None),
         Change::HistoryDeletes(DeleteFromTimelineToo::Always),
         Change::HistoryDeletes(DeleteFromTimelineToo::Never),
+        Change::AsksAboutCalls(true),
+        Change::AsksAboutCalls(false),
     ] {
         expected.apply(&change);
         assert_eq!(page.save(&change).unwrap(), expected, "{change:?}");

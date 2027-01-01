@@ -21,6 +21,12 @@
 #      answered by a click, and is not shown over a full-screen app; the
 #      window in front never changes meanwhile. "Are you still here?" stays a
 #      moment after a touch of the PC answered it, for the click on its way.
+#   C  the recording of a call, with made-up states too: nothing is recorded.
+#      The card of a call that can be recorded, in an app, in a browser and
+#      with all-day listening off; a hand that was clicking when it came up
+#      answers nothing; an answer that fails brings it back. The red mark with
+#      the app, the time and Stop, also over a full-screen app; each warning
+#      beside it, and that OK puts it away; a Stop that fails; the tray.
 #   D  the dictation itself: the default speech model (Whisper Small, from
 #      SCRIBE_MODEL_DIR) transcribes a WAV clip that stands in for the
 #      microphone (the test-only `e2e-audio` build) and the words are pasted
@@ -1088,6 +1094,224 @@ try {
     Close-Menu; Close-Menu; Close-Overflow
     Check "L" "menu" "The tray menu starts with the state and listening's own lines, and dictation's eight items stay as they are" (Verdict (($names -join "|") -eq ($want -join "|"))) "the menu says: $($names -join ', ') (picture: screen-tray-menu-listening.png)"
   }
+
+  # ---- C: a call that is recorded ---------------------------------------------------
+  # Nothing is: no engine runs, and the made-up states say what it would have.
+  $RECORD = "Yes, record this call"
+  $callCards = @(
+    [ordered]@{ word = "call-records"; app = "Discord"; others = @("Yes, keep listening", "Pause for this call") },
+    [ordered]@{ word = "call-browser"; app = "Chrome"; others = @("Yes, keep listening", "Pause for this call") },
+    [ordered]@{ word = "call-alone"; app = "Discord"; others = @("Not this call") })
+  foreach ($q in $callCards) {
+    $what = "The card about a call that can be recorded ($($q.word)) has its answers, and a click on Record is taken once"
+    Try-Check "C" $q.word $what {
+      Show-Listening "none"
+      [void](Target-Front)
+      Watch-Foreground $form
+      try {
+        Show-Listening "ask-$($q.word)"
+        Wait-Until "the card" { Card-Shown } 15 | Out-Null
+        Start-Sleep -Milliseconds 1200
+        $c = Card-Rect; $m = Mark-Rect
+        $names = Card-Names
+        Shot-Card $q.word
+        $title = "Call in $($q.app). Has everyone agreed to be recorded?"
+        $missing = @(@($title, $RECORD) + $q.others | Where-Object { $names -notcontains $_ })
+        $s = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $inside = $c.x -ge $s.X -and $c.y -ge $s.Y -and ($c.x + $c.w) -le ($s.X + $s.Width) -and ($c.y + $c.h) -le ($s.Y + $s.Height)
+        $said = "was answered on its card: $RECORD"
+        $before = Count-In (Shell-Log) $said
+        $b = (Card-El $RECORD).Current.BoundingRectangle
+        $script:recordAt = @([int]($b.X + $b.Width / 2), [int]($b.Y + $b.Height / 2))
+        Click-At $script:recordAt[0] $script:recordAt[1]
+        Wait-Until "the card to go" { -not (Card-Shown) } 3 | Out-Null
+        $answers = (Count-In (Shell-Log) $said) - $before
+      } finally { $seen = Stop-Watch }
+      Check "C" $q.word $what (Verdict ($missing.Count -eq 0 -and $inside -and $answers -eq 1 -and $seen.Count -eq 0)) "$($c.w)x$($c.h) at $($c.x),$($c.y), the mark at $($m.x),$($m.y), on the screen: $inside; it says: $(($names | Where-Object { $_ }) -join ' / '); missing: $($missing -join ', '); answers in the log: $answers; other windows seen in front: $($seen.Count) (picture: $($q.word).png)"
+    }
+  }
+  Try-Check "C" "clicking-hand" "A hand that clicks where Record comes up answers nothing" {
+    Show-Listening "none"
+    Show-Listening "ask-call-records"
+    Wait-Until "the card" { Card-Shown } 15 | Out-Null
+    Start-Sleep -Milliseconds 1200
+    $b = (Card-El $RECORD).Current.BoundingRectangle
+    $x = [int]($b.X + $b.Width / 2); $y = [int]($b.Y + $b.Height / 2)
+    Show-Listening "none"
+    Wait-Until "the card to go" { -not (Card-Shown) } 10 | Out-Null
+    $soon = Count-In (Shell-Log) "came too soon and does nothing"
+    $answered = Count-In (Shell-Log) "was answered on its card"
+    # It clicks on and on while the card comes up, as in a game.
+    [K]::MouseTo($x, $y)
+    $psi = New-Object Diagnostics.ProcessStartInfo $exePath
+    $psi.UseShellExecute = $false
+    $psi.Arguments = Quote @("--no-dialog", "--data-dir", $dataDir, "--show-listening=ask-call-records")
+    $p = [Diagnostics.Process]::Start($psi)
+    $end = (Get-Date).AddSeconds(20); $shownAt = $null; $clicks = 0
+    while ((Get-Date) -lt $end) {
+      [K]::MouseButton($true); Start-Sleep -Milliseconds 30; [K]::MouseButton($false); Start-Sleep -Milliseconds 90; $clicks++
+      if (-not $shownAt -and (Card-Shown)) { $shownAt = Get-Date }
+      if ($shownAt -and ((Get-Date) - $shownAt).TotalSeconds -gt 2) { break }
+    }
+    [void]$p.WaitForExit(10000)
+    $there = Card-Shown
+    $soon = (Count-In (Shell-Log) "came too soon and does nothing") - $soon
+    $answered = (Count-In (Shell-Log) "was answered on its card") - $answered
+    Check "C" "clicking-hand" "A hand that clicks where Record comes up answers nothing" (Verdict ($there -and $soon -ge 3 -and $answered -eq 0)) "$clicks clicks at $x,$y from before the card came until two seconds after; clicks on the card that did nothing: $soon; answers: $answered; the card is still there: $there"
+  }
+  Try-Check "C" "not-answered" "An answer that fails brings the card back, which says that nothing is recorded" {
+    [void](Target-Front)
+    Show-Listening "none"
+    Show-Listening "ask-call-records"
+    Wait-Until "the card" { Card-Shown } 15 | Out-Null
+    Start-Sleep -Milliseconds 1200
+    $b = (Card-El $RECORD).Current.BoundingRectangle
+    Click-At ([int]($b.X + $b.Width / 2)) ([int]($b.Y + $b.Height / 2))
+    Wait-Until "the card to go" { -not (Card-Shown) } 3 | Out-Null
+    Show-Listening "not-answered"
+    Wait-Until "the card to come back" { Card-Shown } 10 | Out-Null
+    Start-Sleep -Milliseconds 1200
+    $names = Card-Names
+    Shot-Card "call-not-answered"
+    $says = @($names | Where-Object { $_ -like "That didn't work, so nothing is recorded. Try again. Call in Discord.*" }).Count -gt 0
+    $again = $names -contains $RECORD
+    Check "C" "not-answered" "An answer that fails brings the card back, which says that nothing is recorded" (Verdict ($says -and $again)) "it says: $(($names | Where-Object { $_ }) -join ' / ') (picture: call-not-answered.png)"
+  }
+  # Each state beside the red mark: what its card says, and the button that
+  # puts it away. No title: no card.
+  $recordings = @(
+    [ordered]@{ word = "recording-starts"; title = ""; button = "" },
+    [ordered]@{ word = "recording"; title = ""; button = "" },
+    [ordered]@{ word = "recording-browser"; title = ""; button = "" },
+    [ordered]@{ word = "recording-alone"; title = ""; button = "" },
+    [ordered]@{ word = "recording-silent"; title = "No sound from Discord"; button = "OK" },
+    [ordered]@{ word = "recording-still-on"; title = "Still on the call?"; button = "Still on the call" },
+    [ordered]@{ word = "recording-my-side"; title = "Your side is not being recorded"; button = "OK" },
+    [ordered]@{ word = "recording-my-side-broken"; title = "Your side is not being recorded"; button = "OK" },
+    [ordered]@{ word = "recording-their-side"; title = "Their side is not being recorded"; button = "OK" },
+    [ordered]@{ word = "recording-their-side-broken"; title = "Their side is not being recorded"; button = "OK" },
+    [ordered]@{ word = "recording-everything"; title = "Everything your PC plays is being recorded"; button = "OK" },
+    [ordered]@{ word = "recording-not-saved"; title = "The text can't be saved right now"; button = "OK" },
+    [ordered]@{ word = "recording-waits"; title = "The recording waits"; button = "OK" },
+    [ordered]@{ word = "recording-second"; title = "Call in Zoom. Has everyone agreed to be recorded?"; button = "Yes, keep recording" })
+  foreach ($q in $recordings) {
+    $what = "The red mark for $($q.word)$(if ($q.title) { ", and its card '$($q.title)'" })"
+    Try-Check "C" $q.word $what {
+      Show-Listening "none"
+      Wait-Until "no card" { -not (Card-Shown) } 10 | Out-Null
+      [void](Target-Front)
+      Watch-Foreground $form
+      try {
+        Show-Listening $q.word
+        $app = if ($q.word -eq "recording-browser") { "Chrome" } else { "Discord" }
+        $waits = $q.word -in @("recording-waits", "recording-second")
+        $state = if ($waits) { "The recording of $app waits*" } else { "Recording $app since *" }
+        Wait-Until "the red mark" { (Mark-Shown) -and @(Mark-Names | Where-Object { $_ -like $state }).Count } 15 | Out-Null
+        # A warning that may pass in a moment waits two seconds for that.
+        if ($q.title) { Wait-Until "its card" { Card-Shown } 15 | Out-Null; Start-Sleep -Milliseconds 1200 } else { Start-Sleep -Seconds 3 }
+        $m = Mark-Rect
+        $marks = Mark-Names
+        $stop = $marks -contains "Stop recording the call"
+        $right = -not $q.title -and -not (Card-Shown); $names = @(); $away = $true; $records = $false
+        if ($q.title) {
+          $names = Card-Names
+          Shot-Card $q.word
+          $right = @($names | Where-Object { $_ -and $_.StartsWith($q.title) }).Count -gt 0
+          # While a call is recorded no other app's call can be.
+          $records = $names -contains $RECORD
+          $b = (Card-El $q.button).Current.BoundingRectangle
+          Click-At ([int]($b.X + $b.Width / 2)) ([int]($b.Y + $b.Height / 2))
+          $away = try { [bool](Wait-Until "the card to go" { -not (Card-Shown) } 3) } catch { $false }
+        } else { Shot-Mark $q.word }
+      } finally { $seen = Stop-Watch }
+      $ok = $m.h -eq 32 -and $m.w -gt 120 -and $stop -and $right -and $away -and -not $records -and $seen.Count -eq 0
+      Check "C" $q.word $what (Verdict $ok) "the mark is $($m.w)x$($m.h) at $($m.x),$($m.y) and says: $(($marks | Where-Object { $_ }) -join ' / '); the card as it should be: $right, it says: $(($names | Where-Object { $_ }) -join ' / '); '$($q.button)' puts it away: $away; it offers to record: $records; other windows seen in front: $($seen.Count) (picture: $($q.word).png)"
+    }
+  }
+  Try-Check "C" "recording-full-screen" "The red mark stays over a full-screen app, and no card comes up there" {
+    Show-Listening "none"
+    Show-Listening "recording"
+    Wait-Until "the red mark" { Mark-Shown } 15 | Out-Null
+    $game = Start-FullScreenApp
+    try {
+      Show-Listening "recording-silent"
+      Start-Sleep -Seconds 3
+      $stays = Mark-Shown
+      $card = Card-Shown
+      Shot-Screen "recording-full-screen-app"
+    } finally { End-FullScreenApp $game }
+    [void](Target-Front)
+    Wait-Until "the card to come up" { Card-Shown } 10 | Out-Null
+    Check "C" "recording-full-screen" "The red mark stays over a full-screen app, and no card comes up there" (Verdict ($stays -and -not $card)) "the mark with the app in front: $stays; a card there: $card; the card came up afterwards (picture: screen-recording-full-screen-app.png)"
+  }
+  Try-Check "C" "recording-tray" "The tray says what is recorded, and its first item stops it" {
+    Show-Listening "none"
+    $drawn = "with the mark Recording"
+    $had = Count-In (Shell-Log) $drawn
+    Show-Listening "recording"
+    Wait-Until "the tray icon $drawn" { (Count-In (Shell-Log) $drawn) -gt $had } 10 | Out-Null
+    Start-Sleep -Milliseconds 600
+    $b = Tray-Button
+    $tip = $b -and $b.name.Contains("Recording Discord since ")
+    if ($b) {
+      $bmp = [Px]::Grab($b.x, $b.y, $b.w, $b.h)
+      $bmp.Save((Join-Path $out "tray-icon-recording.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    }
+    Close-Overflow
+    $menu = Open-TrayMenu
+    Start-Sleep -Milliseconds 400
+    $items = Menu-Items $menu
+    $names = @($items | ForEach-Object { $_.name })
+    $more = $items | Where-Object { $_.name -eq "Listening Options" } | Select-Object -First 1
+    if ($more) { [K]::MouseTo($more.x + 20, $more.y + [int]($more.h / 2)); Start-Sleep -Milliseconds 1200 }
+    Shot-Screen "tray-menu-recording"
+    Close-Menu; Close-Menu; Close-Overflow
+    $want = @("Stop Recording the Call", "Listening Options", "Delete the last 10 minutes...", "Open Timeline") + $TRAY_ITEMS
+    $right = $names.Count -gt 0 -and $names[0] -like "Recording Discord since *" -and ((@($names | Select-Object -Skip 1) -join "|") -eq ($want -join "|"))
+    Check "C" "recording-tray" "The tray says what is recorded, and its first item stops it" (Verdict ($tip -and $right)) "the tooltip: '$($b.name -replace "`r?`n", ' / ')'; the menu says: $($names -join ', ') (pictures: tray-icon-recording.png, screen-tray-menu-recording.png)"
+  }
+  Try-Check "C" "recording-tray-alone" "Without all-day listening the tray has no listening options" {
+    Show-Listening "recording-alone"
+    Start-Sleep -Milliseconds 600
+    $menu = Open-TrayMenu
+    Start-Sleep -Milliseconds 400
+    $names = @(Menu-Items $menu | ForEach-Object { $_.name })
+    Shot-Screen "tray-menu-recording-alone"
+    Close-Menu; Close-Overflow
+    $right = $names -contains "Stop Recording the Call" -and $names -notcontains "Listening Options"
+    Check "C" "recording-tray-alone" "Without all-day listening the tray has no listening options" (Verdict $right) "the menu says: $($names -join ', ') (picture: screen-tray-menu-recording-alone.png)"
+  }
+  Try-Check "C" "not-stopped" "Stop is one click on the red mark, and one that fails says that the microphone may still be open" {
+    Show-Listening "none"
+    [void](Target-Front)
+    Watch-Foreground $form
+    try {
+      Show-Listening "recording"
+      Wait-Until "the red mark" { (Mark-Names) -contains "Stop recording the call" } 15 | Out-Null
+      Start-Sleep -Milliseconds 600
+      $said = "Stop was clicked on the red mark"
+      $before = Count-In (Shell-Log) $said
+      $stop = $null
+      foreach ($e in (All-Els (Mark))) { try { if ($e.Current.Name -eq "Stop recording the call") { $stop = $e } } catch {} }
+      $b = $stop.Current.BoundingRectangle
+      Click-At ([int]($b.X + $b.Width / 2)) ([int]($b.Y + $b.Height / 2))
+      Wait-Until "the click in the log" { (Count-In (Shell-Log) $said) -gt $before } 10 | Out-Null
+      $stopping = [bool](Wait-Until "that it is stopping" { (Mark-Names) -contains "Stopping the recording" } 5)
+      Shot-Mark "recording-stopping"
+      Show-Listening "not-stopped"
+      Wait-Until "the card" { Card-Shown } 10 | Out-Null
+      Start-Sleep -Milliseconds 1200
+      $names = Card-Names
+      Shot-Card "recording-not-stopped"
+      $right = @($names | Where-Object { $_ -like "The microphone may still be open*" }).Count -gt 0
+      $again = (Mark-Names) -contains "Stop recording the call"
+      $b = (Card-El "OK").Current.BoundingRectangle
+      Click-At ([int]($b.X + $b.Width / 2)) ([int]($b.Y + $b.Height / 2))
+      Wait-Until "the card to go" { -not (Card-Shown) } 3 | Out-Null
+    } finally { $seen = Stop-Watch }
+    Check "C" "not-stopped" "Stop is one click on the red mark, and one that fails says that the microphone may still be open" (Verdict ($stopping -and $right -and $again -and $seen.Count -eq 0)) "after the click it is stopping: $stopping; the card says: $(($names | Where-Object { $_ }) -join ' / '); Stop can be clicked again: $again; other windows seen in front: $($seen.Count) (pictures: recording-stopping.png, recording-not-stopped.png)"
+  }
+
   Try-Check "L" "gone" "Without listening set up the mark, the tray icon's mark and the menu's lines are gone" {
     Show-Listening "none"
     Wait-Until "the mark to go" { -not (Mark-Shown) } 10 | Out-Null
@@ -1096,7 +1320,7 @@ try {
     $names = @(Menu-Items $menu | ForEach-Object { $_.name })
     Close-Menu; Close-Overflow
     $b = Tray-Button; Close-Overflow
-    $plain = $b -and -not $b.name.Contains("Paused")
+    $plain = $b -and -not $b.name.Contains("Paused") -and -not $b.name.Contains("Recording")
     $drawn = [regex]::Matches((Shell-Log), "Drew the tray icon for [^\r\n]*")
     $last = $drawn[$drawn.Count - 1].Value
     Check "L" "gone" "Without listening set up the mark, the tray icon's mark and the menu's lines are gone" (Verdict ((($names -join "|") -eq ($TRAY_ITEMS -join "|")) -and $plain -and -not $last.Contains("with the mark"))) "the mark is hidden; the menu says: $($names -join ', '); the tooltip: '$($b.name -replace "`r?`n", ' / ')'; the last icon drawn: '$last'"
