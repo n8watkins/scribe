@@ -116,6 +116,7 @@ fn before_the_setup_two_pages_are_new_and_nothing_is_on() {
     // when the Developer page comes or goes below.
     for (query, page) in [
         ("listen all day", "Listening"),
+        ("record calls", "Listening"),
         ("timeline", "Timeline"),
         ("tray", "General"),
     ] {

@@ -243,6 +243,11 @@ pub const INDEX: &[Entry] = &[
         "When I delete in History",
         "when i in history listening timeline also ask never always",
     ),
+    e(
+        "Ask to record calls",
+        Listening,
+        "call record discord zoom teams meet meeting both sides conversation headset",
+    ),
     t(
         "Delete all listening data",
         Listening,
@@ -675,13 +680,9 @@ mod tests {
         names
     }
 
-    /// Rows that show something and set nothing, what the Assistants page's
-    /// dialog asks, and the switch of what no user can reach yet.
-    const NOT_SETTINGS: [&str; 3] = [
-        "Connected account",
-        "Which assistant?",
-        "Ask to record calls",
-    ];
+    /// Rows that show something and set nothing, and what the Assistants
+    /// page's dialog asks.
+    const NOT_SETTINGS: [&str; 2] = ["Connected account", "Which assistant?"];
 
     /// Every setting is found by typing its name, on the page that has it.
     /// The Developer page's rows are left out: it is for working on Scribe.
@@ -724,6 +725,8 @@ mod tests {
             ("delete listening", "Delete all listening data"),
             ("listening hotkey", "All-day listening hotkey"),
             ("last 10 minutes", "Delete the last 10 minutes"),
+            ("record calls", "Ask to record calls"),
+            ("discord", "Ask to record calls"),
         ] {
             assert_eq!(labels(query).first(), Some(&wanted), "{query:?}");
         }

@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use scribe_core::host::Flavor;
+use scribe_core::{ambient::on_calls::CallsState, host::Flavor};
 use scribe_native::{
     data_folder::Folders,
     engine,
@@ -60,7 +60,12 @@ fn the_page_runs_on_the_real_engine() {
     assert_eq!(first.history_deletes, DeleteFromTimelineToo::Ask);
     assert!(!first.asks_about_calls);
     assert_eq!(page.speech(), Speech::NoModel, "a new folder has none");
-    assert_eq!(page.now(), Now::default());
+    // Calls can be asked about, and are not.
+    let nothing_on = || Now {
+        calls: Some(CallsState::Off),
+        ..Now::default()
+    };
+    assert_eq!(page.now(), nothing_on());
 
     // Each setting is saved, answered as stored, and read back.
     let mut expected = given;
@@ -95,7 +100,7 @@ fn the_page_runs_on_the_real_engine() {
     assert_eq!(refused.code, "listening_not_agreed");
     assert_eq!(page.turn(true).unwrap_err().code, "listening_not_open");
     assert_eq!(page.settings().unwrap(), expected);
-    assert_eq!(page.now(), Now::default());
+    assert_eq!(page.now(), nothing_on());
 
     // Nothing to delete is no error.
     page.delete_everything().unwrap();

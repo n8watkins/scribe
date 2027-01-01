@@ -351,6 +351,7 @@ If nobody confirms, that stretch is labelled "Not at the PC". You can keep or de
 ### Calls
 
 Version 1 listens only to the room microphone, but that still picks up your side of a call, and the other side too if it plays through speakers. When another app starts using the microphone, Scribe pauses and asks: "Call in Discord. Has everyone agreed to be recorded?" The choices are **Yes, keep listening** and **Pause for this call**, on the screen and on the Timeline.
+With "Ask to record calls" on there is a third one, **Yes, record this call**, which records both sides, also while all-day listening is off ([`CALLS.md`](CALLS.md)).
 
 No answer means paused. Anything heard since the call app opened the microphone is held, then deleted unless you confirm. Scribe can't detect a call on your phone near the PC, so ask the other person or pause by hand.
 
