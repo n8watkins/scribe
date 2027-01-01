@@ -23,6 +23,7 @@ use scribe_core::{
     events::CoreEvent,
     settings::AppSettings,
 };
+use scribe_native::made_up;
 use scribe_native::mark_window::{self, OPENED_FOR};
 use scribe_native::ui::Theme;
 use scribe_native::update_fonts::UpdateFonts;
@@ -103,7 +104,7 @@ fn render(window: &MinimalSoftwareWindow) -> Picture {
     }
 }
 
-const SCENES: [(&str, Mark); 7] = [
+const SCENES: [(&str, Mark); 15] = [
     ("off", Mark::None),
     ("recording-room", Mark::Listening),
     ("listening", Mark::Listening),
@@ -111,7 +112,48 @@ const SCENES: [(&str, Mark); 7] = [
     ("away", Mark::Away),
     ("answer", Mark::Answer),
     ("problem", Mark::Problem),
+    // A recorded call (`src/made_up.rs`), 12 minutes and 4 seconds after its
+    // start.
+    ("recording", Mark::Recording),
+    ("recording-browser", Mark::Recording),
+    ("recording-silent", Mark::Recording),
+    ("recording-still-on", Mark::Recording),
+    ("recording-stopping", Mark::Recording),
+    ("recording-long-name", Mark::Recording),
+    ("recording-an-hour", Mark::Recording),
+    ("recording-starts", Mark::Recording),
 ];
+
+/// What the mark is told for a scene, and sets its clock.
+fn shown(name: &str, mark: Mark) -> Shown {
+    if mark != Mark::Recording {
+        return Shown {
+            mark,
+            text: name.into(),
+            main: Main::Pause,
+            hears: mark == Mark::Listening,
+            asks_when_away: false,
+            question: None,
+            recording: None,
+            just_over: None,
+        };
+    }
+    let seconds = match name {
+        "recording-an-hour" => 3600 + 2 * 60 + 4,
+        "recording-starts" => 0,
+        _ => 12 * 60 + 4,
+    };
+    mark_window::set_now(made_up::recorded_since().0 + seconds * 1_000_000);
+    let mut shown = made_up::listening(name)
+        .or_else(|| made_up::listening("recording"))
+        .expect("a state")
+        .shown;
+    if name == "recording-long-name" {
+        let recording = shown.recording.as_mut().expect("it records");
+        recording.app = "A Meeting App With a Very Long Name".into();
+    }
+    shown
+}
 
 fn draw_all() -> Vec<(String, Picture)> {
     let windows: Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>> = Rc::default();
@@ -136,15 +178,7 @@ fn draw_all() -> Vec<(String, Picture)> {
             // The words of the scene before are over.
             advance(OPENED_FOR);
         }
-        let shown = Shown {
-            mark,
-            text: name.into(),
-            main: Main::Pause,
-            hears: mark == Mark::Listening,
-            asks_when_away: false,
-            question: None,
-            just_over: None,
-        };
+        let shown = shown(name, mark);
         mark_window::with(|on| on.on_event(&CoreEvent::Listening(Some(shown)))).unwrap();
         let window = windows.borrow().last().expect("the mark's adapter").clone();
         let ui = mark_window::with(|on| on.window().map(ComponentHandle::clone_strong))
@@ -156,8 +190,12 @@ fn draw_all() -> Vec<(String, Picture)> {
         });
         let words = name == "recording-room";
         assert_eq!(!ui.get_words().is_empty(), words, "{name}");
+        let records = mark == Mark::Recording;
+        if name == "recording-stopping" {
+            ui.set_stopping(true);
+        }
         // Measured in Inter now, not in the font it was first placed with.
-        let width = if words { ui.get_wide().ceil() } else { 32.0 };
+        let width = if words || records { ui.get_wide().ceil() } else { 32.0 };
         window.set_size(PhysicalSize::new(width as u32 * SCALE, 32 * SCALE));
         let picture = render(&window);
         assert!(
@@ -165,11 +203,12 @@ fn draw_all() -> Vec<(String, Picture)> {
             "{name}: something moves while nothing changes"
         );
         advance(Duration::from_secs(1));
+        // The red mark's clock is written once a second.
         assert!(
-            !window.draw_if_needed(|_| {}),
+            records || !window.draw_if_needed(|_| {}),
             "{name}: drawn again while nothing changes"
         );
-        if !words {
+        if !words && !records {
             let timer = slint::platform::duration_until_next_timer_update();
             assert_eq!(timer, None, "{name}: a timer runs while nothing changes");
         }

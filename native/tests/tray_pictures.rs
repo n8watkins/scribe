@@ -19,12 +19,13 @@ use scribe_native::tray_picture::{Look, draw};
 const CHANNEL_TOLERANCE: u8 = 2;
 /// The small icon at 100, 125, 150, 175, 200, 250, 300, 350 and 400 percent.
 const SIZES: [u32; 9] = [16, 20, 24, 28, 32, 40, 48, 56, 64];
-const MARKS: [Mark; 5] = [
+const MARKS: [Mark; 6] = [
     Mark::Listening,
     Mark::Paused,
     Mark::Away,
     Mark::Answer,
     Mark::Problem,
+    Mark::Recording,
 ];
 const ZOOM: u32 = 6;
 const GAP: u32 = 12;
