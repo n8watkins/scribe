@@ -354,6 +354,13 @@ The tone test is skipped, so **nobody has heard this capture real sound yet**.
 Neither has the fallback run anywhere.
 Before a user can reach this, a person has to record a real call on a real PC: with a headset, in a browser, with the headset plugged in halfway, and with the app closed at the end.
 
+**A small program for the first try** is in `crates/scribe-ambient-audio/examples/try_call.rs`.
+It hears one app and the microphone for 20 seconds with the code that records calls, and prints only numbers: whether it got the app alone or everything the PC plays, how loud each side was in every second, and what was missed.
+It asks for a yes first, saves no sound and prints no words.
+The workflow "Call trial" builds it, and `try_call.exe` is in the files of its run (`try-call`).
+During a call in Discord, run `try_call.exe discord` in a terminal.
+It doesn't try the rest: the voice detector, the text, and whose voice is whose.
+
 The store is tested with made-up words (`tests/calls.rs` and `src/erase_tests.rs` in `scribe-ambient-store`).
 One test reads the bytes of every file after calls were deleted, and one cuts an erase off at every step.
 `tests/calls.rs` in `scribe-ambient` crashes in the middle of a made-up call and starts again, with real files.
