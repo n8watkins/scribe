@@ -19,7 +19,7 @@ import {
 // reasons.
 export enum TimelineMark { none, listening, paused, away, answer, problem }
 
-export enum TimelineMain { none, pause, resume, turn-on, set-up }
+export enum TimelineMain { none, pause, resume, turn-on, set-up, try-again }
 
 export enum TimelineKind { conversation, phrase, more, dictation, gap, found }
 
@@ -85,6 +85,8 @@ export global TimelineData {
     in property <[TimelineRow]> rows;
     in property <string> list-label;
     in property <string> empty;
+    // What to do about it, when it is empty because of a problem.
+    in property <string> empty-help;
     in property <string> error;
     // Under a search that found more than it lists.
     in property <string> cut;
@@ -1027,8 +1029,8 @@ component Header inherits Panel {
             }
         }
         if TimelineData.main == TimelineMain.pause: PauseButton { }
-        if TimelineData.main == TimelineMain.resume || TimelineData.main == TimelineMain.turn-on: Button {
-            text: TimelineData.main == TimelineMain.resume ? "Resume" : "Turn on";
+        if TimelineData.main == TimelineMain.resume || TimelineData.main == TimelineMain.turn-on || TimelineData.main == TimelineMain.try-again: Button {
+            text: TimelineData.main == TimelineMain.resume ? "Resume" : TimelineData.main == TimelineMain.turn-on ? "Turn on" : "Try again";
             kind: ButtonKind.primary;
             clicked => {
                 TimelineData.resume();
@@ -1252,6 +1254,16 @@ export component TimelinePage {
             if TimelineData.empty != "": InlineNotice {
                 kind: NoticeKind.empty;
                 text: TimelineData.empty;
+            }
+            if TimelineData.empty-help != "": VerticalLayout {
+                padding-top: 8px;
+                padding-left: 11px;
+                padding-right: 11px;
+                Words {
+                    text: TimelineData.empty-help;
+                    font-size: Theme.text-button;
+                    color: Theme.p.text-secondary;
+                }
             }
             list := ScrollArea {
                 vertical-stretch: 1;
