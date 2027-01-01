@@ -88,6 +88,46 @@ pub struct Shown {
     pub recording: Option<Recording>,
 }
 
+/// Why there is no engine although all-day listening is set up
+/// ([`super::StartState`]). There is no [`Shown`] then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotStart {
+    /// The file Scribe ships is missing or can't be read.
+    VoiceDetector,
+    /// Windows doesn't say who has the microphone, so a call would be
+    /// listened to.
+    MicrophoneList,
+    /// Its own files can't be opened, for one.
+    Other,
+}
+
+impl CannotStart {
+    pub fn text(self) -> &'static str {
+        match self {
+            CannotStart::VoiceDetector => {
+                "Listening couldn't start: its voice detector can't be read"
+            }
+            CannotStart::MicrophoneList => {
+                "Listening couldn't start: Windows' microphone list is missing"
+            }
+            CannotStart::Other => "Listening couldn't start: something went wrong",
+        }
+    }
+
+    /// What the user can do about it.
+    pub fn help(self) -> &'static str {
+        match self {
+            CannotStart::VoiceDetector => {
+                "Try again. If that doesn't help, install Scribe again: one of its files is missing or damaged."
+            }
+            CannotStart::MicrophoneList => {
+                "Without that list Scribe can't tell when a call starts. Try again. If that doesn't help, restart your PC."
+            }
+            CannotStart::Other => "Try again. If that doesn't help, restart Scribe.",
+        }
+    }
+}
+
 /// One time a question is asked. An answer names it
 /// ([`super::Listening::answer_asking`]), so that one given late never
 /// answers the next question.

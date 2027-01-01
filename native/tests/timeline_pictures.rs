@@ -10,7 +10,8 @@
 //!
 //! Scenes, 1120 x 760 unless said: `day` (every conversation closed), `open`
 //! (one open, two phrases ticked), `off`, `quiet`; the header `paused`,
-//! `away`, `problem`, `behind`, `turned-off`, and with their questions `call`,
+//! `away`, `problem`, `behind`, `turned-off`, `cannot-start` (and
+//! `last-cannot-start`, its dialog), and with their questions `call`,
 //! `guest` and `still-here` (over talk nobody confirmed); `long` (every kind of phrase and gap, a text of several lines, a
 //! long title), `search`, `search-none`, `refused` (the error line),
 //! `deleted` (the notice with Undo); the menus `pause-menu`, `row-menu` and
@@ -58,7 +59,7 @@ const WINDOW: (u32, u32) = (1120, 760);
 const COMPACT: (u32, u32) = (960, 660);
 
 /// Each picture: its name, what is on the Timeline and the window's size.
-const SCENES: [(&str, Scene, (u32, u32)); 28] = [
+const SCENES: [(&str, Scene, (u32, u32)); 30] = [
     ("day", Scene::Day, WINDOW),
     ("open", Scene::Day, WINDOW),
     ("off", Scene::Off, WINDOW),
@@ -68,6 +69,7 @@ const SCENES: [(&str, Scene, (u32, u32)); 28] = [
     ("problem", Scene::Day, WINDOW),
     ("behind", Scene::Day, WINDOW),
     ("turned-off", Scene::Day, WINDOW),
+    ("cannot-start", Scene::Quiet, WINDOW),
     ("call", Scene::Day, WINDOW),
     ("guest", Scene::Day, WINDOW),
     ("still-here", Scene::Day, WINDOW),
@@ -85,6 +87,7 @@ const SCENES: [(&str, Scene, (u32, u32)); 28] = [
     ("last-heard", Scene::Day, WINDOW),
     ("last-refused", Scene::Day, WINDOW),
     ("last-nothing", Scene::Quiet, WINDOW),
+    ("last-cannot-start", Scene::Quiet, WINDOW),
     ("compact", Scene::Day, COMPACT),
     ("last-compact", Scene::Day, COMPACT),
 ];
@@ -395,6 +398,7 @@ fn open_scene(
         "problem" => Some("no-microphone"),
         "behind" => Some("behind"),
         "turned-off" => Some("off"),
+        "cannot-start" | "last-cannot-start" => Some("no-detector"),
         "call" => Some("call"),
         "guest" => Some("guest"),
         "still-here" => Some("still-here"),
@@ -510,7 +514,7 @@ fn bring_to(
             page.refresh();
             page.ask_last_minutes_now();
         }
-        "last" | "last-heard" | "last-refused" | "last-compact" => {
+        "last" | "last-heard" | "last-refused" | "last-compact" | "last-cannot-start" => {
             page.ask_last_minutes_now();
             page.show_what_was_heard(name == "last-heard");
         }
