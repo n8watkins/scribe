@@ -760,6 +760,7 @@ mod tests {
                         number: 4,
                         app: "Zoom".into(),
                         title: "Call in Zoom. Has everyone agreed to be recorded?".into(),
+                        words: Some("The recording of Discord waits until you answer.".into()),
                         answers: vec![CallAnswer {
                             choice: Choice::NotThisCall,
                             label: "Pause for this call",
@@ -790,6 +791,7 @@ mod tests {
                         "number": 4,
                         "app": "Zoom",
                         "title": "Call in Zoom. Has everyone agreed to be recorded?",
+                        "words": "The recording of Discord waits until you answer.",
                         "answers": [{
                             "choice": "notThisCall",
                             "label": "Pause for this call",

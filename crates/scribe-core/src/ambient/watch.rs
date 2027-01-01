@@ -59,6 +59,7 @@ impl Known {
                 .map(|user| user.name.clone())
                 .collect(),
             asks_when_away: self.asks_when_away.load(Ordering::SeqCst),
+            records_calls: self.records_calls,
             answered: self.answered.load(Ordering::SeqCst),
         })
     }
@@ -79,9 +80,12 @@ impl Known {
                 .any(|user| user.name == *app && on_calls::is_browser(&user.app)),
             _ => false,
         };
+        let apps = lock(&self.apps);
+        let others = apps.iter().map(|user| user.name.clone()).collect();
         Some(SeenCalls {
             asked,
             in_browser,
+            others,
             recording: engine.recording(),
             listens: set_up && !matches!(status, Status::Off | Status::Paused { .. }),
             is_stuck: !set_up && status == Status::Problem(Problem::Stuck),
@@ -247,6 +251,7 @@ struct Seen {
     asked: Option<Question>,
     apps: Vec<String>,
     asks_when_away: bool,
+    records_calls: bool,
     /// As [`Known::answered`]; zero is no question's number.
     answered: u64,
 }
@@ -255,6 +260,8 @@ struct Seen {
 struct SeenCalls {
     asked: Option<Question>,
     in_browser: bool,
+    /// The apps that have the microphone, by name.
+    others: Vec<String>,
     recording: Option<RecordedCall>,
     listens: bool,
     is_stuck: bool,
@@ -319,8 +326,16 @@ impl Told {
         };
         let asked = seen.asked.as_ref();
         let known = on_calls::Known {
-            asked: asked.map(|asked| (self.number(asked), asked)),
+            asked: asked.and_then(|asked| match &asked.about {
+                About::Call { app } => Some(on_calls::Asked {
+                    number: self.number(asked),
+                    app,
+                    answers: &asked.answers,
+                }),
+                _ => None,
+            }),
             in_browser: seen.in_browser,
+            others: &seen.others,
             recording: seen.recording.as_ref(),
             listens: seen.listens,
             is_stuck: seen.is_stuck,
@@ -376,7 +391,14 @@ impl Told {
                 since: self.hears_since.or(self.since),
                 asks_when_away: seen.asks_when_away,
             };
-            shown(&known, clock)
+            let mut shown = shown(&known, clock);
+            // One question has one card, and that is in `Calls` then. Told of
+            // it twice, a shell would show the first for a blink.
+            let of_a_call = |asked: &Question| matches!(asked.about, About::Call { .. });
+            if seen.records_calls && seen.asked.as_ref().is_some_and(of_a_call) {
+                shown.question = None;
+            }
+            shown
         });
         self.seen = seen;
         self.shown.clone_from(&shown);
@@ -397,6 +419,7 @@ mod tests {
             asked: None,
             apps: Vec::new(),
             asks_when_away: false,
+            records_calls: false,
             answered: 0,
         })
     }

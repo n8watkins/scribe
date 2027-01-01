@@ -358,19 +358,22 @@ In tests, `RecordingHost::record_calls()` does it.
 **The card**
 
 - Each answer has a `label`, what it `saves`, and maybe a `warning` (a browser's other tabs).
-- A click is `listening().answer_call(question.number, answer.choice)`.
+- A click is `listening().answer_call(question.number, answer.choice, done)`.
   A late one does nothing.
+  `done` is told when the answer could not be taken: the question is still there then, and the card says `NOT_ANSWERED`.
 - With listening on there are three answers, with listening off two.
   While a call is recorded and another app takes the microphone, the card asks about that app, with two answers, and `recording.paused` is true.
+  Then `question.words` says that the recording waits; otherwise there are none.
 - The card goes when `question` is gone, for whatever reason.
-- With listening on, the same question is also in `CoreEvent::Listening`, as `Shown::question`, **with the same number** and only the two old answers.
-  When `Calls::question` is there, show that one and leave the other out.
-- With listening off or paused it is only in `Calls`, and the tray and the mark of listening know nothing of it.
+- A question about a call is only here, also with listening on.
+  `Shown::question` has it only in an app that can't record calls.
+- With listening off or paused, the tray and the mark of listening know nothing of it.
 
 **While a call is recorded**
 
 - `recording.since_ms` is for the running time on the mark, and `recording.text` is for the tray ("Recording Discord since 7:32 PM").
-- "Stop" is `listening().stop_recording(recording.id)`.
+- "Stop" is `listening().stop_recording(recording.id, done)`.
+  `done(false)` means that the microphone may still be open, and the card says so (`not_stopped`).
 - `recording.saves` says what is saved.
 - `recording.notices` are the cards about what is wrong, the most urgent first.
   Each has a `kind`, a `title`, `words` and one `button`.
