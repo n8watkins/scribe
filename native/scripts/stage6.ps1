@@ -136,7 +136,7 @@ $STAGE6_PAGES = @(
   @{ page = "Timeline"; proof = "timeline"; stops = 22; dialog = "Delete last 10 minutes"; before = "timeline scene day" }
   # Listening set up and on (listening.ps1's $LS_TAB_ORDER). Its dialog has
   # Cancel first.
-  @{ page = "Listening"; proof = "listening"; stops = 10; dialog = "Delete all"; before = "listening scene on" }
+  @{ page = "Listening"; proof = "listening"; stops = 11; dialog = "Delete all"; before = "listening scene on" }
 )
 $STAGE6_BUILT = @($STAGE6_PAGES | ForEach-Object { $_.page })
 # The pages this run checks: all, or those -Pages names. A name with no line
