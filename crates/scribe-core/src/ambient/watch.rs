@@ -1,5 +1,6 @@
 //! Tells the shell what all-day listening is doing, whenever that is
-//! something else ([`CoreEvent::Listening`]).
+//! something else ([`CoreEvent::Listening`]), and what there is to show of
+//! calls ([`CoreEvent::Calls`]), which may be without listening.
 //!
 //! The engine has no word for "my state changed". So "ambient-shown" looks
 //! ([`Look::again`]) after everything Scribe asks of the engine and tells it,
@@ -20,19 +21,23 @@ use std::{
 use chrono::{DateTime, Local, Utc};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use scribe_ambient::{
-    audio::Time, store::Reason, About, MicrophoneUser, Question, Running, Status,
+    audio::Time, store::Reason, About, MicrophoneUser, Problem, Question, RecordedCall, Running,
+    Status,
 };
 
 use super::{
     lock,
+    on_calls::{self, calls, Calls},
     shown::{self, hears, shown, Shown},
 };
 use crate::{events::CoreEvent, host::Host};
 
 /// What is known beside the engine, and what was seen last.
 struct Known {
-    /// The names of the other apps that have the microphone open.
-    apps: Mutex<Vec<String>>,
+    /// The other apps that have the microphone open.
+    apps: Mutex<Vec<MicrophoneUser>>,
+    /// The app around it can record calls.
+    records_calls: bool,
     asks_when_away: AtomicBool,
     /// The number of the last question the user answered in Scribe.
     answered: AtomicU64,
@@ -44,12 +49,42 @@ impl Known {
     /// the engine waits for anything it is doing.
     fn see(&self, engine: Option<&Running>, set_up: &AtomicBool) -> Option<Seen> {
         let engine = engine.filter(|_| set_up.load(Ordering::SeqCst))?;
+        let status = engine.status();
+        let asked = engine.question();
         Some(Seen {
-            status: engine.status(),
-            asked: engine.question(),
-            apps: lock(&self.apps).clone(),
+            status,
+            asked: asked.filter(|asked| shown::is_for_listening(&asked.about, status)),
+            apps: lock(&self.apps)
+                .iter()
+                .map(|user| user.name.clone())
+                .collect(),
             asks_when_away: self.asks_when_away.load(Ordering::SeqCst),
             answered: self.answered.load(Ordering::SeqCst),
+        })
+    }
+
+    /// The same for calls, whether or not listening is set up. `None` in an
+    /// app that can't record them.
+    fn see_calls(&self, engine: Option<&Running>, set_up: &AtomicBool) -> Option<SeenCalls> {
+        let engine = engine.filter(|_| self.records_calls)?;
+        let set_up = set_up.load(Ordering::SeqCst);
+        let status = engine.status();
+        let asked = engine.question().filter(|asked| match &asked.about {
+            About::Call { .. } => status != Status::Problem(Problem::Stuck),
+            _ => false,
+        });
+        let in_browser = match asked.as_ref().map(|asked| &asked.about) {
+            Some(About::Call { app }) => lock(&self.apps)
+                .iter()
+                .any(|user| user.name == *app && on_calls::is_browser(&user.app)),
+            _ => false,
+        };
+        Some(SeenCalls {
+            asked,
+            in_browser,
+            recording: engine.recording(),
+            listens: set_up && !matches!(status, Status::Off | Status::Paused { .. }),
+            is_stuck: !set_up && status == Status::Problem(Problem::Stuck),
         })
     }
 }
@@ -71,7 +106,7 @@ impl Look {
     /// These apps have the microphone now. Which they are goes to the user's
     /// screen and into no log.
     pub fn microphone_users(&self, users: &[MicrophoneUser]) {
-        *lock(&self.known.apps) = users.iter().map(|user| user.name.clone()).collect();
+        *lock(&self.known.apps) = users.to_vec();
         self.again();
     }
 
@@ -104,6 +139,16 @@ impl Look {
         shown
     }
 
+    /// The same for calls.
+    pub fn calls_now(&self, engine: Option<&Running>, set_up: &AtomicBool) -> Calls {
+        let mut told = lock(&self.known.told);
+        let calls = told.look_at_calls(self.known.see_calls(engine, set_up));
+        if calls != told.told_calls {
+            self.again();
+        }
+        calls
+    }
+
     /// The question that was shown with this number, if none was seen after
     /// it. It may be over by now.
     pub fn asked(&self, number: u64) -> Option<Question> {
@@ -128,10 +173,11 @@ pub(super) struct Eyes {
     known: Arc<Known>,
 }
 
-pub(super) fn look(asks_when_away: bool) -> (Look, Eyes) {
+pub(super) fn look(asks_when_away: bool, records_calls: bool) -> (Look, Eyes) {
     let (again, todo) = bounded(1);
     let known = Arc::new(Known {
         apps: Mutex::default(),
+        records_calls,
         asks_when_away: AtomicBool::new(asks_when_away),
         answered: AtomicU64::default(),
         told: Mutex::default(),
@@ -156,9 +202,12 @@ impl Eyes {
         thread::Builder::new()
             .name("ambient-shown".into())
             .spawn(move || loop {
-                let (next, gone) = self.see(&engine, &set_up);
+                let (next, calls, gone) = self.see(&engine, &set_up);
                 if let Some(next) = next {
                     host.emit(CoreEvent::Listening(next));
+                }
+                if let Some(calls) = calls {
+                    host.emit(CoreEvent::Calls(calls));
                 }
                 if gone || self.todo.recv().is_err() {
                     break;
@@ -166,12 +215,19 @@ impl Eyes {
             })
     }
 
-    /// What to tell, if it is news, and whether the engine is gone.
-    fn see(&self, engine: &Weak<Running>, set_up: &AtomicBool) -> (Option<Option<Shown>>, bool) {
+    /// What to tell, of listening and of calls, if it is news, and whether the
+    /// engine is gone.
+    fn see(
+        &self,
+        engine: &Weak<Running>,
+        set_up: &AtomicBool,
+    ) -> (Option<Option<Shown>>, Option<Calls>, bool) {
         let engine = engine.upgrade();
         let mut told = lock(&self.known.told);
         let seen = self.known.see(engine.as_deref(), set_up);
-        (told.next(seen, now()), engine.is_none())
+        let calls = self.known.see_calls(engine.as_deref(), set_up);
+        let next = told.next(seen, now());
+        (next, told.next_calls(calls), engine.is_none())
     }
 }
 
@@ -193,6 +249,15 @@ struct Seen {
     asks_when_away: bool,
     /// As [`Known::answered`]; zero is no question's number.
     answered: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SeenCalls {
+    asked: Option<Question>,
+    in_browser: bool,
+    recording: Option<RecordedCall>,
+    listens: bool,
+    is_stuck: bool,
 }
 
 /// For a question that is seen for the first time. The engine's own ids begin
@@ -225,9 +290,44 @@ struct Told {
     /// When the pause began that Scribe was opened in, until that was seen.
     paused_before: Option<Time>,
     told: Option<Shown>,
+    told_calls: Calls,
 }
 
 impl Told {
+    /// One question has one number, wherever it is shown.
+    fn number(&mut self, question: &Question) -> u64 {
+        let number = match &self.asked {
+            Some((number, last)) if last.id == question.id => *number,
+            _ => new_number(),
+        };
+        self.asked = Some((number, question.clone()));
+        number
+    }
+
+    fn next_calls(&mut self, seen: Option<SeenCalls>) -> Option<Calls> {
+        let calls = self.look_at_calls(seen);
+        if calls == self.told_calls {
+            return None;
+        }
+        self.told_calls.clone_from(&calls);
+        Some(calls)
+    }
+
+    fn look_at_calls(&mut self, seen: Option<SeenCalls>) -> Calls {
+        let Some(seen) = seen else {
+            return Calls::default();
+        };
+        let asked = seen.asked.as_ref();
+        let known = on_calls::Known {
+            asked: asked.map(|asked| (self.number(asked), asked)),
+            in_browser: seen.in_browser,
+            recording: seen.recording.as_ref(),
+            listens: seen.listens,
+            is_stuck: seen.is_stuck,
+        };
+        calls(&known, clock)
+    }
+
     /// What to tell, if it is not what was told last.
     fn next(&mut self, seen: Option<Seen>, now: Time) -> Option<Option<Shown>> {
         let shown = self.look(seen, now);
@@ -259,17 +359,10 @@ impl Told {
                 true => self.hears_since.or(Some(now)),
                 false => None,
             };
-            let asked = seen.asked.as_ref().map(|question| {
-                let number = match &self.asked {
-                    Some((number, last)) if last.id == question.id => *number,
-                    _ => new_number(),
-                };
-                self.asked = Some((number, question.clone()));
-                shown::Asked {
-                    number,
-                    about: &question.about,
-                    since: question.since,
-                }
+            let asked = seen.asked.as_ref().map(|question| shown::Asked {
+                number: self.number(question),
+                about: &question.about,
+                since: question.since,
             });
             let last = self.asked.as_ref();
             let just_over = last

@@ -12,12 +12,13 @@ use std::{
 use chrono::{DateTime, Utc};
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, HotKeyState};
 use scribe_ambient::{
-    audio::{Input, InputError, OpenInput, Scorer, Sink, Time, WINDOW},
+    audio::{call_sound::Captures, Input, InputError, OpenInput, Scorer, Sink, Time, WINDOW},
     store::{AmbientStore, SavedAs, Timeline},
-    App, CallApp, MicrophoneUser, NoText, Phrase, Said, Speech, Stop, Turned,
+    App, CallApp, MicrophoneUser, NoText, OnCaptures, Phrase, Said, Speech, Stop, Turned,
 };
 
 mod copies;
+mod only_calls;
 mod questions;
 mod settings_page;
 mod shown;
@@ -41,11 +42,16 @@ use crate::{
 
 const RATE: usize = 16_000;
 
+/// Who hears an input, and up to when it was heard; `None` while it is closed.
+type Line = Option<(Sink, Instant)>;
+
 /// A room with a microphone of its own for listening.
 #[derive(Default)]
 struct Room {
     /// Who hears it, and up to when it was heard.
-    open: Mutex<Option<(Sink, Instant)>>,
+    open: Mutex<Line>,
+    /// The same for what the app of a recorded call plays.
+    them: Mutex<Line>,
     /// How often the microphone was opened, a detector was loaded and a
     /// phrase was transcribed.
     opened: AtomicUsize,
@@ -140,11 +146,29 @@ impl Pc for RoomPc {
 
 struct RoomMicrophone(Arc<Room>);
 
-struct Closer(Arc<Room>);
+struct Closer(Arc<Room>, fn(&Room) -> &Mutex<Line>);
 
 impl Drop for Closer {
     fn drop(&mut self) {
-        *lock(&self.0.open) = None;
+        *lock(self.1(&self.0)) = None;
+    }
+}
+
+/// What the app of a recorded call plays.
+struct RoomCall(Arc<Room>, OnCaptures);
+
+impl Input for RoomCall {
+    fn open(&mut self, sink: Sink) -> Result<OpenInput, InputError> {
+        *lock(&self.0.them) = Some((sink, Instant::now()));
+        (self.1)(Captures::App);
+        Ok(OpenInput {
+            rate: RATE as u32,
+            stream: Box::new(Closer(Arc::clone(&self.0), |room| &room.them)),
+        })
+    }
+
+    fn silence_is_real(&self) -> bool {
+        true
     }
 }
 
@@ -157,7 +181,7 @@ impl Input for RoomMicrophone {
         *lock(&self.0.open) = Some((sink, Instant::now()));
         Ok(OpenInput {
             rate: RATE as u32,
-            stream: Box::new(Closer(Arc::clone(&self.0))),
+            stream: Box::new(Closer(Arc::clone(&self.0), |room| &room.open)),
         })
     }
 
@@ -232,8 +256,12 @@ impl RoomText for RoomSpeech {
 impl Room {
     fn devices(self: &Arc<Self>) -> Devices {
         let (microphone, detector) = (Arc::clone(self), Arc::clone(self));
+        let them = Arc::clone(self);
         Devices {
             microphone: Arc::new(move || Box::new(RoomMicrophone(Arc::clone(&microphone)))),
+            call_sound: Some(Arc::new(move |told| {
+                Box::new(RoomCall(Arc::clone(&them), told))
+            })),
             load_voice_detector: Arc::new(move || {
                 detector.loaded.fetch_add(1, Ordering::SeqCst);
                 Ok(Box::new(|| Box::new(ByLoudness)))
@@ -287,23 +315,37 @@ impl Room {
     }
 
     /// Sound in the room, as long as it takes. It was quiet since the last.
+    /// Nobody on a call says anything.
     fn sounds(&self, loud: bool, seconds: f64) {
-        self.is_heard(false);
+        self.both_sound([loud, false], seconds);
+    }
+
+    /// Sound in the room, and from the app of a recorded call.
+    fn both_sound(&self, loud: [bool; 2], seconds: f64) {
+        let are_heard = |loud: [bool; 2]| {
+            self.is_heard(loud[0]);
+            Self::up_to_now(&self.them, loud[1]);
+        };
+        are_heard([false; 2]);
         let over = Instant::now() + Duration::from_secs_f64(seconds);
         while Instant::now() < over {
             thread::sleep(Duration::from_millis(10));
-            self.is_heard(loud);
+            are_heard(loud);
         }
+    }
+
+    fn is_heard(&self, loud: bool) {
+        Self::up_to_now(&self.open, loud);
     }
 
     /// Everything up to now, however long a sleep took: a microphone that
     /// falls behind the clock has lost sound, and that ends a phrase.
-    fn is_heard(&self, loud: bool) {
+    fn up_to_now(line: &Mutex<Line>, loud: bool) {
         const PIECE: Duration = Duration::from_millis(10);
         let level = if loud { 0.3 } else { 0.001 };
         let now = Instant::now();
         loop {
-            let (sink, until) = match &mut *lock(&self.open) {
+            let (sink, until) = match &mut *lock(line) {
                 Some((sink, until)) if *until + PIECE <= now => {
                     *until += PIECE;
                     (sink.clone(), *until)
@@ -495,6 +537,32 @@ fn without_the_setup_nothing_of_it_exists() {
     crate::settings_store::patch_settings_now(core, patch.as_object().unwrap()).unwrap();
     core.listening().toggle();
     nothing("after a dictation, a setting and the key");
+
+    // An app that can't record calls, whatever the setting says; then one that
+    // can, and the user doesn't want it.
+    let set = |patch: serde_json::Value| {
+        crate::settings_store::patch_settings_now(core, patch.as_object().unwrap()).unwrap();
+    };
+    set(serde_json::json!({ "callsAsk": true }));
+    nothing("with calls in an app that can't");
+    set(serde_json::json!({ "callsAsk": false }));
+    bench.test.host.record_calls();
+    core.listening().start_with(core, bench.room.devices());
+    bench.dictate(Intent::Toggle, "Turn right at the oak.", |_| {
+        bench.room.app_opened("talk", Duration::from_secs(10));
+        core.listening().someone_is_here();
+        nothing("during a call nobody asks about");
+    });
+    set(serde_json::json!({ "selectedMicId": "a third" }));
+    nothing("without calls in an app that can");
+    assert_eq!(core.listening().calls(), on_calls::Calls::default());
+    assert_eq!(core.listening().calls_state(), CallsState::Off);
+    let events = bench.test.host.events();
+    let of_it = |event: &crate::events::CoreEvent| {
+        use crate::events::CoreEvent;
+        matches!(event, CoreEvent::Listening(_) | CoreEvent::Calls(_))
+    };
+    assert!(!events.iter().any(of_it), "the shell was told something");
     core.shutdown();
     nothing("after the quit");
 }
@@ -506,7 +574,7 @@ fn every_ending_is_reported_in_order() {
     let bench = Bench::new();
     let core = bench.core();
     let backend = core.backend();
-    let reports = backend.reports().connect();
+    let (_, reports) = backend.reports().connect();
     let scribe = scribe(&bench);
     // What the reports since the last call say, all of them of `session`.
     let told = |session: &str| {
@@ -623,9 +691,11 @@ fn scribe(bench: &Bench) -> Scribe {
         host: bench.core().host().clone(),
         backend: bench.core().backend().clone(),
         set_up: Arc::new(AtomicBool::new(true)),
+        asks_about_calls: Arc::default(),
         microphone: devices.microphone,
+        call_sound: devices.call_sound,
         voice_detector: Box::new(|| Box::new(ByLoudness)),
-        look: watch::look(true).0,
+        look: watch::look(true, false).0,
         pc: devices.pc,
         keep: Arc::new(Mutex::new(app::keep(&AppSettings::default()))),
     }
@@ -648,7 +718,7 @@ fn the_pc_says_which_process_a_call_app_is() {
 fn the_name_of_a_recording_finds_it_after_a_crash() {
     let bench = Bench::new();
     let backend = bench.core().backend();
-    let reports = backend.reports().connect();
+    let (_, reports) = backend.reports().connect();
     let began = || {
         let mut names = reports.try_iter().filter_map(|report| match report {
             Report::Began { session, .. } => Some(session),

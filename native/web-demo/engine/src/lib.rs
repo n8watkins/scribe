@@ -68,7 +68,7 @@ pub mod events {
     use serde::Serialize;
 
     use crate::{
-        ambient::shown::Shown,
+        ambient::{on_calls::Calls, shown::Shown},
         app_state::AppStateSnapshot,
         assistants::Activity,
         audio::{AudioLevelEvent, RecordingErrorEvent, RecordingResult, RecordingSessionInfo},
@@ -95,6 +95,12 @@ pub mod ambient {
     pub mod shown {
         use serde::Serialize;
         include!(concat!(env!("OUT_DIR"), "/shown.rs"));
+    }
+
+    pub mod on_calls {
+        use serde::Serialize;
+        use uuid::Uuid;
+        include!(concat!(env!("OUT_DIR"), "/on_calls.rs"));
     }
 }
 

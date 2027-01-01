@@ -34,7 +34,7 @@ use scribe_ambient_audio::{
     self as audio, Clock, Disk, Event, Listener, Rules, Scorer, ServiceError, Space,
     State as Hearing, Time,
 };
-use scribe_ambient_store::{self as store, AmbientStore, CallEnd, NewDictation, Reason};
+use scribe_ambient_store::{self as store, AmbientStore, NewDictation, Reason};
 
 use crate::{
     app::{App, Dictated, MayListen, News, Speech, Stop},
@@ -115,6 +115,9 @@ pub enum Turned {
     /// Nothing but this: the guest question is asked again
     /// ([`Engine::question`]).
     GuestCheck,
+    /// A call was recorded though listening is off. It is not any more, and
+    /// listening stays off.
+    CallStopped,
 }
 
 /// Why listening rests though it is turned on.
@@ -322,6 +325,7 @@ impl Engine {
             questions.put_guest_away();
         }
         questions.set_locked(away.is_some(), now.time);
+        questions.set_records(parts.app.records_calls(), now.time);
         questions.microphone_users(&parts.microphone_users, now);
         let questions = Arc::new(Mutex::new(questions));
         let stop = Arc::new(Stop::default());
@@ -476,8 +480,20 @@ impl Engine {
     ///
     /// While the guest check waits it only brings that question back. During
     /// a call it turns listening on, and the question about the call is still
-    /// to be answered. Turned off, a call is not recorded any more either.
+    /// to be answered.
+    ///
+    /// While a call is recorded it always stops that, and never opens
+    /// anything: with listening on, both are off after it. With listening
+    /// off, only the recording ends ([`Turned::CallStopped`]).
     pub fn toggle(&self) -> Result<Turned, Error> {
+        let is_on = lock(&self.switch).is_on();
+        if !is_on && self.stop_any_recording()? {
+            return Ok(Turned::CallStopped);
+        }
+        self.switch_over()
+    }
+
+    fn switch_over(&self) -> Result<Turned, Error> {
         self.user_is_here();
         let mut switch = lock(&self.switch);
         switch.may = self.parts.app.may_listen();
@@ -498,7 +514,8 @@ impl Engine {
     }
 
     /// For the settings switch and the end of setup. Does what the key does,
-    /// and nothing when it is on already and no guest check waits.
+    /// and nothing when it is on already and no guest check waits. A call that
+    /// is recorded goes on: the room is heard after it.
     pub fn turn_on(&self) -> Result<Turned, Error> {
         let on = lock(&self.switch).mode == Mode::On;
         if on && !lock(&self.questions).guest_waits() {
@@ -506,7 +523,7 @@ impl Engine {
             self.follow()?;
             return Ok(Turned::On);
         }
-        self.toggle()
+        self.switch_over()
     }
 
     /// Not paused but not used any more: the settings switch. A guest check
@@ -720,7 +737,7 @@ impl Engine {
 
     /// A question has changed: closes the microphone if one keeps it closed,
     /// writes down what is to be written, and opens it if none does.
-    fn close_for_question(&self) -> Result<(), Error> {
+    pub(crate) fn close_for_question(&self) -> Result<(), Error> {
         let followed = self.follow_call();
         let open = lock(&self.questions).is_open();
         let reason = self.waits_for().filter(|_| open);
@@ -855,11 +872,7 @@ impl Engine {
         let is_on = switch.is_on();
         {
             let now = self.parts.clock.now().time;
-            let mut questions = lock(&self.questions);
-            questions.set_on(is_on);
-            if !is_on {
-                questions.end_recording(now, CallEnd::Stopped);
-            }
+            lock(&self.questions).set_on(is_on, now);
         }
         let followed = self.follow_call();
         self.watch();
@@ -1115,6 +1128,8 @@ impl Engine {
             }
         }
         switch.may = self.parts.app.may_listen();
+        let records = self.parts.app.records_calls();
+        lock(&self.questions).set_records(records, now.time);
         if matches!(switch.mode, Mode::Paused { until: Some(until) } if now.time >= until) {
             switch.mode = Mode::On;
             self.save_mode(switch);

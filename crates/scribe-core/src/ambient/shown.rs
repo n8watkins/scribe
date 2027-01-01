@@ -148,7 +148,7 @@ pub fn question(about: &About, since: Time, clock: impl Fn(Time) -> String) -> Q
             yes: "Everyone said yes",
         },
         About::Call { app } => Question {
-            title: format!("Call in {app}. Has everyone agreed to be recorded?"),
+            title: super::on_calls::title(app),
             words: "Scribe doesn't listen until you answer.".into(),
             no: "Pause for this call",
             yes: "Yes, keep listening",
@@ -202,6 +202,14 @@ impl Asked<'_> {
             _ => status != Status::Problem(Problem::Stuck),
         }
     }
+}
+
+/// Whether listening waits for that answer. Off or paused it doesn't hear the
+/// call anyway: then the call is asked about only to record it
+/// ([`super::on_calls`]).
+pub(super) fn is_for_listening(about: &About, status: Status) -> bool {
+    let rests = matches!(status, Status::Off | Status::Paused { .. });
+    !(rests && matches!(about, About::Call { .. }))
 }
 
 /// What is known when somebody looks.
