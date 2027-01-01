@@ -6,7 +6,7 @@ use scribe_ambient::store::Reason;
 
 use super::*;
 use crate::{
-    ambient::shown::{Asking, Main, Mark, Shown},
+    ambient::shown::{Asking, Concern, Main, Mark, Pick, Shown},
     events::CoreEvent,
 };
 
@@ -231,25 +231,25 @@ fn a_late_click_never_answers_the_next_question() {
     let first = bench.asks_on_the_screen(0);
     let title = "Call in The Discord app. Has everyone agreed to be recorded?";
     assert_eq!(first.question.title, title);
-    listening.answer_asking(first.number, true);
+    listening.answer_asking(first.number, Pick::Yes, |_| ());
     let second = bench.asks_on_the_screen(first.number);
     let title = "Call in The Zoom app. Has everyone agreed to be recorded?";
     assert_eq!(second.question.title, title);
     // A double click, or one that was on its way.
-    listening.answer_asking(first.number, true);
-    listening.answer_asking(first.number, false);
+    listening.answer_asking(first.number, Pick::Yes, |_| ());
+    listening.answer_asking(first.number, Pick::No, |_| ());
     a_moment();
     assert_eq!(bench.asks_on_the_screen(0), second);
     assert!(!bench.room.is_open());
 
-    listening.answer_asking(second.number, false);
+    listening.answer_asking(second.number, Pick::No, |_| ());
     bench.asks_nothing_on_the_screen();
     // The same question, asked again, is another one.
     bench.shows(Mark::Paused, "Paused: other apps are using");
     listening.click(Main::Resume);
     let third = bench.asks_on_the_screen(second.number);
     assert_eq!(third.question, second.question);
-    listening.answer_asking(second.number, true);
+    listening.answer_asking(second.number, Pick::Yes, |_| ());
     a_moment();
     assert!(!bench.room.is_open());
     // Answered on the Timeline.
@@ -269,22 +269,22 @@ fn stay_paused_puts_the_guest_check_away_and_the_key_brings_it_back() {
     bench.shows(Mark::Listening, "Listening since");
     listening.someone_is_here();
     let first = bench.asks_on_the_screen(0);
-    assert_eq!(first.question.no, "Stay paused");
+    assert_eq!(first.question.answers[0].text, "Stay paused");
     // Pressed while it is there, the key changes nothing.
     bench.press_the_key();
     a_moment();
     assert_eq!(bench.asks_on_the_screen(0), first);
-    listening.answer_asking(first.number, false);
+    listening.answer_asking(first.number, Pick::No, |_| ());
     bench.asks_nothing_on_the_screen();
     let waits = "Needs your answer: paused for a guest";
     assert_eq!(bench.shows(Mark::Answer, waits).main, Main::Answer);
     bench.press_the_key();
     let second = bench.asks_on_the_screen(first.number);
     assert_eq!(second.question, first.question);
-    listening.answer_asking(first.number, true);
+    listening.answer_asking(first.number, Pick::Yes, |_| ());
     a_moment();
     assert!(!bench.room.is_open(), "that one was put away");
-    listening.answer_asking(second.number, true);
+    listening.answer_asking(second.number, Pick::Yes, |_| ());
     bench.asks_nothing_on_the_screen();
     bench.shows(Mark::Listening, "Listening since");
     bench.core().shutdown();
@@ -327,17 +327,17 @@ fn are_you_still_here_goes_with_a_touch_and_can_be_paused_after_it() {
     // long as the pointer is on it, and Scribe looks many times meanwhile.
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(just_over(), Some(asked.number));
-    listening.answer_asking(asked.number, false);
+    listening.answer_asking(asked.number, Pick::No, |_| ());
     bench.shows(Mark::Paused, "Paused: you paused it at");
     assert_eq!(just_over(), None);
     // And once more is no way to turn it on.
-    listening.answer_asking(asked.number, false);
+    listening.answer_asking(asked.number, Pick::No, |_| ());
     a_moment();
     assert!(!bench.room.is_open());
 
     listening.click(Main::Resume);
     let asked = asks();
-    listening.answer_asking(asked.number, true);
+    listening.answer_asking(asked.number, Pick::Yes, |_| ());
     bench.asks_nothing_on_the_screen();
     bench.shows(Mark::Listening, "Listening since");
     assert_eq!(just_over(), None, "that was an answer");
@@ -355,14 +355,14 @@ fn are_you_still_here_goes_with_a_touch_and_can_be_paused_after_it() {
     touch();
     bench.asks_nothing_on_the_screen();
     listening.toggle();
-    listening.answer_asking(asked.number, false);
+    listening.answer_asking(asked.number, Pick::No, |_| ());
     bench.shows(Mark::Paused, "Paused: you paused it at");
     a_moment();
     assert!(!bench.room.is_open());
     listening.click(Main::Resume);
 
     let asked = asks();
-    listening.answer_asking(asked.number, false);
+    listening.answer_asking(asked.number, Pick::No, |_| ());
     bench.shows(Mark::Paused, "Paused: you paused it at");
     bench.core().shutdown();
 }
@@ -425,5 +425,100 @@ fn a_pause_keeps_its_time_while_scribe_is_closed() {
     let words = format!("Paused: you paused it at {clock}");
     let shown = bench.shows(Mark::Paused, &words);
     assert_eq!(bench.core().listening().shown(), Some(shown));
+    bench.core().shutdown();
+}
+
+impl Bench {
+    fn that_records_calls() -> Self {
+        let bench = Self::new();
+        bench.room.records_calls.store(true, Ordering::SeqCst);
+        bench
+    }
+
+    /// What became of an answer on the screen.
+    #[track_caller]
+    fn answers(&self, asked: &Asking, pick: Pick) -> Answered {
+        let (tell, told) = unbounded();
+        let done = move |answered| tell.send(answered).unwrap();
+        let listening = self.core().listening();
+        listening.answer_asking(asked.number, pick, done);
+        told.recv_timeout(Duration::from_secs(30)).unwrap()
+    }
+}
+
+fn picks(asked: &Asking) -> Vec<Pick> {
+    let answers = asked.question.answers.iter();
+    answers.map(|answer| answer.pick).collect()
+}
+
+/// As long as Scribe can't record calls, nobody is offered it, and a yes to
+/// it from anywhere else records nothing.
+#[test]
+fn a_call_is_not_offered_to_be_recorded_before_scribe_can() {
+    let bench = Bench::new();
+    let _quiet = Quiet::in_the_room(&bench);
+    bench.listen();
+    bench.core().listening().click(Main::TurnOn);
+    bench.shows(Mark::Listening, "Listening since");
+    bench.room.app_opens("Discord");
+    let asked = bench.asks_on_the_screen(0);
+    assert_eq!(picks(&asked), [Pick::No, Pick::Yes]);
+    assert_eq!(bench.answers(&asked, Pick::Record), Answered::TooLate);
+    assert_eq!(bench.asks_on_the_screen(0).number, asked.number);
+    assert!(!bench
+        .told()
+        .into_iter()
+        .flatten()
+        .any(|shown| shown.recording.is_some()));
+    assert_eq!(bench.answers(&asked, Pick::No), Answered::Taken);
+    bench.core().shutdown();
+}
+
+#[test]
+fn a_recorded_call_is_shown_from_the_yes_to_the_stop() {
+    let bench = Bench::that_records_calls();
+    let _quiet = Quiet::in_the_room(&bench);
+    bench.listen();
+    let listening = bench.core().listening();
+    listening.click(Main::TurnOn);
+    bench.shows(Mark::Listening, "Listening since");
+    bench.room.app_opens("Discord");
+    let asked = bench.asks_on_the_screen(0);
+    assert_eq!(picks(&asked), [Pick::Record, Pick::Yes, Pick::No]);
+    assert_eq!(bench.answers(&asked, Pick::Record), Answered::Taken);
+    assert_eq!(bench.answers(&asked, Pick::Record), Answered::TooLate);
+    bench.shows(Mark::Recording, "Recording The Discord app since");
+    // Nobody can say which process it is, so its sound can't be recorded.
+    until("their side is missing", || {
+        let last = bench.told().pop().flatten().unwrap();
+        let recording = last.recording.unwrap();
+        let about = recording.warnings.iter().map(|warning| warning.about);
+        recording.hears && about.eq([Concern::TheirSide])
+    });
+    let shown = bench.told().pop().flatten().unwrap();
+    assert_eq!((shown.main, shown.question), (Main::StopRecording, None));
+
+    // A second app: the recording waits, and it can't be recorded too.
+    bench.room.app_opens("Zoom");
+    let second = bench.asks_on_the_screen(asked.number);
+    assert_eq!(picks(&second), [Pick::Yes, Pick::No]);
+    bench.shows(Mark::Recording, "The recording of The Discord app waits");
+    assert_eq!(bench.answers(&second, Pick::Yes), Answered::Taken);
+    let shown = bench.shows(Mark::Recording, "Recording The Discord app since");
+
+    let call = shown.recording.unwrap().id;
+    let (tell, told) = unbounded();
+    let other = Uuid::from_u128(1);
+    for id in [other, call] {
+        let tell = tell.clone();
+        listening.stop_recording(id, move |closed| tell.send(closed).unwrap());
+        assert!(told.recv_timeout(Duration::from_secs(30)).unwrap());
+        let goes_on = listening.engine().unwrap().recording().is_some();
+        assert_eq!(goes_on, id == other, "only the call it names is stopped");
+    }
+    until("the red mark goes", || {
+        let last = bench.told().pop().flatten().unwrap();
+        last.recording.is_none() && last.mark != Mark::Recording
+    });
     bench.core().shutdown();
 }

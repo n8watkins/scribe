@@ -184,7 +184,7 @@ impl CoreEvent {
 mod tests {
     use super::*;
     use crate::{
-        ambient::shown::{Asking, Main, Mark, Question},
+        ambient::shown::{Asking, Choice, Concern, Main, Mark, Pick, Question, Recording, Warning},
         app_state::{AppErrorCode, AppErrorInfo, AppStatus},
         audio::RecordingResultStatus,
         dictation::DictationStatus,
@@ -720,9 +720,28 @@ mod tests {
                         question: Question {
                             title: "Is everyone all right with recording?".into(),
                             words: "Is that all right with you?".into(),
-                            no: "Stay paused",
-                            yes: "Everyone said yes",
+                            answers: vec![Choice {
+                                pick: Pick::No,
+                                text: "Stay paused",
+                                does: String::new(),
+                                also: "",
+                            }],
+                            tip: "",
+                            failed: "Try again.",
                         },
+                    }),
+                    recording: Some(Recording {
+                        id: uuid::Uuid::nil(),
+                        app: "Discord".into(),
+                        since: 7,
+                        hears: true,
+                        saves: "Saving your microphone.".into(),
+                        warnings: vec![Warning {
+                            about: Concern::NoSound,
+                            title: "No sound from Discord".into(),
+                            words: "Nothing has come from it.".into(),
+                            button: "OK",
+                        }],
                     }),
                 })),
                 "scribe:listening",
@@ -738,9 +757,25 @@ mod tests {
                         "question": {
                             "title": "Is everyone all right with recording?",
                             "words": "Is that all right with you?",
-                            "no": "Stay paused",
-                            "yes": "Everyone said yes"
+                            "answers": [
+                                {"pick": "no", "text": "Stay paused", "does": "", "also": ""}
+                            ],
+                            "tip": "",
+                            "failed": "Try again."
                         }
+                    },
+                    "recording": {
+                        "id": "00000000-0000-0000-0000-000000000000",
+                        "app": "Discord",
+                        "since": 7,
+                        "hears": true,
+                        "saves": "Saving your microphone.",
+                        "warnings": [{
+                            "about": "noSound",
+                            "title": "No sound from Discord",
+                            "words": "Nothing has come from it.",
+                            "button": "OK"
+                        }]
                     }
                 }),
             ),

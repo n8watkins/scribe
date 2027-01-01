@@ -74,6 +74,8 @@ struct Room {
     apps: Mutex<Vec<MicrophoneUser>>,
     looked: AtomicUsize,
     telling: Mutex<Option<TellUsers>>,
+    /// Calls can be recorded.
+    records_calls: AtomicBool,
 }
 
 struct RoomMicrophones(Arc<Room>);
@@ -242,6 +244,7 @@ impl Room {
             room_text: Arc::new(RoomSpeech(Arc::clone(self))),
             pc: Arc::new(RoomPc(Arc::clone(self))),
             microphones: Arc::new(RoomMicrophones(Arc::clone(self))),
+            records_calls: self.records_calls.load(Ordering::SeqCst),
         }
     }
 
@@ -625,9 +628,10 @@ fn scribe(bench: &Bench) -> Scribe {
         set_up: Arc::new(AtomicBool::new(true)),
         microphone: devices.microphone,
         voice_detector: Box::new(|| Box::new(ByLoudness)),
-        look: watch::look(true).0,
+        look: watch::look(true, false).0,
         pc: devices.pc,
         keep: Arc::new(Mutex::new(app::keep(&AppSettings::default()))),
+        records_calls: devices.records_calls,
     }
 }
 
