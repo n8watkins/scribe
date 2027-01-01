@@ -1149,11 +1149,8 @@ impl TimelineModel {
         if !self.loaded || !self.entries().is_empty() {
             return None;
         }
-        Some(if let StartState::CannotStart(why) = self.now.start {
-            format!(
-                "What was heard before is still on this PC. It can't be shown until listening starts. {}",
-                why.help()
-            )
+        Some(if let StartState::CannotStart(_) = self.now.start {
+            "What was heard before is still on this PC. It shows up once listening starts.".into()
         } else if self.now.start == StartState::Opening {
             "Listening is starting. What was heard before shows up in a moment.".into()
         } else if self.now.status.is_none() {
@@ -1164,6 +1161,14 @@ impl TimelineModel {
         } else {
             "Nothing was heard on this day.".into()
         })
+    }
+
+    /// What to do about a list that is empty because of a problem.
+    pub fn empty_help(&self) -> Option<&'static str> {
+        match self.now.start {
+            StartState::CannotStart(why) if self.found.is_none() => Some(why.help()),
+            _ => None,
+        }
     }
 
     /// Opens the conversation a search led to, far enough to show the line.
