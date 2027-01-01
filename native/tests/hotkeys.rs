@@ -121,6 +121,9 @@ fn the_hotkeys_page_works_on_the_fixture_engine() {
     main.use_hotkeys(engine.clone());
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
+    // Every row in view: the search sees no other.
+    ui.window()
+        .set_size(slint::LogicalSize::new(1120.0, 1000.0));
     assert!(
         main.hotkeys().is_none(),
         "no page state before Hotkeys opens"
@@ -153,12 +156,12 @@ fn the_hotkeys_page_works_on_the_fixture_engine() {
         .filter(|e| e.accessible_role() == Some(AccessibleRole::TabList))
         .count();
     assert_eq!(
-        triggers, 7,
+        triggers, 9,
         "every row but Hold to talk has Press and Release"
     );
 
     let binds = ElementHandle::find_by_element_type_name(&ui, "BindKey").count();
-    assert_eq!(binds, 8, "eight rows, each with its key");
+    assert_eq!(binds, 10, "ten rows, each with its key");
     // Toggle's line follows the settings while the page is open: A does
     // nothing while recordings are not kept, so it is not named.
     let page = main.hotkeys().unwrap();

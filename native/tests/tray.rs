@@ -66,7 +66,7 @@ fn the_menu_items_reach_the_engine() {
     perform(TrayAction::StopDictation, &host, false);
     perform(TrayAction::PasteLastTranscript, &host, false);
 
-    // All-day listening has no pages yet, so there is no engine behind its
+    // All-day listening is not set up, so there is no engine behind its
     // items and nothing of it is shown: they do nothing, and never panic.
     for action in [
         TrayAction::Listening(Main::TurnOn),

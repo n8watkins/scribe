@@ -193,7 +193,6 @@ fn the_listening_page_works_on_the_fixture_engine() {
         Arc::new(FixtureTimeline::showing(Scene::Off)),
         Arc::new(FixturePlayer::new(None, true)),
     );
-    main.show_unfinished_pages();
     main.open_without_focus().unwrap();
     let ui = main.window().unwrap();
     ui.window().set_size(slint::LogicalSize::new(1120.0, 760.0));
@@ -295,6 +294,12 @@ fn left_halfway(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     pump(main);
     let model = |main: &MainWindow| main.listening().unwrap().model();
     assert!(!model(main).setup.unwrap().saves_audio);
+    assert_eq!(
+        own(ui, "Save audio", AccessibleRole::Groupbox)
+            .accessible_description()
+            .as_deref(),
+        Some("Each recording is deleted once its text is ready.")
+    );
     // From the switch, the next stop is the list.
     press(ui, Key::Tab);
     press(ui, Key::DownArrow);
@@ -508,10 +513,17 @@ fn what_asks_first(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     pump(main);
     assert_eq!(saved(engine), 1);
     assert!(!ui.get_dialog_open() && !is_on(ui, "Save audio"));
+    // Its line says what is true as it stands.
+    let (on, off) = (
+        "About 85 MB for eight hours of talk.",
+        "Each recording is deleted once its text is ready.",
+    );
+    assert_eq!(line(ui, "Save audio"), off);
     // On again erases nothing, so it doesn't ask.
     click(&switch(ui, "Save audio"));
     pump(main);
     assert!(!ui.get_dialog_open() && is_on(ui, "Save audio"));
+    assert_eq!(line(ui, "Save audio"), on);
 
     press(ui, Key::Tab);
     press(ui, Key::DownArrow);
@@ -666,7 +678,8 @@ fn from_the_timeline(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     slint::platform::update_timers_and_animations();
     assert_eq!(count(engine, "room test"), count(engine, "room test ends"));
 
-    // The listening key before the setup: the window opens on it.
+    // The key's way to the setup, for a press that was on its way while the
+    // setup was taken back: the window opens on it.
     assert!(!main.is_open());
     main.go(Way::of(Some(SET_UP_ROUTE), chrono::Utc::now()))
         .unwrap();

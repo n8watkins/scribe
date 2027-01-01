@@ -10,9 +10,11 @@
 //! (Paste last transcript recording with Ctrl and Alt held), `error` (a
 //! binding Windows refused, a refused change on another row and a status
 //! that could not be read), `compact` (960 x 660), `voice-off` (the same
-//! with "Save audio clips" off: Toggle dictation's line names no A) and
+//! with "Save audio clips" off: Toggle dictation's line names no A),
 //! `not-set` (Paste last audio cleared, and Paste last note's keys held by
-//! another app).
+//! another app), `tall` (1120 x 1000: every row, the two of all-day
+//! listening last) and `before-setup` (the same before all-day listening is
+//! set up; it is in every other scene).
 //!
 //! `default-midnight-125` and `-150` are the layout on a scaled screen: the
 //! `default` scene with Local AI on (Transform selection's own hint wraps to
@@ -48,13 +50,15 @@ const CHANNEL_TOLERANCE: u8 = 8;
 const PIXEL_SHARE: f64 = 0.001;
 
 /// The scenes and the window size each is drawn at.
-const SCENES: [(&str, (u32, u32)); 6] = [
+const SCENES: [(&str, (u32, u32)); 8] = [
     ("default", (1120, 760)),
     ("capturing", (1120, 760)),
     ("error", (1120, 760)),
     ("compact", (960, 660)),
     ("voice-off", (960, 660)),
     ("not-set", (1120, 760)),
+    ("tall", (1120, 1000)),
+    ("before-setup", (1120, 1000)),
 ];
 
 fn held(key: KeyName, ctrl: bool, alt: bool) -> Keystroke {
@@ -159,6 +163,7 @@ fn draw_all() -> Vec<(String, Picture)> {
         for (scene, size) in SCENES {
             let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
             let engine = Arc::new(FixtureHotkeys::new(None));
+            engine.set_listening(scene != "before-setup");
             if scene == "error" {
                 engine.refuse("Ctrl+Alt+V");
             }
@@ -225,6 +230,7 @@ fn draw_all() -> Vec<(String, Picture)> {
         let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
         let engine = Arc::new(FixtureHotkeys::new(None));
         engine.set_local_ai(true);
+        engine.set_listening(true);
         main.use_hotkeys(engine);
         main.open_without_focus().unwrap();
         let window = windows.borrow_mut().pop().expect("the window's adapter");

@@ -61,7 +61,7 @@ $work = Join-Path $env:RUNNER_TEMP ("scribe-native-round-trips-" + [guid]::NewGu
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
-$PAGES = @("Home", "History", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+$PAGES = @("Home", "History", "Timeline", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Listening", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 $LOG_NAME = "round_trips.log"
 $report = [ordered]@{
@@ -76,7 +76,7 @@ $report = [ordered]@{
 # One trip: every page on main, ending on Home (the page labels of
 # native/src/nav.rs). Developer is in the sidebar once `developer on`.
 $RT_TRIP = @("History", "Hotkeys", "Words", "Dictation", "General", "Local AI", "GitHub backup", "Assistants",
-  "Stats", "Transcribe a file", "Microphone", "Models & language", "Developer", "Appearance", "Your data", "About", "Home")
+  "Timeline", "Stats", "Transcribe a file", "Microphone", "Listening", "Models & language", "Developer", "Appearance", "Your data", "About", "Home")
 
 # The judged limits, in MB, for the growth from trip 10 to the last trip,
 # set from the measured plateau with small headroom (#285 has the series;

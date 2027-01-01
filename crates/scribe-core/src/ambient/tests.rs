@@ -769,10 +769,10 @@ fn it_listens_beside_dictation_and_closes_with_scribe() {
     core.shutdown();
 }
 
-/// Both keys, from the press Windows reports to the microphone and the window,
-/// during a dictation too.
+/// Both keys, from the setup that takes them and the press Windows reports to
+/// the microphone and the window, during a dictation too.
 #[test]
-fn the_keys_open_the_setup_turn_it_on_and_off_and_ask_before_they_delete() {
+fn the_keys_come_with_the_setup_turn_it_on_and_off_and_ask_before_they_delete() {
     let bench = Bench::new();
     let core = bench.core();
     bench.test.host.listen_all_day();
@@ -781,6 +781,7 @@ fn the_keys_open_the_setup_turn_it_on_and_off_and_ask_before_they_delete() {
         delete_last_minutes: Some("Ctrl+Alt+Backspace".into()),
         ..HotkeySettings::default()
     };
+    bench.change_settings(|settings| settings.hotkeys = hotkeys.clone());
     crate::hotkeys::setup(core, &hotkeys, false).unwrap();
     let press = |keys: &str| {
         let key: HotKey = keys.parse().unwrap();
@@ -800,13 +801,21 @@ fn the_keys_open_the_setup_turn_it_on_and_off_and_ask_before_they_delete() {
         routes.collect::<Vec<_>>()
     };
 
-    // Before the setup the key opens that, and turns nothing on.
+    // Before the setup the keys are other apps'. It takes them as it ends.
     core.listening().start_with(core, bench.room.devices());
+    for keys in ["Ctrl+Alt+L", "Ctrl+Alt+Backspace"] {
+        assert!(!core.host().is_shortcut_registered(keys.parse().unwrap()));
+    }
+    let setup = Setup {
+        everyone_agrees: true,
+        saves_audio: true,
+        keep_days: None,
+    };
+    core.listening().finish_setup(core, setup).unwrap();
+    until("the engine is on", || core.listening().status().is_some());
+    until("the microphone is open", || bench.room.is_open());
     press("Ctrl+Alt+L");
-    assert_eq!(windows(), [pages::SET_UP_ROUTE]);
-    assert!(core.listening().status().is_none());
-
-    bench.listen();
+    until("the key turned it off", || !bench.room.is_open());
     press("Ctrl+Alt+L");
     until("it listens", || {
         bench.room.sounds(false, 0.05);
@@ -819,8 +828,7 @@ fn the_keys_open_the_setup_turn_it_on_and_off_and_ask_before_they_delete() {
     });
     // Only the window's question can delete.
     press("Ctrl+Alt+Backspace");
-    let both = [pages::SET_UP_ROUTE, pages::DELETE_LAST_ROUTE];
-    assert_eq!(windows(), both, "no setup once it is done");
+    assert_eq!(windows(), [pages::DELETE_LAST_ROUTE]);
     a_moment();
     assert_eq!(bench.timeline().phrases.len(), 1);
 
@@ -833,7 +841,20 @@ fn the_keys_open_the_setup_turn_it_on_and_off_and_ask_before_they_delete() {
     );
     assert_eq!(bench.status(), AppStatus::Recording, "dictation goes on");
     bench.end(Intent::Cancel);
-    assert_eq!(windows(), both);
+    assert_eq!(windows(), [pages::DELETE_LAST_ROUTE]);
+
+    // Taken back, it is off and both are let go of. A press that was on its
+    // way opens the setup.
+    let patch = serde_json::json!({ "listeningSetUp": false });
+    crate::settings_store::patch_settings_now(core, patch.as_object().unwrap()).unwrap();
+    for keys in ["Ctrl+Alt+L", "Ctrl+Alt+Backspace"] {
+        assert!(!core.host().is_shortcut_registered(keys.parse().unwrap()));
+    }
+    core.listening().toggle();
+    until("the setup is opened", || {
+        windows() == [pages::DELETE_LAST_ROUTE, pages::SET_UP_ROUTE]
+    });
+    assert!(!bench.room.is_open());
     core.shutdown();
 }
 

@@ -19,7 +19,9 @@ use std::{
 
 use chrono::{DateTime, Local, Utc};
 use crossbeam_channel::{bounded, Receiver, Sender};
-use scribe_ambient::{audio::Time, store::Reason, MicrophoneUser, Question, Running, Status};
+use scribe_ambient::{
+    audio::Time, store::Reason, About, MicrophoneUser, Question, Running, Status,
+};
 
 use super::{
     lock,
@@ -32,6 +34,8 @@ struct Known {
     /// The names of the other apps that have the microphone open.
     apps: Mutex<Vec<String>>,
     asks_when_away: AtomicBool,
+    /// The number of the last question the user answered in Scribe.
+    answered: AtomicU64,
     told: Mutex<Told>,
 }
 
@@ -45,6 +49,7 @@ impl Known {
             asked: engine.question(),
             apps: lock(&self.apps).clone(),
             asks_when_away: self.asks_when_away.load(Ordering::SeqCst),
+            answered: self.answered.load(Ordering::SeqCst),
         })
     }
 }
@@ -106,6 +111,15 @@ impl Look {
         let (last, question) = told.asked.as_ref()?;
         (*last == number).then(|| question.clone())
     }
+
+    /// The user answers in Scribe what was asked last, or would have if a
+    /// touch had not: nobody is about to click on that question any more.
+    pub fn answered(&self) {
+        if let Some((number, _)) = &lock(&self.known.told).asked {
+            self.known.answered.store(*number, Ordering::SeqCst);
+        }
+        self.again();
+    }
 }
 
 /// What will look, once there is an engine.
@@ -119,6 +133,7 @@ pub(super) fn look(asks_when_away: bool) -> (Look, Eyes) {
     let known = Arc::new(Known {
         apps: Mutex::default(),
         asks_when_away: AtomicBool::new(asks_when_away),
+        answered: AtomicU64::default(),
         told: Mutex::default(),
     });
     let look = Look {
@@ -176,6 +191,8 @@ struct Seen {
     asked: Option<Question>,
     apps: Vec<String>,
     asks_when_away: bool,
+    /// As [`Known::answered`]; zero is no question's number.
+    answered: u64,
 }
 
 /// For a question that is seen for the first time. The engine's own ids begin
@@ -184,6 +201,15 @@ struct Seen {
 fn new_number() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// `last` as [`Shown::just_over`], if it is that by itself: by what was shown
+/// `before`, a question nobody saw or one from before a pause is not.
+fn just_over(before: Option<&Shown>, last: u64, about: &About) -> Option<u64> {
+    let before = before?;
+    let asked = before.question.as_ref().map(|asked| asked.number);
+    let was_there = asked.or(before.just_over) == Some(last);
+    (was_there && matches!(about, About::StillThere { .. })).then_some(last)
 }
 
 /// What was seen last and since when it is so, and what was told last.
@@ -245,9 +271,14 @@ impl Told {
                     since: question.since,
                 }
             });
+            let last = self.asked.as_ref();
+            let just_over = last
+                .filter(|(number, _)| seen.asks_when_away && seen.answered != *number)
+                .and_then(|(number, last)| just_over(self.shown.as_ref(), *number, &last.about));
             let known = shown::Known {
                 status: seen.status,
                 asked,
+                just_over,
                 apps: &seen.apps,
                 since: self.hears_since.or(self.since),
                 asks_when_away: seen.asks_when_away,
@@ -273,6 +304,7 @@ mod tests {
             asked: None,
             apps: Vec::new(),
             asks_when_away: false,
+            answered: 0,
         })
     }
 
@@ -349,6 +381,34 @@ mod tests {
         let mut told = opened();
         text(&mut told, Status::Listening, 5);
         assert_eq!(text(&mut told, paused, 7), words(7));
+    }
+
+    /// The rest is seen on a whole engine (`tests/shown.rs`).
+    #[test]
+    fn only_are_you_still_here_is_just_over_and_only_right_after_it() {
+        let still_there = About::StillThere { by_voice: true };
+        let asked = |number| Shown {
+            question: Some(shown::Asking {
+                number,
+                question: shown::question(&still_there, at(1), clock),
+            }),
+            ..Shown::default()
+        };
+        let over = |number| Shown {
+            just_over: Some(number),
+            ..Shown::default()
+        };
+        assert_eq!(just_over(Some(&asked(7)), 7, &still_there), Some(7));
+        assert_eq!(just_over(Some(&over(7)), 7, &still_there), Some(7));
+        assert_eq!(just_over(Some(&over(6)), 7, &still_there), None);
+        assert_eq!(just_over(Some(&Shown::default()), 7, &still_there), None);
+        assert_eq!(just_over(None, 7, &still_there), None);
+        let call = About::Call {
+            app: "Discord".into(),
+        };
+        for about in [About::Guest, call] {
+            assert_eq!(just_over(Some(&asked(7)), 7, &about), None);
+        }
     }
 
     #[test]

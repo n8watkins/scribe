@@ -32,7 +32,8 @@ pub const DPI_REQUEST_FILE: &str = "proof-dpi.txt";
 /// a second launch brings (`--show-listening=paused`), in the test-only build
 /// alone (`e2e-audio`): on CI nothing listens all day. `Some(None)` is not
 /// set up. `ask-guest`, `ask-call` and `ask-still-here` are Scribe's questions,
-/// each time a new one, in the words the Timeline has for them.
+/// each time a new one, in the words the Timeline has for them. `touched` is
+/// listening after a touch of the PC answered the last one.
 #[cfg(feature = "e2e-audio")]
 pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient::shown::Shown>> {
     use scribe_core::ambient::shown::{Main, Mark, Shown};
@@ -40,14 +41,14 @@ pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient:
     let word = args
         .iter()
         .find_map(|arg| arg.strip_prefix("--show-listening="))?;
+    static NUMBER: AtomicU64 = AtomicU64::new(1);
     if let Some(about) = word.strip_prefix("ask-") {
-        static NUMBER: AtomicU64 = AtomicU64::new(1);
         let mut shown = crate::pages::timeline::fixtures::now_named(about)?.shown?;
         shown.question.as_mut()?.number = NUMBER.fetch_add(1, Ordering::Relaxed);
         return Some(Some(shown));
     }
     let (mark, text, main) = match word {
-        "listening" => (Mark::Listening, "Listening since 9:00 AM", Main::Pause),
+        "listening" | "touched" => (Mark::Listening, "Listening since 9:00 AM", Main::Pause),
         "paused" => (
             Mark::Paused,
             "Paused: Discord is using the microphone",
@@ -73,6 +74,7 @@ pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient:
         hears: mark == Mark::Listening,
         asks_when_away: true,
         question: None,
+        just_over: (word == "touched").then(|| NUMBER.load(Ordering::Relaxed) - 1),
     }))
 }
 

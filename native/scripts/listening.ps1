@@ -2,11 +2,10 @@
 # "All-day listening"), on a hosted Windows runner: the release exe's real
 # window on the fixture engine (`--frame-proof`: no microphone opened,
 # nothing real saved or deleted, every command it hears written to
-# listening-calls.txt). Users have no Listening page yet, so the window is a
-# test copy's with `--unfinished-pages`. Driven with real keys and mouse
+# listening-calls.txt). Driven with real keys and mouse
 # (SendInput) and read back through UI Automation and the screen.
 #
-#   H  no way to the page without the switch; every setting by mouse or
+#   H  its place in the sidebar; every setting by mouse or
 #      keyboard; what erases something asks first, on Cancel; the setup's
 #      four steps, nothing going on before everyone agrees; leaving halfway
 #      stores nothing and closes the microphone; what a room test that went
@@ -55,7 +54,6 @@ $report = [ordered]@{
 
 # ---- the page ------------------------------------------------------------------
 # Named as a screen reader names them (tests/listening.rs checks the same).
-$LS_SWITCH = @("--unfinished-pages")
 $LS_ON = "Listen all day"
 $LS_START = "Start listening when Scribe starts"
 $LS_AWAY = "When I'm not using the PC"
@@ -139,27 +137,7 @@ function Nameless($h) {
 
 # ---- the proofs ------------------------------------------------------------------
 function Run-Proofs {
-  Try-Check "H" "hidden" "Without the switch nothing leads to the page" {
-    Start-Shell "hidden"
-    $hh = Wait-Window; Start-Sleep -Seconds 3
-    Request "size 1120 760"
-    [void](Bring-Front $hh)
-    $entry = Entry $hh "Listening"
-    $microphone = Entry $hh "Microphone"
-    Request "page Listening"
-    $byRequest = Page-Title $hh
-    Press K @("Ctrl"); Type-Keys "listen all day"; Start-Sleep -Milliseconds 800
-    $hits = @(Find-All $hh "ListItem" | ForEach-Object { $_.Current.Name } | Where-Object { $_ -like "*Listen*" })
-    Press Escape
-    Check-All "hidden" "Without the switch nothing leads to the page" ([ordered]@{
-      "the sidebar has Microphone and no Listening" = [bool]($microphone -and -not $entry)
-      "a request for the page changes nothing" = @(($byRequest -eq "Home"), $byRequest)
-      "the settings search doesn't name it" = @(($hits.Count -eq 0), ($hits -join ", "))
-    })
-  }
-  Stop-Shell
-
-  Start-Shell "listening" "" $LS_SWITCH
+  Start-Shell "listening"
   $h = Wait-Window; Start-Sleep -Seconds 3
   Request "size 1120 760"
   [void](Bring-Front $h)
@@ -433,14 +411,14 @@ function Run-Proofs {
     }) "" "K"
   }
 
-  Try-Check "H" "search" "In a test copy the settings search leads to the page" {
+  Try-Check "H" "search" "The settings search leads to the page" {
     Open-Page $h "Home"
     Press K @("Ctrl"); Type-Keys "listen all day"
     $found = [bool](Wait-Shown $h { param($w) [bool](@(Find-All $w "ListItem" | Where-Object { $_.Current.Name -like "*Listen all day*" }).Count) } "the setting")
     Picture $h "search"
     Press Enter
     $there = try { [bool](Wait-Until "the Listening page" { (Page-Title $h) -eq "Listening" } 10) } catch { $false }
-    Check-All "search" "In a test copy the settings search leads to the page" ([ordered]@{
+    Check-All "search" "The settings search leads to the page" ([ordered]@{
       "it finds Listen all day" = $found
       "Enter opens the page" = $there
     })
@@ -448,7 +426,7 @@ function Run-Proofs {
   Stop-Shell
 
   Try-Check "M" "memory" "Memory: Listening open, after reopening it five times, on another page, the window closed" {
-    Start-Shell "memory" "" $LS_SWITCH
+    Start-Shell "memory"
     $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
     Request "listening scene on"
     Open-Page $hm "Listening"

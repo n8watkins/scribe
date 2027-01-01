@@ -17,8 +17,8 @@ use scribe_core::{
     settings::{AppSettings, HotkeySettings, OutputMode, TriggerEdge},
 };
 
-/// The actions this app has, in the engine's order. The two of all-day
-/// listening come by themselves once its pages exist.
+/// The actions this app has, in the engine's order, the two of all-day
+/// listening included.
 pub fn actions() -> impl Iterator<Item = HotkeyAction> {
     scribe_core::hotkeys::actions(true)
 }

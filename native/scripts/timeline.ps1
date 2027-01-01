@@ -2,11 +2,10 @@
 # listening"), on a hosted Windows runner: the release exe's real window on
 # the fixture engine (`--frame-proof`: an invented day of talk, no microphone
 # opened, nothing real read, copied or deleted, every command it hears
-# written to timeline-calls.txt). Users have no Timeline yet, so the window
-# is a test copy's with `--unfinished-pages`. Driven with real keys and mouse
+# written to timeline-calls.txt). Driven with real keys and mouse
 # (SendInput) and read back through UI Automation and the screen.
 #
-#   H  no way to the page without the switch; not set up; a day with the
+#   H  its place in the sidebar; not set up; a day with the
 #      morning first; opening a conversation, ticking, deleting and Undo;
 #      the header paused, away and asking, each in words; the other ways to
 #      pause behind the arrow; new words for a phrase; the search over all
@@ -55,7 +54,6 @@ $report = [ordered]@{
 
 # ---- the page ------------------------------------------------------------------
 # Named as a screen reader names them (tests/timeline.rs checks the same).
-$TL_SWITCH = @("--unfinished-pages")
 $TL_LAST = "Delete last 10 minutes"
 $TL_ASKED = "Delete the last 10 minutes?"
 $TL_RANGE = "2:56 to 3:06 PM: 3 phrases and 1 dictation. Their text and audio go from the Timeline."
@@ -122,32 +120,7 @@ function Picture($h, [string]$name) { Shot-Client $h $name | ForEach-Object { $_
 
 # ---- the proofs ------------------------------------------------------------------
 function Run-Proofs {
-  Try-Check "H" "hidden" "Without the switch nothing leads to the page" {
-    Start-Shell "hidden"
-    $hh = Wait-Window; Start-Sleep -Seconds 3
-    Request "size 1120 760"
-    [void](Bring-Front $hh)
-    $entry = Entry $hh "Timeline"
-    $history = Entry $hh "History"
-    Request "page Timeline"
-    $byRequest = Page-Title $hh
-    Request "timeline ask-last"
-    Start-Sleep -Milliseconds 500
-    $asked = Has-Group $hh $TL_ASKED
-    $byKey = Page-Title $hh
-    Press K @("Ctrl"); Type-Keys "timeline"; Start-Sleep -Milliseconds 800
-    $hits = @(Find-All $hh "ListItem" | ForEach-Object { $_.Current.Name } | Where-Object { $_ -like "*Timeline*" })
-    Press Escape
-    Check-All "hidden" "Without the switch nothing leads to the page" ([ordered]@{
-      "the sidebar has History and no Timeline" = [bool]($history -and -not $entry)
-      "a request for the page changes nothing" = @(($byRequest -eq "Home"), $byRequest)
-      "nor does the key's question" = @((-not $asked -and $byKey -eq "Home"), "$byKey, asked: $asked")
-      "the settings search doesn't name it" = @(($hits.Count -eq 0), ($hits -join ", "))
-    })
-  }
-  Stop-Shell
-
-  Start-Shell "timeline" "" $TL_SWITCH
+  Start-Shell "timeline"
   $h = Wait-Window; Start-Sleep -Seconds 3
   Request "size 1120 760"
   [void](Bring-Front $h)
@@ -156,7 +129,9 @@ function Run-Proofs {
     Fresh-Page $h "off"
     Dump-Tree $h "off"
     Picture $h "off"
+    $tops = @(foreach ($name in @("History", "Timeline", "Stats")) { (Rect-Of (Entry $h $name)).y })
     Check-All "off" "Before the setup the page says what will be here" ([ordered]@{
+      "its entry is between History and Stats" = @(($tops[0] -lt $tops[1] -and $tops[1] -lt $tops[2]), ($tops -join ", "))
       "it says listening is off" = (Says $h "Listening is off")
       "and offers the setup" = [bool](Btn $h "Set up listening")
       "the empty list says what comes" = (Says $h "Nothing here yet. What is said in the room shows up here once you set up listening.")
@@ -343,6 +318,49 @@ function Run-Proofs {
     })
   }
 
+  Try-Check "H" "last-ten-nothing" "With nothing to delete the question has one button, Close, until something is said" {
+    Request "timeline scene quiet"
+    Request "timeline now paused-until"
+    Open-Page $h "Home"
+    $before = @(Calls | Where-Object { $_ -like "delete*" }).Count
+    $nothing = "Nothing to delete. Scribe is not listening."
+    # The title bar has a Close of its own.
+    $closes = { param($w) @(Find-All $w "Button" | Where-Object { $_.Current.Name -eq "Close" }).Count }
+    Request "timeline ask-last"
+    $says = Wait-Shown $h { param($w) (Says $w $nothing) } "the sentence"
+    $title = Page-Title $h
+    Mouse-Away
+    $on = Focused
+    $one = [bool]((& $closes $h) -eq 2 -and -not (Btn $h "Delete") -and -not (Btn $h "Cancel"))
+    Picture $h "last-nothing"
+    Dump-Tree $h "last-nothing"
+    Press Enter
+    $entered = Wait-Shown $h { param($w) -not (Has-Group $w $TL_ASKED) } "the question to go"
+    Request "timeline ask-last"
+    [void](Wait-Shown $h { param($w) (Says $w $nothing) } "the sentence again")
+    Press Escape
+    $escaped = Wait-Shown $h { param($w) -not (Has-Group $w $TL_ASKED) } "the question to go"
+    Request "timeline ask-last"
+    [void](Wait-Shown $h { param($w) (Says $w $nothing) } "the sentence a third time")
+    Request "timeline say It is said after all."
+    $offered = Wait-Shown $h { param($w) [bool]((Btn $w "Delete") -and (Btn $w "Cancel") -and -not (Says $w $nothing)) } "Delete"
+    $onCancel = Focused
+    Picture $h "last-said-meanwhile"
+    Press Escape
+    [void](Wait-Shown $h { param($w) -not (Has-Group $w $TL_ASKED) } "the question to go")
+    $kept = @(Calls | Where-Object { $_ -like "delete*" }).Count -eq $before
+    Check-All "last-ten-nothing" "With nothing to delete the question has one button, Close, until something is said" ([ordered]@{
+      "paused with nothing heard it says '$nothing'" = @([bool]($says -and $title -eq "Timeline"), $title)
+      "Close is its only button" = $one
+      "and has the focus" = @([bool]($on.name -eq "Close"), (Short $on))
+      "Enter closes it" = $entered
+      "Escape closes it" = $escaped
+      "something said while it is open brings Delete" = $offered
+      "with the focus on Cancel" = @([bool]($onCancel.name -eq "Cancel"), (Short $onCancel))
+      "nothing was deleted" = $kept
+    })
+  }
+
   Try-Check "H" "last-ten-key" "The key's question opens the page; Delete deletes, and History's copy goes only after Undo" {
     Request "timeline scene day"
     Open-Page $h "Home"
@@ -414,13 +432,21 @@ function Run-Proofs {
     }) "" "K"
   }
 
-  # The settings search has no entry for the Timeline yet, in a test copy
-  # either (settings_search.rs). When users get the page it needs one there
-  # and a check here, as listening.ps1 has.
+  Try-Check "H" "found" "The settings search leads to the page" {
+    Open-Page $h "Home"
+    Press K @("Ctrl"); Type-Keys "timeline"
+    $found = [bool](Wait-Shown $h { param($w) [bool](@(Find-All $w "ListItem" | Where-Object { $_.Current.Name -like "*What was heard all day*" }).Count) } "the entry")
+    Press Enter
+    $there = try { [bool](Wait-Until "the Timeline page" { (Page-Title $h) -eq "Timeline" } 10) } catch { $false }
+    Check-All "found" "The settings search leads to the page" ([ordered]@{
+      "it finds What was heard all day" = $found
+      "Enter opens the page" = $there
+    })
+  }
   Stop-Shell
 
   Try-Check "M" "memory" "Memory: the Timeline open, after reopening it five times, on another page, the window closed" {
-    Start-Shell "memory" "" $TL_SWITCH
+    Start-Shell "memory"
     $hm = Wait-Window; Start-Sleep -Seconds 3; Mouse-Away
     Request "timeline scene day"
     Open-Page $hm "Timeline"

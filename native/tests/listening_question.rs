@@ -25,7 +25,7 @@ use scribe_native::{
     floating::{set_monitors, set_pointer},
     mark_window, pill_window,
     place::Rect,
-    question_window::{self, COMES_BACK_AFTER, SETTLES_IN},
+    question_window::{self, COMES_BACK_AFTER, LOOKS_AGAIN, SETTLES_IN, STAYS_FOR},
     ui::QuestionWindow,
 };
 use slint::ComponentHandle;
@@ -55,12 +55,17 @@ fn send(event: CoreEvent) {
 
 /// Listening asks `about`, or nothing.
 fn asks(question: Option<(u64, &About)>) {
+    shows(question, None);
+}
+
+fn shows(question: Option<(u64, &About)>, just_over: Option<u64>) {
     send(CoreEvent::Listening(Some(Shown {
         mark: Mark::Answer,
         main: Main::Answer,
         text: "Needs your answer".into(),
         hears: false,
         asks_when_away: true,
+        just_over,
         question: question.map(|(number, about)| Asking {
             number,
             question: shown::question(about, Time(0), |_| "9:02 AM".into()),
@@ -238,8 +243,92 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     asks(None);
     assert!(!is_up());
 
+    // ---- "Are you still here?", answered by touching the PC ----
+    // The hand on the mouse is on its way to a button: the card stays.
+    let moment = Duration::from_millis(20);
+    let touched = |number| {
+        asks(Some((number, &still_here)));
+        advance(SETTLES_IN);
+        set_pointer((5, 5));
+        shows(None, Some(number));
+        assert!(is_up(), "a touch ended {number}");
+    };
+    touched(20);
+    let place = bounds();
+    // Nobody comes: it goes by itself, and doesn't come back.
+    advance(STAYS_FOR - moment);
+    assert!(is_up());
+    advance(2 * moment);
+    assert!(!is_up());
+    shows(None, Some(20));
+    assert!(!is_up());
+    // As long as the pointer is on it, it stays where it is.
+    touched(21);
+    set_pointer((place.x + 20, place.y + 20));
+    advance(STAYS_FOR + moment);
+    for _ in 0..30 {
+        advance(LOOKS_AGAIN);
+        assert!(is_up());
+    }
+    assert_eq!(bounds(), place);
+    click("Pause now");
+    assert!(!is_up());
+    assert_eq!(answers.take(), [(21, false)]);
+    asks(None);
+    advance(COMES_BACK_AFTER + moment);
+    assert!(!is_up());
+    // The other button only closes it: the touch has said that already.
+    touched(22);
+    click("Keep listening");
+    assert!(!is_up());
+    assert_eq!(answers.take(), []);
+    shows(None, Some(22));
+    assert!(!is_up());
+    // The pointer was on it and leaves.
+    touched(23);
+    set_pointer((place.x + 20, place.y + 20));
+    advance(STAYS_FOR + moment);
+    assert!(is_up());
+    set_pointer((5, 5));
+    advance(LOOKS_AGAIN);
+    assert!(!is_up());
+    // It goes at once, pointer or not, when something else ends it: an answer
+    // elsewhere or a pause, a full-screen app, another question, the end.
+    touched(24);
+    set_pointer((place.x + 20, place.y + 20));
+    asks(None);
+    assert!(!is_up());
+    touched(25);
+    set_pointer((place.x + 20, place.y + 20));
+    question_window::app_in_front(true, false);
+    assert!(!is_up());
+    question_window::app_in_front(false, false);
+    assert!(!is_up(), "nothing waits any more");
+    touched(26);
+    asks(Some((27, &GUEST)));
+    assert!(is_up());
+    click("Everyone said yes");
+    assert_eq!(answers.take(), [], "a click meant for the last question");
+    advance(STAYS_FOR + SETTLES_IN);
+    assert!(is_up(), "the guest check waits for an answer");
+    click("Everyone said yes");
+    assert_eq!(answers.take(), [(27, true)]);
+    asks(None);
+    touched(28);
+    send(CoreEvent::Listening(None));
+    assert!(!is_up());
+    // One that was not on the screen doesn't come up for it.
+    question_window::app_in_front(false, false);
+    asks(Some((29, &still_here)));
+    question_window::app_in_front(true, false);
+    shows(None, Some(29));
+    question_window::app_in_front(false, false);
+    assert!(!is_up());
+    advance(STAYS_FOR);
+    assert_eq!(answers.take(), []);
+
     // ---- a full-screen app ----
-    asks(Some((9, &GUEST)));
+    asks(Some((30, &GUEST)));
     question_window::app_in_front(true, true);
     assert!(!is_up());
     question_window::app_in_front(false, true);
@@ -247,7 +336,7 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     question_window::app_in_front(false, false);
     assert!(is_up());
     question_window::app_in_front(true, false);
-    asks(Some((10, &call)));
+    asks(Some((31, &call)));
     assert!(!is_up(), "a new question brings nothing over a game");
     question_window::app_in_front(false, false);
     assert!(is_up());
@@ -265,13 +354,13 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
         });
     };
     look(|_| {});
-    asks(Some((11, &GUEST)));
+    asks(Some((32, &GUEST)));
     let with_it = bounds();
     look(|s| s.show_listening_mark = false);
     assert!(is_up() && !mark_window::with(|mark| mark.shown()).unwrap());
     assert_eq!(bounds(), with_it, "where the mark would be");
     asks(None);
-    asks(Some((12, &GUEST)));
+    asks(Some((33, &GUEST)));
     assert_eq!(bounds(), with_it);
     look(|_| {});
     assert_eq!(mark_bounds(), small);
@@ -326,7 +415,7 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     // Not set up any more, and the end.
     send(CoreEvent::Listening(None));
     assert!(!is_up());
-    asks(Some((13, &GUEST)));
+    asks(Some((34, &GUEST)));
     question_window::stop();
     assert!(question_window::with(|card| card.shown()).is_none());
     mark_window::stop();

@@ -10,25 +10,30 @@
 #     to hotkeys-calls.txt. Every behavior of today's page is proved here.
 #   * A shell on the real engine (no `--frame-proof`), once with `--hotkeys`
 #     (R: a bound key pressed while recording is recorded and does not fire;
-#     it fires again once recording ends) and once without (the page with
-#     hotkeys off). It runs on this throwaway runner only, is killed when its
-#     checks end, and `clean` then proves, by registering each shortcut
-#     itself, that no hotkey is left registered.
+#     it fires again once recording ends; the two keys of all-day listening
+#     are free for another program until its setup is clicked through, and
+#     Scribe's from that moment and at the next start) and once without (the
+#     page with hotkeys off). It runs on this throwaway runner only, is killed
+#     when its checks end, and `clean` then proves, by registering each
+#     shortcut itself, that no hotkey is left registered.
 #
 #   H  every behavior of today's page: a new shortcut recorded for each
 #      action, Escape and a press elsewhere ending a recording, a shortcut
 #      Windows refuses shown on its row, Press and Release, Reset to
 #      defaults, Refresh after a failed read, the hold-to-talk note; and
-#      Clear, which takes a shortcut away (not in today's app);
+#      Clear, which takes a shortcut away (not in today's app); the two rows
+#      of all-day listening before its setup;
 #   K  every control named for a screen reader, Tab order and Shift+Tab back;
-#   R  the real engine: recording does not fire the bound key, hotkeys off
-#      (on this page and on Home's Hotkeys card);
+#   R  the real engine: recording does not fire the bound key, the keys of
+#      all-day listening before and after its setup, one of them held by
+#      another program (this script) when the setup ends, hotkeys off (on this
+#      page and on Home's Hotkeys card);
 #   M  memory: the window open on Home, the page open, left, and the window
 #      closed.
 #
-# Not provable here: a shortcut another program holds, on the real engine.
-# Windows gives such a key to the program that registered it, so the page
-# never sees it pressed; the refusal and its words are proved on the fixture
+# Not provable here: a shortcut another program holds, recorded on the real
+# engine. Windows gives such a key to the program that registered it, so the
+# page never sees it pressed; the refusal and its words are proved on the fixture
 # (`refused`), and the engine's own refusal in crates/scribe-core.
 #
 # For a throwaway CI runner only: it takes the keyboard, the mouse and the
@@ -56,7 +61,7 @@ $work = Join-Path $env:RUNNER_TEMP ("scribe-native-hotkeys-" + [guid]::NewGuid()
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 $WINDOW_TITLE = "Scribe Dev"
-$PAGES = @("Home", "History", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Models & language", "Hotkeys",
+$PAGES = @("Home", "History", "Timeline", "Stats", "Transcribe a file", "Dictation", "Words", "Microphone", "Listening", "Models & language", "Hotkeys",
   "Local AI", "GitHub backup", "Assistants", "Your data", "Appearance", "General", "About")
 $LOG_NAME = "hotkeys.log"
 $report = [ordered]@{
@@ -69,8 +74,8 @@ $report = [ordered]@{
 
 # The keys the kit does not know: digits, and the letters of today's
 # defaults (a virtual-key code is the key's ASCII for these).
-foreach ($d in 1..9) { $KEYS["D$d"] = 0x30 + $d }
-foreach ($c in @("F", "V", "X", "R")) { $KEYS[$c] = [int][char]$c }
+foreach ($d in 0..9) { $KEYS["D$d"] = 0x30 + $d }
+foreach ($c in @("F", "V", "X", "R", "L")) { $KEYS[$c] = [int][char]$c }
 
 # A shortcut registered by this script itself (RegisterHotKey, on this
 # thread, which never pumps messages): proves that a shortcut is free, and
@@ -85,6 +90,9 @@ public static class HK {
     UnregisterHotKey(IntPtr.Zero, id);
     return "free";
   }
+  // Keeps it, as another program does, until Release.
+  public static bool Hold(int id, uint mods, uint vk) { return RegisterHotKey(IntPtr.Zero, id, mods, vk); }
+  public static bool Release(int id) { return UnregisterHotKey(IntPtr.Zero, id); }
 }
 "@
 
@@ -100,10 +108,16 @@ $HK_ROWS = @(
   , @("Open Scribe", "open_dashboard", "Ctrl + Alt + F")
   , @("Discard recording", "discard_dictation", "Ctrl + Alt + X")
   , @("Transform selection", "transform_selection", "Ctrl + Alt + R")
+  , @("All-day listening", "toggle_listening", "Ctrl + Alt + L")
+  , @("Delete the last 10 minutes", "delete_last_minutes", "Ctrl + Alt + Backspace")
 )
+# The rows whose shortcut can be taken away.
+$HK_CLEARS = @("Paste last audio", "Paste last note", "All-day listening", "Delete the last 10 minutes")
 $REFUSED = "Could not register the hotkey. Another app may be using it; choose a different shortcut."
 $HOLD_NOTE = "Hold-to-talk release is tracked by a native key watcher, so modifier-only chords like Ctrl+Shift work for holding."
 $STATUS_FAILED = "The hotkey registration status could not be read."
+# The two rows of all-day listening before its setup.
+$LISTENING_LINE = "Works once all-day listening is set up"
 function Calls { $f = Join-Path $script:dataDir "hotkeys-calls.txt"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
 function Times([string]$call) { @(Calls | Where-Object { $_ -eq $call }).Count }
 function Heard([string]$call, [int]$count = 1) {
@@ -112,6 +126,10 @@ function Heard([string]$call, [int]$count = 1) {
 function Click-El($e) { if (-not $e) { throw "nothing to click" }; $p = Center $e; Click-At $p[0] $p[1] }
 function Btn($h, [string]$name) { Find-El $h $name "Button" }
 function Has-Text($h, [string]$name) { [bool](Find-El $h $name "Text") }
+function Texts($h) { @(Find-All $h "Text" | ForEach-Object { try { $_.Current.Name } catch {} }) }
+# How many rows say $LISTENING_LINE. A row's line is its description, which
+# only the COM client reads.
+function Waiting-Rows($h) { @(Uia-Elements $h | Where-Object { $_.description -eq $LISTENING_LINE }).Count }
 function Open-Page($h, [string]$name) {
   Click-El (Entry $h $name)
   [void](Wait-Until "the $name page" { (Page-Title $h) -eq $name } 10)
@@ -153,15 +171,16 @@ function Trigger-El($h, [string]$label, [string]$option) {
   }
   $null
 }
-# Clear, on the two rows whose shortcut can be taken away.
+# Clear, on a row of $HK_CLEARS.
 function Clear-El($h, [string]$label) { Btn $h "Clear the shortcut of $label" }
 function Chosen($e) { if ($e) { [bool](Describe $e).selected } else { $false } }
 # The page opened fresh (another page first, so its state starts over), the
-# fixture on Local AI on so Transform selection registers, and, with -Reset,
-# on today's defaults.
+# fixture on Local AI on so Transform selection registers and with all-day
+# listening set up, and, with -Reset, on today's defaults.
 function Fresh-Page($h, [switch]$Reset) {
   Open-Page $h "Home"
   Request "hotkeys-local-ai on"
+  Request "hotkeys-listening on"
   Open-Page $h "Hotkeys"
   [void](Wait-Shown $h { param($w) [bool](Bind-El $h "Hold to talk") } "the rows" 15)
   if ($Reset) {
@@ -180,9 +199,12 @@ function Run-Proofs {
   Start-Shell "hotkeys"
   $h = Wait-Window; Start-Sleep -Seconds 3
   [void](Bring-Front $h)
+  # Tall enough for all ten rows, at the top of the screen.
+  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 400, 8, 0, 0, 0x0001 -bor 0x0004)
+  Request "size 1120 1000"
   Fresh-Page $h
 
-  Try-Check "H" "rows" "The eight rows in order with their shortcuts, Press and Release, the toolbar and the hold note" {
+  Try-Check "H" "rows" "The ten rows in order with their shortcuts, Press and Release, the toolbar and the hold note" {
     Dump-Tree $h "hotkeys-default"
     Shot-Client $h "hotkeys-default" | ForEach-Object { $_.Dispose() }
     $facts = [ordered]@{}
@@ -192,18 +214,47 @@ function Run-Proofs {
       $facts["'$($row[0])' shows $($row[2])"] = @([bool]((Bind-Name $h $row[0]) -eq (Bound-Name $row[0] $row[2])), "the button is named '$(Bind-Name $h $row[0])'")
     }
     $facts["Reset to defaults and Refresh are there"] = [bool]((Btn $h "Reset to defaults") -and (Btn $h "Refresh"))
-    foreach ($row in $HK_ROWS[1..7]) {
+    foreach ($row in $HK_ROWS[1..9]) {
       $press = Trigger-El $h $row[0] "Press"; $release = Trigger-El $h $row[0] "Release"
       $wantRelease = ($row[0] -eq "Toggle dictation")
       $facts["'$($row[0])' has Press and Release, $(if ($wantRelease) { 'Release' } else { 'Press' }) chosen"] = [bool]($press -and $release -and (Chosen $release) -eq $wantRelease -and (Chosen $press) -eq (-not $wantRelease))
     }
     foreach ($row in $HK_ROWS) {
-      $can = $row[0] -in @("Paste last audio", "Paste last note")
+      $can = $row[0] -in $HK_CLEARS
       $facts["'$($row[0])' has $(if ($can) { 'a' } else { 'no' }) Clear"] = [bool]([bool](Clear-El $h $row[0]) -eq $can)
     }
     $facts["Hold to talk has no Press and Release"] = [bool](-not (Trigger-El $h "Hold to talk" "Press"))
     $facts["the hold-to-talk note is on the page"] = [bool](Has-Text $h $HOLD_NOTE)
-    Check-All "rows" "The eight rows in order with their shortcuts, Press and Release, the toolbar and the hold note" $facts "the lines under the names are accessible descriptions, which UI Automation's HelpText does not carry; tests/hotkeys.rs checks them headless" "H"
+    Check-All "rows" "The ten rows in order with their shortcuts, Press and Release, the toolbar and the hold note" $facts "the lines under the names are accessible descriptions, which UI Automation's HelpText does not carry; tests/hotkeys.rs checks them headless" "H"
+  }
+
+  Try-Check "H" "before-setup" "Before all-day listening is set up its two rows say when they work, and can be changed and cleared" {
+    Open-Page $h "Home"
+    Request "hotkeys-listening off"
+    Open-Page $h "Hotkeys"
+    [void](Wait-Shown $h { param($w) [bool]((Waiting-Rows $w) -eq 2) } "the two rows' line" 15)
+    Mouse-Away
+    Shot-Client $h "hotkeys-before-setup" | ForEach-Object { $_.Dispose() }
+    $said = @(Texts $h)
+    $lines = Waiting-Rows $h
+    $bad = @($said | Where-Object { $_ -like "Not registered*" -or $_ -like "Could not register*" })
+    $facts = [ordered]@{
+      "both rows say '$LISTENING_LINE'" = @([bool]($lines -eq 2), "$lines such lines")
+      "no row says that it is not registered" = @([bool]($bad.Count -eq 0), $(if ($bad.Count) { $bad -join " | " } else { "none" }))
+    }
+    foreach ($row in $HK_ROWS[8..9]) {
+      $facts["'$($row[0])' shows $($row[2]) and has a Clear"] = [bool]((Bind-Name $h $row[0]) -eq (Bound-Name $row[0] $row[2]) -and (Clear-El $h $row[0]))
+    }
+    Click-El (Bind-El $h "All-day listening"); [void](Is-Recording $h "All-day listening")
+    Press "D9" @("Ctrl", "Alt")
+    $facts["it takes another shortcut"] = [bool]((Heard "rebind toggle_listening=Ctrl+Alt+9") -and (Is-Bound $h "All-day listening" "Ctrl + Alt + 9"))
+    Click-El (Clear-El $h "All-day listening"); Mouse-Away
+    $facts["and can be left without one"] = [bool]((Heard "rebind toggle_listening=") -and (Wait-Shown $h { param($w) [bool]((Bind-Name $h "All-day listening") -eq "All-day listening: Not set. Click to set.") } "the row to say Not set" 8))
+    $n = Times "reset"
+    Click-El (Btn $h "Reset to defaults"); [void](Heard "reset" ($n + 1))
+    $facts["Reset to defaults gives Ctrl + Alt + L again"] = [bool](Is-Bound $h "All-day listening" "Ctrl + Alt + L")
+    Check-All "before-setup" "Before all-day listening is set up its two rows say when they work, and can be changed and cleared" $facts "" "H"
+    Fresh-Page $h
   }
 
   Try-Check "K" "names" "Every control has a name a screen reader reads" {
@@ -214,11 +265,13 @@ function Run-Proofs {
     $listTypes = @($lists | ForEach-Object { Type-Name $_ } | Sort-Object -Unique)
     Check-All "names" "Every control has a name a screen reader reads" ([ordered]@{
       "no control is nameless" = @([bool]($nameless.Count -eq 0), $(if ($nameless.Count) { 'nameless: ' + ($nameless -join '; ') } else { 'none nameless' }))
-      "seven Press and Release choices are named 'Act on key press or release'" = @([bool]($lists.Count -eq 7), "found $($lists.Count), control type $($listTypes -join ', ')")
+      "nine Press and Release choices are named 'Act on key press or release'" = @([bool]($lists.Count -eq 9), "found $($lists.Count), control type $($listTypes -join ', ')")
     }) "" "K"
   }
 
   Try-Check "K" "tab-order" "Tab reaches every control in today's order, each in view, and Shift+Tab walks it back" {
+    # In the window as it opens, where the last rows have to scroll into view.
+    Request "size 1120 760"
     Fresh-Page $h -Reset
     $client = Client $h
     Focus-Top
@@ -253,16 +306,17 @@ function Run-Proofs {
     Set-Content (Join-Path $out "tab-stops.txt") (@("forward") + $stops + @("", "back") + $back) -Encoding utf8
     Check-All "tab-order" "Tab reaches every control in today's order, each in view, and Shift+Tab walks it back" ([ordered]@{
       "Reset to defaults then Refresh come first" = [bool]$firstTwo
-      "the eight shortcut buttons follow in order" = [bool]$inOrder
-      "the seven rows with a choice give Press and Release a stop each" = @([bool]($choices -eq 7), "$choices stops named Press or Release")
-      "Clear is a stop on the two rows that have it" = @([bool]($clears -eq 2), "$clears stops named Clear the shortcut of ...")
-      "the page is left for the title bar after the last shortcut" = [bool]($stops[$stops.Count - 1] -eq "Minimize" -and $page[$page.Count - 1] -eq (Bound-Name "Transform selection" "Ctrl + Alt + R"))
+      "the ten shortcut buttons follow in order" = [bool]$inOrder
+      "the nine rows with a choice give Press and Release a stop each" = @([bool]($choices -eq 9), "$choices stops named Press or Release")
+      "Clear is a stop on the four rows that have it" = @([bool]($clears -eq 4), "$clears stops named Clear the shortcut of ...")
+      "the page is left for the title bar after the last shortcut" = [bool]($stops[$stops.Count - 1] -eq "Minimize" -and $page[$page.Count - 1] -eq (Bound-Name "Delete the last 10 minutes" "Ctrl + Alt + Backspace"))
       "every stop is in view" = @([bool]($outOfView.Count -eq 0), $(if ($outOfView.Count) { $outOfView -join '; ' } else { 'none out of view' }))
       "Shift+Tab walks the same stops back" = @([bool](($back -join "|") -eq ($forward -join "|")), "back: $($back -join ' > ')")
     }) "forward: $($stops -join ' > ')" "K"
   }
 
   Try-Check "H" "record-mouse" "A click on each shortcut records the keys pressed and saves them for that action" {
+    Request "size 1120 1000"
     Fresh-Page $h -Reset
     $facts = [ordered]@{}
     $digit = 1
@@ -276,12 +330,14 @@ function Run-Proofs {
       $facts["$label saved $want"] = [bool](Heard "rebind $ev=$want")
       $facts["$label shows $shown"] = [bool](Is-Bound $h $label $shown)
       $facts["$label saved exactly once"] = @([bool](@(Calls | Where-Object { $_ -like "rebind *" }).Count -eq $rebinds + 1), "rebind lines now $(@(Calls | Where-Object { $_ -like 'rebind *' }).Count)")
-      $digit++
+      $digit = ($digit + 1) % 10
     }
     Mouse-Away
     Shot-Client $h "hotkeys-recorded" | ForEach-Object { $_.Dispose() }
     Check-All "record-mouse" "A click on each shortcut records the keys pressed and saves them for that action" $facts "" "H"
   }
+
+  Request "size 1120 760"
 
   Try-Check "H" "record-keyboard" "Tab to a shortcut and Enter or Space records; Escape ends it with nothing saved" {
     Fresh-Page $h -Reset
@@ -320,6 +376,16 @@ function Run-Proofs {
     Click-El (Bind-El $h "Open Scribe"); $facts["a click starts recording"] = [bool](Is-Recording $h "Open Scribe")
     Click-El (Bind-El $h "Open Scribe"); $facts["a second click on the button ends it"] = [bool](Is-Bound $h "Open Scribe" "Ctrl + Alt + F")
     $facts["it registered the hotkeys again"] = [bool](Heard "resume" ($n + 1))
+    # As a hand clicks, with the button held a moment: the page can scroll, so
+    # it keeps a press back for 100 ms.
+    $n = Times "suspend"
+    Click-El (Bind-El $h "Open Scribe"); [void](Is-Recording $h "Open Scribe")
+    $p = Center (Bind-El $h "Open Scribe")
+    [K]::MouseTo($p[0], $p[1]); Start-Sleep -Milliseconds 60
+    [K]::MouseButton($true); Start-Sleep -Milliseconds 250; [K]::MouseButton($false)
+    $facts["a slow second click ends it too"] = [bool](Is-Bound $h "Open Scribe" "Ctrl + Alt + F")
+    Start-Sleep -Milliseconds 400
+    $facts["and starts no other"] = @([bool]((Times "suspend") -eq $n + 1 -and (Bind-Name $h "Open Scribe") -eq (Bound-Name "Open Scribe" "Ctrl + Alt + F")), "released for a recording $((Times 'suspend') - $n) time(s)")
     $n = Times "resume"
     Click-El (Bind-El $h "Open Scribe")
     [void](Is-Recording $h "Open Scribe")
@@ -486,10 +552,11 @@ $HK_MEMORY_CLOSED_MB = 8
 
 # ---- the real engine -----------------------------------------------------------
 # A shell with no `--frame-proof`: the page runs on the real engine in a data
-# folder of its own. Started by this script only for the checks below.
-function Start-Real([string]$name, [string[]]$more = @()) {
+# folder of its own, or with -Again in the last one's. Started by this script
+# only for the checks below.
+function Start-Real([string]$name, [string[]]$more = @(), [switch]$Again) {
   $script:runIndex++
-  $script:dataDir = Join-Path $work ("data-{0}-{1}" -f $script:runIndex, $name)
+  if (-not $Again) { $script:dataDir = Join-Path $work ("data-{0}-{1}" -f $script:runIndex, $name) }
   $psi = New-Object Diagnostics.ProcessStartInfo $exePath
   $psi.UseShellExecute = $false
   $all = @("--no-dialog", "--data-dir", $script:dataDir, "--exit-after-ms", "1500000") + $more
@@ -517,6 +584,15 @@ function Machine-Traces {
 }
 function Run-Real {
   $tracesBefore = Machine-Traces
+  # The voice detector's model where an installed copy has it: all-day
+  # listening does not start without it.
+  $models = Join-Path (Split-Path $exePath) "models"
+  New-Item -ItemType Directory -Force $models | Out-Null
+  Copy-Item (Join-Path $PSScriptRoot "..\..\app\src-tauri\resources\models\ggml-silero-v5.1.2.bin") $models
+  # Windows' list of who uses the microphone, which a runner's fresh account
+  # has not got yet. Without it Scribe can't tell a call, so it does not listen.
+  $micList = "HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+  if (-not (Test-Path $micList)) { New-Item -Force $micList | Out-Null }
   Start-Real "real-hotkeys" @("--hotkeys")
   $h = Wait-Window; Start-Sleep -Seconds 4
   [void](Bring-Front $h)
@@ -588,6 +664,105 @@ function Run-Real {
       "the released hotkeys work again" = $fires
     }) "" "R"
   }
+
+  # The two keys of all-day listening, which a Dev build has with Shift too:
+  # nobody's until somebody goes through its setup, which this does with the
+  # mouse. Modifiers: Alt 1, Ctrl 2, Shift 4. A runner has no microphone and
+  # this shell no speech model, so nothing is heard or written down.
+  [void][W]::SetWindowPos((Hwnd), [IntPtr]::Zero, 400, 8, 1120, 1000, 0x0004)
+  Try-Check "R" "listening-keys-before" "Before the setup another program can register both keys of all-day listening, and Scribe does nothing on them" {
+    $h = Hwnd
+    Open-Page $h "Hotkeys"
+    [void](Wait-Shown $h { param($w) [bool]((Waiting-Rows $w) -eq 2) } "the two rows' line" 15)
+    $said = @(Texts $h)
+    $lines = Waiting-Rows $h
+    $bad = @($said | Where-Object { $_ -like "Not registered*" -or $_ -like "Could not register*" })
+    Shot-Client $h "hotkeys-real-before-setup" | ForEach-Object { $_.Dispose() }
+    # Scribe's Open Scribe key is the control: this probe sees what it holds.
+    $control = [HK]::Probe(9100, 7, 0x46)
+    $l = [HK]::Probe(9101, 7, 0x4C); $delete = [HK]::Probe(9102, 7, 0x08)
+    Press L @("Ctrl", "Shift", "Alt")
+    Press Back @("Ctrl", "Shift", "Alt")
+    Start-Sleep -Seconds 2
+    $title = Page-Title $h
+    $opened = [bool]((Find-El $h "Listen all day, step 1 of 4" "Group") -or (Find-El $h "Delete the last 10 minutes?" "Group"))
+    $made = @(Get-ChildItem $script:dataDir -Recurse -Force | Where-Object { $_.FullName -like "*ambient*" } | ForEach-Object { $_.FullName })
+    Check-All "listening-keys-before" "Before the setup another program can register both keys of all-day listening, and Scribe does nothing on them" ([ordered]@{
+      "another program can't register Ctrl+Alt+Shift+F, Open Scribe's" = @([bool]($control -like "held*"), $control)
+      "another program can register Ctrl+Alt+Shift+L" = @([bool]($l -eq "free"), $l)
+      "another program can register Ctrl+Alt+Shift+Backspace" = @([bool]($delete -eq "free"), $delete)
+      "both rows say '$LISTENING_LINE'" = @([bool]($lines -eq 2), "$lines such lines")
+      "no row says that it is not registered" = @([bool]($bad.Count -eq 0), $(if ($bad.Count) { $bad -join " | " } else { "none" }))
+      "pressed, they open nothing" = @([bool]($title -eq "Hotkeys" -and -not $opened), "on $title, a dialog open: $opened")
+      "nothing of all-day listening was made in the data folder" = @([bool]($made.Count -eq 0), $(if ($made.Count) { $made -join "; " } else { "nothing" }))
+    }) "" "R"
+  }
+
+  Try-Check "R" "listening-keys-setup" "The end of the setup registers them without a restart; one that another program holds shows on Hotkeys" {
+    $h = Hwnd
+    $held = [HK]::Hold(9103, 7, 0x08)
+    try {
+      Open-Page $h "Timeline"
+      [void](Wait-Shown $h { param($w) [bool](Btn $w "Set up listening") } "the Timeline's button" 15)
+      Click-El (Btn $h "Set up listening"); Mouse-Away
+      [void](Wait-Shown $h { param($w) [bool](Find-El $w "Listen all day, step 1 of 4" "Group") } "step 1" 10)
+      Click-El (Btn $h "Next"); [void](Wait-Shown $h { param($w) [bool](Find-El $w "Other people, step 2 of 4" "Group") } "step 2" 10)
+      Click-El (Find-El $h "Everyone I record will know and agree first" "CheckBox")
+      [void](Wait-Shown $h { param($w) [bool]((Btn $w "Next").Current.IsEnabled) } "Next to be usable" 10)
+      Click-El (Btn $h "Next"); [void](Wait-Shown $h { param($w) [bool](Find-El $w "What is kept, step 3 of 4" "Group") } "step 3" 10)
+      Click-El (Btn $h "Next"); [void](Wait-Shown $h { param($w) [bool](Find-El $w "Room test, step 4 of 4" "Group") } "step 4" 10)
+      $halfway = [HK]::Probe(9104, 7, 0x4C)
+      Click-El (Btn $h "Start listening"); Mouse-Away
+      $done = [bool](Wait-Shown $h { param($w) [bool](-not (Find-El $w "Room test, step 4 of 4" "Group")) } "the setup to close" 20)
+      $after = [HK]::Probe(9105, 7, 0x4C)
+      Open-Page $h "Hotkeys"
+      $refusal = [bool](Wait-Shown $h { param($w) [bool](@(Texts $w | Where-Object { $_ -like "Could not register *Backspace*" }).Count -eq 1) } "the held key on its row" 10)
+      $texts = @(Texts $h)
+      $lines = Waiting-Rows $h
+      Shot-Client $h "hotkeys-real-key-held" | ForEach-Object { $_.Dispose() }
+    } finally { [void][HK]::Release(9103) }
+    $errors = @($texts | Where-Object { $_ -like "Not registered*" -or $_ -like "Could not register*" })
+    Check-All "listening-keys-setup" "The end of the setup registers them without a restart; one that another program holds shows on Hotkeys" ([ordered]@{
+      "another program registered Ctrl+Alt+Shift+Backspace first" = $held
+      "at its last step Ctrl+Alt+Shift+L is still free" = @([bool]($halfway -eq "free"), $halfway)
+      "Start listening ends the setup" = $done
+      "from then on Scribe has Ctrl+Alt+Shift+L" = @([bool]($after -like "held*"), $after)
+      "the row of the other key says that it can't be registered" = $refusal
+      "it is the only row that says so" = @([bool]($errors.Count -eq 1), "$($errors -join ' | ')")
+      "no row waits for the setup any more" = @([bool]($lines -eq 0), "$lines such lines")
+    }) "" "R"
+  }
+  Stop-Shell
+
+  Try-Check "R" "listening-keys-after" "At the next start Scribe has both keys, and they work" {
+    $free = [HK]::Probe(9106, 7, 0x08)
+    Start-Real "real-hotkeys-again" @("--hotkeys") -Again
+    $h = Wait-Window; Start-Sleep -Seconds 4
+    [void](Bring-Front $h)
+    $l = [HK]::Probe(9107, 7, 0x4C); $delete = [HK]::Probe(9108, 7, 0x08)
+    # Off with the key, so that nothing can be under way.
+    Open-Page $h "Timeline"
+    Press L @("Ctrl", "Shift", "Alt")
+    $paused = [bool](Wait-Shown $h { param($w) [bool](Btn $w "Resume") } "listening paused by the key" 15)
+    Open-Page $h "Home"
+    Press Back @("Ctrl", "Shift", "Alt")
+    $asked = [bool](Wait-Shown $h { param($w) [bool](Find-El $w "Delete the last 10 minutes?" "Group") } "the question" 10)
+    $title = Page-Title $h
+    # Beside the title bar's Close there is the question's.
+    $close = [bool](Wait-Shown $h { param($w) [bool](@(Find-All $w "Button" | Where-Object { $_.Current.Name -eq "Close" }).Count -eq 2 -and (Find-El $w "Nothing to delete. Scribe is not listening." "Text") -and -not (Btn $w "Delete")) } "that there is nothing to delete" 10)
+    Shot-Client $h "listening-key-delete-nothing" | ForEach-Object { $_.Dispose() }
+    Press Enter
+    $gone = [bool](Wait-Shown $h { param($w) [bool](-not (Find-El $w "Delete the last 10 minutes?" "Group")) } "the question to close" 10)
+    Check-All "listening-keys-after" "At the next start Scribe has both keys, and they work" ([ordered]@{
+      "with no Scribe running Ctrl+Alt+Shift+Backspace was free" = @([bool]($free -eq "free"), $free)
+      "Scribe has Ctrl+Alt+Shift+L" = @([bool]($l -like "held*"), $l)
+      "Scribe has Ctrl+Alt+Shift+Backspace" = @([bool]($delete -like "held*"), $delete)
+      "Ctrl+Alt+Shift+L pauses listening" = $paused
+      "Ctrl+Alt+Shift+Backspace opens the Timeline with its question" = @([bool]($asked -and $title -eq "Timeline"), "$title, asked: $asked")
+      "nothing was heard, so it says that and has Close, no Delete" = $close
+      "Enter closes it" = $gone
+    }) "" "R"
+  }
   Stop-Shell
 
   Start-Real "real-hotkeys-off"
@@ -613,10 +788,12 @@ function Run-Real {
       "no row is marked Not registered" = @([bool]($failing.Count -eq 0), "$($failing.Count) such rows")
     }) "" "R"
   }
+  # Tall enough for all ten rows.
+  [void][W]::SetWindowPos($h, [IntPtr]::Zero, 400, 8, 1120, 1000, 0x0004)
   Open-Page $h "Hotkeys"
   [void](Wait-Shown $h { param($w) [bool](Bind-El $h "Open Scribe") } "the rows with hotkeys off" 20)
   Mouse-Away
-  Try-Check "R" "hotkeys-off" "With hotkeys off the page still lists the eight rows, records and ends, and no shortcut fires" {
+  Try-Check "R" "hotkeys-off" "With hotkeys off the page still lists the ten rows, records and ends, and no shortcut fires" {
     Shot-Client $h "hotkeys-off" | ForEach-Object { $_.Dispose() }
     $rows = @($HK_ROWS | Where-Object { Find-El $h $_[0] "Group" })
     Click-El (Bind-El $h "Open Scribe"); $rec = [bool](Is-Recording $h "Open Scribe")
@@ -632,8 +809,8 @@ function Run-Real {
     $notRegistered = @($said | Where-Object { $_ -like "Not registered*" })
     $offLine = @($said | Where-Object { $_ -eq "Started without --hotkeys: this copy takes no hotkeys." })
     $lines = @($said | Where-Object { $_ -like "Not registered*" -or $_ -like "*hotkeys*" })
-    Check-All "hotkeys-off" "With hotkeys off the page still lists the eight rows, records and ends, and no shortcut fires" ([ordered]@{
-      "eight rows are listed" = @([bool]($rows.Count -eq 8), "$($rows.Count) rows")
+    Check-All "hotkeys-off" "With hotkeys off the page still lists the ten rows, records and ends, and no shortcut fires" ([ordered]@{
+      "ten rows are listed" = @([bool]($rows.Count -eq 10), "$($rows.Count) rows")
       "a click records" = $rec
       "Escape ends it" = $ended
       "Ctrl+Alt+Shift+F, Open Scribe's default, does not hide the window" = $still
@@ -648,11 +825,12 @@ function Run-Real {
     $id = 9000
     # Modifiers: Alt 1, Ctrl 2, Shift 4. The first four are the Dev build's
     # own defaults (Paste, Open Scribe, Discard, Transform; Toggle is Ctrl+Shift+
-    # Backquote; then Paste last audio and Paste last note), the rest what the
+    # Backquote; then Paste last audio, Paste last note and the two of all-day
+    # listening), the rest what the
     # checks above bound.
     foreach ($p in @(@("Ctrl+Alt+Shift+V", 7, 0x56), @("Ctrl+Alt+Shift+F", 7, 0x46), @("Ctrl+Alt+Shift+X", 7, 0x58), @("Ctrl+Alt+Shift+R", 7, 0x52),
         @("Ctrl+Shift+Backquote", 6, 0xC0), @("Backquote", 0, 0xC0),
-        @("Ctrl+Alt+Shift+A", 7, 0x41), @("Ctrl+Alt+Shift+Q", 7, 0x51), @("Ctrl+Alt+A", 3, 0x41), @("Ctrl+Alt+Q", 3, 0x51),
+        @("Ctrl+Alt+Shift+A", 7, 0x41), @("Ctrl+Alt+Shift+Q", 7, 0x51), @("Ctrl+Alt+Shift+L", 7, 0x4C), @("Ctrl+Alt+Shift+Backspace", 7, 0x08), @("Ctrl+Alt+A", 3, 0x41), @("Ctrl+Alt+Q", 3, 0x51),
         @("Ctrl+Alt+V", 3, 0x56), @("Ctrl+Alt+F", 3, 0x46), @("Ctrl+Alt+X", 3, 0x58), @("Ctrl+Alt+R", 3, 0x52),
         @("Ctrl+Alt+4", 3, 0x34), @("Ctrl+Alt+1", 3, 0x31), @("Ctrl+Alt+K", 3, 0x4B))) {
       $id++; $probes[$p[0]] = [HK]::Probe($id, [uint32]$p[1], [uint32]$p[2])

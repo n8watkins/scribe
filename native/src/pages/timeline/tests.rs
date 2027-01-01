@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, TimeDelta};
 
-use super::engine::{About, Item, Reason, SavedAs, Stay, Timeline, TimelineEngine};
+use super::engine::{About, Item, PhraseState, Reason, SavedAs, Stay, Timeline, TimelineEngine};
 use super::fixtures::{
-    FixtureTimeline, Scene, at, conversation, dictation, gap, now_named, phrase,
+    FixtureTimeline, Scene, at, conversation, dictation, gap, now, now_named, phrase,
 };
 use super::model::{
-    Choice, FOUND, Kind, Main, Mark, MenuOf, Row, SHOWN, Tag, TimelineModel, day_text, hours_west,
-    range, shorten,
+    Choice, FOUND, Kind, LastMinutes, Main, Mark, MenuOf, Row, SHOWN, Tag, TimelineModel, day_text,
+    hours_west, range, shorten,
 };
 use super::{ConversationId, Notices, PhraseId, TimelineController, export_text};
 use crate::pages::history::fixtures::FixturePlayer;
@@ -1086,6 +1086,119 @@ fn an_export_without_a_title_is_named_by_its_time() {
     assert_eq!(
         export_text(None, &note),
         "# December 28, 2026, 2:02 PM\n\nOne.\n\nTwo.\n"
+    );
+}
+
+/// The question with nothing in its range. While the microphone is closed there
+/// is nothing to delete, and nobody must read that they are being heard. While
+/// it may hear a sentence, Delete has that to delete.
+#[test]
+fn with_nothing_in_the_range_the_question_says_so_only_when_it_is_sure() {
+    const NOTHING: &str = "Nothing to delete. Scribe is not listening.";
+    const YET: &str =
+        "2:56 to 3:06 PM: nothing is on the Timeline yet. What is being said right now goes too.";
+    let ask = |scene, state: Option<&str>| {
+        let open = open(scene);
+        if let Some(state) = state {
+            open.engine.set_now(now_named(state).unwrap());
+            open.page.refresh();
+        }
+        open.page.ask_last_minutes_now();
+        open.page.wait_idle();
+        let model = open.page.model();
+        (model.nothing_to_delete(), model.last_text())
+    };
+    assert_eq!(ask(Scene::Off, None), (true, NOTHING.into()));
+    for state in [
+        "off",
+        "paused",
+        "paused-until",
+        "locked",
+        "nobody",
+        "call-paused",
+        "guest",
+        "no-microphone",
+    ] {
+        let asked = ask(Scene::Quiet, Some(state));
+        assert_eq!(asked, (true, NOTHING.into()), "{state}");
+    }
+    // A call that is asked about: what was said since it began is kept back.
+    // Stuck: the microphone may be open.
+    for state in ["listening", "still-here", "call", "stuck"] {
+        assert_eq!(
+            ask(Scene::Quiet, Some(state)),
+            (false, YET.into()),
+            "{state}"
+        );
+    }
+    let (nothing, text) = ask(Scene::Day, Some("paused"));
+    assert!(!nothing);
+    assert!(text.starts_with("2:56 to 3:06 PM: 3 phrases and 1 dictation."));
+    // Still being read, or it could not be read.
+    assert!(!LastMinutes::new(now()).is_empty());
+}
+
+/// Something is said while the question says that there is nothing: it can be
+/// deleted from it, however late that is.
+#[test]
+fn a_question_with_nothing_to_delete_offers_what_is_said_meanwhile() {
+    let open = open(Scene::Quiet);
+    let set_now = |state: &str| open.engine.set_now(now_named(state).unwrap());
+    let look = || {
+        open.page.refresh();
+        open.page.wait_idle();
+        open.page.model()
+    };
+    set_now("paused");
+    look();
+    open.page.ask_last_minutes_now();
+    open.page.wait_idle();
+    assert!(open.page.model().nothing_to_delete());
+
+    open.engine.pass(120);
+    set_now("listening");
+    let model = look();
+    assert!(!model.nothing_to_delete(), "a sentence may be under way");
+    assert_eq!(
+        model.last_text(),
+        "2:58 to 3:08 PM: nothing is on the Timeline yet. What is being said right now goes too."
+    );
+    open.engine.say("It is said after all.");
+    set_now("paused");
+    let model = look();
+    assert!(!model.nothing_to_delete());
+    let one = "2:58 to 3:08 PM: 1 phrase. Its text and audio go from the Timeline.";
+    assert_eq!(model.last_text(), one);
+    // From here on it is the range that was asked about.
+    open.engine.pass(120);
+    assert_eq!(look().last_text(), one);
+    open.page.delete_last_minutes();
+    open.page.wait_idle();
+    assert_eq!(open.engine.calls(), ["delete p100000"]);
+    assert_eq!(open.page.model().last, None);
+    assert_eq!(open.notices.offer().0, "Last 10 minutes deleted.");
+}
+
+/// Sound without words is not on the page, and it is something to delete.
+#[test]
+fn sound_without_words_can_be_deleted() {
+    let open = open(Scene::Quiet);
+    let mut hum = phrase(1, 0, at(28, 15, 1, 0), 4, "");
+    hum.text = None;
+    hum.state = PhraseState::NoText;
+    open.engine.set_timeline(Timeline {
+        phrases: vec![hum],
+        ..Timeline::default()
+    });
+    open.engine.set_now(now_named("paused").unwrap());
+    open.page.refresh();
+    open.page.ask_last_minutes_now();
+    open.page.wait_idle();
+    let model = open.page.model();
+    assert!(!model.nothing_to_delete());
+    assert_eq!(
+        model.last_text(),
+        "2:56 to 3:06 PM: only sound without words. It goes from the Timeline."
     );
 }
 

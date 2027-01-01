@@ -70,6 +70,13 @@ fn has_button(ui: &Ui, label: &str) -> bool {
     with_role(ui, label, AccessibleRole::Button).is_some()
 }
 
+/// Whether a dialog has a "Close", beside the title bar's.
+fn dialog_has_close(ui: &Ui) -> bool {
+    let named = ElementHandle::find_by_accessible_label(ui, "Close");
+    let buttons = named.filter(|e| e.accessible_role() == Some(AccessibleRole::Button));
+    buttons.count() == 2
+}
+
 fn tick_box(ui: &Ui, label: &str) -> ElementHandle {
     with_role(ui, label, AccessibleRole::Checkbox).unwrap_or_else(|| panic!("the {label} box"))
 }
@@ -130,10 +137,6 @@ fn the_timeline_works_on_the_fixture_engine() {
         Arc::new(FixtureHistory::new(3, None)),
         Arc::new(FixturePlayer::new(None, true)),
     );
-    // Without the switch the key's question has no page to stand on.
-    assert!(!main.ask_delete_last_minutes(now()));
-    assert_eq!(main.page(), Page::Home);
-    main.show_unfinished_pages();
     // The key, with the window closed. The minutes count back from the press,
     // however long the window took: the fixture's clock is past it.
     let pressed = now() - chrono::TimeDelta::minutes(4);
@@ -457,7 +460,7 @@ fn the_timeline_works_on_the_fixture_engine() {
     assert!(since(calls).is_empty(), "{:?}", since(calls));
     // From the key, on another page.
     main.navigate(Page::Home);
-    assert!(main.ask_delete_last_minutes(now()));
+    main.ask_delete_last_minutes(now());
     pump(&main);
     assert_eq!(ui.get_page_title(), "Timeline");
     assert!(dialog(&ui, LAST));
@@ -494,6 +497,56 @@ fn the_timeline_works_on_the_fixture_engine() {
     wait(&main, "History's copy to go", || {
         engine.calls().last().unwrap() == "delete-in-history entry-4"
     });
+
+    // ---- nothing to delete: only "Close", which has the focus ----
+    engine.set_scene(Scene::Quiet);
+    engine.set_now(now_named("paused").unwrap());
+    main.navigate(Page::Home);
+    main.navigate(Page::Timeline);
+    pump(&main);
+    let calls = engine.calls().len();
+    let nothing = "Nothing to delete. Scribe is not listening.";
+    for key in [Key::Return, Key::Escape] {
+        main.ask_delete_last_minutes(now());
+        pump(&main);
+        assert!(dialog(&ui, LAST) && says(&ui, nothing));
+        assert!(dialog_has_close(&ui));
+        assert!(!has_button(&ui, "Cancel") && !has_button(&ui, "Delete"));
+        // Tab has nowhere else to go.
+        press(&ui, Key::Tab);
+        press(&ui, key);
+        pump(&main);
+        assert!(!dialog(&ui, LAST));
+    }
+    // Something is said while it is open: Delete is back, and Cancel has the
+    // focus. Gone again, it does not keep the focus.
+    main.ask_delete_last_minutes(now());
+    pump(&main);
+    engine.set_now(now_named("listening").unwrap());
+    main.timeline().unwrap().refresh();
+    pump(&main);
+    assert!(has_button(&ui, "Cancel") && has_button(&ui, "Delete"));
+    assert!(!dialog_has_close(&ui));
+    press(&ui, Key::Tab);
+    engine.set_now(now_named("paused").unwrap());
+    main.timeline().unwrap().refresh();
+    pump(&main);
+    assert!(dialog_has_close(&ui) && !has_button(&ui, "Delete"));
+    engine.say("It is said after all.");
+    main.timeline().unwrap().refresh();
+    pump(&main);
+    assert!(says(
+        &ui,
+        "2:56 to 3:06 PM: 1 phrase. Its text and audio go from the Timeline."
+    ));
+    assert!(has_button(&ui, "Delete"));
+    press(&ui, Key::Return);
+    pump(&main);
+    assert!(!dialog(&ui, LAST));
+    assert!(since(calls).is_empty(), "{:?}", since(calls));
+    engine.set_scene(Scene::Day);
+    main.timeline().unwrap().refresh();
+    pump(&main);
 
     // ---- a refused command says why ----
     engine.fail_next("The database is locked.");

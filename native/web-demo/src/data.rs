@@ -45,6 +45,8 @@ pub fn settings() -> AppSettings {
     // What a new installation gives them (`scribe_core::hotkeys::give_new_keys`).
     settings.hotkeys.paste_last_audio = Some("Ctrl+Alt+A".into());
     settings.hotkeys.paste_last_note = Some("Ctrl+Alt+Q".into());
+    settings.hotkeys.toggle_listening = Some("Ctrl+Alt+L".into());
+    settings.hotkeys.delete_last_minutes = Some("Ctrl+Alt+Backspace".into());
     settings
 }
 

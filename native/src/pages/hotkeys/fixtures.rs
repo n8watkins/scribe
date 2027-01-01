@@ -39,8 +39,8 @@ pub fn windows_defaults() -> HotkeySettings {
         transform_selection: "Ctrl+Alt+R".into(),
         paste_last_audio: Some("Ctrl+Alt+A".into()),
         paste_last_note: Some("Ctrl+Alt+Q".into()),
-        toggle_listening: None,
-        delete_last_minutes: None,
+        toggle_listening: Some("Ctrl+Alt+L".into()),
+        delete_last_minutes: Some("Ctrl+Alt+Backspace".into()),
         toggle_dictation_trigger: TriggerEdge::Release,
         paste_last_transcript_trigger: TriggerEdge::Press,
         open_dashboard_trigger: TriggerEdge::Press,
@@ -74,7 +74,8 @@ pub struct FixtureHotkeys {
 }
 
 impl FixtureHotkeys {
-    /// Today's Windows defaults with Local AI off, every binding registered.
+    /// Today's Windows defaults with Local AI off and all-day listening not
+    /// set up, every other binding registered.
     pub fn new(journal: Option<PathBuf>) -> Self {
         Self {
             state: Mutex::new(State {
@@ -118,6 +119,14 @@ impl FixtureHotkeys {
     /// Local AI on registers Transform selection too.
     pub fn set_local_ai(&self, on: bool) {
         lock(&self.state).local_ai = on;
+    }
+
+    /// All-day listening set up registers its two keys too, at once.
+    pub fn set_listening(&self, set_up: bool) {
+        let mut state = lock(&self.state);
+        state.settings.listening_set_up = set_up;
+        let hotkeys = state.hotkeys.clone();
+        Self::register(&mut state, &hotkeys);
     }
 
     /// `shortcut` (as stored, `Ctrl+Alt+K`) can be registered again.
@@ -184,11 +193,20 @@ impl FixtureHotkeys {
         lock(&self.calls).push(call);
     }
 
+    /// Why `action` is not registered at all, as the engine says it.
+    fn why_off(state: &State, action: HotkeyAction) -> Option<&'static str> {
+        if action == HotkeyAction::TransformSelection && !state.local_ai {
+            return Some("Off while Local AI is off. Turn on Local AI to use it.");
+        }
+        (action.is_for_listening() && !state.settings.listening_set_up)
+            .then_some(hotkeys::LISTENING_NOT_SET_UP)
+    }
+
     /// Registers `hotkeys` as the engine does, binding by binding; the
     /// bindings refused.
     fn register(state: &mut State, hotkeys: &HotkeySettings) -> Vec<HotkeyAction> {
         let failed: Vec<HotkeyAction> = actions()
-            .filter(|a| *a != HotkeyAction::TransformSelection || state.local_ai)
+            .filter(|a| Self::why_off(state, *a).is_none())
             .filter(|a| state.refused.contains(a.shortcut(hotkeys)))
             .collect();
         state.failed = failed.iter().copied().collect();
@@ -201,7 +219,8 @@ impl FixtureHotkeys {
         let bindings = actions()
             .map(|action| {
                 let shortcut = action.shortcut(hotkeys).to_string();
-                let off = action == HotkeyAction::TransformSelection && !state.local_ai;
+                let why_off = Self::why_off(state, action);
+                let off = why_off.is_some();
                 let unset = action.is_unset(hotkeys);
                 let failed = state.failed.contains(&action);
                 HotkeyBindingStatus {
@@ -211,9 +230,7 @@ impl FixtureHotkeys {
                     registered: !off && !unset && !failed && !state.suspended,
                     error: (failed && !off)
                         .then(|| CommandError::hotkey_registration_failed(&shortcut).message),
-                    disabled_reason: off.then(|| {
-                        "Off while Local AI is off. Turn on Local AI to use it.".to_string()
-                    }),
+                    disabled_reason: why_off.map(str::to_string),
                     system_trigger: None,
                     shortcut,
                 }

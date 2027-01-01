@@ -327,6 +327,7 @@ impl ListeningEngine for FixtureListening {
                     about: &About::Guest,
                     since: Time(0),
                 }),
+                just_over: None,
                 apps: &["Discord".to_string()],
                 since: None,
                 asks_when_away: state.settings.asks_when_away,

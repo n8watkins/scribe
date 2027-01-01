@@ -50,6 +50,7 @@ fn state(mark: Mark, main: Main, text: &str) {
         hears: mark == Mark::Listening,
         asks_when_away: false,
         question: None,
+        just_over: None,
     })));
 }
 

@@ -121,6 +121,7 @@ impl Engines {
         // Notes get their summaries from a local AI, so its hotkey
         // (Transform selection) is on as Home lists it.
         self.hotkeys.set_local_ai(settings.notes_analysis_enabled);
+        self.hotkeys.set_listening(settings.listening_set_up);
         let history = data::history(HISTORY_SIZE);
         self.history.set_transcripts(history.clone());
         let stats = data::stats(&history);

@@ -10,7 +10,6 @@ use scribe_core::{
     app_state::{AppStateSnapshot, AppStatus},
     events::CoreEvent,
     host::{Flavor, Host},
-    settings::AppSettings,
 };
 use scribe_native::{
     data_folder::Folders,
@@ -122,23 +121,32 @@ fn the_engine_starts_and_stops_under_the_native_host() {
     assert_eq!(host.launch_at_login(), Ok(false));
     assert_eq!(host.exit_code(), None, "nothing asked the shell to exit");
 
-    // All-day listening has no pages yet, so nothing opens it in a built
-    // Scribe, whatever is stored.
-    let set_up = AppSettings {
-        listening_set_up: true,
-        ..settings
-    };
-    core.backend().db().unwrap().save_settings(&set_up).unwrap();
+    // All-day listening is not set up: `main` starts it all the same, and
+    // nothing of it is on.
+    assert!(!settings.listening_set_up);
     core.listening().start(&core);
     core.listening().toggle();
     assert!(core.listening().status().is_none());
+    assert!(host.state().view().listening.is_none());
     assert!(!root.join("cache/ambient").exists());
-    // Nor are its hotkeys decided, or listed on Hotkeys.
-    assert_eq!(set_up.hotkeys.toggle_listening, None);
-    assert_eq!(set_up.hotkeys.delete_last_minutes, None);
+    // Hotkeys lists its two actions, with the keys Windows let Scribe pick,
+    // which stay free for other apps.
+    let keys = &settings.hotkeys;
+    let given = |key: &str| cfg!(windows).then(|| key.to_string());
+    assert_eq!(keys.toggle_listening, given("Ctrl+Alt+Shift+L"));
+    assert_eq!(keys.delete_last_minutes, given("Ctrl+Alt+Shift+Backspace"));
     let listed = scribe_core::hotkeys::saved_status(&core).unwrap().bindings;
-    assert_eq!(listed.len(), 8);
-    assert!(!listed.iter().any(|row| row.action.is_for_listening()));
+    assert_eq!(listed.len(), 10);
+    let of_listening: Vec<_> = listed
+        .iter()
+        .filter(|row| row.action.is_for_listening())
+        .collect();
+    assert_eq!(of_listening.len(), 2);
+    for row in of_listening {
+        assert!(!row.registered && row.error.is_none(), "{row:?}");
+        let why = row.disabled_reason.as_deref();
+        assert_eq!(why, Some(scribe_core::hotkeys::LISTENING_NOT_SET_UP));
+    }
 
     // The shell's exit path: the engine stops in time, and takes its
     // discovery file with it.

@@ -106,6 +106,7 @@ pub fn now_named(name: &str) -> Option<Now> {
             _ => since,
         }),
         asks_when_away: false,
+        just_over: None,
     };
     let zone = Zone::Fixed(hours_west(8));
     Some(Now {

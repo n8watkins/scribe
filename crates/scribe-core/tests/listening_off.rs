@@ -1,5 +1,7 @@
-//! A Scribe people have holds all-day listening, and nothing of it is on:
-//! here the crate is built as it is for the app, unlike in its own tests.
+//! All-day listening is in the app, and nothing of it is on before its setup:
+//! nothing listens, nothing is stored, and what the user had stays as it was.
+//! Here the crate is built as it is for the app, unlike in its own tests. No
+//! test here may finish the setup: that would open the real microphone.
 
 use std::sync::Arc;
 
@@ -9,17 +11,16 @@ use scribe_core::{
     data_hygiene::DataDirs,
     db::Database,
     dictation_worker::DictationWorker,
+    events::CoreEvent,
     host::{Flavor, Host, HostCall, RecordingHost},
     hotkeys::{self, HotkeyAction, HotkeyRuntimeState},
     note_sync::NoteSyncWorker,
     paths::Paths,
     replacements_file::ReplacementStore,
-    settings::HotkeySettings,
+    settings::{AppSettings, HotkeySettings},
     speech_engine,
     whisper_server::WarmTranscriber,
 };
-
-const LISTENING_KEYS: [&str; 2] = ["Ctrl+Alt+L", "Ctrl+Alt+Backspace"];
 
 fn threads_of_listening() -> usize {
     #[cfg(target_os = "linux")]
@@ -82,13 +83,44 @@ fn windows_thread_names() -> Vec<String> {
     names
 }
 
-/// The native app says it listens all day. Its two hotkeys are not decided,
-/// not saved, not registered and not listed, even with a setup and keys stored
-/// by a Scribe that had them; and nothing asks Windows about locking, sleep or
-/// who has the microphone, which only an open engine does, each on a thread
-/// of its own.
+/// The settings as a Scribe without all-day listening stored them, with a key
+/// of the user's own on Ctrl+Alt+L, which Scribe would now pick for listening.
+fn older_settings() -> serde_json::Value {
+    let mut settings = serde_json::to_value(AppSettings {
+        hotkeys: HotkeySettings {
+            discard_dictation: "Ctrl+Alt+L".into(),
+            paste_last_audio: Some("Ctrl+Alt+A".into()),
+            paste_last_note: Some(String::new()),
+            ..HotkeySettings::default()
+        },
+        theme: "daylight".into(),
+        ..AppSettings::default()
+    })
+    .unwrap();
+    without_listening(&mut settings);
+    settings
+}
+
+/// Takes away what a Scribe without all-day listening never stored.
+fn without_listening(settings: &mut serde_json::Value) {
+    let ours = |name: &String| {
+        let name = name.to_lowercase();
+        name.contains("listening") || name.contains("timeline") || name.contains("lastminutes")
+    };
+    let all = settings.as_object_mut().unwrap();
+    all.retain(|name, _| !ours(name));
+    let hotkeys = all["hotkeys"].as_object_mut().unwrap();
+    hotkeys.retain(|name, _| !ours(name));
+}
+
+/// An update of a Scribe without all-day listening, which nobody set up since.
+/// Every setting is as it was, the user's keys are theirs, and of the new two
+/// one stays without a shortcut because its keys are taken. No engine opens: no
+/// thread, no folder, nothing for the shell to show, and so nothing that asks
+/// Windows about the lock, sleep or who has the microphone. The keys it lists
+/// are not registered, so other apps keep them.
 #[test]
-fn before_its_pages_exist_nothing_of_it_is_on() {
+fn before_the_setup_an_update_changes_nothing() {
     // Such a thread would be seen.
     #[cfg(any(target_os = "linux", windows))]
     {
@@ -117,26 +149,25 @@ fn before_its_pages_exist_nothing_of_it_is_on() {
     host.listen_all_day();
     let shared: Arc<dyn Host> = host.clone();
 
+    let older = older_settings();
+    let mut settings: AppSettings = serde_json::from_value(older.clone()).unwrap();
+    assert!(!settings.listening_set_up);
     let db = Database::open(data.join("scribe.sqlite3")).unwrap();
-    let mut settings = db.get_settings().unwrap();
-    hotkeys::give_new_keys(&mut settings.hotkeys, shared.as_ref(), false);
-    assert_eq!(settings.hotkeys.toggle_listening, None);
-    assert_eq!(settings.hotkeys.delete_last_minutes, None);
-    db.save_given_keys(&settings).unwrap();
     db.save_settings(&settings).unwrap();
-    let stored = serde_json::to_string(&db.get_settings().unwrap().hotkeys).unwrap();
-    for name in ["toggleListening", "deleteLastMinutes"] {
-        assert!(!stored.contains(name), "{stored}");
+    // As the native app starts.
+    if hotkeys::give_new_keys(&mut settings.hotkeys, shared.as_ref(), false) {
+        db.save_given_keys(&settings).unwrap();
     }
-
-    // As a later Scribe left it.
-    settings.listening_set_up = true;
-    settings.hotkeys = HotkeySettings {
-        toggle_listening: Some(LISTENING_KEYS[0].into()),
-        delete_last_minutes: Some(LISTENING_KEYS[1].into()),
-        ..settings.hotkeys
-    };
-    db.save_settings(&settings).unwrap();
+    let settings = db.get_settings().unwrap();
+    let mut stored = serde_json::to_value(&settings).unwrap();
+    without_listening(&mut stored);
+    assert_eq!(stored, older);
+    // Only Windows tells what the user's keyboards type, so only there are
+    // keys given.
+    let given = |key: &str| cfg!(windows).then(|| key.to_string());
+    assert_eq!(settings.hotkeys.toggle_listening, given(""));
+    let delete = given("Ctrl+Alt+Backspace");
+    assert_eq!(settings.hotkeys.delete_last_minutes, delete);
 
     let dirs = DataDirs {
         data_dir: data.clone(),
@@ -158,23 +189,47 @@ fn before_its_pages_exist_nothing_of_it_is_on() {
     cell.fill(&core);
     hotkeys::setup(&core, &settings.hotkeys, false).unwrap();
 
-    let ours = |action: &HotkeyAction| action.is_for_listening();
-    assert!(!hotkeys::actions(true).any(|action| ours(&action)));
     let listed = hotkeys::status(&core, &settings.hotkeys).unwrap().bindings;
-    assert!(!listed.iter().any(|row| ours(&row.action)));
-    assert!(host.is_shortcut_registered("Ctrl+Alt+F".parse().unwrap()));
-    for key in LISTENING_KEYS {
-        assert!(!host.is_shortcut_registered(key.parse().unwrap()), "{key}");
-    }
+    let shortcut = |action| {
+        let row = listed.iter().find(|row| row.action == action);
+        row.expect("it is listed").shortcut.as_str()
+    };
+    assert_eq!(shortcut(HotkeyAction::DiscardDictation), "Ctrl+Alt+L");
+    assert_eq!(shortcut(HotkeyAction::ToggleListening), "");
+    assert_eq!(
+        shortcut(HotkeyAction::DeleteLastMinutes),
+        delete.unwrap_or_default()
+    );
+    // Listed, but left to other apps until it is set up. (Ctrl+Alt+L is the
+    // user's own here.)
+    let row = listed
+        .iter()
+        .find(|row| row.action == HotkeyAction::DeleteLastMinutes);
+    let why = row.expect("it is listed").disabled_reason.as_deref();
+    assert_eq!(why, Some(hotkeys::LISTENING_NOT_SET_UP));
+    let backspace = "Ctrl+Alt+Backspace".parse().unwrap();
+    assert!(!host.is_shortcut_registered(backspace));
+    assert!(host.is_shortcut_registered("Ctrl+Alt+L".parse().unwrap()));
 
     core.listening().start(&core);
-    core.listening().toggle();
-    let opened = |call: &HostCall| matches!(call, HostCall::OpenDashboard(_));
-    assert!(!host.calls().iter().any(opened), "no setup is opened");
     core.listening().someone_is_here();
-    assert!(core.listening().status().is_none());
-    assert!(core.listening().question().is_none());
-    assert_eq!(threads_of_listening(), 0);
-    assert!(!cache.join("ambient").exists());
+    let nothing_is_on = || {
+        assert!(core.listening().status().is_none());
+        assert!(core.listening().question().is_none());
+        assert!(core.listening().shown().is_none());
+        let told = |event: &CoreEvent| matches!(event, CoreEvent::Listening(Some(_)));
+        assert!(!host.events().iter().any(told), "no mark, card or menu");
+        assert_eq!(threads_of_listening(), 0);
+        assert!(!cache.join("ambient").exists());
+    };
+    nothing_is_on();
+    let opened = |call: &HostCall| matches!(call, HostCall::OpenDashboard(_));
+    assert!(!host.calls().iter().any(opened), "no window by itself");
+
+    core.listening().toggle();
+    assert!(!host.calls().iter().any(opened), "nothing to turn on");
+    nothing_is_on();
+    let after = core.backend().db().unwrap().get_settings().unwrap();
+    assert_eq!(after, settings);
     core.shutdown();
 }

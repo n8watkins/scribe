@@ -20,12 +20,17 @@ impl Bench {
         bench
     }
 
+    /// Scribe takes it only when listening is set up.
     fn give_the_key(&self) {
         self.test.host.listen_all_day();
         let hotkeys = HotkeySettings {
             toggle_listening: Some("Ctrl+Alt+L".into()),
             ..HotkeySettings::default()
         };
+        self.change_settings(|settings| {
+            settings.listening_set_up = true;
+            settings.hotkeys = hotkeys.clone();
+        });
         crate::hotkeys::setup(self.core(), &hotkeys, false).unwrap();
     }
 
@@ -396,7 +401,6 @@ fn an_app_in_windows_list_closes_the_microphone_until_it_is_gone() {
     let list = TestList::new();
     let bench = Bench::new();
     bench.give_the_key();
-    bench.change_settings(|settings| settings.listening_set_up = true);
     let mut devices = bench.room.devices();
     devices.microphones = Arc::new(list.microphones(&[r"C:\Scribe\scribe.exe"]));
     let listening = bench.listening();

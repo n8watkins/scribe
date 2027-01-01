@@ -13,8 +13,8 @@ use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
     About, Conversation, ConversationId, Deletion, Dictation, Found, Item, Moment, Now, Open,
-    Phrase, PhraseId, PhraseState, Reason, SavedAs, Status, Stay, Stretch, StretchKind, Time,
-    Timeline,
+    Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, Status, Stay, Stretch, StretchKind,
+    Time, Timeline,
 };
 use crate::pages::history::model::{Zone, format_count};
 
@@ -406,10 +406,13 @@ pub struct Edit {
 /// "Delete the last 10 minutes?"
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LastMinutes {
-    /// The minutes count back from here, whenever Delete is pressed.
+    /// The minutes count back from here, whenever Delete is pressed. While
+    /// there is nothing in them this moves along with the clock.
     pub asked: DateTime<Utc>,
     /// What was said in them, once it was read.
     pub said: Option<Vec<Said>>,
+    /// Something of them is there that has no words.
+    pub sound: bool,
     /// "Show what was heard".
     pub open: bool,
     /// "Also delete the dictation from History".
@@ -430,6 +433,7 @@ impl LastMinutes {
         Self {
             asked,
             said: None,
+            sound: false,
             open: false,
             in_history: false,
             busy: false,
@@ -465,8 +469,20 @@ impl LastMinutes {
             .collect()
     }
 
+    /// The range was read.
+    pub fn found(&mut self, days: &[Timeline]) {
+        let said = self.read(days);
+        self.sound = self.items(days).len() > said.len();
+        self.said = Some(said);
+    }
+
+    /// There is nothing in the range.
+    pub fn is_empty(&self) -> bool {
+        !self.sound && self.said.as_ref().is_some_and(Vec::is_empty)
+    }
+
     /// What the question says of the range.
-    pub fn read(&self, days: &[Timeline]) -> Vec<Said> {
+    fn read(&self, days: &[Timeline]) -> Vec<Said> {
         let inside = |from, to| self.has(from, to);
         let mut said = Vec::new();
         for day in days {
@@ -519,9 +535,13 @@ impl LastMinutes {
             .collect()
     }
 
+    fn when(&self, zone: Zone) -> String {
+        range(local(self.from(), zone), local(self.asked, zone)).replace(" - ", " to ")
+    }
+
     /// The range and what is in it.
     pub fn text(&self, zone: Zone) -> String {
-        let when = range(local(self.from(), zone), local(self.asked, zone)).replace(" - ", " to ");
+        let when = self.when(zone);
         if self.said.is_none() {
             return format!("{when}. Their text and audio go from the Timeline.");
         }
@@ -1051,6 +1071,47 @@ impl TimelineModel {
             badge: badge(found.private, false, false),
             ..Row::default()
         }
+    }
+
+    /// Whether there may be more than the Timeline shows yet: a sentence that
+    /// is being said, or what is kept back until a call's question is answered.
+    fn may_be_hearing(&self) -> bool {
+        let closed = matches!(
+            self.now.status,
+            None | Some(
+                Status::Off
+                    | Status::Paused { .. }
+                    | Status::Away(_)
+                    | Status::Problem(Problem::NotHearing(_))
+            )
+        );
+        let asks = self.now.question.as_ref();
+        let call = asks.is_some_and(|asked| matches!(asked.about, About::Call { .. }));
+        !self.known || !closed || call
+    }
+
+    /// "Delete the last 10 minutes?" has nothing to delete, for sure: it only
+    /// says so.
+    pub fn nothing_to_delete(&self) -> bool {
+        self.last.as_ref().is_some_and(LastMinutes::is_empty) && !self.may_be_hearing()
+    }
+
+    /// What "Delete the last 10 minutes?" says. While the microphone is closed
+    /// nobody must read that they are being heard right now.
+    pub fn last_text(&self) -> String {
+        let Some(last) = &self.last else {
+            return String::new();
+        };
+        if self.nothing_to_delete() {
+            return "Nothing to delete. Scribe is not listening.".into();
+        }
+        if last.sound && last.count() == (0, 0) && !self.may_be_hearing() {
+            return format!(
+                "{}: only sound without words. It goes from the Timeline.",
+                last.when(self.zone)
+            );
+        }
+        last.text(self.zone)
     }
 
     /// What the list says when it has no rows.

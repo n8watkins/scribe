@@ -1,10 +1,9 @@
 //! The main window's pages and the sidebar that lists them: four groups and
-//! sixteen pages, plus the opt-in Developer page just before About. Also
+//! eighteen pages, plus the opt-in Developer page just before About. Also
 //! the routes the engine asks for (the tray's "Open History", the hotkeys),
 //! mapped to pages. Plain data with no toolkit in it, tested on every
 //! system: every page is in the sidebar and has a route, but Developer,
-//! which has no route, and a page still being built ([`unfinished`]), which
-//! has neither. It began as a copy of the Tauri app's
+//! which has no route. It began as a copy of the Tauri app's
 //! `app/src/lib/navigation.ts`, which may differ.
 #![forbid(unsafe_code)]
 
@@ -39,12 +38,17 @@ pub struct Group {
     pub pages: Vec<Page>,
 }
 
-/// The sidebar without the Developer page (`NAV_GROUPS`) and without a page
-/// still being built ([`unfinished`]).
+/// The sidebar without the Developer page (`NAV_GROUPS`).
 const GROUPS: [(&str, &[Page]); 4] = [
     (
         "Use",
-        &[Page::Home, Page::History, Page::Stats, Page::TranscribeFile],
+        &[
+            Page::Home,
+            Page::History,
+            Page::Timeline,
+            Page::Stats,
+            Page::TranscribeFile,
+        ],
     ),
     (
         "Dictation setup",
@@ -52,6 +56,7 @@ const GROUPS: [(&str, &[Page]); 4] = [
             Page::Dictation,
             Page::Words,
             Page::Microphone,
+            Page::Listening,
             Page::ModelsLanguage,
             Page::Hotkeys,
         ],
@@ -67,8 +72,7 @@ const GROUPS: [(&str, &[Page]); 4] = [
 ];
 
 impl Page {
-    /// Every page, Developer and the unfinished ones included, in the
-    /// sidebar's order.
+    /// Every page, Developer included, in the sidebar's order.
     pub const ALL: [Page; 19] = [
         Page::Home,
         Page::History,
@@ -145,7 +149,7 @@ impl Page {
             Page::Dictation => "mic",
             Page::Words => "book-open",
             Page::Microphone => "radio",
-            Page::Listening => "clock",
+            Page::Listening => "ear",
             Page::ModelsLanguage => "database",
             Page::Hotkeys => "keyboard",
             Page::LocalAi => "sparkles",
@@ -175,42 +179,9 @@ pub fn groups(developer: bool) -> Vec<Group> {
         .collect()
 }
 
-/// Whether `page` is still being built: in no group and without a route, so
-/// no user can open it. Only a test copy started with `--unfinished-pages`
-/// shows it (`this_copy::ThisCopy::unfinished_pages`). A finished page goes
-/// into `GROUPS`, gets its route and is no longer named here or in
-/// [`groups_with_unfinished`]. The screens of all-day listening are shown
-/// together (`docs/ROADMAP.md`, "Screens").
-pub fn unfinished(page: Page) -> bool {
-    matches!(page, Page::Timeline | Page::Listening)
-}
-
-/// [`groups`] with the unfinished pages where they will stand: Timeline
-/// under Use, after History, and Listening under Dictation setup, after
-/// Microphone.
-pub fn groups_with_unfinished(developer: bool) -> Vec<Group> {
-    let mut groups = groups(developer);
-    for (page, before) in [
-        (Page::Timeline, Page::History),
-        (Page::Listening, Page::Microphone),
-    ] {
-        for group in &mut groups {
-            if let Some(at) = group.pages.iter().position(|p| *p == before) {
-                group.pages.insert(at + 1, page);
-            }
-        }
-    }
-    groups
-}
-
-/// Whether the sidebar shows `page` to a user: every finished page but
-/// Developer, and Developer while developer settings are on.
+/// Whether the sidebar shows `page`: every page but Developer, and Developer
+/// while developer settings are on.
 pub fn shown(page: Page, developer: bool) -> bool {
-    !unfinished(page) && shown_with_unfinished(page, developer)
-}
-
-/// The same for a test copy with `--unfinished-pages`.
-pub fn shown_with_unfinished(page: Page, developer: bool) -> bool {
     page != Page::Developer || developer
 }
 
@@ -222,10 +193,12 @@ pub fn route_to_page(route: &str) -> Option<Page> {
         "home" | "dashboard" => Page::Home,
         "stats" => Page::Stats,
         "history" | "notes" => Page::History,
+        "timeline" => Page::Timeline,
         "transcribe" => Page::TranscribeFile,
         "dictation" | "settings" => Page::Dictation,
         "words" | "dictionary" => Page::Words,
         "microphone" | "audio" => Page::Microphone,
+        "listening" => Page::Listening,
         "models" => Page::ModelsLanguage,
         "hotkeys" => Page::Hotkeys,
         "ai" => Page::LocalAi,
@@ -251,12 +224,13 @@ mod tests {
     /// Every route something asks by, older names included, and its page. A
     /// route taken away here is one the tray, a hotkey or an older shortcut
     /// may still ask for.
-    const ROUTES: [(&str, Page); 25] = [
+    const ROUTES: [(&str, Page); 27] = [
         ("home", Page::Home),
         ("dashboard", Page::Home),
         ("stats", Page::Stats),
         ("history", Page::History),
         ("notes", Page::History),
+        ("timeline", Page::Timeline),
         ("transcribe", Page::TranscribeFile),
         ("dictation", Page::Dictation),
         ("settings", Page::Dictation),
@@ -264,6 +238,7 @@ mod tests {
         ("dictionary", Page::Words),
         ("microphone", Page::Microphone),
         ("audio", Page::Microphone),
+        ("listening", Page::Listening),
         ("models", Page::ModelsLanguage),
         ("hotkeys", Page::Hotkeys),
         ("ai", Page::LocalAi),
@@ -280,15 +255,11 @@ mod tests {
     ];
 
     /// The sidebar lists every page once, in the order of [`Page::ALL`], so
-    /// a page added there and to no group cannot go unreached; an unfinished
-    /// one only in the sidebar that has those. That each entry opens its
-    /// page is `tests/window.rs`.
+    /// a page added there and to no group cannot go unreached. That each entry
+    /// opens its page is `tests/window.rs`.
     #[test]
     fn every_page_is_in_the_sidebar() {
-        let listed: Vec<Page> = groups_with_unfinished(true)
-            .into_iter()
-            .flat_map(|g| g.pages)
-            .collect();
+        let listed: Vec<Page> = groups(true).into_iter().flat_map(|g| g.pages).collect();
         assert_eq!(listed, Page::ALL);
         for developer in [false, true] {
             for page in Page::ALL {
@@ -326,39 +297,26 @@ mod tests {
         assert_eq!(route_to_page("plug"), None);
     }
 
-    /// The Timeline and Listening are still being built: no user's sidebar
-    /// has them, with or without developer settings, and no route leads to
-    /// them.
+    /// Everyone sees the two pages of all-day listening, set up or not: the
+    /// Timeline beside History, and Listening beside Microphone.
     #[test]
-    fn the_pages_of_listening_are_hidden_and_have_their_places() {
-        for page in [Page::Timeline, Page::Listening] {
-            assert!(unfinished(page));
-            for developer in [false, true] {
-                assert!(!shown(page, developer));
-                assert!(shown_with_unfinished(page, developer));
-                assert!(!groups(developer).iter().any(|g| g.pages.contains(&page)));
-            }
-        }
+    fn the_pages_of_listening_have_their_places() {
         for developer in [false, true] {
-            // With them, the sidebar is the user's own but for these entries.
-            let mut with = groups_with_unfinished(developer);
-            assert_eq!(with[0].title, "Use");
+            assert!(shown(Page::Timeline, developer) && shown(Page::Listening, developer));
+            let groups = groups(developer);
+            assert_eq!(groups[0].title, "Use");
             assert_eq!(
-                with[0].pages[..4],
+                groups[0].pages[..4],
                 [Page::Home, Page::History, Page::Timeline, Page::Stats]
             );
-            assert_eq!(with[1].title, "Dictation setup");
+            assert_eq!(groups[1].title, "Dictation setup");
             assert_eq!(
-                with[1].pages[2..5],
+                groups[1].pages[2..5],
                 [Page::Microphone, Page::Listening, Page::ModelsLanguage]
             );
-            with[0].pages.remove(2);
-            with[1].pages.remove(3);
-            assert_eq!(with, groups(developer));
         }
-        for route in ["timeline", "Timeline", "listening", "ambient"] {
-            assert_eq!(route_to_page(route), None, "route {route}");
-        }
+        // The code's own word for it is no route.
+        assert_eq!(route_to_page("ambient"), None);
     }
 
     #[test]
@@ -376,7 +334,7 @@ mod tests {
         );
         assert_eq!(
             groups(true).iter().map(|g| g.pages.len()).sum::<usize>(),
-            17
+            19
         );
         assert!(
             !groups(false)
@@ -393,11 +351,11 @@ mod tests {
             assert_eq!(route_to_page(route), Some(page), "route {route}");
         }
         // Every page has a route but Developer, which is only shown while
-        // developer settings are on, and a page still being built.
+        // developer settings are on.
         for page in Page::ALL {
             assert_eq!(
                 ROUTES.iter().any(|(_, to)| *to == page),
-                page != Page::Developer && !unfinished(page),
+                page != Page::Developer,
                 "{}",
                 page.label()
             );

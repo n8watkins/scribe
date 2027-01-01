@@ -274,6 +274,9 @@ fn it_only_uses_the_model_that_is_there() {
     // Another one is loaded than the settings say now.
     let server = server();
     let bench = Bench::whisper(server.addr.port());
+    // The model was asked for a moment ago. Otherwise the phrase below asks for
+    // it, and that load would take the engine from the one after it.
+    *lock(&bench.warm.shared.background.asked_to_load) = Some(Instant::now());
     bench.change(|settings| settings.translate_to_english = true);
     assert_eq!(bench.phrase(), Err(NoText::NotNow));
     bench.change(|settings| settings.translate_to_english = false);

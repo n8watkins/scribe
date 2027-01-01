@@ -243,7 +243,8 @@ fn the_switch_turns_it_on_and_off() {
     until("it is off", || {
         bench.listening().status() == Some(Status::Off)
     });
-    assert!(!bench.room.is_open());
+    // The device goes a moment after the engine let go of it.
+    until("the microphone is closed", || !bench.room.is_open());
     bench.core().shutdown();
 }
 

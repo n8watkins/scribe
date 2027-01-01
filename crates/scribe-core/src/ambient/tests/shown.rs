@@ -321,9 +321,15 @@ fn are_you_still_here_goes_with_a_touch_and_can_be_paused_after_it() {
     assert!(words.contains(&pauses), "{words}");
     touch();
     bench.asks_nothing_on_the_screen();
-    // The mouse on its way to "Pause now" was that touch.
+    let just_over = || bench.told().pop().flatten().unwrap().just_over;
+    assert_eq!(just_over(), Some(asked.number));
+    // The mouse on its way to "Pause now" was that touch. The card stays as
+    // long as the pointer is on it, and Scribe looks many times meanwhile.
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(just_over(), Some(asked.number));
     listening.answer_asking(asked.number, false);
     bench.shows(Mark::Paused, "Paused: you paused it at");
+    assert_eq!(just_over(), None);
     // And once more is no way to turn it on.
     listening.answer_asking(asked.number, false);
     a_moment();
@@ -334,6 +340,27 @@ fn are_you_still_here_goes_with_a_touch_and_can_be_paused_after_it() {
     listening.answer_asking(asked.number, true);
     bench.asks_nothing_on_the_screen();
     bench.shows(Mark::Listening, "Listening since");
+    assert_eq!(just_over(), None, "that was an answer");
+
+    // Over by a touch, and then answered in the tray menu after all.
+    let asked = asks();
+    touch();
+    bench.asks_nothing_on_the_screen();
+    assert_eq!(just_over(), Some(asked.number));
+    listening.click(Main::KeepListening);
+    until("the card may go", || just_over().is_none());
+    // Paused in the meantime with the key: a late "Pause now" is no way to
+    // turn it on.
+    let asked = asks();
+    touch();
+    bench.asks_nothing_on_the_screen();
+    listening.toggle();
+    listening.answer_asking(asked.number, false);
+    bench.shows(Mark::Paused, "Paused: you paused it at");
+    a_moment();
+    assert!(!bench.room.is_open());
+    listening.click(Main::Resume);
+
     let asked = asks();
     listening.answer_asking(asked.number, false);
     bench.shows(Mark::Paused, "Paused: you paused it at");

@@ -179,8 +179,8 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Off by default.
   Only the end of the setup on the Listening page turns it on, after "Everyone I record will know and agree first" was ticked (`Listening::finish_setup`).
   Leaving the setup before its end stores nothing.
-- The Listening page is hidden: only a test copy started with `--unfinished-pages` shows it, and there too the end of the setup is refused.
-  Until its pages exist (`PAGES_EXIST`) the engine stays closed whatever is stored: no folder, database, thread, microphone or hotkey comes from it.
+- Off, the engine stays closed: no folder, database, thread or microphone comes from it, and there is no mark, no question, and no change to the tray icon or its menu.
+  Only the Timeline and Listening pages, the two hotkeys below and their rows on Hotkeys are there.
 - Implications:
   - Listening uses the model that is loaded for dictation. It never loads another one, and it never keeps one loaded longer than "Unload the model after" says.
     With "Keep the speech model loaded" off, the text waits for the next dictation, and the Listening page says so.
@@ -238,7 +238,6 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 
 - Connects to: the mark on the screen (`native/src/mark_window.rs`).
 - On by default, on the Listening page.
-  Nothing shows the mark while `PAGES_EXIST` is off.
 - Off or unavailable: without listening set up there is no mark, whatever this says.
   Off hides only the mark on the screen; the tray icon's own mark and words stay.
   So does the card with a question (`native/src/question_window.rs`): it then stands where the mark would be. There is no setting that turns the questions off.
@@ -286,15 +285,17 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 ### All-day listening and Delete the last 10 minutes (`hotkeys.toggleListening`, `hotkeys.deleteLastMinutes`)
 
 - Connects to: the all-day listening engine.
-- Not there yet: until the pages of all-day listening exist (`PAGES_EXIST` in `ambient/mod.rs`) nothing decides them, saves them, registers them or lists them on Hotkeys, whatever is stored.
-  From then on the native app has them; the old Tauri app never does.
+- Only the native app has them; the old Tauri app neither lists nor registers them.
+  They are registered with Windows only once listening is set up, from the moment the setup is finished, and let go of when it is no longer set up.
+  Before that other apps get these keys.
+  Hotkeys lists both all the same, with "Works once all-day listening is set up", and they can be changed and cleared there.
+  One that another app holds when the setup is finished shows on Hotkeys like any other key that can't be registered.
 - Values: as for Paste last audio and Paste last note below, and given in the same way: `Ctrl+Alt+L` and `Ctrl+Alt+Backspace` (Scribe Dev: with Shift).
 - The first turns listening on and off, during a dictation too, and never touches the dictation.
-  Before setup, and while the guest check waits, it turns nothing on.
-  Before setup it opens Scribe on the Listening page with the setup.
-  While the guest check waits it brings the question back on the screen.
+  While the guest check waits it turns nothing on, and brings the question back on the screen.
 - The second deletes nothing by itself: it opens Scribe on the Timeline with "Delete the last 10 minutes?".
   The minutes count back from the moment the key was pressed.
+  With nothing to delete the question says so and has one button, "Close", until something is said.
 - Neither counts on Stats.
 
 ## Dictation output
