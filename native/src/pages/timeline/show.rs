@@ -170,6 +170,7 @@ pub fn show(ui: &ScribeWindow, model: &TimelineModel) {
 
     data.set_error(text(model.error.as_deref()));
     data.set_empty(text(model.empty_text().as_deref()));
+    data.set_empty_help(text(model.empty_help()));
     data.set_list_label(model.list_label().into());
     let rows = model.rows().into_iter().map(row).collect();
     if let Some(list) = sync(&data.get_rows(), rows) {

@@ -9,17 +9,18 @@ ignore = [
   "RUSTSEC-2026-0367",
   "RUSTSEC-2026-0368",
   "RUSTSEC-2026-0369",
-  # D-Bus flaws in zbus (0724, 0740) and zvariant (0741), excepted only for zbus
-  # 4.4.0 and zvariant 4.2.0. The zbus 5 that Scribe uses on Linux is fixed:
-  # the lock files have 5.19.2, with zvariant 5.15.2. The 4.x entries are in the
+  # D-Bus flaws in zbus (0724, 0740, 0752) and zvariant (0741), excepted only for
+  # zbus 4.4.0 and zvariant 4.2.0. The zbus 5 that Scribe uses on Linux is fixed:
+  # the lock files have 5.19.3, with zvariant 5.15.2. The 4.x entries are in the
   # lock files because keyring 3.6.3 names them for an optional part
   # (secret-service) that Scribe doesn't turn on, so nothing builds them, on any
   # system: `cargo tree --locked --workspace --target all -i zbus@4.4.0` and
   # `-i zvariant@4.2.0` print no user, here and in native/. An exception can't
-  # name a version, so it also hides these three for zbus 5: keep zbus 5 at
-  # 5.19.2 or newer and zvariant 5 at 5.15.2 or newer. Drop all three when
+  # name a version, so it also hides these four for zbus 5: keep zbus 5 at
+  # 5.19.3 or newer and zvariant 5 at 5.15.2 or newer. Drop all four when
   # keyring no longer brings in zbus 4, and in any case before a Linux release.
   "RUSTSEC-2026-0724",
   "RUSTSEC-2026-0740",
   "RUSTSEC-2026-0741",
+  "RUSTSEC-2026-0752",
 ]
