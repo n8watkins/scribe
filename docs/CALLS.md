@@ -188,6 +188,8 @@ Only Stop and "Pause for this call" are about the call itself, so they count fro
 - What was recorded is stored where the Timeline is, and the same Keep rules, "Delete all" and undo count for it, also after the switch is off again.
   For that the engine opens at the start of Scribe if anything is stored, and then it reads neither Windows' list nor the state of the PC.
 - With the switch off and listening never set up, nothing exists: no engine, thread, folder or microphone.
+- No backup of Scribe's takes recorded calls, as it takes nothing else from the Timeline.
+  Only a dictation made during a call is in History too, and is backed up from there.
 
 **The key that turns listening on and off** (Ctrl+Alt+L) always means "stop" while a call is recorded, and never opens anything then:
 
@@ -418,6 +420,11 @@ One test reads the bytes of every file after calls were deleted, and one cuts an
 - The made-up microphone refuses to be opened twice, so the room and a call can't be heard at the same time without a test failing.
 - One test copies the folder right after the yes and then every 0.3 seconds of a call, and starts Scribe from each copy as if it had crashed there.
   Every sound has its row, no call goes on, and nothing is recorded again.
+
+`tests/only_calls.rs` there has listening off, paused or never set up: what is heard, what the key does, how a call ends, what is kept, and a crash.
+
+`ambient/tests/only_calls.rs` in `scribe-core` does it in a whole Scribe with its settings, and looks at what the pages are told.
+It also looks for every thread, file and device that must not be there while the switch is off.
 
 `tests/running.rs` records a call with the real threads.
 None of them has a real call app, microphone or Windows in it.

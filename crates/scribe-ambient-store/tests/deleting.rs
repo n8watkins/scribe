@@ -601,3 +601,34 @@ fn on_a_full_drive_only_sound_that_has_its_text_goes() {
     assert_eq!(room.get(done).audio, None);
     assert_eq!(room.get(done).text.as_deref(), Some("one"));
 }
+
+/// A Scribe that listens to nothing opens the store only for what is in it.
+#[test]
+fn a_store_is_empty_when_there_is_nothing_to_show_keep_or_erase() {
+    let mut room = Room::new();
+    assert!(room.store.is_empty().unwrap());
+
+    // A call that goes on, before anybody said anything.
+    let call = room.call("09:00");
+    assert!(!room.store.is_empty().unwrap());
+    room.tell(call, Side::Me, "09:00:05", 5, "hi");
+    room.store
+        .end_call(call, utc("09:10"), CallEnd::Stopped)
+        .unwrap();
+    assert!(!room.store.is_empty().unwrap());
+    let what = What::Call(call);
+    let deletion = room.store.delete(what, utc("10:00")).unwrap().unwrap();
+    assert!(!room.store.is_empty().unwrap(), "it can be undone");
+    assert!(room.store.erase(deletion.id).unwrap().finished);
+    assert!(room.store.is_empty().unwrap());
+
+    let said = room.say("11:00", "in the room");
+    assert!(!room.store.is_empty().unwrap());
+    let what = What::Items(&[Item::Phrase(said)]);
+    let deletion = room.store.delete(what, utc("11:30")).unwrap().unwrap();
+    assert!(room.store.erase(deletion.id).unwrap().finished);
+    assert!(room.store.is_empty().unwrap());
+
+    room.dictate("a", "12:00", "12:01", "a dictation", &[]);
+    assert!(!room.store.is_empty().unwrap());
+}
