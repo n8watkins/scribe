@@ -1,4 +1,5 @@
-// The Listening page: the settings of all-day listening in two cards, and
+// The Listening page: the settings of all-day listening in two cards, those
+// of recorded calls in a third where Scribe can record them, and
 // the four steps of its first-time setup in a dialog over the page
 // (docs/ROADMAP.md, "Always-on listening"). Built from the kit.
 //
@@ -45,6 +46,11 @@ export global ListeningData {
     in-out property <int> keep;
     // Whether a delete in History goes for the Timeline's copy too.
     in-out property <int> history;
+    // This Scribe can record calls. "Ask to record calls" needs no setup.
+    in property <bool> has-calls;
+    in-out property <bool> asks-about-calls;
+    // In amber why it can't ask, with "Try again".
+    in property <string> calls-note;
     in property <bool> deleting;
     // The last thing that failed, with Refresh.
     in property <string> error;
@@ -57,6 +63,8 @@ export global ListeningData {
     callback set-saves-audio(bool);
     callback set-keep(int);
     callback set-history(int);
+    callback set-asks-about-calls(bool);
+    callback try-calls-again();
     callback delete-all();
     callback retry();
     // How listening is doing, asked while the page is open.
@@ -171,6 +179,7 @@ component ListeningCard inherits Card {
     SwitchSetting {
         label: "Show the listening mark";
         compact: root.compact;
+        description: ListeningData.has-calls ? "A recorded call always shows its red mark." : "";
         on <=> ListeningData.shows-mark;
         flipped(on) => {
             ListeningData.set-shows-mark(on);
@@ -240,6 +249,43 @@ component KeptCard inherits Card {
     }
 }
 
+component CallsCard inherits Card {
+    title: "Calls";
+    icon: IconName.headphones;
+    SwitchSetting {
+        label: "Ask to record calls";
+        compact: root.compact;
+        description: "Also when all-day listening is off.";
+        blocked: ListeningData.calls-note;
+        on <=> ListeningData.asks-about-calls;
+        flipped(on) => {
+            ListeningData.set-asks-about-calls(on);
+        }
+    }
+    if ListeningData.calls-note != "": HorizontalLayout {
+        alignment: end;
+        Button {
+            text: "Try again";
+            kind: ButtonKind.compact;
+            clicked => {
+                ListeningData.try-calls-again();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        WrapLabel {
+            text: "Everyone on a call has to agree first. Muting yourself in the call app doesn't mute Scribe.";
+            font-size: root.compact ? 12px : Theme.text-small;
+            line-height: root.compact ? 1.3 : 1.35;
+            color: Theme.p.text-secondary;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+}
+
 export component ListeningPage {
     // The Compact window's tighter cards (`@media (max-height: 660px)`).
     in property <bool> compact;
@@ -249,7 +295,10 @@ export component ListeningPage {
     // The error line above the cards, with its 8 px under it.
     property <length> top: ListeningData.error != "" ? notice.preferred-height + 8px : 0px;
     property <length> column: root.narrow ? root.width : (root.width - root.gap) / 2;
-    property <length> content: root.top + (root.narrow ? listening.preferred-height + root.gap + kept.preferred-height : max(listening.preferred-height, kept.preferred-height));
+    // The cards about what is kept and about calls, one under the other.
+    property <length> calls-room: ListeningData.has-calls ? root.gap + calls.preferred-height : 0px;
+    property <length> second: kept.preferred-height + root.calls-room;
+    property <length> content: root.top + (root.narrow ? listening.preferred-height + root.gap + root.second : max(listening.preferred-height, root.second));
 
     Timer {
         interval: 500ms;
@@ -298,6 +347,14 @@ export component ListeningPage {
             width: root.column;
             height: self.preferred-height;
             compact: root.compact;
+        }
+        calls := CallsCard {
+            x: kept.x;
+            y: kept.y + kept.height + root.gap;
+            width: root.column;
+            height: self.preferred-height;
+            compact: root.compact;
+            visible: ListeningData.has-calls;
         }
     }
 }

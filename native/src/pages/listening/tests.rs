@@ -103,6 +103,7 @@ fn each_setting_is_saved_under_its_own_name() {
             Change::HistoryDeletes(DeleteFromTimelineToo::Always),
             "set deleteFromTimelineToo=\"always\"",
         ),
+        (Change::AsksAboutCalls(true), "set callsAsk=true"),
     ] {
         page.set(change.clone());
         page.wait_idle();
@@ -296,6 +297,7 @@ fn being_asked_whether_anybody_is_there_is_no_note() {
             is_set_up: true,
             ..Shown::default()
         }),
+        calls: None,
     });
     assert_eq!(model.note(), "");
 }
@@ -653,6 +655,56 @@ fn the_words_of_keys_and_rows() {
     );
 }
 
+// ---- calls ----
+
+/// "Ask to record calls" is off until somebody turns it on, and needs no
+/// setup of listening: nothing else turns on with it.
+#[test]
+fn calls_are_asked_about_without_the_setup() {
+    let (engine, page) = page("new");
+    let model = page.model();
+    assert!(model.has_calls());
+    assert!(!model.settings.asks_about_calls && !model.settings.set_up);
+    page.set(Change::AsksAboutCalls(true));
+    page.wait_idle();
+    let model = page.model();
+    assert!(model.settings.asks_about_calls && engine.stored().asks_about_calls);
+    assert!(!model.on() && !model.settings.set_up);
+    assert_eq!(model.step(), None, "no setup opened");
+    assert_eq!(model.calls_note(), "");
+}
+
+/// A Scribe that can't record calls has nothing about them.
+#[test]
+fn without_recording_there_is_no_card_about_calls() {
+    let mut model = ListeningModel::default();
+    model.follow(super::fixtures::settings(true));
+    model.look(Now::default());
+    assert!(!model.has_calls());
+}
+
+#[test]
+fn why_calls_cannot_be_asked_about_is_said_with_another_go() {
+    let (engine, page) = page("calls-cannot");
+    assert_eq!(
+        page.model().calls_note(),
+        "Scribe can't ask about calls: Windows' microphone list is missing. \
+         Without that list Scribe can't tell when a call starts. Try again. \
+         If that doesn't help, restart your PC."
+    );
+    page.try_calls_again();
+    page.wait_idle();
+    assert_eq!(count(&engine, "try calls again"), 1);
+    assert_eq!(page.model().calls_note(), "");
+    // Turned off, nothing is wrong any more.
+    engine.set_scene("calls-cannot");
+    page.refresh();
+    page.set(Change::AsksAboutCalls(false));
+    page.wait_idle();
+    page.look();
+    assert_eq!(page.model().calls_note(), "");
+}
+
 /// An engine that panics is a refusal like any other.
 #[test]
 fn a_panic_in_the_engine_is_contained() {
@@ -681,6 +733,9 @@ fn a_panic_in_the_engine_is_contained() {
         }
         fn finish_setup(&self, setup: super::engine::Setup) -> Result<(), CommandError> {
             self.0.finish_setup(setup)
+        }
+        fn try_calls_again(&self) {
+            self.0.try_calls_again();
         }
         fn delete_everything(&self) -> Result<(), CommandError> {
             self.0.delete_everything()

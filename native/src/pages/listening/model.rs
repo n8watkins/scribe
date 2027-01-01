@@ -8,8 +8,8 @@
 use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
-    Change, DeleteFromTimelineToo, ListeningSettings, Mic, Now, RoomState, SHORT_KEEP, Setup,
-    Speech, Status, Turned,
+    CallsState, Change, DeleteFromTimelineToo, ListeningSettings, Mic, Now, RoomState, SHORT_KEEP,
+    Setup, Speech, Status, Turned,
 };
 use crate::on_screen::{Main, Mark};
 use crate::pages::history::model::Confirm;
@@ -216,6 +216,7 @@ impl ListeningModel {
             Change::SavesAudio(_) => Change::SavesAudio(self.settings.saves_audio),
             Change::KeepDays(_) => Change::KeepDays(self.settings.keep_days),
             Change::HistoryDeletes(_) => Change::HistoryDeletes(self.settings.history_deletes),
+            Change::AsksAboutCalls(_) => Change::AsksAboutCalls(self.settings.asks_about_calls),
         };
         if undo == change {
             return None;
@@ -377,6 +378,23 @@ impl ListeningModel {
             Speech::WaitsForDictation => {
                 "The text waits for your next dictation, because \"Keep the speech model loaded\" is off on Models & language."
             }
+        }
+    }
+
+    // ---- calls ----
+
+    /// Whether the page has the card about calls.
+    pub fn has_calls(&self) -> bool {
+        self.now.calls.is_some()
+    }
+
+    /// Why Scribe can't ask about calls though it should, or "".
+    pub fn calls_note(&self) -> String {
+        match self.now.calls {
+            Some(CallsState::CannotStart(why)) if self.settings.asks_about_calls => {
+                format!("{}. {}", why.text_for_calls(), why.help())
+            }
+            _ => String::new(),
         }
     }
 
