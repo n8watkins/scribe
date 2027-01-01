@@ -394,6 +394,20 @@ impl ListeningController {
         });
     }
 
+    /// "Try again" under "Ask to record calls".
+    pub fn try_calls_again(&self) {
+        self.run(On::Settings, |task| {
+            let _ = contained("new start", || {
+                task.engine.try_calls_again();
+                Ok(())
+            });
+            let now = task.engine.now();
+            task.page(|page| {
+                page.change(|m| m.look(now));
+            });
+        });
+    }
+
     /// "Delete all" in its dialog. `done` runs when it is over.
     pub fn delete_everything(&self, done: impl FnOnce() + Send + 'static) {
         let deletes = self.inner.deletes.clone();

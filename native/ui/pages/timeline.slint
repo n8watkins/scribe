@@ -12,16 +12,20 @@
 import {
     Theme, Icon, IconName, Label, WrapLabel, FocusRing, FieldRing, Tip, Pressable, FocusReturn, Button, ButtonKind,
     IconButton, TextButton, Checkbox, TextField, Editor, SearchField, DateFilter, Day, Badge, BadgeKind, Kbd,
-    InlineNotice, NoticeKind, CardFace, ScrollArea,
+    InlineNotice, NoticeKind, CardFace, ScrollArea, Presets,
 } from "../kit/kit.slint";
+import { AnswerFailed, AnswerTip, CardAnswer, ExplainedAnswer } from "../answers.slint";
 
 // What the mark before a status or a gap means: never one mark for two
 // reasons.
-export enum TimelineMark { none, listening, paused, away, answer, problem }
+export enum TimelineMark { none, listening, paused, away, answer, problem, recording }
 
-export enum TimelineMain { none, pause, resume, turn-on, set-up, try-again }
+export enum TimelineMain { none, pause, resume, turn-on, set-up, try-again, stop-recording }
 
-export enum TimelineKind { conversation, phrase, more, dictation, gap, found }
+export enum TimelineKind { conversation, phrase, more, dictation, gap, found, missing, end }
+
+// Whose words they are, on a recorded call.
+export enum TimelineSide { none, me, them }
 
 export enum TimelineTag { dictation, note, audio }
 
@@ -44,6 +48,18 @@ export struct TimelineRow {
     has-sound: bool,
     playing: bool,
     can-edit: bool,
+    side: TimelineSide,
+    // In a recorded call, which is still being recorded.
+    call: bool,
+    live: bool,
+}
+
+// What the user should know about the call that is being recorded.
+export struct TimelineWarning {
+    title: string,
+    words: string,
+    // "" where there is nothing to do.
+    button: string,
 }
 
 export struct TimelineMenuItem {
@@ -74,8 +90,18 @@ export global TimelineData {
     in property <bool> can-delete-last;
     in property <string> question;
     in property <string> question-words;
-    in property <string> question-no;
-    in property <string> question-yes;
+    in property <[CardAnswer]> question-answers;
+    // Each of them says what it does.
+    in property <bool> question-explained;
+    in property <string> question-tip;
+    // Why it is still asked, or "".
+    in property <string> question-failed;
+    // The call that is being recorded: what is saved of it, "" for none, and
+    // for how long.
+    in property <string> recording-saves;
+    in property <string> recording-time;
+    in property <bool> recording-stops;
+    in property <[TimelineWarning]> recording-warnings;
     in property <string> day-text;
     in-out property <Day> day;
     in property <Day> today;
@@ -126,7 +152,12 @@ export global TimelineData {
     callback resume();
     // The place for the setup lane: opens the setup of all-day listening.
     callback set-up();
-    callback answer(bool);
+    // By the answer's place.
+    callback answer(int);
+    callback stop-recording();
+    callback still-on-the-call();
+    // The recording's clock is to be written.
+    callback count();
     callback pause-menu();
     callback earlier();
     callback later();
@@ -184,9 +215,9 @@ component Words {
     }
 }
 
-// The mark's shape says what its color says: a full dot (blue, listening),
-// two bars (the user paused it), a ring (nobody is there), a question mark
-// and an exclamation mark.
+// The mark's shape says what its color says: a full dot (blue, listening; red
+// and still, recording a call), two bars (the user paused it), a ring (nobody
+// is there), a question mark and an exclamation mark.
 component Mark {
     in property <TimelineMark> kind;
     width: 12px;
@@ -201,6 +232,14 @@ component Mark {
         border-radius: 5px;
         background: Theme.listening;
         opacity: 0.6 + 0.4 * self.pulse;
+    }
+    if root.kind == TimelineMark.recording: Rectangle {
+        x: 1px;
+        y: 1px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Theme.red(1);
     }
     if root.kind == TimelineMark.paused: Rectangle {
         Rectangle {
@@ -306,6 +345,7 @@ component PlayButton inherits BareButton {
 // A line of 3 px dashes with 3 px gaps.
 component Dashes {
     in property <bool> down;
+    in property <color> color: Theme.line(0.32);
     Image {
         width: 100%;
         height: 100%;
@@ -313,7 +353,7 @@ component Dashes {
         source: root.down ? @image-url("timeline/dash-down.svg") : @image-url("timeline/dash-across.svg");
         horizontal-tiling: ImageTiling.repeat;
         vertical-tiling: ImageTiling.repeat;
-        colorize: Theme.line(0.32);
+        colorize: root.color;
     }
 }
 
@@ -323,13 +363,15 @@ component BoxPart inherits Rectangle {
     in property <bool> top: true;
     in property <bool> bottom: true;
     in property <bool> lit;
+    // The call is being recorded.
+    in property <bool> live;
     clip: true;
     Rectangle {
         y: root.top ? 0px : -10px;
         height: root.height + (root.top ? 0px : 10px) + (root.bottom ? 0px : 10px);
         border-width: Theme.hairline;
         border-radius: Theme.radius-control;
-        border-color: root.lit ? Theme.p.accent-soft : Theme.line(0.13);
+        border-color: root.live ? Theme.red(0.45) : root.lit ? Theme.p.accent-soft : Theme.line(0.13);
         background: Theme.inset(0.32);
     }
 }
@@ -341,9 +383,18 @@ global Columns {
     // The text beside a time of day and beside a phrase's own.
     out property <length> text: self.time + 143px;
     out property <length> said: self.time + 67px;
+    // Whose words they are stands before the time on a recorded call.
+    out property <length> side: 42px;
     // The two buttons at the end.
     out property <length> last-button: 26px + 7px + Theme.hairline;
     out property <length> play: self.last-button + 26px;
+}
+
+// The two sides of a recorded call. Their colors are the same in every theme
+// of one brightness: an accent may be either of them.
+global Voices {
+    out property <color> me: Theme.p.light ? Presets.daylight.accent-bright : Presets.midnight.accent-bright;
+    out property <color> them: Theme.p.light ? Presets.mix(Presets.violet.accent, Theme.p.text, 0.45) : Presets.violet.accent-bright;
 }
 
 component ConversationRow {
@@ -358,6 +409,7 @@ component ConversationRow {
         height: 100%;
         bottom: !root.entry.on;
         lit: root.entry.on || press.hovered;
+        live: root.entry.live;
     }
     if root.entry.on: Rectangle {
         x: Theme.hairline;
@@ -371,7 +423,7 @@ component ConversationRow {
         y: 0px;
         height: root.head;
         accessible-role: button;
-        accessible-label: root.entry.text + ", " + root.entry.time + ", " + root.entry.duration + (root.entry.badge != "" ? ", " + root.entry.badge : "");
+        accessible-label: root.entry.text + ", " + root.entry.time + ", " + root.entry.duration + (root.entry.badge != "" ? ", " + root.entry.badge : "") + (root.entry.live ? ", being recorded" : "");
         accessible-expanded: root.entry.on;
         accessible-action-default => { press.activate(true); }
         press := Pressable {
@@ -467,17 +519,20 @@ component PhraseRow {
     property <length> line: max(30px, words.height + 12px);
     // The first line's middle is the buttons' middle.
     property <length> middle: root.above + 15px;
+    property <string> who: root.entry.side == TimelineSide.me ? "Me" : root.entry.side == TimelineSide.them ? "Them" : "";
+    property <length> side: root.entry.call ? Columns.side : 0px;
     min-height: root.above + root.line + root.below;
     preferred-height: self.min-height;
     max-height: self.min-height;
     accessible-role: list-item;
-    accessible-label: root.entry.time + ", " + root.entry.text + (root.entry.badge != "" ? ", " + root.entry.badge : "");
+    accessible-label: (root.who != "" ? root.who + ", " : "") + root.entry.time + ", " + root.entry.text + (root.entry.badge != "" ? ", " + root.entry.badge : "");
     BoxPart {
         width: 100%;
         height: 100%;
         top: !root.entry.inside;
         bottom: root.entry.last;
         lit: root.entry.inside;
+        live: root.entry.live;
     }
     Rectangle {
         x: Columns.icon;
@@ -505,13 +560,22 @@ component PhraseRow {
     Label {
         x: Columns.time;
         y: root.middle - self.height / 2;
+        width: root.side;
+        text: root.who;
+        font-size: Theme.text-small;
+        font-weight: Theme.weight-bold;
+        color: root.entry.side == TimelineSide.me ? Voices.me : Voices.them;
+    }
+    Label {
+        x: Columns.time + root.side;
+        y: root.middle - self.height / 2;
         width: 58px;
         text: root.entry.time;
         font-size: Theme.text-small;
         color: Theme.p.text-muted;
     }
     words := WrapLabel {
-        x: Columns.said;
+        x: Columns.said + root.side;
         y: root.above + 6px;
         width: max(40px, (root.entry.badge != "" ? mark.x : root.width - Columns.play) - 9px - self.x);
         height: self.preferred-height;
@@ -550,7 +614,7 @@ component PhraseRow {
     }
 }
 
-// "44 more phrases".
+// "44 more phrases", and above the lines "44 phrases before this".
 component MoreRow {
     in property <TimelineRow> entry;
     callback reached();
@@ -563,6 +627,7 @@ component MoreRow {
         top: false;
         bottom: root.entry.last;
         lit: true;
+        live: root.entry.live;
     }
     Rectangle {
         x: Columns.time - 5px;
@@ -622,6 +687,7 @@ component DictationRow {
         top: false;
         bottom: root.entry.last;
         lit: true;
+        live: root.entry.live;
     }
     Dashes {
         x: root.left + (root.entry.inside ? 0px : 5px);
@@ -742,6 +808,88 @@ component GapRow {
     }
 }
 
+// What one side of a recorded call missed, or both.
+component MissingRow {
+    in property <TimelineRow> entry;
+    property <length> below: root.entry.last ? 7px : 4px;
+    property <length> line: max(30px, words.height + 12px);
+    min-height: 4px + root.line + root.below;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    accessible-role: list-item;
+    accessible-label: root.entry.text + ", " + root.entry.time;
+    BoxPart {
+        width: 100%;
+        height: 100%;
+        top: false;
+        bottom: root.entry.last;
+        lit: true;
+        live: root.entry.live;
+    }
+    for y in [4px, 4px + root.line - Theme.hairline]: Dashes {
+        x: Columns.icon + 5px;
+        y: y;
+        width: root.width - self.x - 12px - Theme.hairline;
+        height: Theme.hairline;
+        color: Theme.amber(0.6);
+    }
+    for x in [Columns.icon, root.width - 7px - 2 * Theme.hairline]: Dashes {
+        down: true;
+        x: x;
+        y: 4px + 5px;
+        width: Theme.hairline;
+        height: root.line - 10px;
+        color: Theme.amber(0.6);
+    }
+    Mark {
+        x: Columns.icon + 7px;
+        y: 4px + 15px - self.height / 2;
+        kind: TimelineMark.problem;
+    }
+    Label {
+        x: Columns.time + 3px;
+        y: 4px + 15px - self.height / 2;
+        width: 134px;
+        text: root.entry.time;
+        font-size: Theme.text-small;
+        color: Theme.p.warning;
+    }
+    words := WrapLabel {
+        x: Columns.text;
+        y: 4px + 6px;
+        width: max(40px, root.width - self.x - 20px);
+        height: self.preferred-height;
+        text: root.entry.text;
+        color: Theme.p.warning;
+    }
+}
+
+// When and why the recording of a call ended.
+component EndRow {
+    in property <TimelineRow> entry;
+    min-height: words.height + 16px;
+    preferred-height: self.min-height;
+    max-height: self.min-height;
+    accessible-role: list-item;
+    accessible-label: root.entry.text;
+    BoxPart {
+        width: 100%;
+        height: 100%;
+        top: false;
+        bottom: root.entry.last;
+        lit: true;
+    }
+    words := WrapLabel {
+        x: Columns.time;
+        y: 7px;
+        width: max(40px, root.width - self.x - 16px);
+        height: self.preferred-height;
+        text: root.entry.text;
+        font-size: Theme.text-small;
+        color: Theme.p.text-muted;
+    }
+}
+
 // A line the search found: a click goes to it.
 component FoundRow {
     in property <TimelineRow> entry;
@@ -842,6 +990,12 @@ component ListLine {
             reached => { root.reached(); }
         }
         if root.entry.kind == TimelineKind.gap: GapRow {
+            entry: root.entry;
+        }
+        if root.entry.kind == TimelineKind.missing: MissingRow {
+            entry: root.entry;
+        }
+        if root.entry.kind == TimelineKind.end: EndRow {
             entry: root.entry;
         }
         if root.entry.kind == TimelineKind.found: FoundRow {
@@ -951,8 +1105,29 @@ component Panel {
     }
 }
 
-// The question that waits (a guest, a call), over its two answers.
+// The question that waits (a guest, a call), over its answers.
 component QuestionBox {
+    // It comes up by itself under the mouse and moves what was there, so for
+    // half a second no click on it is meant.
+    property <bool> settled;
+    property <string> about: TimelineData.question;
+    changed about => {
+        root.settled = false;
+        settling.running = true;
+    }
+    settling := Timer {
+        interval: 500ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.settled = true;
+        }
+    }
+    function pick(index: int) {
+        if root.settled {
+            TimelineData.answer(index);
+        }
+    }
     accessible-role: groupbox;
     accessible-label: TimelineData.question;
     Rectangle {
@@ -961,40 +1136,122 @@ component QuestionBox {
         border-color: Theme.amber(0.38);
         background: Theme.amber(0.08);
     }
-    HorizontalLayout {
+    VerticalLayout {
         padding: 9px + Theme.hairline;
-        spacing: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Words {
+                    text: TimelineData.question;
+                    font-weight: Theme.weight-bold;
+                }
+                if TimelineData.question-words != "": Words {
+                    text: TimelineData.question-words;
+                    font-size: Theme.text-small;
+                    color: Theme.p.text-secondary;
+                }
+            }
+            if !TimelineData.question-explained: VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    for answer[index] in TimelineData.question-answers: Button {
+                        text: answer.text;
+                        kind: answer.primary ? ButtonKind.primary : ButtonKind.secondary;
+                        clicked => {
+                            root.pick(index);
+                        }
+                    }
+                }
+            }
+        }
+        if TimelineData.question-failed != "": failed := Rectangle {
+            height: why.height;
+            accessible-role: AccessibleRole.text;
+            accessible-label: TimelineData.question-failed;
+            accessible-live-region: polite;
+            why := AnswerFailed {
+                x: 0px;
+                y: 0px;
+                width: failed.width;
+                text: TimelineData.question-failed;
+            }
+        }
+        if TimelineData.question-explained: HorizontalLayout {
+            spacing: 8px;
+            for answer[index] in TimelineData.question-answers: ExplainedAnswer {
+                horizontal-stretch: 1;
+                min-width: 120px;
+                preferred-width: 120px;
+                answer: answer;
+                clicked => {
+                    root.pick(index);
+                }
+            }
+        }
+        if TimelineData.question-explained && TimelineData.question-tip != "": tip := Rectangle {
+            height: how.height;
+            how := AnswerTip {
+                x: 0px;
+                y: 0px;
+                width: tip.width;
+                text: TimelineData.question-tip;
+            }
+        }
+    }
+}
+
+// Under the status while a call is recorded: what is saved, and what the user
+// should know.
+component RecordingLines inherits VerticalLayout {
+    spacing: 8px;
+    Timer {
+        interval: 250ms;
+        running: true;
+        triggered => {
+            TimelineData.count();
+        }
+    }
+    Words {
+        text: TimelineData.recording-saves;
+        font-size: Theme.text-small;
+        color: Theme.p.text-secondary;
+    }
+    for warning in TimelineData.recording-warnings: HorizontalLayout {
+        spacing: 9px;
+        Rectangle {
+            width: 12px;
+            Mark {
+                y: (Theme.text-body * Theme.line-height - self.height) / 2;
+                kind: warning.button != "" ? TimelineMark.answer : TimelineMark.problem;
+            }
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
             Words {
-                text: TimelineData.question;
+                text: warning.title;
                 font-weight: Theme.weight-bold;
+                color: Theme.p.warning;
             }
             Words {
-                text: TimelineData.question-words;
+                text: warning.words;
                 font-size: Theme.text-small;
                 color: Theme.p.text-secondary;
             }
         }
-        VerticalLayout {
+        if warning.button != "": VerticalLayout {
             alignment: center;
-            HorizontalLayout {
-                spacing: 8px;
-                Button {
-                    text: TimelineData.question-no;
-                    kind: ButtonKind.secondary;
-                    clicked => {
-                        TimelineData.answer(false);
-                    }
-                }
-                Button {
-                    text: TimelineData.question-yes;
-                    kind: ButtonKind.primary;
-                    clicked => {
-                        TimelineData.answer(true);
-                    }
+            Button {
+                text: warning.button;
+                kind: ButtonKind.primary;
+                clicked => {
+                    TimelineData.still-on-the-call();
                 }
             }
         }
@@ -1002,54 +1259,86 @@ component QuestionBox {
 }
 
 component Header inherits Panel {
+    property <bool> records: TimelineData.recording-saves != "";
     vertical-stretch: 0;
-    HorizontalLayout {
-        spacing: 8px;
+    Rectangle {
+        Rectangle {
+            visible: root.records;
+            border-width: Theme.hairline;
+            border-radius: Theme.radius-control;
+            border-color: Theme.red(0.45);
+            background: Theme.red(0.06);
+        }
         VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Rectangle {
-                height: Theme.control-height;
-                min-width: 120px;
-                accessible-role: text;
-                accessible-label: TimelineData.status;
-                accessible-live-region: polite;
-                Mark {
-                    x: 1px;
-                    y: (parent.height - self.height) / 2;
-                    kind: TimelineData.mark;
+            padding: root.records ? 9px + Theme.hairline : 0px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        height: Theme.control-height;
+                        min-width: 120px;
+                        accessible-role: text;
+                        accessible-label: TimelineData.status;
+                        accessible-live-region: polite;
+                        Mark {
+                            x: 1px;
+                            y: (parent.height - self.height) / 2;
+                            kind: TimelineData.mark;
+                        }
+                        status := Label {
+                            x: TimelineData.mark == TimelineMark.none ? 0px : 21px;
+                            y: (parent.height - self.height) / 2;
+                            width: root.records ? min(self.preferred-width, parent.width - self.x - time.width - 9px) : parent.width - self.x;
+                            text: TimelineData.status;
+                            font-weight: Theme.weight-bold;
+                        }
+                        time := Label {
+                            visible: root.records;
+                            x: status.x + status.width + 9px;
+                            y: (parent.height - self.height) / 2;
+                            width: self.preferred-width;
+                            text: TimelineData.recording-time;
+                            color: Theme.p.text-secondary;
+                        }
+                    }
                 }
-                Label {
-                    x: TimelineData.mark == TimelineMark.none ? 0px : 21px;
-                    y: (parent.height - self.height) / 2;
-                    width: parent.width - self.x;
-                    text: TimelineData.status;
-                    font-weight: Theme.weight-bold;
+                if TimelineData.main == TimelineMain.pause: PauseButton { }
+                if TimelineData.main == TimelineMain.resume || TimelineData.main == TimelineMain.turn-on || TimelineData.main == TimelineMain.try-again: Button {
+                    text: TimelineData.main == TimelineMain.resume ? "Resume" : TimelineData.main == TimelineMain.turn-on ? "Turn on" : "Try again";
+                    kind: ButtonKind.primary;
+                    clicked => {
+                        TimelineData.resume();
+                    }
+                }
+                if TimelineData.main == TimelineMain.set-up: Button {
+                    text: "Set up listening";
+                    kind: ButtonKind.primary;
+                    clicked => {
+                        TimelineData.set-up();
+                    }
+                }
+                if TimelineData.main == TimelineMain.stop-recording: Button {
+                    text: TimelineData.recording-stops ? "Stopping" : "Stop";
+                    icon: IconName.square;
+                    kind: ButtonKind.stop;
+                    enabled: !TimelineData.recording-stops;
+                    clicked => {
+                        TimelineData.stop-recording();
+                    }
+                }
+                if TimelineData.can-delete-last: Button {
+                    text: "Delete last 10 minutes";
+                    icon: IconName.trash;
+                    kind: ButtonKind.secondary;
+                    clicked => {
+                        TimelineData.ask-delete-last();
+                    }
                 }
             }
-        }
-        if TimelineData.main == TimelineMain.pause: PauseButton { }
-        if TimelineData.main == TimelineMain.resume || TimelineData.main == TimelineMain.turn-on || TimelineData.main == TimelineMain.try-again: Button {
-            text: TimelineData.main == TimelineMain.resume ? "Resume" : TimelineData.main == TimelineMain.turn-on ? "Turn on" : "Try again";
-            kind: ButtonKind.primary;
-            clicked => {
-                TimelineData.resume();
-            }
-        }
-        if TimelineData.main == TimelineMain.set-up: Button {
-            text: "Set up listening";
-            kind: ButtonKind.primary;
-            clicked => {
-                TimelineData.set-up();
-            }
-        }
-        if TimelineData.can-delete-last: Button {
-            text: "Delete last 10 minutes";
-            icon: IconName.trash;
-            kind: ButtonKind.secondary;
-            clicked => {
-                TimelineData.ask-delete-last();
-            }
+            if root.records: RecordingLines { }
         }
     }
     // Under the status and not beside it: the smallest window has no room.

@@ -18,7 +18,9 @@ use scribe_core::{
 };
 use scribe_native::{
     floating::{set_monitors, set_pointer},
-    mark_window::{self, OPENED, OPENED_FOR},
+    made_up,
+    mark_window::{self, Clicked, OPENED, OPENED_FOR},
+    on_screen::{self, Told},
     place::Rect,
     ui::{MarkShape, MarkWindow},
 };
@@ -104,10 +106,10 @@ fn drag(by: (i32, i32)) {
 fn the_mark_says_what_the_microphone_does_and_stays_out_of_the_way() {
     i_slint_backend_testing::init_no_event_loop();
     set_monitors(vec![MAIN]);
-    let clicks: Rc<RefCell<Vec<Main>>> = Rc::default();
+    let clicks: Rc<RefCell<Vec<Clicked>>> = Rc::default();
     let heard = clicks.clone();
-    mark_window::start(CoreCell::new(), &AppSettings::default(), move |main| {
-        heard.borrow_mut().push(main);
+    mark_window::start(CoreCell::new(), &AppSettings::default(), move |what| {
+        heard.borrow_mut().push(what);
     });
 
     // Not set up: not even a window.
@@ -160,7 +162,10 @@ fn the_mark_says_what_the_microphone_does_and_stays_out_of_the_way() {
     set_pointer((small.x + 12, small.y + 11));
     ui().invoke_release();
     advance(Duration::from_millis(1));
-    assert_eq!(clicks.take(), [Main::Resume]);
+    assert_eq!(
+        clicks.take(),
+        [Clicked::Main(on_screen::Main::Listening(Main::Resume))]
+    );
     assert_eq!(bounds(), small, "a click moves nothing");
     state(
         Mark::Answer,
@@ -169,7 +174,10 @@ fn the_mark_says_what_the_microphone_does_and_stays_out_of_the_way() {
     );
     ui().invoke_activate();
     advance(Duration::from_millis(1));
-    assert_eq!(clicks.take(), [Main::Answer]);
+    assert_eq!(
+        clicks.take(),
+        [Clicked::Main(on_screen::Main::Listening(Main::Answer))]
+    );
 
     // A drag moves it, and is no click.
     drag((-400, -300));
@@ -242,8 +250,154 @@ fn the_mark_says_what_the_microphone_does_and_stays_out_of_the_way() {
     settings(|_| {});
     assert!(shown());
 
+    a_recorded_call(&clicks);
+    without_listening(&clicks);
+
     // Not set up any more.
     send(CoreEvent::Listening(None));
     assert!(!shown());
     mark_window::stop();
+}
+
+/// Listening and the calls, one after the other as scribe-core tells them.
+fn tell(told: Told) {
+    told.events().into_iter().for_each(send);
+}
+
+/// All-day listening was never set up: the red mark alone.
+fn without_listening(clicks: &RefCell<Vec<Clicked>>) {
+    tell(Told::default());
+    assert!(!shown());
+    let told = |name: &str| made_up::listening(name).expect("a state").told;
+    tell(told("call-alone"));
+    assert!(!shown(), "nothing is open while it asks");
+    tell(told("recording-alone"));
+    assert!(shown());
+    assert!(ui().get_recording());
+    // The microphone hangs after Stop: the mark says so until it is closed.
+    let mut stuck = Told::default();
+    stuck.calls.problem = Some("Your microphone may still be on.");
+    tell(stuck);
+    assert!(shown());
+    assert_eq!(ui().get_shape(), MarkShape::Problem);
+    ui().invoke_activate();
+    advance(Duration::from_millis(1));
+    assert_eq!(
+        clicks.take(),
+        [Clicked::Main(on_screen::Main::OpenTimeline)]
+    );
+    tell(Told::default());
+    assert!(!shown());
+    paused();
+    assert!(shown());
+}
+
+/// The red mark: always there, with Stop in one click.
+fn a_recorded_call(clicks: &RefCell<Vec<Clicked>>) {
+    let shows = |name: &str| {
+        tell(made_up::listening(name).expect("a state").told);
+    };
+    let since = made_up::recorded_since().0;
+    let now = |seconds: i64| mark_window::set_now(since + seconds * 1_000_000);
+    let over = || {
+        send(CoreEvent::Calls(Default::default()));
+        paused();
+    };
+    let stop = || Clicked::Stop {
+        call: made_up::CALL,
+        app: "Discord".into(),
+    };
+    paused();
+    let small = bounds();
+    now(12 * 60 + 4);
+
+    // ---- also with "Show the listening mark" off ----
+    settings(|s| s.show_listening_mark = false);
+    assert!(!shown());
+    shows("recording");
+    assert!(shown());
+    assert!(ui().get_recording());
+    assert_eq!(
+        (ui().get_app().as_str(), ui().get_time().as_str()),
+        ("Discord", "12:04")
+    );
+    assert_eq!(ui().get_warns(), "");
+    assert_eq!(ui().get_state(), "Recording Discord since 7:32 PM");
+    // Its right end is where the small one was.
+    let wide = bounds();
+    assert!((150..260).contains(&wide.w), "{wide:?}");
+    assert_eq!(
+        (wide.x + wide.w, wide.y, wide.h),
+        (small.x + 32, small.y, 32)
+    );
+
+    // ---- the clock ----
+    now(12 * 60 + 5);
+    advance(Duration::from_secs(1));
+    assert_eq!(ui().get_time(), "12:05");
+    assert_eq!(bounds(), wide, "nothing moves with the seconds");
+    now(3600 + 2 * 60 + 4);
+    advance(Duration::from_secs(1));
+    assert_eq!(ui().get_time(), "1:02:04");
+    assert!(bounds().w > wide.w, "room for the hour");
+    now(12 * 60 + 4);
+
+    // ---- what needs a look ----
+    shows("recording-my-side");
+    assert_eq!(ui().get_warns(), "!");
+    assert_eq!(
+        ui().get_state(),
+        "Recording Discord since 7:32 PM. Your side is not being recorded"
+    );
+    shows("recording-still-on");
+    assert_eq!(ui().get_warns(), "?");
+    shows("recording-second");
+    assert_eq!(ui().get_warns(), "?");
+    shows("recording");
+    assert_eq!(ui().get_warns(), "");
+
+    // ---- a click opens it, Stop ends it, once ----
+    let at = bounds();
+    set_pointer((at.x + 10, at.y + 10));
+    ui().invoke_press();
+    ui().invoke_release();
+    advance(Duration::from_millis(1));
+    assert_eq!(clicks.take(), [Clicked::OpenRecording]);
+    ui().invoke_stop_pressed();
+    advance(Duration::from_millis(1));
+    assert_eq!(clicks.take(), [stop()]);
+
+    // ---- over a full-screen app too, where only Stop does something ----
+    mark_window::app_in_front(true, false);
+    assert!(shown(), "a recording never runs unseen");
+    ui().invoke_activate();
+    advance(Duration::from_millis(1));
+    assert_eq!(clicks.take(), []);
+    ui().invoke_stop_pressed();
+    advance(Duration::from_millis(1));
+    assert_eq!(clicks.take(), [stop()]);
+
+    // ---- it is over: what the settings say counts again ----
+    over();
+    assert!(!shown());
+    mark_window::app_in_front(false, false);
+    assert!(!shown());
+    settings(|_| {});
+    assert!(shown());
+    assert!(!ui().get_recording());
+    assert_eq!(bounds(), small);
+
+    // ---- it goes along with a drag, and stays on the screen ----
+    shows("recording");
+    let wide = bounds();
+    set_pointer((wide.x + 10, wide.y + 10));
+    ui().invoke_press();
+    set_pointer((wide.x + 110, wide.y + 10));
+    ui().invoke_drag_moved();
+    ui().invoke_release();
+    advance(Duration::from_millis(1));
+    assert_eq!(clicks.take(), [], "a drag is no click");
+    assert_eq!(bounds().x, wide.x + 100);
+    over();
+    assert_eq!(bounds().x, small.x + 100);
 }

@@ -10,7 +10,9 @@
 #      the header paused, away and asking, each in words; the other ways to
 #      pause behind the arrow; new words for a phrase; the search over all
 #      days; "Delete the last 10 minutes?" with Cancel first, from the button
-#      and as the key asks it, and History's copy only after Undo;
+#      and as the key asks it, and History's copy only after Undo; a call that
+#      can be recorded is asked about, is one conversation with Me and Them
+#      while it is recorded, stops by keyboard, and is deleted whole;
 #   K  every control named, and the Tab order there and back;
 #   P  nothing that was said in any log of the run;
 #   M  memory: the page open, reopened five times, left, and the window
@@ -76,7 +78,7 @@ $TL_TAB_ORDER = @("Pause", "More ways to pause", $TL_LAST, "Previous day", "Mon,
   $TL_GARDEN_ROW, "Play: 2:02 - 2:31 PM", "More for $TL_GARDEN",
   "$TL_KETTLE, 2:54 PM - now, 12 min", "Play: 2:54 PM - now", "More for $TL_KETTLE")
 # Words of the invented day that no log may hold.
-$TL_SAID = @("garage shelves", "something sour", "beds go along", "kettle", "neighbor", "candles", "wood screws")
+$TL_SAID = @("garage shelves", "something sour", "beds go along", "kettle", "neighbor", "candles", "wood screws", "how did the move go", "cable came loose")
 # The memory ceilings, in MB of private working set, as Local AI's.
 $TL_MEMORY_OPEN_MB = 20
 $TL_MEMORY_CLOSED_MB = 8
@@ -389,6 +391,107 @@ function Run-Proofs {
       "the notice says so" = $said
       "History keeps its copy while there is Undo" = $early
       "and loses it after" = $later
+    })
+  }
+
+  Try-Check "H" "call-asks" "The question about a call has its three answers, and one that fails says that nothing is recorded" {
+    Fresh-Page $h "day"
+    $facts = [ordered]@{}
+    foreach ($state in @(@("call-records", "Yes, keep listening"), @("call-browser", "Yes, keep listening"), @("call-alone", "Not this call"))) {
+      Request "timeline now $($state[0])"
+      $facts["$($state[0]) offers to record, and '$($state[1])'"] = [bool](Wait-Shown $h { param($w) [bool]((Btn $w "Yes, record this call") -and (Btn $w $state[1])) } "the answers")
+      Picture $h "now-$($state[0])"
+    }
+    Request "timeline now call-records"
+    [void](Wait-Shown $h { param($w) [bool](Btn $w "Pause for this call") } "the question")
+    Request "timeline fail No."
+    $n = Call-Count "answer record-this-call"
+    Click-El (Btn $h "Yes, record this call"); Mouse-Away
+    $facts["the answer went to the engine, once"] = (Heard-Exactly "answer record-this-call" ($n + 1))
+    $failed = "That didn't work, so nothing is recorded. Try again."
+    $facts["it says '$failed'"] = [bool](Wait-Shown $h { param($w) (Says $w $failed) } "that it failed")
+    $facts["and can be answered again"] = [bool](Btn $h "Yes, record this call")
+    Picture $h "call-not-answered"
+    Check-All "call-asks" "The question about a call has its three answers, and one that fails says that nothing is recorded" $facts
+    Request "timeline now listening"
+  }
+
+  Try-Check "H" "call-recorded" "A call that is recorded is one conversation with Me and Them, and stops by keyboard" {
+    Fresh-Page $h "call"
+    $facts = [ordered]@{}
+    $facts["the top says so"] = [bool](Wait-Shown $h { param($w) (Says $w "Recording Discord") } "the recording")
+    $facts["and what is saved"] = (Says $h "Saving your microphone and Discord's sound. The room is not listened to.")
+    $facts["it is open by itself, with both sides"] = [bool](Wait-Shown $h { param($w) ((Row $w "Them, 7:32:08, Hey, how did the move go?") -and (Row $w "Me, 7:32:24, Yes please. I'll make lunch.")) } "both sides")
+    Dump-Tree $h "call"
+    Picture $h "call"
+    Request "timeline say Great, see you then."
+    $facts["what is said comes in"] = [bool](Wait-Shown $h { param($w) [bool](@(Find-All $w "ListItem" | Where-Object { $_.Current.Name -like "*Great, see you then.*" }).Count) } "the new line")
+    [void](Tab-To $h "Stop")
+    Press Enter
+    $facts["Enter on Stop stops it, once"] = (Heard-Exactly "stop-recording Discord" 1)
+    $facts["and the top goes back to listening"] = [bool](Wait-Shown $h { param($w) (Says $w "Listening since 2:50 PM") } "listening")
+    Mouse-Away
+    Picture $h "call-stopped"
+    Check-All "call-recorded" "A call that is recorded is one conversation with Me and Them, and stops by keyboard" $facts
+  }
+
+  Try-Check "H" "call-warnings" "What is wrong with a recording stands at the top, in words" {
+    Fresh-Page $h "call-later"
+    $facts = [ordered]@{}
+    foreach ($state in @(
+        @("recording", ""),
+        @("recording-silent", "No sound from Discord"),
+        @("recording-still-on", "Still on the call?"),
+        @("recording-my-side", "Your side is not being recorded"),
+        @("recording-their-side", "Their side is not being recorded"),
+        @("recording-everything", "Everything your PC plays is being recorded"),
+        @("recording-not-saved", "The text can't be saved right now"),
+        @("recording-waits", "The recording waits"),
+        @("recording-second", "Call in Zoom. Has everyone agreed to be recorded?"),
+        @("recording-alone", ""))) {
+      Request "timeline now $($state[0])"
+      if ($state[1]) {
+        $facts["$($state[0]): '$($state[1])'"] = [bool](Wait-Shown $h { param($w) [bool](@(All-Els $w | Where-Object { try { "$($_.Current.Name)".StartsWith($state[1]) } catch { $false } }).Count) } $state[1])
+      } else { Start-Sleep -Milliseconds 700 }
+      $facts["$($state[0]) has Stop"] = [bool](Btn $h "Stop")
+      Picture $h "call-$($state[0])"
+    }
+    $facts["no other app's call can be recorded meanwhile"] = -not (Btn $h "Yes, record this call")
+    Request "timeline now recording-still-on"
+    [void](Wait-Shown $h { param($w) [bool](Btn $w "Still on the call") } "its button")
+    Click-El (Btn $h "Still on the call"); Mouse-Away
+    $facts["Still on the call goes to the engine, once"] = (Heard-Exactly "still-on-the-call" 1)
+    Check-All "call-warnings" "What is wrong with a recording stands at the top, in words" $facts
+    Request "timeline now listening"
+  }
+
+  Try-Check "H" "call-over" "A call that is over says what is missing and why it ended, and is deleted whole, with Undo" {
+    Fresh-Page $h "call-over"
+    $call = "Call in Discord, 7:32 - 8:14 PM, 42 min"
+    [void](Wait-Shown $h { param($w) [bool](Btn $w $call) } "the call")
+    Picture $h "call-over-closed"
+    [void](Tab-To $h $call)
+    Press Enter
+    $opened = [bool](Wait-Shown $h { param($w) [bool](@(Find-All $w "ListItem" | Where-Object { $_.Current.Name -like "Them, 7:32:08, *" }).Count) } "its lines")
+    Mouse-Away
+    Picture $h "call-over-open"
+    Dump-Tree $h "call-over"
+    Click-El (Btn $h "More for Call in Discord"); Mouse-Away
+    [void](Wait-Shown $h { param($w) [bool](Btn $w "Delete") } "the menu")
+    Picture $h "call-menu"
+    Click-El (Btn $h "Delete")
+    $said = [bool](Wait-Shown $h { param($w) (Says $w "Call deleted, both sides.") } "the notice")
+    $undo = Btn $h "Undo"
+    Picture $h "call-deleted"
+    $gone = -not (Btn $h $call)
+    Click-El $undo; Mouse-Away
+    $back = [bool](Wait-Shown $h { param($w) [bool](Btn $w $call) } "the call back")
+    Check-All "call-over" "A call that is over says what is missing and why it ended, and is deleted whole, with Undo" ([ordered]@{
+      "Enter opened it" = $opened
+      "its menu deleted it, once" = (Heard-Exactly "delete-call" 1)
+      "a notice says so" = $said
+      "nothing of it is left" = $gone
+      "Undo brought it back" = $back
     })
   }
 

@@ -7,7 +7,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use scribe_core::{ambient::shown::Shown, app_state::AppStatus, events::CoreEvent};
+use scribe_core::{app_state::AppStatus, events::CoreEvent};
+
+use crate::on_screen::{Shown, Told};
 
 /// The engine state on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,9 +29,16 @@ pub struct View {
     /// The stored "Launch at startup", which the tray menu's check mark
     /// shows (`Host::sync_settings`).
     pub launch_at_startup: bool,
-    /// What all-day listening is doing. `None` until it is set up, and as
-    /// long nothing of it is shown.
+    /// What all-day listening is doing, and the calls. `None` until there is
+    /// something of either to show.
     pub listening: Option<Shown>,
+}
+
+impl View {
+    /// The same for the tray, which has nothing of a question alone.
+    pub fn marked(&self) -> Option<&Shown> {
+        self.listening.as_ref().filter(|shown| shown.has_a_mark())
+    }
 }
 
 impl Default for View {
@@ -69,6 +78,7 @@ type Listener = Arc<dyn Fn(&CoreEvent) + Send + Sync>;
 #[derive(Default)]
 pub struct ShellState {
     view: Mutex<View>,
+    told: Mutex<Told>,
     changed: Mutex<Vec<Changed>>,
     listeners: Mutex<Vec<Listener>>,
     /// Whether this copy keeps the sign-in entry, decided once at start
@@ -158,9 +168,19 @@ impl ShellState {
                 view.live_text.clear();
             }
             CoreEvent::DictationEmpty(_) => view.live_text.clear(),
-            CoreEvent::Listening(shown) => view.listening.clone_from(shown),
+            CoreEvent::Listening(_) | CoreEvent::Calls(_) => {
+                if let Some(shown) = lock(&self.told).take_in(event) {
+                    view.listening = shown;
+                }
+            }
             _ => {}
         });
+    }
+
+    /// What was told last of listening and of calls, for who follows the
+    /// events only from now on.
+    pub fn told(&self) -> [CoreEvent; 2] {
+        lock(&self.told).events()
     }
 
     /// The tray's status word (`Host::update_tray_status`).
@@ -290,15 +310,41 @@ mod tests {
         let (state, count) = counted();
         state.apply(&CoreEvent::Listening(None));
         assert_eq!(count.load(Ordering::SeqCst), 0);
-        let shown = Shown {
+        let shown = scribe_core::ambient::shown::Shown {
             text: "Listening since 9:12 AM".into(),
-            ..Shown::default()
+            ..Default::default()
         };
-        state.apply(&CoreEvent::Listening(Some(shown.clone())));
-        assert_eq!(state.view().listening, Some(shown));
+        state.apply(&CoreEvent::Listening(Some(shown)));
+        let view = state.view();
+        assert_eq!(view.marked().unwrap().text, "Listening since 9:12 AM");
         state.apply(&CoreEvent::Listening(None));
         assert_eq!(state.view().listening, None);
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    /// Listening and calls are told one after the other, and neither takes the
+    /// other away.
+    #[test]
+    fn a_call_is_in_the_view_with_listening_and_without() {
+        let (state, _) = counted();
+        let made_up = crate::made_up::listening("recording").unwrap();
+        for event in made_up.told.events() {
+            state.apply(&event);
+        }
+        assert_eq!(state.view().listening, Some(made_up.shown));
+        state.apply(&CoreEvent::Listening(None));
+        let view = state.view();
+        assert!(view.marked().unwrap().recording.is_some());
+        // A question while listening is off is the card's alone.
+        let asks = crate::made_up::listening("call-alone").unwrap();
+        for event in asks.told.events() {
+            state.apply(&event);
+        }
+        let view = state.view();
+        assert!(view.listening.as_ref().unwrap().question.is_some());
+        assert_eq!(view.marked(), None);
+        state.apply(&CoreEvent::Calls(Default::default()));
+        assert_eq!(state.view().listening, None);
     }
 
     #[test]

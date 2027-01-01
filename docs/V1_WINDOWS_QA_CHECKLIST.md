@@ -127,6 +127,86 @@ Everyone in the room has to know and agree first.
 - With two monitors at different scaling, drag the mark from one to the other: it keeps its size, stays where it was put, and a question's card stands beside it.
 - With Narrator, go through the setup, the Timeline and a question on the Timeline: every control is named, and a change of state is said once.
 
+### Recording a call
+
+Nobody has recorded a real call with Scribe yet, and the runners have neither a microphone nor a call app.
+A person does all of this once before it ships, and again when it changes.
+You need a second person on another device, who knows that it is a test and agrees to be recorded.
+Use talk you don't mind keeping, and delete the calls at the end.
+
+Before the first call:
+
+- Update an installed Scribe and change nothing: "Ask to record calls" on the Listening page is off, and a call in Discord brings no card, no mark and no change in the tray.
+- Turn "Ask to record calls" on, and leave all-day listening off.
+  Windows shows no microphone in use by Scribe.
+
+Discord with a headset:
+
+- Join a voice channel.
+  The card asks "Call in Discord. Has everyone agreed to be recorded?" with "Yes, record this call" and "Not this call".
+  Press Enter and Space while it is there: nothing is answered.
+- Click "Not this call".
+  Nothing is recorded, and it doesn't ask again during this call.
+- Leave, join again, and click "Yes, record this call".
+  The red mark counts from the click, and the tray says "Recording Discord since ...".
+- Talk in turns for two minutes, then both at once.
+  Play music in another app meanwhile.
+- Click Stop on the red mark.
+  Windows shows no microphone in use by Scribe a moment later.
+- Open the call on the Timeline.
+  Your words are under Me, the other person's under Them, in the right order, and neither side has the other's words or the music.
+  Play both sides.
+- Do it once more without a headset, through speakers, and note how much of the other person ends up under Me.
+
+Browser:
+
+- Join a Google Meet call in Chrome or Edge.
+  The card says "Also other tabs that play sound".
+- Record it, play a video in another tab for a moment, and check that the Timeline has that sound under Them.
+
+Headset plugged in halfway:
+
+- Start a recorded call on the laptop's own microphone and speakers, then plug the headset in and switch the call app to it.
+- Talk on.
+  If a card about a missing side comes up, it goes again by itself.
+- On the Timeline both sides go on after the switch, and a gap longer than five seconds is listed with its side and reason.
+- Pull the headset out again during the call, and check the same.
+
+Muted in Discord:
+
+- Mute yourself in Discord during a recorded call, and say something.
+  Scribe writes it down under Me: this is what the line on the Listening page warns about.
+- Ask the other person to be silent for more than a minute.
+  The card says "No sound from Discord" as a possibility, and goes or stays away after OK.
+- Let Discord's own "Deafen" run for more than a minute while the other person talks, and note what the card says.
+
+App closed at the end:
+
+- Close Discord from its tray icon during a recorded call, without leaving the channel first.
+  The recording ends by itself, and the Timeline says "Discord was closed."
+- In another call, leave the channel and keep Discord open.
+  The card asks "Still on the call?".
+  Leave it alone: the recording ends after three minutes and keeps nothing from after you left.
+- Do it again and click "Still on the call": the recording goes on, until Stop.
+
+PC locked:
+
+- Press Win+L during a recorded call, and unlock after a minute.
+  The recording ended when the PC was locked, the Timeline says "the PC was locked.", and nothing said after that is there.
+- Scribe asks again about the same call.
+
+And:
+
+- Turn all-day listening on and take a call: the card has three answers.
+  While the call is recorded, what is said in the room is on the Timeline once, under Me, and not a second time beside the call.
+- Start a second call in Zoom while Discord is being recorded.
+  The card asks about Zoom and doesn't offer to record it, and the recording of Discord waits until you answer.
+- Play a game in full screen on a recorded call: the red mark stays, its Stop works, and no card comes up over the game.
+- With Narrator: the card is read out when it comes up, and its answers, the red mark and Stop have names.
+- Delete each call on the Timeline, click Undo once, and delete it again.
+- On a PC with Windows 10: the card "Everything your PC plays is being recorded" comes up at the start, or only Discord is recorded.
+  Note the build number and which one it was.
+
 ## Historical V1 polish notes
 
 The items below describe the original V1 state and are retained only as historical acceptance context.

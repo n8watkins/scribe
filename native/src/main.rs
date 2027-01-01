@@ -328,7 +328,7 @@ fn run(args: &Args, copy: ThisCopy, folders: &Folders, paths: Paths) -> AfterSto
     // Not on the screen until all-day listening is set up.
     let clicked = {
         let host = host.clone();
-        move |main| tray_menu::listening_clicked(&host, main)
+        move |clicked| tray_menu::mark_clicked(&host, clicked)
     };
     mark_window::start_on(&core, host.cell().clone(), host.state(), clicked);
     // It stands by the mark, so the mark hears each event first.
@@ -580,9 +580,14 @@ fn process_second_launch(launch: SecondLaunch) {
     };
     let rest = args::parse(launch.args.into_iter().map(Into::into)).rest;
     #[cfg(feature = "e2e-audio")]
-    if let Some(shown) = scribe_native::proof::made_up_listening(&rest) {
-        host.state()
-            .apply(&scribe_core::events::CoreEvent::Listening(shown));
+    if scribe_native::proof::made_up_outcome(&rest) {
+        return;
+    }
+    #[cfg(feature = "e2e-audio")]
+    if let Some(told) = scribe_native::proof::made_up_listening(&rest) {
+        for event in told.events() {
+            host.state().apply(&event);
+        }
         return;
     }
     if let Some(command) = RemoteCommand::parse(&rest) {

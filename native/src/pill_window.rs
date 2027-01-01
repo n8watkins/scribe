@@ -115,8 +115,9 @@ pub fn start_on(core: &scribe_core::core::Core, cell: CoreCell, state: &ShellSta
     };
     start(cell, settings, app_state);
     // It may have been told before the pill followed.
-    let listening = state.view().listening;
-    with(|pill| pill.on_event(&CoreEvent::Listening(listening)));
+    for event in state.told() {
+        with(|pill| pill.on_event(&event));
+    }
 }
 
 /// Has every engine event the pill follows posted to the UI thread.

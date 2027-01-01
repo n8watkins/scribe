@@ -1,14 +1,15 @@
 //! What the Listening page asks of the engine: the stored settings of
-//! all-day listening, the switch, the setup with its room test, and deleting
+//! all-day listening and of calls, the switch, the setup with its room test, and deleting
 //! everything. [`CoreListening`] is the real engine; a proof run gets the
 //! fixture engine (`fixtures::FixtureListening`) and the tests their own, so
 //! a test or a proof never opens a microphone and never deletes anything
 //! real.
 
+use crate::on_screen::{self, Shown};
 pub use scribe_core::ambient::{
     RoomState, Setup,
+    on_calls::CallsState,
     pages::{Away, Problem, Status, Turned, audio::Reason as Silence},
-    shown::{Main, Mark, Shown},
 };
 pub use scribe_core::settings::DeleteFromTimelineToo;
 use scribe_core::{
@@ -44,6 +45,8 @@ pub struct ListeningSettings {
     pub history_deletes: DeleteFromTimelineToo,
     /// The key that turns it on and off ("Ctrl+Alt+L"), or "".
     pub key: String,
+    /// "Ask to record calls". It needs no setup.
+    pub asks_about_calls: bool,
 }
 
 impl ListeningSettings {
@@ -59,6 +62,7 @@ impl ListeningSettings {
             keep_days: s.listening_keep_days,
             history_deletes: s.delete_from_timeline_too,
             key: s.hotkeys.toggle_listening.clone().unwrap_or_default(),
+            asks_about_calls: s.calls_ask,
         }
     }
 
@@ -72,6 +76,7 @@ impl ListeningSettings {
             Change::SavesAudio(on) => self.saves_audio = *on,
             Change::KeepDays(days) => self.keep_days = *days,
             Change::HistoryDeletes(choice) => self.history_deletes = *choice,
+            Change::AsksAboutCalls(on) => self.asks_about_calls = *on,
         }
     }
 }
@@ -93,6 +98,7 @@ pub enum Change {
     SavesAudio(bool),
     KeepDays(Option<u16>),
     HistoryDeletes(DeleteFromTimelineToo),
+    AsksAboutCalls(bool),
 }
 
 impl Change {
@@ -107,6 +113,7 @@ impl Change {
             Change::SavesAudio(_) => "listeningSavesAudio",
             Change::KeepDays(_) => "listeningKeepDays",
             Change::HistoryDeletes(_) => "deleteFromTimelineToo",
+            Change::AsksAboutCalls(_) => "callsAsk",
         }
     }
 
@@ -119,7 +126,8 @@ impl Change {
             | Change::AsksWhenAway(on)
             | Change::ShowsMark(on)
             | Change::OpenSound(on)
-            | Change::SavesAudio(on) => (*on).into(),
+            | Change::SavesAudio(on)
+            | Change::AsksAboutCalls(on) => (*on).into(),
         }
     }
 
@@ -164,6 +172,9 @@ impl Ear for RoomTest {
 pub struct Now {
     pub status: Option<Status>,
     pub shown: Option<Shown>,
+    /// How far asking about calls got. `None` when this Scribe can't record
+    /// any, and then the page has nothing about them.
+    pub calls: Option<CallsState>,
 }
 
 /// Every call but [`Self::now`] may block: the controller makes them off
@@ -180,6 +191,8 @@ pub trait ListeningEngine: Send + Sync + 'static {
     fn room_test(&self) -> Result<Box<dyn Ear>, CommandError>;
     /// The end of the setup: saves it and turns listening on.
     fn finish_setup(&self, setup: Setup) -> Result<(), CommandError>;
+    /// Opens what asks about calls once more, after it could not.
+    fn try_calls_again(&self);
     /// Text, audio, titles, everything. Listening is off after it.
     fn delete_everything(&self) -> Result<(), CommandError>;
     /// Windows' own page for encrypting the drive.
@@ -222,7 +235,12 @@ impl ListeningEngine for CoreListening {
         let listening = self.0.listening();
         Now {
             status: listening.status(),
-            shown: listening.shown(),
+            shown: on_screen::join(listening.shown().as_ref(), &listening.calls()),
+            calls: self
+                .0
+                .host()
+                .records_calls()
+                .then(|| listening.calls_state()),
         }
     }
 
@@ -248,6 +266,10 @@ impl ListeningEngine for CoreListening {
 
     fn finish_setup(&self, setup: Setup) -> Result<(), CommandError> {
         self.0.listening().finish_setup(&self.0, setup)
+    }
+
+    fn try_calls_again(&self) {
+        self.0.listening().try_again(&self.0);
     }
 
     fn delete_everything(&self) -> Result<(), CommandError> {

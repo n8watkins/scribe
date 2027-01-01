@@ -10,7 +10,7 @@ use std::time::Duration;
 use scribe_core::{
     ambient::{
         pages::{DELETE_LAST_ROUTE, Stay},
-        shown::{Main, Shown},
+        shown,
     },
     core::Core,
     dictation_worker::{self, Intent},
@@ -19,6 +19,8 @@ use scribe_core::{
 };
 
 use crate::host::NativeHost;
+use crate::mark_window::{self, Clicked};
+use crate::on_screen::{Main, Shown};
 
 /// One thing the tray menu does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +34,8 @@ pub enum TrayAction {
     /// The check item: the user asked for this state.
     LaunchAtStartup,
     Quit,
-    /// What all-day listening offers first in its state.
-    Listening(Main),
+    /// What the state offers first.
+    Main(Main),
     PauseFor15Minutes,
     PauseForAnHour,
     PauseForGuest,
@@ -83,35 +85,54 @@ pub enum Line {
 
 /// All-day listening's part, above dictation's own items. Its shape stays
 /// the same while the state changes: only words and what can be clicked do.
+/// Without listening it is there for a recorded call, and has nothing to
+/// pause.
 pub fn listening_menu(shown: &Shown) -> Vec<Line> {
     let item = |action, enabled| Line::Item { action, enabled };
+    if shown.main == Main::OpenTimeline {
+        return vec![
+            Line::Words(shown.text.clone()),
+            item(TrayAction::OpenTimeline, true),
+            Line::Separator,
+        ];
+    }
     // Off there is nothing to pause, and a question that keeps the microphone
     // closed comes first.
-    let may_pause = matches!(shown.main, Main::Pause | Main::Resume | Main::KeepListening);
+    let may_pause = matches!(
+        shown.main,
+        Main::Listening(shown::Main::Pause | shown::Main::Resume | shown::Main::KeepListening)
+    );
+    // A guest ends the recording of a call too: nobody asked them.
+    let may_meet = may_pause || shown.main == Main::StopRecording;
     let mut more = vec![
         item(TrayAction::PauseFor15Minutes, may_pause),
         item(TrayAction::PauseForAnHour, may_pause),
-        item(TrayAction::PauseForGuest, may_pause),
+        item(TrayAction::PauseForGuest, may_meet),
     ];
     if shown.asks_when_away {
         // Turned off, nobody is asked anyway.
-        let is_on = shown.main != Main::TurnOn;
+        let is_on = shown.main != Main::Listening(shown::Main::TurnOn);
         let stays = [Stay::OneHour, Stay::TwoHours, Stay::UntilLocked];
         more.push(Line::Separator);
         more.push(Line::Words(DONT_ASK.into()));
         more.extend(stays.map(|stay| item(TrayAction::DontAsk(stay), is_on)));
     }
-    vec![
+    let mut lines = vec![
         Line::Words(shown.text.clone()),
-        item(TrayAction::Listening(shown.main), true),
-        Line::More {
+        item(TrayAction::Main(shown.main), true),
+    ];
+    if shown.is_set_up {
+        lines.push(Line::More {
             words: "Listening Options",
             lines: more,
-        },
+        });
+    }
+    lines.extend([
         item(TrayAction::DeleteLastMinutes, true),
         item(TrayAction::OpenTimeline, true),
         Line::Separator,
-    ]
+    ]);
+    lines
 }
 
 /// Above the three choices of how long.
@@ -134,11 +155,14 @@ impl TrayAction {
             TrayAction::Settings => "Settings",
             TrayAction::LaunchAtStartup => LAUNCH_AT_STARTUP_LABEL,
             TrayAction::Quit => "Quit",
-            TrayAction::Listening(Main::TurnOn) => "Turn On Listening",
-            TrayAction::Listening(Main::Pause) => "Pause Listening",
-            TrayAction::Listening(Main::Resume) => "Resume Listening",
-            TrayAction::Listening(Main::Answer) => "Answer in Scribe",
-            TrayAction::Listening(Main::KeepListening) => "Keep Listening",
+            TrayAction::Main(Main::Listening(offers)) => match offers {
+                shown::Main::TurnOn => "Turn On Listening",
+                shown::Main::Pause => "Pause Listening",
+                shown::Main::Resume => "Resume Listening",
+                shown::Main::Answer => "Answer in Scribe",
+                shown::Main::KeepListening => "Keep Listening",
+            },
+            TrayAction::Main(Main::StopRecording) => "Stop Recording the Call",
             TrayAction::PauseFor15Minutes => "Pause for 15 minutes",
             TrayAction::PauseForAnHour => "Pause for 1 hour",
             TrayAction::PauseForGuest => "Pause for a guest",
@@ -146,7 +170,7 @@ impl TrayAction {
             TrayAction::DontAsk(Stay::TwoHours) => "For 2 hours",
             TrayAction::DontAsk(Stay::UntilLocked) => "Until I lock the PC",
             TrayAction::DeleteLastMinutes => "Delete the last 10 minutes...",
-            TrayAction::OpenTimeline => "Open Timeline",
+            TrayAction::OpenTimeline | TrayAction::Main(Main::OpenTimeline) => "Open Timeline",
         }
     }
 
@@ -199,7 +223,7 @@ pub fn perform(
             None => log::warn!("Could not reach the settings: the engine is not running yet"),
         },
         TrayAction::Quit => host.exit(0),
-        TrayAction::Listening(main) => listening_clicked(host, main),
+        TrayAction::Main(main) => main_clicked(host, main),
         TrayAction::PauseFor15Minutes => pause_for(core.as_ref(), 15),
         TrayAction::PauseForAnHour => pause_for(core.as_ref(), 60),
         TrayAction::PauseForGuest => {
@@ -218,15 +242,40 @@ pub fn perform(
     None
 }
 
-/// The first item of all-day listening, and a click on its mark on the
-/// screen: does what the state offered. Where only an answer helps, it opens
-/// the question.
-pub fn listening_clicked(host: &NativeHost, main: Main) {
-    if let Some(core) = host.cell().get() {
-        core.listening().click(main);
+/// A click on the mark on the screen.
+pub fn mark_clicked(host: &NativeHost, clicked: Clicked) {
+    match clicked {
+        Clicked::Main(main) => main_clicked(host, main),
+        Clicked::OpenRecording => open(host, Some(TIMELINE)),
+        Clicked::Stop { call, app } => {
+            if let Some(core) = host.cell().get() {
+                mark_window::stop_recording(&core, call, app);
+            }
+        }
     }
-    if main == Main::Answer {
-        open(host, Some(TIMELINE));
+}
+
+/// The first item of all-day listening, and a click on its mark: does what
+/// the state offered. Where only an answer helps, it opens the question.
+fn main_clicked(host: &NativeHost, main: Main) {
+    let core = host.cell().get();
+    match main {
+        Main::Listening(offered) => {
+            if let Some(core) = core {
+                core.listening().click(offered);
+            }
+            if offered == shown::Main::Answer {
+                open(host, Some(TIMELINE));
+            }
+        }
+        Main::StopRecording => {
+            // It may have ended by itself meanwhile.
+            let recording = host.state().view().listening.and_then(|now| now.recording);
+            if let (Some(core), Some(call)) = (core, recording) {
+                mark_window::stop_recording(&core, call.id, call.app);
+            }
+        }
+        Main::OpenTimeline => open(host, Some(TIMELINE)),
     }
 }
 
@@ -313,6 +362,7 @@ pub fn follow_windows_switch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scribe_core::ambient::shown::Main as Offers;
 
     #[test]
     fn the_menu_is_the_tauri_trays() {
@@ -398,13 +448,14 @@ mod tests {
         Shown {
             text: text.into(),
             main,
+            is_set_up: true,
             ..Shown::default()
         }
     }
 
     #[test]
     fn listening_has_its_own_lines_above_dictations() {
-        let shown = shown("Listening since 9:12 AM", Main::Pause);
+        let shown = shown("Listening since 9:12 AM", Main::Listening(Offers::Pause));
         assert_eq!(
             words(&listening_menu(&shown)),
             [
@@ -426,9 +477,9 @@ mod tests {
     fn who_is_asked_can_say_not_to() {
         let asks = |main| Shown {
             asks_when_away: true,
-            ..shown("", main)
+            ..shown("", Main::Listening(main))
         };
-        let listening = words(&listening_menu(&asks(Main::Pause)));
+        let listening = words(&listening_menu(&asks(Offers::Pause)));
         assert_eq!(
             listening[6..11],
             [
@@ -440,20 +491,68 @@ mod tests {
             ]
         );
         assert_eq!(listening.len(), 14);
-        let off = words(&listening_menu(&asks(Main::TurnOn)));
+        let off = words(&listening_menu(&asks(Offers::TurnOn)));
         assert_eq!(off[8], "  (For 1 hour)");
+    }
+
+    /// The guest alone ends it as Stop does; a pause by the clock would
+    /// only be about the room.
+    #[test]
+    fn a_recorded_call_can_be_stopped_first() {
+        let shown = shown("Recording Discord since 7:32 PM", Main::StopRecording);
+        assert_eq!(
+            words(&listening_menu(&shown)),
+            [
+                "(Recording Discord since 7:32 PM)",
+                "Stop Recording the Call",
+                "Listening Options >",
+                "  (Pause for 15 minutes)",
+                "  (Pause for 1 hour)",
+                "  Pause for a guest",
+                "Delete the last 10 minutes...",
+                "Open Timeline",
+                "-",
+            ]
+        );
+    }
+
+    /// Without listening there is nothing to pause.
+    #[test]
+    fn a_call_recorded_while_listening_is_off_has_its_lines_too() {
+        let recording = Shown {
+            is_set_up: false,
+            ..shown("Recording Discord since 7:32 PM", Main::StopRecording)
+        };
+        assert_eq!(
+            words(&listening_menu(&recording)),
+            [
+                "(Recording Discord since 7:32 PM)",
+                "Stop Recording the Call",
+                "Delete the last 10 minutes...",
+                "Open Timeline",
+                "-",
+            ]
+        );
+        let stuck = Shown {
+            is_set_up: false,
+            ..shown("Your microphone may still be on.", Main::OpenTimeline)
+        };
+        assert_eq!(
+            words(&listening_menu(&stuck)),
+            ["(Your microphone may still be on.)", "Open Timeline", "-"]
+        );
     }
 
     #[test]
     fn the_state_changes_words_and_what_can_be_clicked() {
         for (main, first, pauses) in [
-            (Main::TurnOn, "Turn On Listening", false),
-            (Main::Pause, "Pause Listening", true),
-            (Main::Resume, "Resume Listening", true),
-            (Main::Answer, "Answer in Scribe", false),
-            (Main::KeepListening, "Keep Listening", true),
+            (Offers::TurnOn, "Turn On Listening", false),
+            (Offers::Pause, "Pause Listening", true),
+            (Offers::Resume, "Resume Listening", true),
+            (Offers::Answer, "Answer in Scribe", false),
+            (Offers::KeepListening, "Keep Listening", true),
         ] {
-            let lines = words(&listening_menu(&shown("", main)));
+            let lines = words(&listening_menu(&shown("", Main::Listening(main))));
             assert_eq!(lines.len(), 9, "the shape stays");
             assert_eq!(lines[1], first);
             for line in &lines[3..6] {

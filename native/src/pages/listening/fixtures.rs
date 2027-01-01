@@ -11,16 +11,17 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use scribe_core::{
     ambient::{
         pages::{About, audio::Time},
-        shown::{Asked, Known, shown},
+        shown::{Asked, CannotStart, Known, shown},
     },
     error::CommandError,
 };
 
 use super::ListeningController;
 use super::engine::{
-    Away, Change, Ear, ListeningEngine, ListeningSettings, Mic, Now, Problem, RoomState, Setup,
-    Silence, Speech, Status, Turned,
+    Away, CallsState, Change, Ear, ListeningEngine, ListeningSettings, Mic, Now, Problem,
+    RoomState, Setup, Silence, Speech, Status, Turned,
 };
+use crate::on_screen::join;
 use crate::pages::microphone::fixtures::{devices, write_journal};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -38,8 +39,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// - `waits`: listening with a model that does not stay loaded;
 /// - `unplugged`: a microphone of its own that is not connected;
 /// - `failing`: the devices cannot be listed;
-/// - `unreadable`: the stored settings cannot be read.
-pub const SCENES: [&str; 10] = [
+/// - `unreadable`: the stored settings cannot be read;
+/// - `calls`: the setup was never done, and calls are asked about;
+/// - `calls-cannot`: the same, and Scribe can't.
+pub const SCENES: [&str; 12] = [
     "new",
     "on",
     "off",
@@ -50,6 +53,8 @@ pub const SCENES: [&str; 10] = [
     "unplugged",
     "failing",
     "unreadable",
+    "calls",
+    "calls-cannot",
 ];
 
 /// What the room test understands.
@@ -120,6 +125,8 @@ struct State {
     settings: ListeningSettings,
     devices: Result<Vec<Mic>, String>,
     speech: Speech,
+    /// Why calls can't be asked about.
+    no_calls: Option<CannotStart>,
     status: Option<Status>,
     /// A guest is here: turning it on asks about them.
     guest: bool,
@@ -154,6 +161,7 @@ fn scene(name: &str) -> Option<State> {
         settings: settings(true),
         devices: Ok(devices()),
         speech: Speech::Ready,
+        no_calls: None,
         status: Some(Status::Listening),
         guest: false,
         asked: false,
@@ -202,6 +210,15 @@ fn scene(name: &str) -> Option<State> {
         },
         "unreadable" => State {
             unreadable: true,
+            ..listens
+        },
+        "calls" | "calls-cannot" => State {
+            settings: ListeningSettings {
+                asks_about_calls: true,
+                ..settings(false)
+            },
+            no_calls: (name == "calls-cannot").then_some(CannotStart::MicrophoneList),
+            status: None,
             ..listens
         },
         _ => return None,
@@ -328,7 +345,7 @@ impl ListeningEngine for FixtureListening {
                     since: Time(0),
                 }),
                 just_over: None,
-                apps: &["Discord".to_string()],
+                apps: &["Discord".into()],
                 since: None,
                 asks_when_away: state.settings.asks_when_away,
             };
@@ -336,7 +353,12 @@ impl ListeningEngine for FixtureListening {
         });
         Now {
             status: state.status,
-            shown,
+            shown: join(shown.as_ref(), &Default::default()),
+            calls: Some(match (state.settings.asks_about_calls, state.no_calls) {
+                (true, Some(why)) => CallsState::CannotStart(why),
+                (true, None) => CallsState::On,
+                (false, _) => CallsState::Off,
+            }),
         }
     }
 
@@ -377,6 +399,11 @@ impl ListeningEngine for FixtureListening {
         state.settings.keep_days = setup.keep_days;
         state.status = Some(Status::Listening);
         Ok(())
+    }
+
+    fn try_calls_again(&self) {
+        self.journal.write("try calls again");
+        lock(&self.state).no_calls = None;
     }
 
     fn delete_everything(&self) -> Result<(), CommandError> {

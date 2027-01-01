@@ -1,8 +1,8 @@
 //! The mark of all-day listening on the screen (`ui/listening-mark.slint`):
 //! a small window over other apps that always says what the microphone is
-//! doing. What it says comes from scribe-core (`ambient::shown`), like the
-//! tray icon's mark and words; there is no mark until all-day listening is
-//! set up.
+//! doing. What it says is what the tray icon's mark and words say
+//! (`on_screen`); there is no mark until all-day listening is set up, but for
+//! a call that is being recorded.
 //!
 //! It is the pill's kind of window (`pill_window`, `floating`, `win`): made
 //! once, off screen, then only shown, hidden and moved with Windows calls,
@@ -17,14 +17,19 @@
 //! When the microphone opens it says "Recording room" for ten seconds. The
 //! window grows to the left for that and keeps its right edge, so it never
 //! covers a pill at its right.
+//!
+//! While a call is recorded (docs/CALLS.md) it is a wide red one in the same
+//! place, with the app's name, how long it has been and Stop. That one is
+//! there whatever the settings say, and over a full-screen app too: a
+//! recording never runs unseen.
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use scribe_core::{
-    ambient::shown::{Main, Mark, Shown},
+    ambient::{pages::store::Uuid, shown},
     core::{Core, CoreCell},
     events::CoreEvent,
     settings::AppSettings,
@@ -32,6 +37,7 @@ use scribe_core::{
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::floating::{self, Floating, Press, phys};
+use crate::on_screen::{Main, Mark, NoticeKind, Recording, Shown, Told};
 use crate::pill::{MOVE_PERSIST_DEBOUNCE, layout_for};
 use crate::place::{self, Rect};
 use crate::question_window;
@@ -46,7 +52,20 @@ const GAP: f32 = 8.0;
 pub const OPENED: &str = "Recording room";
 pub const OPENED_FOR: Duration = Duration::from_secs(10);
 
+/// What a click on the mark asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Clicked {
+    /// What the state offered.
+    Main(Main),
+    /// The call that is being recorded, in the Timeline.
+    OpenRecording,
+    /// Ends the recording of this call, in the app of this name.
+    Stop { call: Uuid, app: String },
+}
+
 thread_local! {
+    /// The time a test says it is, in microseconds since 1970.
+    static NOW: Cell<Option<i64>> = const { Cell::new(None) };
     static MARK: RefCell<Option<Controller>> = const { RefCell::new(None) };
     /// Set while the mark's window is being made, for the backend's window
     /// attributes hook (`window::select_backend`).
@@ -56,6 +75,33 @@ thread_local! {
 /// Whether the window being made now is the mark's.
 pub fn creating() -> bool {
     CREATING.with(Cell::get)
+}
+
+/// Says what time it is, in microseconds since 1970, for tests.
+pub fn set_now(micros: i64) {
+    NOW.set(Some(micros));
+}
+
+/// In microseconds since 1970.
+pub(crate) fn now() -> i64 {
+    NOW.get().unwrap_or_else(|| {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        since.map_or(0, |since| since.as_micros() as i64)
+    })
+}
+
+/// How long it has been since `since`, as a clock counts it: "12:04", and
+/// "1:02:04" after an hour. And when that changes next. `since_ms` is in
+/// milliseconds since 1970 ([`Recording::since_ms`]), `now` in microseconds.
+pub fn how_long(since_ms: i64, now: i64) -> (String, Duration) {
+    let gone = (now - since_ms * 1000).max(0) as u64;
+    let seconds = gone / 1_000_000;
+    let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let text = match hours {
+        0 => format!("{minutes}:{rest:02}"),
+        _ => format!("{hours}:{minutes:02}:{rest:02}"),
+    };
+    (text, Duration::from_micros(1_000_000 - gone % 1_000_000))
 }
 
 /// The settings the mark reads.
@@ -80,13 +126,14 @@ impl From<&AppSettings> for MarkSettings {
     }
 }
 
-/// Starts the mark on the UI thread. `clicked` does what the state offered
-/// when the user clicks it (`tray_menu::listening_clicked`).
-pub fn start(cell: CoreCell, settings: &AppSettings, clicked: impl Fn(Main) + 'static) {
+/// Starts the mark on the UI thread. `clicked` does what a click asks for
+/// (`tray_menu::mark_clicked`).
+pub fn start(cell: CoreCell, settings: &AppSettings, clicked: impl Fn(Clicked) + 'static) {
     let controller = Controller {
         cell,
         clicked: Rc::new(clicked),
         settings: settings.into(),
+        told: Told::default(),
         state: None,
         ui: None,
         made: false,
@@ -99,6 +146,8 @@ pub fn start(cell: CoreCell, settings: &AppSettings, clicked: impl Fn(Main) + 's
         shown: false,
         opened: false,
         opened_timer: Timer::default(),
+        ticks: Timer::default(),
+        stopping: None,
         press: None,
         persist_timer: Timer::default(),
     };
@@ -107,11 +156,16 @@ pub fn start(cell: CoreCell, settings: &AppSettings, clicked: impl Fn(Main) + 's
 
 /// Starts the mark on the running engine, on the UI thread: it follows the
 /// engine's events from now on.
-pub fn start_on(core: &Core, cell: CoreCell, state: &ShellState, clicked: impl Fn(Main) + 'static) {
+pub fn start_on(
+    core: &Core,
+    cell: CoreCell,
+    state: &ShellState,
+    clicked: impl Fn(Clicked) + 'static,
+) {
     state.on_event(|event| {
         if !matches!(
             event,
-            CoreEvent::Listening(_) | CoreEvent::SettingsChanged(_)
+            CoreEvent::Listening(_) | CoreEvent::Calls(_) | CoreEvent::SettingsChanged(_)
         ) {
             return;
         }
@@ -131,8 +185,9 @@ pub fn start_on(core: &Core, cell: CoreCell, state: &ShellState, clicked: impl F
     });
     start(cell, &settings, clicked);
     // It may have been told before the mark followed.
-    let listening = state.view().listening;
-    with(|mark| mark.on_event(&CoreEvent::Listening(listening)));
+    for event in state.told() {
+        with(|mark| mark.on_event(&event));
+    }
 }
 
 /// Ends the mark: it leaves the screen at once, then its window goes.
@@ -153,9 +208,36 @@ pub fn with<R>(f: impl FnOnce(&mut Controller) -> R) -> Option<R> {
     })
 }
 
+/// Ends the recording of `call`, a call in `app`, from wherever it was asked
+/// for, on the UI thread. Until both sides are closed the mark says
+/// "Stopping"; when they don't close, the card says what that means.
+pub fn stop_recording(core: &Core, call: Uuid, app: String) {
+    with(|mark| {
+        mark.stopping = Some(call);
+        mark.refresh();
+    });
+    core.listening().stop_recording(call, move |closed| {
+        let app = app.clone();
+        let _ = slint::invoke_from_event_loop(move || stopped(call, &app, closed));
+    });
+}
+
+/// What became of it.
+pub fn stopped(call: Uuid, app: &str, closed: bool) {
+    if closed {
+        // The engine says next that nothing is recorded any more.
+        return;
+    }
+    with(|mark| {
+        mark.stopping.take_if(|stopping| *stopping == call);
+        mark.refresh();
+    });
+    question_window::not_stopped(app);
+}
+
 /// Another app came to the front, or may have changed its size since
 /// (`only_on`, a look a moment later, which only ever hides the mark). In
-/// full screen, the mark goes.
+/// full screen, the mark goes, but not the red one.
 pub fn app_in_front(full_screen: bool, only_on: bool) {
     with(|mark| {
         let next = floating::next_out_of_the_way(mark.full_screen, full_screen, only_on);
@@ -194,9 +276,10 @@ fn small_end(bounds: Rect) -> Rect {
 /// The mark, on the UI thread.
 pub struct Controller {
     cell: CoreCell,
-    clicked: Rc<dyn Fn(Main)>,
+    clicked: Rc<dyn Fn(Clicked)>,
     settings: MarkSettings,
-    /// What all-day listening is doing; `None` until it is set up.
+    told: Told,
+    /// What the mark says; `None` while there is none.
     state: Option<Shown>,
     ui: Option<MarkWindow>,
     /// The window exists and has its style; until then it is not touched.
@@ -215,6 +298,10 @@ pub struct Controller {
     /// The microphone opened a moment ago.
     opened: bool,
     opened_timer: Timer,
+    /// The red mark's clock, while that is on the screen.
+    ticks: Timer,
+    /// The call whose recording was told to stop.
+    stopping: Option<Uuid>,
     press: Option<Press>,
     persist_timer: Timer,
 }
@@ -240,7 +327,10 @@ impl Controller {
     /// is the scale at a point of the screen, for a mark without a window.
     pub fn spot(&self, scale_at: impl Fn((i32, i32)) -> f32) -> Rect {
         if self.shown {
-            return small_end(self.bounds());
+            return match self.recording() {
+                Some(_) => self.bounds(),
+                None => small_end(self.bounds()),
+            };
         }
         let main = floating::primary();
         let middle = (main.x + main.w / 2, main.y + main.h / 2);
@@ -267,6 +357,10 @@ impl Controller {
         }
     }
 
+    fn recording(&self) -> Option<&Recording> {
+        self.state.as_ref()?.recording.as_ref()
+    }
+
     /// Takes in one engine event.
     pub fn on_event(&mut self, event: &CoreEvent) {
         match event {
@@ -280,13 +374,17 @@ impl Controller {
                 }
                 self.settings = settings;
             }
-            CoreEvent::Listening(state) => {
-                if *state == self.state {
+            CoreEvent::Listening(_) | CoreEvent::Calls(_) => {
+                let state = self.told.take_in(event).flatten();
+                let state = state.filter(Shown::has_a_mark);
+                if state == self.state {
                     return;
                 }
                 let hears = |state: &Option<Shown>| state.as_ref().is_some_and(|s| s.hears);
-                let (heard, hears) = (hears(&self.state), hears(state));
-                self.state = state.clone();
+                let (heard, hears) = (hears(&self.state), hears(&state));
+                self.state = state;
+                let recorded = self.recording().map(|recording| recording.id);
+                self.stopping.take_if(|call| Some(*call) != recorded);
                 if hears && !heard {
                     self.opened = true;
                     self.opened_timer
@@ -308,11 +406,15 @@ impl Controller {
 
     /// Brings the window in line with the state.
     fn refresh(&mut self) {
-        let wanted = self.settings.show && self.state.is_some();
+        let records = self.recording().is_some();
+        let wanted = records || self.settings.show && self.state.is_some();
         if wanted != self.followed {
             self.follow_app_in_front(wanted);
         }
-        let visible = wanted && !self.full_screen;
+        let visible = wanted && (records || !self.full_screen);
+        if !(visible && records) {
+            self.ticks.stop();
+        }
         if self.ui.is_none() {
             if !visible {
                 return;
@@ -362,16 +464,67 @@ impl Controller {
             Mark::Away => MarkShape::Away,
             Mark::Answer => MarkShape::Answer,
             Mark::Problem => MarkShape::Problem,
+            // Drawn another way.
+            Mark::Recording => MarkShape::None,
         });
+        ui.set_recording(state.recording.is_some());
+        if let Some(recording) = &state.recording {
+            self.write_recording(ui, state, recording);
+            return;
+        }
         ui.set_state(state.text.as_str().into());
         let click = match state.main {
-            Main::TurnOn => "Click to turn on listening - drag to move",
-            Main::Pause => "Click to pause listening - drag to move",
-            Main::Resume => "Click to resume listening - drag to move",
-            Main::Answer => "Click to answer in Scribe - drag to move",
-            Main::KeepListening => "Click to keep listening - drag to move",
+            Main::Listening(shown::Main::TurnOn) => "Click to turn on listening - drag to move",
+            Main::Listening(shown::Main::Pause) => "Click to pause listening - drag to move",
+            Main::Listening(shown::Main::Resume) => "Click to resume listening - drag to move",
+            Main::Listening(shown::Main::Answer) => "Click to answer in Scribe - drag to move",
+            Main::Listening(shown::Main::KeepListening) => "Click to keep listening - drag to move",
+            Main::OpenTimeline => "Click to open Scribe - drag to move",
+            // Only with a recording, which has its own words.
+            Main::StopRecording => "Drag to move",
         };
         ui.set_hint(click.into());
+    }
+
+    fn write_recording(&self, ui: &MarkWindow, state: &Shown, recording: &Recording) {
+        ui.set_app(recording.app.as_str().into());
+        // A question comes first, as on the card.
+        let asks = state.question.is_some()
+            || (recording.notices.iter()).any(|one| one.kind == NoticeKind::StillOnTheCall);
+        ui.set_warns(
+            match (asks, recording.notices.is_empty()) {
+                (true, _) => "?",
+                (false, false) => "!",
+                (false, true) => "",
+            }
+            .into(),
+        );
+        ui.set_stopping(self.stopping == Some(recording.id));
+        let notices = recording.notices.iter().map(|one| one.title.as_str());
+        let said: Vec<&str> = [state.text.as_str()].into_iter().chain(notices).collect();
+        ui.set_state(said.join(". ").into());
+        ui.set_hint("Click to open it in the Timeline - drag to move".into());
+        self.tick();
+    }
+
+    /// Writes how long the call has been recorded, now and every second.
+    fn tick(&self) {
+        let (Some(ui), Some(recording)) = (&self.ui, self.recording()) else {
+            return;
+        };
+        let (time, next) = how_long(recording.since_ms, now());
+        let room = time.replace(|digit: char| digit.is_ascii_digit(), "0");
+        let wider = ui.get_time_room() != room.as_str();
+        ui.set_time(time.into());
+        if wider {
+            ui.set_time_room(room.into());
+            if self.shown {
+                self.place();
+            }
+        }
+        self.ticks.start(TimerMode::SingleShot, next, || {
+            with(|mark| mark.tick());
+        });
     }
 
     /// Gives the window its words, its size and its place
@@ -383,7 +536,8 @@ impl Controller {
             return;
         }
         ui.set_words(if self.opened { OPENED } else { "" }.into());
-        let width = if self.opened { ui.get_wide() } else { SIZE };
+        let wide = self.opened || self.recording().is_some();
+        let width = if wide { ui.get_wide() } else { SIZE };
         let monitors = floating::monitors();
         // Twice at most: a move to a monitor with another scale changes the
         // size.
@@ -456,16 +610,43 @@ impl Controller {
     }
 
     /// A click, or a screen reader's default action: listening goes off or
-    /// on, whichever the state offered.
+    /// on, whichever the state offered. The red mark opens the Timeline, but
+    /// not over a game or a film.
     fn on_click(&self) {
-        let Some(main) = self.state.as_ref().map(|state| state.main) else {
+        let Some(state) = &self.state else { return };
+        match state.recording {
+            Some(_) if self.full_screen => {}
+            Some(_) => self.tell(Clicked::OpenRecording),
+            None => self.tell(Clicked::Main(state.main)),
+        }
+    }
+
+    /// "Stop" on the red mark.
+    fn on_stop(&self) {
+        let Some(recording) = self.recording() else {
             return;
         };
-        log::info!("The listening mark was clicked: {main:?}");
-        // On the next turn of the event loop, out of the mark: opening the
-        // main window may look at every window there is.
+        if self.stopping != Some(recording.id) {
+            self.tell(Clicked::Stop {
+                call: recording.id,
+                app: recording.app.clone(),
+            });
+        }
+    }
+
+    /// On the next turn of the event loop, out of the mark: opening the main
+    /// window may look at every window there is.
+    fn tell(&self, what: Clicked) {
+        match &what {
+            Clicked::Main(Main::Listening(main)) => {
+                log::info!("The listening mark was clicked: {main:?}");
+            }
+            Clicked::Main(main) => log::info!("The listening mark was clicked: {main:?}"),
+            Clicked::OpenRecording => log::info!("The red mark was clicked"),
+            Clicked::Stop { .. } => log::info!("Stop was clicked on the red mark"),
+        }
         let clicked = self.clicked.clone();
-        Timer::single_shot(Duration::ZERO, move || clicked(main));
+        Timer::single_shot(Duration::ZERO, move || clicked(what));
     }
 
     /// Saves where a mark dragged to `at` is shown from now on, unless that
@@ -516,6 +697,9 @@ impl Controller {
         });
         ui.on_activate(|| {
             with(|mark| mark.on_click());
+        });
+        ui.on_stop_pressed(|| {
+            with(|mark| mark.on_stop());
         });
         #[cfg(windows)]
         if crate::window::on_winit() {

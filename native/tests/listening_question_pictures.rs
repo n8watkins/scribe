@@ -1,5 +1,6 @@
-//! The golden pictures of listening's question on the screen: the three
-//! questions in a light and a dark theme at 100 and 150 percent, from the
+//! The golden pictures of listening's question on the screen: the questions,
+//! and the cards of a recorded call, in a light and a dark theme at 100 and
+//! 150 percent, from the
 //! controller the shell runs and in the words scribe-core has for them, drawn
 //! headless by Slint's software renderer in the bundled Inter over a mid gray
 //! (the corners are see-through), against
@@ -19,18 +20,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use scribe_core::{
-    ambient::{
-        pages::{About, audio::Time},
-        shown::{self, Asking, Main, Mark, Shown},
-    },
-    core::CoreCell,
-    events::CoreEvent,
-    settings::AppSettings,
-};
+use scribe_core::{ambient::Answered, core::CoreCell, events::CoreEvent, settings::AppSettings};
 use scribe_native::floating::set_monitors;
+use scribe_native::made_up::listening;
+use scribe_native::on_screen::Told;
 use scribe_native::place::Rect;
-use scribe_native::question_window::SETTLES_IN;
+use scribe_native::question_window::{SETTLES_IN, WARNS_AFTER};
 use scribe_native::ui::{QuestionWindow, Theme};
 use scribe_native::update_fonts::UpdateFonts;
 use scribe_native::{mark_window, question_window};
@@ -111,17 +106,38 @@ fn render(window: &MinimalSoftwareWindow) -> Picture {
     }
 }
 
-fn scenes() -> [(&'static str, About); 3] {
-    let app = "Discord".into();
-    [
-        ("guest", About::Guest),
-        ("call", About::Call { app }),
-        ("still-here", About::StillThere { by_voice: true }),
-    ]
+/// The states of `src/made_up.rs` that have a card, and `-failed` after a
+/// question whose answer was not taken.
+const SCENES: [&str; 19] = [
+    "guest",
+    "call",
+    "still-here",
+    "call-records",
+    "call-records-failed",
+    "call-browser",
+    "call-alone",
+    "call-alone-failed",
+    "recording-second",
+    "recording-silent",
+    "recording-still-on",
+    "recording-my-side",
+    "recording-my-side-broken",
+    "recording-their-side",
+    "recording-their-side-broken",
+    "recording-both-sides",
+    "recording-everything",
+    "recording-not-saved",
+    "recording-waits",
+];
+/// "Stop" failed.
+const NOT_STOPPED: &str = "not-stopped";
+
+fn scenes() -> impl Iterator<Item = &'static str> {
+    SCENES.into_iter().chain([NOT_STOPPED])
 }
 
 fn names() -> impl Iterator<Item = String> {
-    scenes().into_iter().flat_map(|(scene, _)| {
+    scenes().flat_map(|scene| {
         THEMES.into_iter().flat_map(move |theme| {
             PERCENT
                 .into_iter()
@@ -156,14 +172,14 @@ fn draw_all() -> Vec<(String, Picture)> {
         ..AppSettings::default()
     };
     mark_window::start(CoreCell::new(), &settings, |_| {});
-    question_window::start(&settings, |_, _| {});
+    question_window::start(&settings, |_| {});
     let send = |event: CoreEvent| {
         question_window::with(|card| card.on_event(&event)).expect("the card runs");
     };
 
     let mut pictures = Vec::new();
     let mut number = 0;
-    for (scene, about) in scenes() {
+    for scene in scenes() {
         for theme in THEMES {
             send(CoreEvent::SettingsChanged(AppSettings {
                 theme: theme.into(),
@@ -172,23 +188,33 @@ fn draw_all() -> Vec<(String, Picture)> {
             for percent in PERCENT {
                 let name = format!("{scene}-{theme}-{percent}");
                 number += 1;
-                send(CoreEvent::Listening(Some(Shown {
-                    mark: Mark::Answer,
-                    text: "Needs your answer".into(),
-                    main: Main::Answer,
-                    hears: false,
-                    asks_when_away: true,
-                    just_over: None,
-                    question: Some(Asking {
-                        number,
-                        question: shown::question(&about, Time(0), |_| "3:07 PM".into()),
-                    }),
-                })));
+                if scene == NOT_STOPPED {
+                    question_window::not_stopped("Discord");
+                } else {
+                    let state = listening(scene.trim_end_matches("-failed"));
+                    let mut told = state.expect("a state").told;
+                    if let Some(asked) = &mut told.calls.question {
+                        asked.number = number;
+                    }
+                    if let Some(now) = &mut told.listening
+                        && let Some(asking) = &mut now.question
+                    {
+                        asking.number = number;
+                    }
+                    told.events().into_iter().for_each(send);
+                    advance(WARNS_AFTER);
+                }
                 let window = windows.borrow().last().expect("its adapter").clone();
                 let ui: QuestionWindow =
                     question_window::with(|card| card.window().map(ComponentHandle::clone_strong))
                         .flatten()
                         .expect("the card's window was made");
+                if scene.ends_with("-failed") {
+                    advance(SETTLES_IN);
+                    // The record button, or the only other one.
+                    ui.invoke_answer(0);
+                    question_window::answered(number, Answered::Failed);
+                }
                 let look = ui.global::<Theme>();
                 look.set_font_family("Inter".into());
                 look.set_ascent(1984.0 / 2048.0);
@@ -209,7 +235,10 @@ fn draw_all() -> Vec<(String, Picture)> {
                 let timer = slint::platform::duration_until_next_timer_update();
                 assert_eq!(timer, None, "{name}: a timer runs while nothing changes");
                 pictures.push((name, picture));
-                send(CoreEvent::Listening(None));
+                if scene == NOT_STOPPED {
+                    ui.invoke_answer(0);
+                }
+                Told::default().events().into_iter().for_each(send);
             }
         }
     }

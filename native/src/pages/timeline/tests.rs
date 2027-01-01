@@ -5,9 +5,12 @@ use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, TimeDelta};
 
-use super::engine::{About, Item, PhraseState, Reason, SavedAs, Stay, Timeline, TimelineEngine};
+use super::engine::{
+    About, Call, CallEnd, CallGap, Captures, Item, PhraseState, Reason, SavedAs, Side, Stay,
+    Timeline, TimelineEngine,
+};
 use super::fixtures::{
-    FixtureTimeline, Scene, at, conversation, dictation, gap, now, now_named, phrase,
+    CALL_ID, FixtureTimeline, Scene, at, conversation, dictation, gap, now, now_named, phrase,
 };
 use super::model::{
     Choice, FOUND, Kind, LastMinutes, Main, Mark, MenuOf, Row, SHOWN, Tag, TimelineModel, day_text,
@@ -388,7 +391,7 @@ fn a_question_is_answered_with_its_own_answers() {
             "pause",
         ),
     ] {
-        for (answer, call) in [(true, yes), (false, no)] {
+        for (answer, call) in [(1, yes), (0, no)] {
             open.engine.set_now(now_named(name).unwrap());
             open.page.refresh();
             open.page.wait_idle();
@@ -1281,4 +1284,385 @@ fn a_question_reaches_over_midnight() {
         last.text(zone()),
         "11:52 PM to 12:02 AM: 2 phrases. Their text and audio go from the Timeline."
     );
+}
+
+// ---- recorded calls ----------------------------------------------------------
+
+/// A row's side and text, for the lines of a call.
+fn sides(rows: &[Row]) -> Vec<String> {
+    let line = |row: &Row| {
+        let side = row.side.map_or("", Side::label);
+        format!("{side} | {} | {}", row.time, row.text)
+    };
+    rows.iter().filter(|row| row.inside).map(line).collect()
+}
+
+impl Open {
+    /// What the engine has now is read.
+    fn look(&self) {
+        self.page.refresh();
+        self.page.wait_idle();
+    }
+
+    fn call_row(&self) -> Row {
+        self.row(&format!("c{CALL_ID}"))
+    }
+
+    /// The recorded call, and what it says under its last line.
+    fn ends_with(&self, change: impl FnOnce(&mut Call)) -> String {
+        self.engine.change_call(|on_day| change(&mut on_day.call));
+        self.look();
+        self.row(&format!("e{CALL_ID}")).text
+    }
+}
+
+/// It opens by itself, with Me and Them, and goes on while somebody speaks.
+#[test]
+fn a_call_that_is_recorded_is_one_conversation_and_live() {
+    let open = open(Scene::Call);
+    let header = open.page.model().header();
+    assert_eq!(header.mark, Mark::Recording);
+    assert_eq!(header.text, "Recording Discord");
+    assert_eq!(header.main, Main::StopRecording);
+    assert_eq!(open.page.recorded_for(), "0:40");
+    let recording = open.page.model().recording().cloned().unwrap();
+    assert_eq!(
+        recording.saves,
+        "Saving your microphone and Discord's sound. The room is not listened to."
+    );
+    // No "on a call" beside it: the time is the call's.
+    assert_eq!(
+        lines(&open.rows())[..2],
+        [
+            "6:48 - 7:15 PM | \"The soup needs something sour\"",
+            "7:32 PM - now | Call in Discord",
+        ]
+    );
+    let call = open.call_row();
+    assert!(call.on && call.live && call.call);
+    assert_eq!(
+        sides(&open.rows()),
+        [
+            "Them | 7:32:08 | Hey, how did the move go?",
+            "Me | 7:32:11 | Good. Only one lamp broke, and the couch just fit through the door.",
+            "Them | 7:32:19 | Do you want help with the shelves on Saturday?",
+            "Me | 7:32:24 | Yes please. I'll make lunch.",
+        ]
+    );
+    open.engine.say("Great, see you then.");
+    open.look();
+    let last = open.rows().pop().unwrap();
+    assert_eq!((last.side, last.last), (Some(Side::Them), true));
+    assert_eq!(last.text, "Great, see you then.");
+}
+
+#[test]
+fn a_long_call_shows_its_newest_words_first() {
+    let open = open(Scene::CallLater);
+    assert_eq!(open.page.recorded_for(), "12:04");
+    assert_eq!(open.call_row().duration, "12 min");
+    let before = format!("b{CALL_ID}");
+    assert_eq!(open.row(&before).text, "15 phrases before this");
+    assert_eq!(sides(&open.rows()).len(), SHOWN + 1);
+    // What is said comes at the end, and takes nothing away above.
+    open.engine.say("One more thing.");
+    open.look();
+    assert_eq!(open.rows().last().unwrap().text, "One more thing.");
+    assert_eq!(open.row(&before).text, "15 phrases before this");
+    open.page.toggle_open(&before);
+    assert!(open.rows().iter().all(|row| row.id != before));
+    assert_eq!(sides(&open.rows()).len(), 66);
+    // Closed by hand, it stays closed.
+    open.page.toggle_open(&open.call_row().id);
+    open.engine.say("And another.");
+    open.look();
+    assert!(!open.call_row().on);
+}
+
+/// Hours of talk don't pile up in the window.
+#[test]
+fn a_call_that_goes_on_lets_go_of_its_oldest_lines() {
+    let open = open(Scene::CallLater);
+    for n in 0..260 {
+        open.engine.say(&format!("Line {n}"));
+        if n % 20 == 0 {
+            open.look();
+        }
+    }
+    open.look();
+    let shown = sides(&open.rows()).len();
+    assert!(shown <= 4 * SHOWN + 1, "{shown} lines");
+    assert_eq!(open.rows().last().unwrap().text, "Line 259");
+}
+
+#[test]
+fn a_call_that_is_over_says_what_is_missing_and_why_it_ended() {
+    let open = open(Scene::CallOver);
+    let call = open.call_row();
+    assert_eq!(call.time, "7:32 - 8:14 PM");
+    assert_eq!((call.duration.as_str(), call.on), ("42 min", false));
+    assert!(call.call && !call.live);
+    // Nothing else is about those minutes.
+    assert_eq!(
+        lines(&open.rows()),
+        [
+            "6:48 - 7:15 PM | \"The soup needs something sour\"",
+            "7:32 - 8:14 PM | Call in Discord",
+        ]
+    );
+    open.page.toggle_open(&call.id);
+    open.page.toggle_open(&format!("m{CALL_ID}"));
+    open.page.toggle_open(&format!("m{CALL_ID}"));
+    let sides = sides(&open.rows());
+    let gap = sides.iter().position(|line| line.contains("missing"));
+    assert_eq!(
+        sides[gap.unwrap() - 1..gap.unwrap() + 3],
+        [
+            "Me | 7:50:58 | The drill is still in a box somewhere.",
+            "Me | 7:51 - 7:53 PM | Your side is missing: no microphone",
+            "Them | 7:51:40 | I can bring mine. Hello? I can't hear you.",
+            "Me | 7:53:06 | Sorry, the cable came loose.",
+        ]
+    );
+    let end = open.rows().pop().unwrap();
+    assert_eq!((end.kind, end.last), (Kind::End, true));
+    assert_eq!(end.text, "Recording ended at 8:14 PM: you stopped it.");
+}
+
+#[test]
+fn every_end_of_a_call_has_its_reason() {
+    let open = open(Scene::CallOver);
+    open.page.toggle_open(&open.call_row().id);
+    for (why, text) in [
+        (CallEnd::Stopped, "you stopped it."),
+        (CallEnd::AppClosed, "Discord was closed."),
+        (CallEnd::AppLetGo, "Discord stopped using the microphone."),
+        (CallEnd::Locked, "the PC was locked."),
+        (CallEnd::DiskFull, "the drive was full."),
+        (CallEnd::Quit, "Scribe was closed."),
+        (CallEnd::Crashed, "Scribe stopped unexpectedly."),
+        (CallEnd::Problem, "something went wrong."),
+    ] {
+        let says = open.ends_with(|call| call.ended_by = Some(why));
+        assert_eq!(says, format!("Recording ended at 8:14 PM: {text}"));
+    }
+    let says = open.ends_with(|call| {
+        call.ended_by = Some(CallEnd::Stopped);
+        call.captures = Some(Captures::Everything);
+    });
+    assert_eq!(
+        says,
+        "Recording ended at 8:14 PM: you stopped it. It has everything this PC played."
+    );
+}
+
+/// The two sides stop together when the whole recording does.
+#[test]
+fn what_both_sides_missed_is_said_once() {
+    let open = open(Scene::CallOver);
+    open.page.toggle_open(&open.call_row().id);
+    let missed = |open: &Open| -> Vec<String> {
+        let rows = open.rows().into_iter();
+        let missed = rows.filter(|row| row.kind == Kind::Missing);
+        missed
+            .map(|row| format!("{} | {}", row.time, row.text))
+            .collect()
+    };
+    let side = |side, reason, from, to| CallGap {
+        side,
+        gap: gap(70, reason, from, to),
+    };
+    let set = |gaps: Vec<CallGap>| {
+        open.engine.change_call(|on_day| on_day.gaps = gaps);
+        open.look();
+        missed(&open)
+    };
+    let (from, to) = (at(28, 19, 33, 0), Some(at(28, 19, 34, 0)));
+    assert_eq!(
+        set(vec![
+            side(Side::Me, Reason::Problem, from, to),
+            side(Side::Them, Reason::Problem, at(28, 19, 33, 1), to),
+        ]),
+        ["7:33 - 7:34 PM | Both sides are missing: something went wrong"]
+    );
+    // For two reasons it is two.
+    assert_eq!(
+        set(vec![
+            side(Side::Me, Reason::Unplugged, from, to),
+            side(Side::Them, Reason::Unplugged, at(28, 19, 33, 30), to),
+        ]),
+        [
+            "7:33 - 7:34 PM | Your side is missing: no microphone",
+            "7:33 - 7:34 PM | Their side is missing: the call's sound could not be recorded",
+        ]
+    );
+    // A device that was back at once is not worth a line.
+    let soon = Some(at(28, 19, 33, 3));
+    assert!(set(vec![side(Side::Me, Reason::Unplugged, from, soon)]).is_empty());
+}
+
+/// Before the yes and after the end it was "on a call" all the same.
+#[test]
+fn a_gap_is_cut_where_a_call_was_recorded() {
+    let open = open(Scene::CallOver);
+    open.engine.change_call(|on_day| {
+        on_day.call.started_at = at(28, 19, 35, 0);
+        on_day.call.ended_at = Some(at(28, 20, 10, 0));
+    });
+    open.look();
+    assert_eq!(
+        lines(&open.rows())[1..],
+        [
+            "7:31 - 7:35 PM | Not listening: another app was using the microphone",
+            "7:35 - 8:10 PM | Call in Discord",
+            "8:10 - 8:14 PM | Not listening: another app was using the microphone",
+        ]
+    );
+}
+
+#[test]
+fn a_call_is_deleted_whole_and_comes_back() {
+    let open = open(Scene::CallOver);
+    open.choose(
+        MenuOf::Conversation(ConversationId(CALL_ID)),
+        Choice::Delete(ConversationId(CALL_ID)),
+    );
+    assert_eq!(open.engine.calls(), ["delete-call"]);
+    let (text, undo) = open.notices.offer();
+    assert_eq!(text, "Call deleted, both sides.");
+    // The room was not listened to all the same.
+    let rest = open.rows().pop().unwrap();
+    assert_eq!(
+        (rest.kind, rest.time.as_str()),
+        (Kind::Gap, "7:31 - 8:14 PM")
+    );
+    undo();
+    open.wait_for("undo 1");
+    open.wait_until("the call", || !open.page.model().calls.is_empty());
+    assert_eq!(open.call_row().text, "Call in Discord");
+}
+
+/// Deleting it ends its recording, which has to be said.
+#[test]
+fn a_call_deleted_while_it_is_recorded_stops_first() {
+    let open = open(Scene::Call);
+    open.choose(
+        MenuOf::Conversation(ConversationId(CALL_ID)),
+        Choice::Delete(ConversationId(CALL_ID)),
+    );
+    let (text, _) = open.notices.offer();
+    assert_eq!(text, "Recording stopped. Call deleted, both sides.");
+    assert_eq!(open.page.model().header().main, Main::Pause);
+}
+
+#[test]
+fn stop_ends_the_recording_and_keeps_the_call() {
+    let open = open(Scene::Call);
+    open.page.stop_recording();
+    open.page.wait_idle();
+    assert_eq!(open.engine.calls(), ["stop-recording Discord"]);
+    let model = open.page.model();
+    assert_eq!((model.recording(), model.stopping), (None, None));
+    assert_eq!(open.page.recorded_for(), "");
+    assert_eq!(model.header().text, "Listening since 2:50 PM");
+    let call = open.call_row();
+    assert!(call.on && !call.live, "it stays open");
+}
+
+#[test]
+fn a_stop_that_fails_says_that_the_microphone_may_be_open() {
+    let open = open(Scene::Call);
+    open.engine.fail_next("The microphone may still be open.");
+    open.page.stop_recording();
+    open.page.wait_idle();
+    let model = open.page.model();
+    let error = model.error.expect("it is said");
+    assert!(error.contains("may still be open"), "{error}");
+}
+
+#[test]
+fn a_call_can_be_named_and_noted_but_not_joined_or_split() {
+    let open = open(Scene::CallOver);
+    open.page
+        .open_menu(MenuOf::Conversation(ConversationId(CALL_ID)));
+    assert_eq!(
+        choices(&open.page.model()),
+        [
+            "Make a note",
+            "Rename",
+            "Export",
+            "Mark as private",
+            "Delete"
+        ]
+    );
+    // Nor does the one before it join a call.
+    open.page.open_menu(MenuOf::Conversation(ConversationId(5)));
+    assert!(!choices(&open.page.model()).contains(&"Join with the next one"));
+    open.page.close_menu();
+    open.page.toggle_open(&open.call_row().id);
+    open.page.tick(&format!("p{}", CALL_ID * 1000 + 2));
+    open.page.open_menu(MenuOf::Ticked);
+    assert!(
+        !choices(&open.page.model())
+            .iter()
+            .any(|text| text.contains("Split"))
+    );
+}
+
+/// What leaves the Timeline says who said it.
+#[test]
+fn what_is_made_of_a_call_has_both_sides() {
+    let open = open(Scene::Call);
+    let text = open.engine.note_text(&[
+        Item::Phrase(PhraseId(CALL_ID * 1000)),
+        Item::Phrase(PhraseId(CALL_ID * 1000 + 1)),
+    ]);
+    let text = text.unwrap().text;
+    assert!(text.contains("Them: Hey, how did the move go?"), "{text}");
+    assert!(text.contains("Me: Good. Only one lamp broke"), "{text}");
+}
+
+/// The card's own question, with what each answer does.
+#[test]
+fn a_call_that_can_be_recorded_is_asked_about_here_too() {
+    let open = open(Scene::Day);
+    open.engine.set_now(now_named("call-records").unwrap());
+    open.look();
+    let question = open.page.model().question().unwrap();
+    let texts: Vec<&str> = question.answers.iter().map(|one| one.text).collect();
+    assert_eq!(
+        texts,
+        [
+            "Yes, record this call",
+            "Yes, keep listening",
+            "Pause for this call"
+        ]
+    );
+    open.page.answer(0);
+    open.page.wait_idle();
+    assert_eq!(open.engine.calls(), ["answer record-this-call"]);
+    assert_eq!(open.page.model().header().main, Main::StopRecording);
+    assert_eq!(open.page.recorded_for(), "0:00");
+}
+
+#[test]
+fn an_answer_that_fails_keeps_the_question_and_says_so() {
+    let open = open(Scene::Day);
+    open.engine.set_now(now_named("call-records").unwrap());
+    open.look();
+    assert_eq!(open.page.model().answer_failed(), "");
+    open.engine.fail_next("It did not open.");
+    open.page.answer(0);
+    open.page.wait_idle();
+    let model = open.page.model();
+    assert!(model.question().is_some());
+    assert_eq!(
+        model.answer_failed(),
+        "That didn't work, so nothing is recorded. Try again."
+    );
+    assert_eq!(model.recording(), None);
+    // Another question has not failed.
+    open.engine.set_now(now_named("guest").unwrap());
+    open.look();
+    assert_eq!(open.page.model().answer_failed(), "");
 }

@@ -8,7 +8,8 @@
 #   H  its place in the sidebar; every setting by mouse or
 #      keyboard; what erases something asks first, on Cancel; the setup's
 #      four steps, nothing going on before everyone agrees; leaving halfway
-#      stores nothing and closes the microphone; what a room test that went
+#      stores nothing and closes the microphone; calls are asked about without
+#      any of it, once they are turned on; what a room test that went
 #      wrong says; the Timeline's button opens the setup;
 #   K  every control named, on the page and in each step, and the Tab order
 #      there and back;
@@ -63,11 +64,12 @@ $LS_AUDIO = "Save audio"
 $LS_KEEP = "Keep text and audio"
 $LS_HISTORY = "When I delete in History"
 $LS_DELETE = "Delete all"
+$LS_CALLS = "Ask to record calls"
 $LS_AGREE = "Everyone I record will know and agree first"
 $LS_STEPS = @("Listen all day, step 1 of 4", "Other people, step 2 of 4", "What is kept, step 3 of 4", "Room test, step 4 of 4")
 $LS_SAY = "Listening. Say a sentence."
 $LS_HEARD = "The kettle is on and the window is still open."
-$LS_TAB_ORDER = @($LS_ON, $LS_START, "Microphone", $LS_AWAY, $LS_MARK, $LS_SOUND, $LS_AUDIO, $LS_KEEP, $LS_HISTORY, $LS_DELETE)
+$LS_TAB_ORDER = @($LS_ON, $LS_START, "Microphone", $LS_AWAY, $LS_MARK, $LS_SOUND, $LS_AUDIO, $LS_KEEP, $LS_HISTORY, $LS_DELETE, $LS_CALLS)
 # The memory ceilings, in MB of private working set, as the Timeline's.
 $LS_MEMORY_OPEN_MB = 20
 $LS_MEMORY_CLOSED_MB = 8
@@ -363,6 +365,37 @@ function Run-Proofs {
     Check-All "says" "The page says why nothing is heard or written down" $facts
   }
 
+  Try-Check "H" "calls" "Asking to record calls is off at first, needs no setup, and says what keeps it from asking" {
+    Fresh-Page $h "new"
+    $off = Ticked $h $LS_CALLS
+    $line = "Everyone on a call has to agree first. Muting yourself in the call app doesn't mute Scribe."
+    $agree = Says $h $line
+    $n = Call-Count "set callsAsk=true"
+    [void](Tab-To $h $LS_CALLS)
+    Press Space
+    $saved = Heard-Exactly "set callsAsk=true" ($n + 1)
+    $on = [bool](Wait-Shown $h { param($w) (Ticked $w $LS_CALLS) -eq "On" } "the switch on")
+    $still = Ticked $h $LS_ON
+    $noStep = No-Step $h
+    Picture $h "calls-on"
+    Fresh-Page $h "calls-cannot"
+    $why = "Scribe can't ask about calls: Windows' microphone list is missing. Without that list Scribe can't tell when a call starts. Try again. If that doesn't help, restart your PC."
+    $said = [bool](Wait-Shown $h { param($w) (Says $w $why) } "why")
+    Picture $h "calls-cannot"
+    $n = Call-Count "try calls again"
+    Click-El (Btn $h "Try again"); Mouse-Away
+    $tried = Heard-Exactly "try calls again" ($n + 1)
+    $gone = [bool](Wait-Shown $h { param($w) -not (Says $w $why) } "the line to go")
+    Check-All "calls" "Asking to record calls is off at first, needs no setup, and says what keeps it from asking" ([ordered]@{
+      "it starts off" = @(($off -eq "Off"), $off)
+      "it says that everyone has to agree, and that muting yourself there is not enough" = $agree
+      "Space turns it on, once" = @([bool]($saved -and $on), "saved: $saved, on: $on")
+      "without listening or its setup" = @([bool]($still -eq "Off" -and $noStep), "listening: $still, no step: $noStep")
+      "it says why it can't ask" = $said
+      "Try again tries, once, and the line goes" = @([bool]($tried -and $gone), "tried: $tried, gone: $gone")
+    })
+  }
+
   Try-Check "H" "small" "The smallest window: the setup fits and the page scrolls to its last row" {
     Request "size 820 540"
     Fresh-Page $h "new"
@@ -376,6 +409,7 @@ function Run-Proofs {
     [void](No-Step $h)
     [void](Tab-To $h $LS_KEEP)
     [void](Tab-To $h $LS_DELETE)
+    [void](Tab-To $h $LS_CALLS)
     $last = Focused
     Picture $h "small-page"
     Check-All "small" "The smallest window: the setup fits and the page scrolls to its last row" ([ordered]@{

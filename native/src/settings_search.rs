@@ -243,6 +243,11 @@ pub const INDEX: &[Entry] = &[
         "When I delete in History",
         "when i in history listening timeline also ask never always",
     ),
+    e(
+        "Ask to record calls",
+        Listening,
+        "call record discord zoom teams meet meeting both sides conversation headset",
+    ),
     t(
         "Delete all listening data",
         Listening,
@@ -720,6 +725,8 @@ mod tests {
             ("delete listening", "Delete all listening data"),
             ("listening hotkey", "All-day listening hotkey"),
             ("last 10 minutes", "Delete the last 10 minutes"),
+            ("record calls", "Ask to record calls"),
+            ("discord", "Ask to record calls"),
         ] {
             assert_eq!(labels(query).first(), Some(&wanted), "{query:?}");
         }

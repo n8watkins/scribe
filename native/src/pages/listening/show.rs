@@ -47,6 +47,9 @@ pub fn show(ui: &ScribeWindow, model: &ListeningModel) {
     data.set_saves_audio(model.settings.saves_audio);
     data.set_keep(keep_row(model.settings.keep_days));
     data.set_history(history_row(model.settings.history_deletes));
+    data.set_has_calls(model.has_calls());
+    data.set_asks_about_calls(model.settings.asks_about_calls);
+    data.set_calls_note(model.calls_note().into());
     data.set_deleting(model.deleting);
     data.set_error(model.error.as_deref().unwrap_or_default().into());
     data.set_key(key_cap(&model.settings.key).into());
@@ -101,6 +104,7 @@ pub fn bind(ui: &ScribeWindow, controller: &ListeningController, shell: Rc<dyn P
     };
     data.on_retry(act(ListeningController::retry));
     data.on_look(act(ListeningController::look));
+    data.on_try_calls_again(act(ListeningController::try_calls_again));
     data.on_open_encryption(act(ListeningController::open_drive_encryption));
     data.on_next(act(ListeningController::next_step));
     data.on_back(act(ListeningController::step_back));
@@ -122,6 +126,7 @@ pub fn bind(ui: &ScribeWindow, controller: &ListeningController, shell: Rc<dyn P
     data.on_set_starts(on(|page, on| page.set(Change::StartsWithScribe(on))));
     data.on_set_shows_mark(on(|page, on| page.set(Change::ShowsMark(on))));
     data.on_set_open_sound(on(|page, on| page.set(Change::OpenSound(on))));
+    data.on_set_asks_about_calls(on(|page, on| page.set(Change::AsksAboutCalls(on))));
     data.on_agree(on(ListeningController::agree));
     data.on_setup_save_audio(on(ListeningController::setup_saves_audio));
 

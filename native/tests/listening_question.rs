@@ -13,6 +13,8 @@ use std::time::Duration;
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle};
 use scribe_core::{
     ambient::{
+        Answered,
+        on_calls::Choice,
         pages::{About, audio::Time},
         shown::{self, Asking, Main, Mark, Shown},
     },
@@ -23,9 +25,14 @@ use scribe_core::{
 };
 use scribe_native::{
     floating::{set_monitors, set_pointer},
-    mark_window, pill_window,
+    made_up, mark_window,
+    on_screen::{NoticeKind, Pick, Told},
+    pill_window,
     place::Rect,
-    question_window::{self, COMES_BACK_AFTER, LOOKS_AGAIN, SETTLES_IN, STAYS_FOR},
+    question_window::{
+        self, COMES_BACK_AFTER, LOOKS_AGAIN, RECORD_COMES_BACK_AFTER, SETTLES_IN, STAYS_FOR, Said,
+        WARNS_AFTER,
+    },
     ui::QuestionWindow,
 };
 use slint::ComponentHandle;
@@ -68,9 +75,23 @@ fn shows(question: Option<(u64, &About)>, just_over: Option<u64>) {
         just_over,
         question: question.map(|(number, about)| Asking {
             number,
-            question: shown::question(about, Time(0), |_| "9:02 AM".into()),
+            question: question_about(about),
         }),
     })));
+}
+
+fn question_about(about: &About) -> shown::Question {
+    shown::question(about, Time(0), |_| "9:02 AM".into())
+}
+
+fn yes(number: u64) -> Said {
+    let pick = Pick::Listening(true);
+    Said::Answer { number, pick }
+}
+
+fn no(number: u64) -> Said {
+    let pick = Pick::Listening(false);
+    Said::Answer { number, pick }
 }
 
 fn settings(change: impl FnOnce(&mut AppSettings)) {
@@ -134,7 +155,7 @@ fn apart(a: Rect, b: Rect) -> bool {
 fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     i_slint_backend_testing::init_no_event_loop();
     set_monitors(vec![MAIN]);
-    let answers: Rc<RefCell<Vec<(u64, bool)>>> = Rc::default();
+    let answers: Rc<RefCell<Vec<Said>>> = Rc::default();
     let heard = answers.clone();
     let start = AppSettings::default();
     let recording = AppStateSnapshot {
@@ -144,8 +165,8 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     };
     pill_window::start(CoreCell::new(), None, Some(recording));
     mark_window::start(CoreCell::new(), &start, |_| {});
-    question_window::start(&start, move |number, yes| {
-        heard.borrow_mut().push((number, yes));
+    question_window::start(&start, move |said| {
+        heard.borrow_mut().push(said);
     });
 
     // Nothing is asked: not even a window.
@@ -161,7 +182,7 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     for (number, about) in [(1, &GUEST), (2, &call), (3, &still_here)] {
         asks(Some((number, about)));
         assert!(is_up());
-        let question = shown::question(about, Time(0), |_| "9:02 AM".into());
+        let question = question_about(about);
         let said = format!("{} {}", question.title, question.words);
         let text = ElementHandle::find_by_accessible_label(&ui(), &said)
             .next()
@@ -181,10 +202,10 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
         advance(SETTLES_IN);
         click(question.yes);
         assert!(!is_up(), "it goes with the click");
-        assert_eq!(answers.take(), [(number, true)]);
+        assert_eq!(answers.take(), [yes(number)]);
         asks(None);
     }
-    let said = shown::question(&still_here, Time(0), |_| "9:02 AM".into()).words;
+    let said = question_about(&still_here).words;
     assert!(
         said.contains("pauses at 9:02 AM if nobody answers"),
         "{said}"
@@ -196,9 +217,9 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     let window = ui();
     click("Stay paused");
     // One more on its way when the card went.
-    window.invoke_answer(true);
+    window.invoke_answer(1);
     advance(Duration::from_millis(1));
-    assert_eq!(answers.take(), [(4, false)]);
+    assert_eq!(answers.take(), [no(4)]);
     // The state may change before the answer is taken: it stays away.
     asks(Some((4, &GUEST)));
     assert!(!is_up());
@@ -210,7 +231,7 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     // ---- answered elsewhere ----
     asks(None);
     assert!(!is_up());
-    window.invoke_answer(true);
+    window.invoke_answer(1);
     advance(Duration::from_millis(1));
     assert_eq!(answers.take(), []);
 
@@ -225,7 +246,7 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     assert_eq!(answers.take(), []);
     advance(SETTLES_IN);
     click("Everyone said yes");
-    assert_eq!(answers.take(), [(7, true)]);
+    assert_eq!(answers.take(), [yes(7)]);
     // The same after an answer here: a double click answers one question.
     asks(Some((8, &call)));
     assert!(is_up());
@@ -233,7 +254,7 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     assert_eq!(answers.take(), []);
     advance(SETTLES_IN);
     click("Pause for this call");
-    assert_eq!(answers.take(), [(8, false)]);
+    assert_eq!(answers.take(), [no(8)]);
 
     // ---- an answer that was not taken ----
     advance(COMES_BACK_AFTER - Duration::from_millis(10));
@@ -273,7 +294,7 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     assert_eq!(bounds(), place);
     click("Pause now");
     assert!(!is_up());
-    assert_eq!(answers.take(), [(21, false)]);
+    assert_eq!(answers.take(), [no(21)]);
     asks(None);
     advance(COMES_BACK_AFTER + moment);
     assert!(!is_up());
@@ -312,7 +333,7 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     advance(STAYS_FOR + SETTLES_IN);
     assert!(is_up(), "the guest check waits for an answer");
     click("Everyone said yes");
-    assert_eq!(answers.take(), [(27, true)]);
+    assert_eq!(answers.take(), [yes(27)]);
     asks(None);
     touched(28);
     send(CoreEvent::Listening(None));
@@ -412,12 +433,212 @@ fn the_card_asks_what_waits_and_a_click_answers_only_that() {
     assert_eq!(shows_pill(false), None);
     assert_eq!(bounds(), alone);
 
+    asks(None);
+    a_call_to_record(&answers);
+    a_recorded_call(&answers);
+
     // Not set up any more, and the end.
-    send(CoreEvent::Listening(None));
+    nothing();
     assert!(!is_up());
     asks(Some((34, &GUEST)));
     question_window::stop();
     assert!(question_window::with(|card| card.shown()).is_none());
     mark_window::stop();
     pill_window::stop();
+}
+
+/// One of the made-up states, with the number of its question.
+fn made_up(name: &str, number: u64) -> Told {
+    let mut told = made_up::listening(name).expect("a state").told;
+    if let Some(asked) = &mut told.calls.question {
+        asked.number = number;
+    }
+    told
+}
+
+/// Listening and the calls, one after the other as scribe-core tells them.
+fn tell(told: Told) {
+    told.events().into_iter().for_each(send);
+}
+
+/// Listening is not set up, and no call is there.
+fn nothing() {
+    tell(Told::default());
+}
+
+/// The card is as high as what is on it, whatever was on it before: looking
+/// for an element has Slint make every row, and the height is right after it.
+/// The card stays up in between, because Slint's own `show` makes the rows
+/// too, and on Windows the card is shown without it (`win::show_on_top`).
+fn is_as_high_as_its_answers(before: &str, name: &str) {
+    nothing();
+    tell(made_up(before, 900));
+    assert!(is_up());
+    tell(made_up(name, 901));
+    let given = bounds().h;
+    let _ = ElementHandle::find_by_accessible_label(&ui(), "Yes, record this call").next();
+    let needed = ui().get_tall().ceil() as i32;
+    assert_eq!(given, needed, "{name} after {before}");
+    nothing();
+}
+
+/// The card that explains what each answer does.
+fn a_call_to_record(answers: &RefCell<Vec<Said>>) {
+    let asks = |name, number| tell(made_up(name, number));
+    let says = |number, choice| {
+        let pick = Pick::Call(choice);
+        Said::Answer { number, pick }
+    };
+    let button = |text: &str| ElementHandle::find_by_accessible_label(&ui(), text).next();
+
+    for (before, name) in [
+        ("recording-silent", "call-records"),
+        ("call-records", "call-browser"),
+        ("call-browser", "call-alone"),
+        ("call-alone", "recording-second"),
+    ] {
+        is_as_high_as_its_answers(before, name);
+    }
+
+    asks("call-records", 40);
+    assert!(is_up());
+    for (text, does) in [
+        ("Yes, record this call", "You and Discord, no other app"),
+        ("Yes, keep listening", "Only what your microphone hears"),
+        ("Pause for this call", "Nothing is saved"),
+    ] {
+        let button = button(text).unwrap_or_else(|| panic!("no button {text:?}"));
+        assert_eq!(button.accessible_description().unwrap(), does);
+    }
+    let card = bounds();
+    assert_eq!(card.h, ui().get_tall().ceil() as i32);
+    assert!((250..400).contains(&card.h), "{card:?}");
+
+    // It came up under the mouse: that click was for something else.
+    click("Yes, record this call");
+    assert_eq!(answers.take(), []);
+    assert!(is_up());
+    advance(SETTLES_IN);
+    click("Yes, record this call");
+    assert_eq!(answers.take(), [says(40, Choice::Record)]);
+    assert!(!is_up());
+
+    // It did not work: the question is back, and says what that means.
+    question_window::answered(40, Answered::Failed);
+    advance(Duration::ZERO);
+    assert!(is_up());
+    let failed = "That didn't work, so nothing is recorded. Try again.";
+    assert_eq!(ui().get_failed(), failed);
+    advance(SETTLES_IN);
+    click("Yes, record this call");
+    assert_eq!(answers.take(), [says(40, Choice::Record)]);
+    // Two devices take a while to open; then it was lost after all.
+    advance(COMES_BACK_AFTER + Duration::from_millis(10));
+    assert!(!is_up());
+    advance(RECORD_COMES_BACK_AFTER);
+    assert!(is_up());
+    assert_eq!(ui().get_failed(), "", "nothing is known to have failed");
+    tell(made_up("recording-starts", 0));
+    assert!(!is_up(), "the red mark takes over");
+
+    // Another app in a browser, and with all-day listening off.
+    asks("call-browser", 41);
+    let browser = button("Yes, record this call").unwrap();
+    let does = browser.accessible_description().unwrap();
+    assert!(does.contains("other tabs that play sound"), "{does}");
+    asks("call-alone", 42);
+    assert!(button("Yes, keep listening").is_none());
+    advance(SETTLES_IN);
+    click("Not this call");
+    assert_eq!(answers.take(), [says(42, Choice::NotThisCall)]);
+
+    // During a recorded call nothing else can be recorded.
+    asks("recording-second", 43);
+    assert!(is_up());
+    assert!(button("Yes, record this call").is_none());
+    nothing();
+    assert!(!is_up());
+}
+
+/// What is wrong with the call, one card at a time.
+fn a_recorded_call(answers: &RefCell<Vec<Said>>) {
+    let shows = |name| tell(made_up(name, 50));
+    let title = || ui().get_question().to_string();
+    let over = nothing;
+    let moment = Duration::from_millis(20);
+
+    shows("recording");
+    assert!(!is_up(), "all is well");
+
+    // ---- put away for the whole call ----
+    for name in ["recording-silent", "recording-everything"] {
+        shows(name);
+        assert!(is_up(), "{name}");
+        advance(SETTLES_IN);
+        click("OK");
+        assert!(!is_up());
+        // It is over and comes again.
+        shows("recording");
+        shows(name);
+        assert!(!is_up(), "{name} was read");
+        over();
+    }
+    assert_eq!(answers.take(), []);
+    shows("recording-silent");
+    assert!(is_up(), "another call");
+    over();
+
+    // ---- a side that is missing ----
+    shows("recording-my-side");
+    assert!(!is_up(), "it may be a headset that is plugged in");
+    advance(WARNS_AFTER - moment);
+    shows("recording");
+    advance(2 * moment);
+    assert!(!is_up(), "and it was");
+    shows("recording-my-side");
+    advance(WARNS_AFTER + moment);
+    assert!(is_up());
+    assert_eq!(title(), "Your side is not being recorded");
+    advance(SETTLES_IN);
+    click("OK");
+    assert!(!is_up());
+    // Once more, later in the call.
+    shows("recording");
+    shows("recording-my-side");
+    advance(WARNS_AFTER + moment);
+    assert!(is_up());
+    over();
+    assert!(!is_up());
+
+    // ---- nothing can be saved ----
+    shows("recording-not-saved");
+    assert!(is_up());
+    over();
+
+    // ---- "Still on the call?" ----
+    shows("recording-still-on");
+    assert_eq!(title(), "Still on the call?");
+    advance(SETTLES_IN);
+    click("Still on the call");
+    assert_eq!(answers.take(), [Said::StillOn(made_up::CALL)]);
+    assert!(!is_up());
+    advance(COMES_BACK_AFTER + moment);
+    assert!(is_up(), "it was not heard");
+    shows("recording");
+    assert!(!is_up());
+
+    // ---- "Stop" failed ----
+    question_window::not_stopped("Discord");
+    advance(Duration::ZERO);
+    assert!(is_up());
+    let said = format!("{} {}", title(), ui().get_words());
+    assert!(said.contains("may still be open"), "{said}");
+    // Also when nothing is recorded any more.
+    over();
+    assert!(is_up());
+    advance(SETTLES_IN);
+    click("OK");
+    assert!(!is_up());
+    let still_on = made_up("recording-still-on", 0).calls.recording.unwrap();
+    assert_eq!(still_on.notices[0].kind, NoticeKind::StillOnTheCall);
 }

@@ -22,7 +22,7 @@ Use current source, tests, workflows, and release metadata as the final authorit
 - [`PARITY.md`](PARITY.md) is the feature inventory: every feature and surface of Scribe, where it lives, and how the native app and the Tauri app differ on it. The two do not have to match.
 - [`V1_WINDOWS_QA_CHECKLIST.md`](V1_WINDOWS_QA_CHECKLIST.md) is the active Windows acceptance checklist: what CI checks, what an end-to-end job can check next (#93), and what a person checks before a release.
 - [`ROADMAP.md`](ROADMAP.md) is the plan for what comes next, and says which parts are built: notes shared between devices, an Android app, all-day listening, and Earshot becoming part of Scribe.
-- [`CALLS.md`](CALLS.md) is the design for recording both sides of a PC call, and says which part is built. No user can reach any of it yet.
+- [`CALLS.md`](CALLS.md) is the design for recording both sides of a PC call: how it works, what goes wrong and how it is tested.
 - [`ASSISTANT-ACCESS.md`](ASSISTANT-ACCESS.md) is the design behind the Assistants page: how Claude, Codex and other local assistants search dictations and notes, save notes and suggest replacements.
 - [`BACKLOG.md`](BACKLOG.md) holds ideas that are not planned, and the open work and test plans for macOS and Linux if they come back.
 - [`integrations/dictation-state-contract.md`](integrations/dictation-state-contract.md) is the frozen v1 external state contract.

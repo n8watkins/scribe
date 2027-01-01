@@ -5,12 +5,13 @@
 //! What the user chose in the setup is here and nowhere else until its last
 //! button is pressed: leaving it halfway stores nothing.
 
-use scribe_core::error::CommandError;
+use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
-    Change, DeleteFromTimelineToo, ListeningSettings, Main, Mark, Mic, Now, RoomState, SHORT_KEEP,
+    CallsState, Change, DeleteFromTimelineToo, ListeningSettings, Mic, Now, RoomState, SHORT_KEEP,
     Setup, Speech, Status, Turned,
 };
+use crate::on_screen::{Main, Mark};
 use crate::pages::history::model::Confirm;
 pub use crate::pages::microphone::model::error_text;
 use crate::pages::microphone::model::{Resolved, clean_mic_name, resolve};
@@ -215,6 +216,7 @@ impl ListeningModel {
             Change::SavesAudio(_) => Change::SavesAudio(self.settings.saves_audio),
             Change::KeepDays(_) => Change::KeepDays(self.settings.keep_days),
             Change::HistoryDeletes(_) => Change::HistoryDeletes(self.settings.history_deletes),
+            Change::AsksAboutCalls(_) => Change::AsksAboutCalls(self.settings.asks_about_calls),
         };
         if undo == change {
             return None;
@@ -346,7 +348,7 @@ impl ListeningModel {
         let shown = self.now.shown.as_ref();
         let state = shown.filter(|_| self.settings.set_up && self.wanted.is_none());
         match state {
-            Some(shown) if shown.main == Main::Answer => {
+            Some(shown) if shown.main == Main::Listening(shown::Main::Answer) => {
                 format!("{}. The question is on the Timeline.", shown.text)
             }
             Some(shown) if self.keeps_it_from_listening(shown.mark) => format!("{}.", shown.text),
@@ -360,7 +362,9 @@ impl ListeningModel {
             Mark::None | Mark::Listening | Mark::Answer => false,
             // Paused by the user it is off, which the switch says.
             Mark::Paused => self.on(),
-            Mark::Away | Mark::Problem => true,
+            // It doesn't listen to the room during a recorded call, and the red
+            // mark says what it does.
+            Mark::Away | Mark::Problem | Mark::Recording => true,
         }
     }
 
@@ -374,6 +378,23 @@ impl ListeningModel {
             Speech::WaitsForDictation => {
                 "The text waits for your next dictation, because \"Keep the speech model loaded\" is off on Models & language."
             }
+        }
+    }
+
+    // ---- calls ----
+
+    /// Whether the page has the card about calls.
+    pub fn has_calls(&self) -> bool {
+        self.now.calls.is_some()
+    }
+
+    /// Why Scribe can't ask about calls though it should, or "".
+    pub fn calls_note(&self) -> String {
+        match self.now.calls {
+            Some(CallsState::CannotStart(why)) if self.settings.asks_about_calls => {
+                format!("{}. {}", why.text_for_calls(), why.help())
+            }
+            _ => String::new(),
         }
     }
 

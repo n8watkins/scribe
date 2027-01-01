@@ -269,10 +269,12 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 
 - Connects to: the recording of PC calls, which is done by the engine of all-day listening ([`CALLS.md`](CALLS.md)).
 - Off by default, for new and existing installs.
-  It does nothing in an app without the screens for it (`Host::records_calls`), and no app has them yet.
+  It is on the native app's Listening page, under "Calls".
+  In the Tauri app, which has no screens for it, it does nothing (`Host::records_calls`).
 - It needs no setup of all-day listening, and turning it on turns no listening on.
 - On: when another app has taken the microphone, Scribe asks whether to record that call, every time.
   Nothing is heard or saved before the yes.
+- While a call is recorded, the red mark is on the screen, also with "Show the listening mark" (`showListeningMark`) off.
 - On without listening: the engine is open and reads Windows' list of which apps have the microphone, and the state of the PC (locked, asleep).
   No microphone is open.
 - Off: a call that is being recorded ends at once, and what was recorded stays.

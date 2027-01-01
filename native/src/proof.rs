@@ -28,24 +28,73 @@ type Size = Arc<Mutex<Option<(u32, u32)>>>;
 /// tells it. Read and deleted by the open window, in the data folder.
 pub const DPI_REQUEST_FILE: &str = "proof-dpi.txt";
 
+/// The number of the next made-up question.
+#[cfg(feature = "e2e-audio")]
+static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// What a click led to, made up as well, as no engine is there to say it:
+/// `--show-listening=not-answered` for an answer to the last question that
+/// could not be taken, and `not-stopped` for "Stop" that could not close both
+/// sides of the call. Whether it was one of them.
+#[cfg(feature = "e2e-audio")]
+pub fn made_up_outcome(args: &[String]) -> bool {
+    use crate::{mark_window, question_window};
+    use std::sync::atomic::Ordering;
+    let is = |word: &str| args.iter().any(|arg| arg == word);
+    if is("--show-listening=not-answered") {
+        let last = NUMBER.load(Ordering::Relaxed) - 1;
+        on_the_windows_thread(move || {
+            question_window::answered(last, scribe_core::ambient::Answered::Failed);
+        });
+    } else if is("--show-listening=not-stopped") {
+        on_the_windows_thread(|| mark_window::stopped(crate::made_up::CALL, "Discord", false));
+    } else {
+        return false;
+    }
+    true
+}
+
+/// A second launch is heard on a thread of its own, and the mark and the card
+/// live on the windows' one.
+#[cfg(feature = "e2e-audio")]
+fn on_the_windows_thread(run: impl FnOnce() + Send + 'static) {
+    if let Err(error) = slint::invoke_from_event_loop(run) {
+        log::error!("The made-up outcome could not be told: {error}");
+    }
+}
+
 /// The states `scripts/dictation.ps1` has all-day listening show, by the word
 /// a second launch brings (`--show-listening=paused`), in the test-only build
-/// alone (`e2e-audio`): on CI nothing listens all day. `Some(None)` is not
+/// alone (`e2e-audio`): on CI nothing listens all day. Any other word is not
 /// set up. `ask-guest`, `ask-call` and `ask-still-here` are Scribe's questions,
 /// each time a new one, in the words the Timeline has for them. `touched` is
-/// listening after a touch of the PC answered the last one.
+/// listening after a touch of the PC answered the last one. `recording` and
+/// the other names that begin with it are a call that has been recorded for
+/// twelve minutes ([`crate::made_up::listening`]), and so are `ask-call-records`,
+/// `ask-call-browser` and `ask-call-alone` for the question before it.
+/// [`made_up_outcome`] has what comes of a click on those.
 #[cfg(feature = "e2e-audio")]
-pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient::shown::Shown>> {
+pub fn made_up_listening(args: &[String]) -> Option<crate::on_screen::Told> {
     use scribe_core::ambient::shown::{Main, Mark, Shown};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::Ordering;
     let word = args
         .iter()
         .find_map(|arg| arg.strip_prefix("--show-listening="))?;
-    static NUMBER: AtomicU64 = AtomicU64::new(1);
-    if let Some(about) = word.strip_prefix("ask-") {
-        let mut shown = crate::pages::timeline::fixtures::now_named(about)?.shown?;
-        shown.question.as_mut()?.number = NUMBER.fetch_add(1, Ordering::Relaxed);
-        return Some(Some(shown));
+    let asks = word.strip_prefix("ask-");
+    if asks.is_some() || word.starts_with("recording") {
+        let mut told = crate::made_up::listening(asks.unwrap_or(word))?.told;
+        let listening = told.listening.as_mut();
+        let asked = listening.and_then(|now| Some(&mut now.question.as_mut()?.number));
+        let call = told.calls.question.as_mut().map(|asked| &mut asked.number);
+        if let Some(number) = asked.or(call) {
+            *number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(recording) = &mut told.calls.recording {
+            // The clock on the mark is the PC's.
+            let twelve_minutes = chrono::TimeDelta::seconds(12 * 60 + 4);
+            recording.since_ms = (chrono::Utc::now() - twelve_minutes).timestamp_millis();
+        }
+        return Some(told);
     }
     let (mark, text, main) = match word {
         "listening" | "touched" => (Mark::Listening, "Listening since 9:00 AM", Main::Pause),
@@ -65,9 +114,9 @@ pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient:
             "Not listening: no microphone works",
             Main::Pause,
         ),
-        _ => return Some(None),
+        _ => return Some(crate::on_screen::Told::default()),
     };
-    Some(Some(Shown {
+    let listening = Some(Shown {
         mark,
         text: text.into(),
         main,
@@ -75,7 +124,11 @@ pub fn made_up_listening(args: &[String]) -> Option<Option<scribe_core::ambient:
         asks_when_away: true,
         question: None,
         just_over: (word == "touched").then(|| NUMBER.load(Ordering::Relaxed) - 1),
-    }))
+    });
+    Some(crate::on_screen::Told {
+        listening,
+        ..Default::default()
+    })
 }
 
 const TEXTS: [&str; 12] = [

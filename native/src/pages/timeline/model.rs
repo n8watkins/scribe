@@ -8,14 +8,15 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeDelta, Timelike, Utc};
-pub use scribe_core::ambient::shown::Mark;
 use scribe_core::{ambient::shown, error::CommandError};
 
 use super::engine::{
-    About, Conversation, ConversationId, Deletion, Dictation, Found, Item, Moment, Now, Open,
-    Phrase, PhraseId, PhraseState, Problem, Reason, SavedAs, StartState, Status, Stay, Stretch,
-    StretchKind, Time, Timeline,
+    About, Asked, Call, CallEnd, CallOnDay, Captures, Conversation, ConversationId, Deletion,
+    Dictation, Found, Item, Moment, Now, Open, Phrase, PhraseId, PhraseState, Problem, Reason,
+    SavedAs, Side, StartState, Status, Stay, Stretch, StretchKind, Time, Timeline, Uuid,
 };
+use crate::on_screen::{self, Pick, Question};
+pub use crate::on_screen::{Mark, Recording};
 use crate::pages::history::model::{Zone, format_count};
 
 /// How many entries of an open conversation show first, and how many more
@@ -35,6 +36,14 @@ pub const STILL_SAID: TimeDelta = TimeDelta::seconds(30);
 
 /// A shorter gap is not listed: its start and its end are the same minute.
 const SHORT_GAP: TimeDelta = TimeDelta::seconds(30);
+
+/// What one side of a call missed is listed from here on. A device that is
+/// opened again is back sooner.
+const SHORT_MISS: TimeDelta = TimeDelta::seconds(5);
+
+/// What both sides missed for the same reason is one row when it began and
+/// ended this close together.
+const TOGETHER: TimeDelta = TimeDelta::seconds(3);
 
 /// Talk goes on in a conversation until it was quiet for this long.
 const QUIET: TimeDelta = TimeDelta::minutes(5);
@@ -163,6 +172,41 @@ fn why(reason: Option<Reason>) -> &'static str {
     }
 }
 
+/// What one side of a call missed, and why. `None`: both.
+fn missing(side: Option<Side>, reason: Option<Reason>) -> String {
+    let whose = match side {
+        Some(Side::Me) => "Your side is missing",
+        Some(Side::Them) => "Their side is missing",
+        None => "Both sides are missing",
+    };
+    let why = match (side, reason) {
+        // There is no microphone on that side.
+        (Some(Side::Them), Some(Reason::Unplugged)) => "the call's sound could not be recorded",
+        _ => why(reason),
+    };
+    format!("{whose}: {why}")
+}
+
+/// Why the recording of a call ended, after "Recording ended at 8:14 PM: ".
+fn why_it_ended(call: &Call) -> String {
+    match call.ended_by {
+        // Stop, and every other way of the user's to close the microphone.
+        Some(CallEnd::Stopped) => "you stopped it".into(),
+        Some(CallEnd::AppClosed) => format!("{} was closed", call.app_name),
+        Some(CallEnd::AppLetGo) => format!("{} stopped using the microphone", call.app_name),
+        Some(CallEnd::Locked) => "the PC was locked".into(),
+        Some(CallEnd::DiskFull) => "the drive was full".into(),
+        Some(CallEnd::Quit) => "Scribe was closed".into(),
+        Some(CallEnd::Crashed) => "Scribe stopped unexpectedly".into(),
+        Some(CallEnd::Problem) | None => "something went wrong".into(),
+    }
+}
+
+/// A call's title until it has one of its own.
+pub fn call_title(call: &Call) -> String {
+    format!("Call in {}", call.app_name)
+}
+
 fn gap_mark(reason: Option<Reason>) -> Mark {
     match reason {
         Some(Reason::Paused | Reason::Call) => Mark::Paused,
@@ -210,6 +254,8 @@ pub enum Main {
     Resume,
     TurnOn,
     SetUp,
+    /// "Stop": ends the recording of the call.
+    StopRecording,
     /// It could not start.
     TryAgain,
 }
@@ -228,13 +274,17 @@ pub enum Kind {
     #[default]
     Conversation,
     Phrase,
-    /// "44 more phrases".
+    /// "44 more phrases", "44 phrases before this".
     More,
     /// A dictation, a note or pasted audio.
     Dictation,
     Gap,
     /// A line a search found.
     Found,
+    /// What one side of a call missed.
+    Missing,
+    /// When and why the recording of a call ended.
+    End,
 }
 
 /// What a dictation was saved as.
@@ -285,6 +335,37 @@ pub struct Row {
     pub has_sound: bool,
     pub playing: bool,
     pub can_edit: bool,
+    /// Whose words they are, on a call.
+    pub side: Option<Side>,
+    /// It belongs to a recorded call, which is still recorded.
+    pub call: bool,
+    pub live: bool,
+}
+
+/// The lines an open conversation shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    from: usize,
+    to: usize,
+    /// The newest lines of a call that is being recorded. What is said is
+    /// added, and the oldest of them go again.
+    follows: bool,
+}
+
+impl Part {
+    const FIRST: Self = Self {
+        from: 0,
+        to: SHOWN,
+        follows: false,
+    };
+
+    fn newest(lines: usize) -> Self {
+        Self {
+            from: lines.saturating_sub(SHOWN),
+            to: usize::MAX,
+            follows: true,
+        }
+    }
 }
 
 pub fn conversation_row(id: ConversationId) -> String {
@@ -310,6 +391,7 @@ fn number(row: &str, kind: char) -> Option<i64> {
 pub fn conversation_of(row: &str) -> Option<ConversationId> {
     number(row, 'c')
         .or_else(|| number(row, 'm'))
+        .or_else(|| number(row, 'b'))
         .map(ConversationId)
 }
 
@@ -572,10 +654,11 @@ impl LastMinutes {
     }
 }
 
-/// The notice after a delete: what went, and what a delete can't recall.
-/// `kept` of its dictations stay in History, the newest ones.
-pub fn deleted_text(what: &str, deletion: &Deletion, zone: Zone, kept: usize) -> String {
-    let mut text = format!("{what} deleted.");
+/// The notice after a delete: `gone` says what went, and the rest what a
+/// delete can't recall. `kept` of its dictations stay in History, the newest
+/// ones.
+pub fn deleted_text(gone: &str, deletion: &Deletion, zone: Zone, kept: usize) -> String {
+    let mut text = gone.to_string();
     text += &match (kept, deletion.dictations.len()) {
         (0, _) => String::new(),
         (1, 1) => " History still has its copy of the dictation.".into(),
@@ -624,6 +707,14 @@ pub fn left_out(private: usize, missing: usize) -> String {
 
 // ---- the page's state --------------------------------------------------------
 
+/// A question, by what an answer to it names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    /// About a call that can be recorded.
+    Call(u64),
+    Listening(Asked),
+}
+
 #[derive(Clone, Debug)]
 pub struct TimelineModel {
     pub zone: Zone,
@@ -636,11 +727,19 @@ pub struct TimelineModel {
     pub loaded: bool,
     pub timeline: Timeline,
     pub open: Option<Open>,
+    /// The recorded calls among the day's conversations.
+    pub calls: Vec<CallOnDay>,
+    /// The recording was told to stop.
+    pub stopping: Option<Uuid>,
+    /// The question whose last answer could not be taken.
+    pub not_taken: Option<Waiting>,
     pub query: String,
     /// What the search found; `None` while there is none.
     pub found: Option<Vec<Found>>,
-    /// The open conversations, and how many entries each shows.
-    pub opened: HashMap<i64, usize>,
+    /// The open conversations, and what each shows.
+    pub opened: HashMap<i64, Part>,
+    /// The call that was opened by itself because it is being recorded.
+    greeted: Option<Uuid>,
     pub ticked: HashSet<i64>,
     pub playing: Option<Item>,
     /// The conversation whose phrases play one after the other.
@@ -671,6 +770,27 @@ enum Entry<'a> {
 enum Line<'a> {
     Phrase(&'a Phrase),
     Dictation(&'a Dictation),
+    Missing(Missing),
+}
+
+/// What one side of a call missed, or both for the same reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Missing {
+    side: Option<Side>,
+    reason: Option<Reason>,
+    from: Moment,
+    to: Option<Moment>,
+}
+
+impl Missing {
+    fn is_the_other_half_of(&self, other: &Self) -> bool {
+        let near = |one: Moment, other: Moment| (one - other).abs() <= TOGETHER;
+        let ends = match (self.to, other.to) {
+            (Some(one), Some(other)) => near(one, other),
+            (one, other) => one == other,
+        };
+        self.reason == other.reason && near(self.from, other.from) && ends
+    }
 }
 
 impl Line<'_> {
@@ -678,7 +798,12 @@ impl Line<'_> {
         match self {
             Line::Phrase(phrase) => phrase.started_at,
             Line::Dictation(dictation) => dictation.started_at,
+            Line::Missing(missing) => missing.from,
         }
+    }
+
+    fn is_said(self) -> bool {
+        !matches!(self, Line::Missing(_))
     }
 }
 
@@ -693,9 +818,13 @@ impl TimelineModel {
             loaded: false,
             timeline: Timeline::default(),
             open: None,
+            calls: Vec::new(),
+            stopping: None,
+            not_taken: None,
             query: String::new(),
             found: None,
             opened: HashMap::new(),
+            greeted: None,
             ticked: HashSet::new(),
             playing: None,
             playing_all: None,
@@ -734,32 +863,180 @@ impl TimelineModel {
         self.loaded = false;
         self.timeline = Timeline::default();
         self.open = None;
+        self.calls.clear();
         self.opened.clear();
+        self.greeted = None;
         self.ticked.clear();
         self.query.clear();
         self.found = None;
     }
 
     /// The day was read again. What is gone is not ticked any more.
-    pub fn read(&mut self, timeline: Timeline, open: Option<Open>) {
+    pub fn read(&mut self, timeline: Timeline, open: Option<Open>, calls: Vec<CallOnDay>) {
+        let first = !self.loaded;
         self.loaded = true;
         self.timeline = timeline;
         self.open = open;
+        self.calls = calls;
+        self.follow_the_recording(first);
         let there: HashSet<i64> = self.timeline.phrases.iter().map(|p| p.id.0).collect();
         self.ticked.retain(|id| there.contains(id));
+    }
+
+    // ---- recorded calls ----
+
+    /// The call that is being recorded.
+    pub fn recording(&self) -> Option<&Recording> {
+        self.now.shown.as_ref()?.recording.as_ref()
+    }
+
+    fn is_live(&self, call: &Call) -> bool {
+        self.recording()
+            .is_some_and(|recording| recording.id == call.uuid)
+    }
+
+    /// The recorded call that a conversation is.
+    pub fn call(&self, id: ConversationId) -> Option<&CallOnDay> {
+        self.calls
+            .iter()
+            .find(|on_day| on_day.call.conversation == Some(id))
+    }
+
+    /// The call that is being recorded opens by itself, once, at its newest
+    /// words. On a page that just opened (`first`) they come into view.
+    fn follow_the_recording(&mut self, first: bool) {
+        let recorded = self.recording().map(|recording| recording.id);
+        self.stopping.take_if(|call| Some(*call) != recorded);
+        let live = self.calls.iter().find(|one| self.is_live(&one.call));
+        let Some((call, id)) = live.and_then(|one| Some((one.call.uuid, one.call.conversation?)))
+        else {
+            return;
+        };
+        let lines = self.lines_of(id);
+        let count = lines.len();
+        let Some(last) = lines.last().map(|line| self.line_row(*line).id) else {
+            return;
+        };
+        if self.greeted != Some(call) {
+            self.greeted = Some(call);
+            self.opened.insert(id.0, Part::newest(count));
+            if first {
+                self.reveal = Some(last);
+            }
+        } else if let Some(part) = self.opened.get_mut(&id.0)
+            && part.follows
+            && count > part.from + 4 * SHOWN
+        {
+            part.from = count - 2 * SHOWN;
+        }
+    }
+
+    fn lines_of(&self, id: ConversationId) -> Vec<Line<'_>> {
+        self.entries()
+            .into_iter()
+            .find_map(|(_, entry)| match entry {
+                Entry::Conversation(conversation, lines) if conversation.id == id => Some(lines),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// A conversation's row, "44 more phrases" or "44 phrases before this".
+    pub fn toggle(&mut self, row: &str) {
+        let Some(id) = conversation_of(row) else {
+            return;
+        };
+        if row.starts_with('c') {
+            if self.opened.remove(&id.0).is_none() {
+                let live = self.call(id).is_some_and(|one| self.is_live(&one.call));
+                let part = match live {
+                    true => Part::newest(self.lines_of(id).len()),
+                    false => Part::FIRST,
+                };
+                self.opened.insert(id.0, part);
+            }
+        } else if let Some(part) = self.opened.get_mut(&id.0) {
+            if row.starts_with('b') {
+                part.from = part.from.saturating_sub(2 * SHOWN);
+                part.follows = false;
+            } else {
+                part.to = part.to.saturating_add(2 * SHOWN);
+            }
+        }
+    }
+
+    /// What of `from..to` is no recorded call: those are on the Timeline
+    /// themselves.
+    fn outside_calls(&self, from: Moment, to: Option<Moment>) -> Vec<(Moment, Option<Moment>)> {
+        let mut left = vec![(from, to)];
+        for CallOnDay { call, .. } in &self.calls {
+            left = left
+                .into_iter()
+                .flat_map(|(from, to)| {
+                    let begins = call.started_at;
+                    let before = (from < begins)
+                        .then(|| (from, Some(to.map_or(begins, |to| to.min(begins)))));
+                    let after = call
+                        .ended_at
+                        .filter(|end| to.is_none_or(|to| to > *end))
+                        .map(|end| (from.max(end), to));
+                    [before, after]
+                })
+                .flatten()
+                .collect();
+        }
+        left
+    }
+
+    /// What the sides of a call missed, for both in one where it is the same.
+    fn missed(&self, on_day: &CallOnDay) -> Vec<Missing> {
+        let mut missed: Vec<Missing> = Vec::new();
+        for gap in &on_day.gaps {
+            let one = Missing {
+                side: Some(gap.side),
+                reason: gap.gap.reason,
+                from: gap.gap.started_at,
+                // One that was still open when the recording ended.
+                to: gap.gap.ended_at.or(on_day.call.ended_at),
+            };
+            let until = one.to.map_or(self.time, |to| to.to_utc());
+            if until - one.from.to_utc() < SHORT_MISS {
+                continue;
+            }
+            let other = missed.iter_mut().find(|other| {
+                other.side.is_some_and(|side| side != gap.side) && other.is_the_other_half_of(&one)
+            });
+            match other {
+                Some(other) => other.side = None,
+                None => missed.push(one),
+            }
+        }
+        missed
     }
 
     // ---- the header ----
 
     /// The words and the mark are the tray's and the mark's on the screen
-    /// (`scribe_core::ambient::shown`), and so is what the button does, but
+    /// (`on_screen`), and so is what the button does, but
     /// for two things: a question has its own two answers right below, and
     /// this page is where the others lead to.
     pub fn header(&self) -> Header {
         if !self.known {
             return Header::default();
         }
-        let Some(shown) = &self.now.shown else {
+        let shown = self.now.shown.as_ref();
+        if let Some(recording) = self.recording() {
+            return Header {
+                mark: Mark::Recording,
+                // Since when is what the clock beside it says.
+                text: match recording.paused {
+                    true => recording.text.clone(),
+                    false => format!("Recording {}", recording.app),
+                },
+                main: Main::StopRecording,
+            };
+        }
+        let Some(shown) = shown.filter(|shown| shown.has_a_mark()) else {
             let (mark, text, main) = match self.now.start {
                 StartState::CannotStart(why) => (Mark::Problem, why.text(), Main::TryAgain),
                 StartState::Opening => (Mark::None, "Starting to listen", Main::None),
@@ -774,11 +1051,14 @@ impl TimelineModel {
         let asked = self.now.question.as_ref().map(|asked| &asked.about);
         let main = match (asked, shown.main) {
             (Some(About::Guest | About::Call { .. }), _) => Main::None,
-            (_, shown::Main::TurnOn) => Main::TurnOn,
-            // "Are you still here?" can be answered below, or with a pause.
-            (_, shown::Main::Pause | shown::Main::KeepListening) => Main::Pause,
-            // The question was put away; Resume brings it back.
-            (_, shown::Main::Resume | shown::Main::Answer) => Main::Resume,
+            (_, on_screen::Main::Listening(offers)) => match offers {
+                shown::Main::TurnOn => Main::TurnOn,
+                // "Are you still here?" can be answered below, or with a pause.
+                shown::Main::Pause | shown::Main::KeepListening => Main::Pause,
+                // The question was put away; Resume brings it back.
+                shown::Main::Resume | shown::Main::Answer => Main::Resume,
+            },
+            (_, on_screen::Main::StopRecording | on_screen::Main::OpenTimeline) => Main::None,
         };
         Header {
             mark: shown.mark,
@@ -787,11 +1067,45 @@ impl TimelineModel {
         }
     }
 
+    /// Why the question is still there, or "".
+    pub fn answer_failed(&self) -> &'static str {
+        match self.question() {
+            Some(question) if self.not_taken == self.waiting() => question.failed,
+            _ => "",
+        }
+    }
+
+    /// The question about a call that the card on the screen has, for an
+    /// answer to the call.
+    fn call_question(&self) -> Option<&on_screen::Asking> {
+        let asking = self.now.shown.as_ref()?.question.as_ref()?;
+        let mut answers = asking.question.answers.iter();
+        answers
+            .any(|one| matches!(one.pick, Pick::Call(_)))
+            .then_some(asking)
+    }
+
+    /// Which question waits, for an answer that names it.
+    pub fn waiting(&self) -> Option<Waiting> {
+        match self.call_question() {
+            Some(asking) => Some(Waiting::Call(asking.number)),
+            None => self.now.question.clone().map(Waiting::Listening),
+        }
+    }
+
     /// The question that waits, in the words the card on the screen has.
-    pub fn question(&self) -> Option<shown::Question> {
+    pub fn question(&self) -> Option<Question> {
+        if let Some(asking) = self.call_question() {
+            let mut question = asking.question.clone();
+            if self.recording().is_some() {
+                // The line above it says already that the recording waits.
+                question.words.clear();
+            }
+            return Some(question);
+        }
         let asked = self.now.question.as_ref()?;
-        let clock = |at| clock(of_time(at, self.zone));
-        Some(shown::question(&asked.about, asked.since, clock))
+        let words = |at| clock(of_time(at, self.zone));
+        Some((&shown::question(&asked.about, asked.since, words)).into())
     }
 
     /// "Text is 4 min behind", or "" while it keeps up.
@@ -866,6 +1180,9 @@ impl TimelineModel {
             let Some(mut lines) = inside.remove(&conversation.id.0) else {
                 continue;
             };
+            if let Some(on_day) = self.call(conversation.id) {
+                lines.extend(self.missed(on_day).into_iter().map(Line::Missing));
+            }
             lines.sort_by_key(|line| line.at());
             let first = lines[0].at().to_utc();
             entries.push((first, Entry::Conversation(conversation, lines)));
@@ -879,7 +1196,11 @@ impl TimelineModel {
         let open = self
             .open
             .map(|open| (local(open.since, self.zone), None, Some(open.reason)));
-        for (from, to, reason) in gaps.chain(open) {
+        let gaps = gaps.chain(open).flat_map(|(from, to, reason)| {
+            let left = self.outside_calls(from, to).into_iter();
+            left.map(move |(from, to)| (from, to, reason))
+        });
+        for (from, to, reason) in gaps {
             let long = to.map_or(self.time, |to| to.to_utc()) - from.to_utc() >= SHORT_GAP;
             // The open one may have been written down already.
             let twice = to.is_none()
@@ -918,70 +1239,131 @@ impl TimelineModel {
         rows: &mut Vec<Row>,
     ) {
         let shown = self.opened.get(&conversation.id.0).copied();
+        let call = self.call(conversation.id).map(|on_day| &on_day.call);
+        let live = call.is_some_and(|call| self.is_live(call));
         // Somebody may go on talking.
-        let going_on = self.now.status == Some(Status::Listening)
-            && self.time - conversation.ended_at.to_utc() < QUIET;
+        let going_on = match call {
+            Some(_) => live,
+            None => {
+                self.now.status == Some(Status::Listening)
+                    && self.time - conversation.ended_at.to_utc() < QUIET
+            }
+        };
+        // A call is as long as its recording, also where nobody spoke.
+        let (from, to) = match call {
+            Some(call) if live => (call.started_at, local(self.time, self.zone)),
+            Some(call) => (
+                call.started_at,
+                call.ended_at.unwrap_or(conversation.ended_at),
+            ),
+            None => (conversation.started_at, conversation.ended_at),
+        };
+        let begins = rows.len();
         rows.push(Row {
             id: conversation_row(conversation.id),
             kind: Kind::Conversation,
             last: shown.is_none(),
             time: if going_on {
-                format!("{} - now", clock(conversation.started_at))
+                format!("{} - now", clock(from))
             } else {
-                range(conversation.started_at, conversation.ended_at)
+                range(from, to)
             },
             text: self.title(conversation, lines),
-            duration: length(conversation.started_at, conversation.ended_at),
+            duration: length(from, to),
             // For some of it is enough: open, each phrase says so itself.
             badge: badge(
                 conversation.private,
                 false,
                 lines.iter().any(|line| match line {
                     Line::Phrase(phrase) => self.is_unconfirmed(phrase),
-                    Line::Dictation(_) => false,
+                    Line::Dictation(_) | Line::Missing(_) => false,
                 }),
             ),
             on: shown.is_some(),
             has_sound: lines.iter().any(|line| match line {
                 Line::Phrase(phrase) => phrase.audio.is_some(),
-                Line::Dictation(_) => false,
+                Line::Dictation(_) | Line::Missing(_) => false,
             }),
             playing: self.playing_all == Some(conversation.id),
             ..Row::default()
         });
-        let Some(shown) = shown else {
-            return;
+        if let Some(part) = shown {
+            self.part_rows(conversation.id, lines, part, rows);
+            if let Some(call) = call.filter(|_| !live) {
+                rows.push(Row {
+                    id: format!("e{}", conversation.id.0),
+                    kind: Kind::End,
+                    inside: true,
+                    text: format!(
+                        "Recording ended at {}: {}.{}",
+                        clock(to),
+                        why_it_ended(call),
+                        match call.captures {
+                            Some(Captures::Everything) => " It has everything this PC played.",
+                            _ => "",
+                        }
+                    ),
+                    ..Row::default()
+                });
+            }
+        }
+        if let Some(row) = rows.last_mut() {
+            row.last = true;
+        }
+        for row in &mut rows[begins..] {
+            row.call = call.is_some();
+            row.live = live;
+        }
+    }
+
+    /// The lines that show of an open conversation, and how many more there
+    /// are on both sides of them.
+    fn part_rows(&self, id: ConversationId, lines: &[Line<'_>], part: Part, rows: &mut Vec<Row>) {
+        let said = |lines: &[Line<'_>]| lines.iter().filter(|line| line.is_said()).count() as u64;
+        let more = |kind: char, text: String| Row {
+            id: format!("{kind}{}", id.0),
+            kind: Kind::More,
+            inside: true,
+            text,
+            ..Row::default()
         };
-        for line in lines.iter().take(shown) {
+        // Where nothing was said there are no "more phrases": it shows.
+        let mut to = part.to.min(lines.len());
+        if said(&lines[to..]) == 0 {
+            to = lines.len();
+        }
+        let mut from = part.from.min(to);
+        if said(&lines[..from]) == 0 {
+            from = 0;
+        }
+        if from > 0 {
+            let before = format_count(said(&lines[..from]), "phrase");
+            rows.push(more('b', format!("{before} before this")));
+        }
+        for line in &lines[from..to] {
             rows.push(Row {
                 inside: true,
                 last: false,
                 ..self.line_row(*line)
             });
         }
-        if lines.len() > shown {
-            let left = lines.len() - shown;
-            rows.push(Row {
-                id: format!("m{}", conversation.id.0),
-                kind: Kind::More,
-                inside: true,
-                text: format_count(left as u64, "more phrase"),
-                ..Row::default()
-            });
-        }
-        if let Some(row) = rows.last_mut() {
-            row.last = true;
+        if to < lines.len() {
+            rows.push(more('m', format_count(said(&lines[to..]), "more phrase")));
         }
     }
 
-    /// The conversation's title, or its first words in quotes.
+    /// The conversation's title, or its first words in quotes. A call is named
+    /// after its app.
     fn title(&self, conversation: &Conversation, lines: &[Line<'_>]) -> String {
         if let Some(title) = &conversation.title {
             return title.clone();
         }
+        if let Some(on_day) = self.call(conversation.id) {
+            return call_title(&on_day.call);
+        }
         let words = lines.iter().find_map(|line| match line {
             Line::Phrase(phrase) => phrase.text.as_deref(),
-            Line::Dictation(_) => None,
+            Line::Dictation(_) | Line::Missing(_) => None,
         });
         match words {
             Some(words) => format!("\"{}\"", shorten(words, 80)),
@@ -1010,6 +1392,23 @@ impl TimelineModel {
                     playing: self.playing == Some(Item::Phrase(phrase.id)),
                     // One that waits would lose what is typed to its text.
                     can_edit: phrase.state != PhraseState::Pending,
+                    side: self.side(phrase),
+                    ..Row::default()
+                }
+            }
+            Line::Missing(missed) => {
+                let (from, to) = (missed.from, missed.to);
+                Row {
+                    id: format!("x{}", from.timestamp_millis()),
+                    kind: Kind::Missing,
+                    time: match to {
+                        // Both times would read the same.
+                        Some(to) if clock(from) == clock(to) => clock(from),
+                        Some(to) => range(from, to),
+                        None => format!("{} - now", clock(from)),
+                    },
+                    text: missing(missed.side, missed.reason),
+                    side: missed.side,
                     ..Row::default()
                 }
             }
@@ -1035,6 +1434,12 @@ impl TimelineModel {
                 }
             }
         }
+    }
+
+    /// Whose words a phrase of a call has.
+    fn side(&self, phrase: &Phrase) -> Option<Side> {
+        let on_day = self.call(phrase.conversation?)?;
+        on_day.sides.get(&phrase.id.0).copied()
     }
 
     fn gap_row(&self, from: Moment, to: Option<Moment>, reason: Option<Reason>) -> Row {
@@ -1093,8 +1498,11 @@ impl TimelineModel {
             )
         );
         let asks = self.now.question.as_ref();
-        let call = asks.is_some_and(|asked| matches!(asked.about, About::Call { .. }));
-        !self.known || !closed || call || self.now.start == StartState::Opening
+        let call = self.call_question().is_some()
+            || asks.is_some_and(|asked| matches!(asked.about, About::Call { .. }));
+        // The status of a recorded call is the room's.
+        let recorded = self.recording().is_some();
+        !self.known || !closed || call || recorded || self.now.start == StartState::Opening
     }
 
     /// Listening could not start: what was heard before is on the disk, and
@@ -1153,9 +1561,15 @@ impl TimelineModel {
             "What was heard before is still on this PC. It shows up once listening starts.".into()
         } else if self.now.start == StartState::Opening {
             "Listening is starting. What was heard before shows up in a moment.".into()
-        } else if self.now.status.is_none() {
+        } else if !self.now.can_read {
             "Nothing here yet. What is said in the room shows up here once you set up listening."
                 .into()
+        } else if self.now.status.is_none() {
+            // Only calls are recorded.
+            match self.is_today() {
+                true => "No call was recorded yet today.".into(),
+                false => "No call was recorded on this day.".into(),
+            }
         } else if self.is_today() {
             "Nothing was heard yet today.".into()
         } else {
@@ -1184,8 +1598,11 @@ impl TimelineModel {
             Some((conversation.id.0, at))
         });
         if let Some((conversation, at)) = place {
-            self.opened
-                .insert(conversation, (at + 1).div_ceil(SHOWN) * SHOWN);
+            let part = Part {
+                to: (at + 1).div_ceil(SHOWN) * SHOWN,
+                ..Part::FIRST
+            };
+            self.opened.insert(conversation, part);
         }
         self.reveal = Some(row);
     }
@@ -1258,7 +1675,10 @@ impl TimelineModel {
                     MenuItem::new(Choice::Note(id), "Make a note"),
                     MenuItem::new(Choice::Rename(id), "Rename"),
                 ];
-                if let Some(above) = at.checked_sub(1).map(|above| all[above].id) {
+                // A call stays one conversation, and nothing joins it.
+                let above = at.checked_sub(1).map(|above| all[above].id);
+                let is_call = |id| self.call(id).is_some();
+                if let Some(above) = above.filter(|above| !is_call(*above) && !is_call(id)) {
                     items.push(MenuItem::new(
                         Choice::Join(above, id),
                         "Join with the one above",
@@ -1298,7 +1718,8 @@ impl TimelineModel {
         let first = self.ticked_phrases().next()?;
         let conversation = first.conversation?;
         let begins = self.conversation(conversation)?.started_at;
-        (first.started_at > begins).then_some(first.id)
+        let is_call = self.call(conversation).is_some();
+        (first.started_at > begins && !is_call).then_some(first.id)
     }
 }
 

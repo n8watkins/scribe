@@ -416,14 +416,21 @@ impl Listening {
 
     /// A click on one of the two buttons of a question that was shown
     /// ([`shown::Asking`]). One that comes too late, or meets another question
-    /// by now, answers nothing. Returns at once.
-    pub fn answer_asking(&self, number: u64, yes: bool) {
+    /// by now, answers nothing. Returns at once, and tells `done` what became
+    /// of it on another thread, unless Scribe closes first.
+    pub fn answer_asking(
+        &self,
+        number: u64,
+        yes: bool,
+        done: impl FnOnce(Answered) + Send + 'static,
+    ) {
         let Some(look) = self.look() else {
-            return;
+            return done(Answered::TooLate);
         };
         self.order(move |engine| {
             let Some(asked) = look.asked(number) else {
-                return log::info!("A click on a question of all-day listening came too late");
+                log::info!("A click on a question of all-day listening came too late");
+                return done(Answered::TooLate);
             };
             look.answered();
             let answered = match shown::answer(&asked.about, yes) {
@@ -440,11 +447,12 @@ impl Listening {
                 }
                 None => Ok(false),
             };
-            match answered {
+            match &answered {
                 Ok(true) => log::info!("A question of all-day listening was answered"),
                 Ok(false) => log::info!("An answer to all-day listening came too late"),
                 Err(error) => log::error!("An answer to all-day listening failed: {error}"),
             }
+            done(Answered::of(answered));
         });
     }
 
@@ -526,42 +534,49 @@ impl Listening {
 
     /// A click on one of the buttons of [`on_calls::CallQuestion`], which has
     /// that number. One that comes too late, or meets another question by now,
-    /// answers nothing. Returns at once.
-    pub fn answer_call(&self, number: u64, choice: Choice) {
-        let host = lock(&self.0).host.clone();
-        let (Some(look), Some(host)) = (self.look(), host) else {
-            return;
+    /// answers nothing. Returns at once, and tells `done` what became of it on
+    /// another thread, unless Scribe closes first: one that failed has to be
+    /// said where it was given.
+    pub fn answer_call(
+        &self,
+        number: u64,
+        choice: Choice,
+        done: impl FnOnce(Answered) + Send + 'static,
+    ) {
+        let Some(look) = self.look() else {
+            return done(Answered::TooLate);
         };
         self.order(move |engine| {
             let asked = look.asked(number);
             let Some(asked) = asked.filter(|asked| matches!(asked.about, About::Call { .. }))
             else {
-                return log::info!("A click on a question about a call came too late");
+                log::info!("A click on a question about a call came too late");
+                return done(Answered::TooLate);
             };
             look.answered();
-            match engine.answer(asked.id, choice.answer()) {
+            let answered = engine.answer(asked.id, choice.answer());
+            match &answered {
                 Ok(true) => log::info!("A question about a call was answered: {choice:?}"),
                 Ok(false) => log::info!("An answer about a call came too late"),
-                Err(error) => {
-                    log::error!("An answer about a call failed: {error}");
-                    if choice == Choice::Record {
-                        app::notify(
-                            host.as_ref(),
-                            "The call is not being recorded",
-                            "Something went wrong. Try again, or restart Scribe.",
-                        );
-                    }
-                }
+                Err(error) => log::error!("An answer about a call failed: {error}"),
             }
+            done(Answered::of(answered));
         });
     }
 
     /// "Stop" for the recorded call with that id. What was recorded stays.
-    /// Returns at once, and waits for nothing that was asked before.
-    pub fn stop_recording(&self, call: Uuid) {
-        self.at_once(move |engine| match engine.stop_recording(call) {
-            Ok(stopped) => log::info!("Stop for a recorded call: {stopped}"),
-            Err(error) => log::error!("A recorded call can't be stopped: {error}"),
+    /// Returns at once, and waits for nothing that was asked before. On
+    /// another thread, `done` is told whether both sides are closed now. If
+    /// not, **the microphone may still be open**, and the user has to hear that
+    /// ([`on_calls::not_stopped`]).
+    pub fn stop_recording(&self, call: Uuid, done: impl Fn(bool) + Clone + Send + 'static) {
+        self.at_once(move |engine| {
+            let stopped = engine.stop_recording(call);
+            match &stopped {
+                Ok(stopped) => log::info!("Stop for a recorded call: {stopped}"),
+                Err(error) => log::error!("A recorded call can't be stopped: {error}"),
+            }
+            done(stopped.is_ok());
         });
     }
 
@@ -705,6 +720,28 @@ impl Listening {
             self.follow_now(core);
         }
         deleted
+    }
+}
+
+/// What became of an answer ([`Listening::answer_asking`],
+/// [`Listening::answer_call`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answered {
+    Taken,
+    /// It was not asked any more, or was no answer to it. Nothing changed.
+    TooLate,
+    /// It could not be taken. It is still asked, and nothing is heard or
+    /// recorded that was not before.
+    Failed,
+}
+
+impl Answered {
+    fn of<E>(answered: Result<bool, E>) -> Self {
+        match answered {
+            Ok(true) => Answered::Taken,
+            Ok(false) => Answered::TooLate,
+            Err(_) => Answered::Failed,
+        }
     }
 }
 

@@ -96,7 +96,7 @@ impl Bench {
     fn records(&self) -> Recording {
         let question = self.rings();
         self.listening()
-            .answer_call(question.number, Choice::Record);
+            .answer_call(question.number, Choice::Record, |_| {});
         self.is_recorded()
     }
 
@@ -221,7 +221,7 @@ fn a_call_is_recorded_without_listening_and_nothing_else_is() {
     assert!(listening.question().is_none());
     assert_eq!(listening.start_state(), StartState::NotSetUp);
 
-    listening.answer_call(question.number, Choice::Record);
+    listening.answer_call(question.number, Choice::Record, |_| {});
     let recording = bench.is_recorded();
     assert!(recording.text.starts_with("Recording The talk app since "));
     assert_eq!(
@@ -230,7 +230,7 @@ fn a_call_is_recorded_without_listening_and_nothing_else_is() {
     );
     assert!(recording.notices.is_empty() && !recording.paused);
     bench.they_talk();
-    listening.stop_recording(recording.id);
+    listening.stop_recording(recording.id, |_| {});
     bench.nothing_is_open();
     until("it is shown", || listening.calls() == no_calls());
 
@@ -267,9 +267,9 @@ fn not_this_call_opens_and_stores_nothing() {
     let listening = bench.listening();
     let first = bench.rings();
     // A number of no question, and the same answer twice.
-    listening.answer_call(first.number + 1_000, Choice::Record);
-    listening.answer_call(first.number, Choice::NotThisCall);
-    listening.answer_call(first.number, Choice::Record);
+    listening.answer_call(first.number + 1_000, Choice::Record, |_| {});
+    listening.answer_call(first.number, Choice::NotThisCall, |_| {});
+    listening.answer_call(first.number, Choice::Record, |_| {});
     until("it is answered", || listening.calls() == no_calls());
     a_while();
     assert_eq!(listening.calls(), no_calls());
@@ -278,7 +278,7 @@ fn not_this_call_opens_and_stores_nothing() {
     bench.hangs_up();
     let second = bench.rings();
     assert_ne!(first.number, second.number);
-    listening.answer_call(first.number, Choice::Record);
+    listening.answer_call(first.number, Choice::Record, |_| {});
     a_while();
     assert!(listening.calls().question.is_some());
     // The app is done before anybody answers.
@@ -307,7 +307,7 @@ fn another_app_pauses_the_recording_until_it_is_answered() {
     assert_eq!(question.app, "The other app");
     let paused = calls.recording.unwrap();
     assert!(paused.paused && paused.id == recording.id, "{paused:?}");
-    listening.answer_call(question.number, Choice::GoOn);
+    listening.answer_call(question.number, Choice::GoOn, |_| {});
     assert_eq!(bench.is_recorded().id, recording.id);
     bench.core().shutdown();
 }
@@ -327,7 +327,7 @@ fn a_lock_and_a_guest_end_the_recording() {
     let question = listening.calls().question.unwrap();
     // As long as the engine thinks that the PC is locked, a yes is refused.
     until("it is recorded once more", || {
-        listening.answer_call(question.number, Choice::Record);
+        listening.answer_call(question.number, Choice::Record, |_| {});
         listening.calls().recording.is_some()
     });
     bench.is_recorded();
@@ -433,7 +433,7 @@ fn the_key_ends_a_call_and_listening_stays_paused() {
     assert!(listening
         .shown()
         .is_some_and(|shown| shown.mark == Mark::Paused));
-    listening.answer_call(question.number, Choice::Record);
+    listening.answer_call(question.number, Choice::Record, |_| {});
     bench.is_recorded();
     bench.they_talk();
     bench.press_the_key();
@@ -454,9 +454,10 @@ fn the_key_ends_a_call_and_listening_stays_paused() {
     bench.core().shutdown();
 }
 
-/// With listening on, the old question and the new card are one question.
+/// With listening on, a question about a call is asked in one place, on the
+/// call's card, and answered there once.
 #[test]
-fn with_listening_on_both_places_ask_the_same() {
+fn with_listening_on_a_call_is_asked_about_once() {
     let bench = Bench::paused();
     let listening = bench.listening();
     bench.press_the_key();
@@ -465,9 +466,9 @@ fn with_listening_on_both_places_ask_the_same() {
     until("it asks", || listening.question().is_some());
     let number = |calls: Calls| calls.question.map(|one| one.number);
     let card = number(listening.calls()).expect("the card");
-    let shown = listening.shown().unwrap().question.unwrap();
-    assert_eq!(shown.number, card);
-    listening.answer_call(card, Choice::GoOn);
+    let shown = listening.shown().unwrap();
+    assert!(shown.question.is_none(), "{shown:?}");
+    listening.answer_call(card, Choice::GoOn, |_| {});
     bench.opens();
     assert!(lock(&bench.room.them).is_none());
     assert_eq!(listening.calls(), no_calls());
@@ -498,7 +499,7 @@ fn listening_turned_on_waits_for_the_end_of_the_call() {
     listening.click(Main::Resume);
     a_while();
     assert_eq!(bench.is_recorded().id, recording.id);
-    listening.stop_recording(recording.id);
+    listening.stop_recording(recording.id, |_| {});
     bench.nothing_is_open();
     bench.room.app_closes(APP);
     bench.opens();
@@ -537,7 +538,7 @@ fn what_is_kept_and_a_delete_in_history_count_for_calls_too() {
         bench.room.sounds(false, 0.05);
         bench.timeline().dictations.len() == 1
     });
-    bench.listening().stop_recording(recording.id);
+    bench.listening().stop_recording(recording.id, |_| {});
     bench.nothing_is_open();
     bench.switch(false);
     until("the engine is back", || {
@@ -658,7 +659,7 @@ fn a_side_that_is_missing_is_shown_with_the_call() {
     let listening = bench.listening();
     bench.room.unplugged.store(true, Ordering::SeqCst);
     let question = bench.rings();
-    listening.answer_call(question.number, Choice::Record);
+    listening.answer_call(question.number, Choice::Record, |_| {});
     let notices = || {
         let recording = listening.calls().recording;
         recording.map(|one| one.notices).unwrap_or_default()

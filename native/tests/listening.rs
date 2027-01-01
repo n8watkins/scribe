@@ -205,6 +205,7 @@ fn the_listening_page_works_on_the_fixture_engine() {
     what_asks_first(&main, &ui, &engine);
     delete_all(&main, &ui, &engine);
     what_it_says(&main, &ui, &engine);
+    calls(&main, &ui, &engine);
     from_the_timeline(&main, &ui, &engine);
 }
 
@@ -212,7 +213,7 @@ fn before_the_setup(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     main.navigate(Page::Listening);
     pump(main);
     assert_eq!(ui.get_page_title(), "Listening");
-    for card in ["Listening", "What is kept"] {
+    for card in ["Listening", "What is kept", "Calls"] {
         assert!(
             with_role(ui, card, AccessibleRole::Groupbox).is_some(),
             "the {card} card"
@@ -233,6 +234,7 @@ fn before_the_setup(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
     assert_eq!(chosen(ui, "Keep text and audio"), "Forever");
     assert_eq!(chosen(ui, "When I delete in History"), "Ask");
     assert!(usable(ui, "Delete all"));
+    assert!(!is_on(ui, "Ask to record calls"));
     assert_eq!(acts(engine), Vec::<String>::new());
 }
 
@@ -636,6 +638,44 @@ fn what_it_says(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
         line(ui, "Listen all day"),
         "You can give it a key on the Hotkeys page."
     );
+}
+
+/// Recording calls has a switch of its own, which needs no setup.
+fn calls(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {
+    engine.set_key("Ctrl+Alt+L");
+    fresh(main, engine, "new");
+    assert_eq!(
+        line(ui, "Ask to record calls"),
+        "Also when all-day listening is off."
+    );
+    assert!(says(
+        ui,
+        "Everyone on a call has to agree first. Muting yourself in the call app doesn't mute Scribe."
+    ));
+    // By keyboard it is the stop after "Delete all".
+    click(&button(ui, "Delete all"));
+    pump(main);
+    press(ui, Key::Escape);
+    pump(main);
+    press(ui, Key::Tab);
+    press(ui, " ");
+    pump(main);
+    assert_eq!(count(engine, "set callsAsk=true"), 1);
+    assert!(is_on(ui, "Ask to record calls"));
+    assert!(!is_on(ui, "Listen all day"));
+    assert_eq!(step(ui), None);
+
+    fresh(main, engine, "calls-cannot");
+    let why = "Scribe can't ask about calls: Windows' microphone list is missing. Without that list Scribe can't tell when a call starts. Try again. If that doesn't help, restart your PC.";
+    assert!(says(ui, why));
+    click(&button(ui, "Try again"));
+    pump(main);
+    assert_eq!(count(engine, "try calls again"), 1);
+    for _ in 0..10 {
+        pump(main);
+    }
+    assert!(!says(ui, why));
+    engine.set_key("");
 }
 
 fn from_the_timeline(main: &MainWindow, ui: &Ui, engine: &FixtureListening) {

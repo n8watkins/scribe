@@ -440,6 +440,13 @@ impl Host for NativeHost {
         true
     }
 
+    /// It has the card, the red mark with Stop and the switch for it
+    /// (`docs/CALLS.md`). Nothing asks or records before the user turns the
+    /// switch on.
+    fn records_calls(&self) -> bool {
+        true
+    }
+
     /// Real in the installed copy: whether the entry starts this exe and
     /// Windows' Startup apps switch is on. Any other copy answers "no".
     fn launch_at_login(&self) -> Result<bool, String> {

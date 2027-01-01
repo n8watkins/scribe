@@ -231,25 +231,25 @@ fn a_late_click_never_answers_the_next_question() {
     let first = bench.asks_on_the_screen(0);
     let title = "Call in The Discord app. Has everyone agreed to be recorded?";
     assert_eq!(first.question.title, title);
-    listening.answer_asking(first.number, true);
+    listening.answer_asking(first.number, true, |_| {});
     let second = bench.asks_on_the_screen(first.number);
     let title = "Call in The Zoom app. Has everyone agreed to be recorded?";
     assert_eq!(second.question.title, title);
     // A double click, or one that was on its way.
-    listening.answer_asking(first.number, true);
-    listening.answer_asking(first.number, false);
+    listening.answer_asking(first.number, true, |_| {});
+    listening.answer_asking(first.number, false, |_| {});
     a_moment();
     assert_eq!(bench.asks_on_the_screen(0), second);
     assert!(!bench.room.is_open());
 
-    listening.answer_asking(second.number, false);
+    listening.answer_asking(second.number, false, |_| {});
     bench.asks_nothing_on_the_screen();
     // The same question, asked again, is another one.
     bench.shows(Mark::Paused, "Paused: other apps are using");
     listening.click(Main::Resume);
     let third = bench.asks_on_the_screen(second.number);
     assert_eq!(third.question, second.question);
-    listening.answer_asking(second.number, true);
+    listening.answer_asking(second.number, true, |_| {});
     a_moment();
     assert!(!bench.room.is_open());
     // Answered on the Timeline.
@@ -274,17 +274,17 @@ fn stay_paused_puts_the_guest_check_away_and_the_key_brings_it_back() {
     bench.press_the_key();
     a_moment();
     assert_eq!(bench.asks_on_the_screen(0), first);
-    listening.answer_asking(first.number, false);
+    listening.answer_asking(first.number, false, |_| {});
     bench.asks_nothing_on_the_screen();
     let waits = "Needs your answer: paused for a guest";
     assert_eq!(bench.shows(Mark::Answer, waits).main, Main::Answer);
     bench.press_the_key();
     let second = bench.asks_on_the_screen(first.number);
     assert_eq!(second.question, first.question);
-    listening.answer_asking(first.number, true);
+    listening.answer_asking(first.number, true, |_| {});
     a_moment();
     assert!(!bench.room.is_open(), "that one was put away");
-    listening.answer_asking(second.number, true);
+    listening.answer_asking(second.number, true, |_| {});
     bench.asks_nothing_on_the_screen();
     bench.shows(Mark::Listening, "Listening since");
     bench.core().shutdown();
@@ -327,17 +327,17 @@ fn are_you_still_here_goes_with_a_touch_and_can_be_paused_after_it() {
     // long as the pointer is on it, and Scribe looks many times meanwhile.
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(just_over(), Some(asked.number));
-    listening.answer_asking(asked.number, false);
+    listening.answer_asking(asked.number, false, |_| {});
     bench.shows(Mark::Paused, "Paused: you paused it at");
     assert_eq!(just_over(), None);
     // And once more is no way to turn it on.
-    listening.answer_asking(asked.number, false);
+    listening.answer_asking(asked.number, false, |_| {});
     a_moment();
     assert!(!bench.room.is_open());
 
     listening.click(Main::Resume);
     let asked = asks();
-    listening.answer_asking(asked.number, true);
+    listening.answer_asking(asked.number, true, |_| {});
     bench.asks_nothing_on_the_screen();
     bench.shows(Mark::Listening, "Listening since");
     assert_eq!(just_over(), None, "that was an answer");
@@ -355,14 +355,14 @@ fn are_you_still_here_goes_with_a_touch_and_can_be_paused_after_it() {
     touch();
     bench.asks_nothing_on_the_screen();
     listening.toggle();
-    listening.answer_asking(asked.number, false);
+    listening.answer_asking(asked.number, false, |_| {});
     bench.shows(Mark::Paused, "Paused: you paused it at");
     a_moment();
     assert!(!bench.room.is_open());
     listening.click(Main::Resume);
 
     let asked = asks();
-    listening.answer_asking(asked.number, false);
+    listening.answer_asking(asked.number, false, |_| {});
     bench.shows(Mark::Paused, "Paused: you paused it at");
     bench.core().shutdown();
 }

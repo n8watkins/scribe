@@ -9,7 +9,8 @@
 //! owner's approved one.
 //!
 //! Scenes, 1120 x 760 unless said: `page` (set up and listening), `new` (not
-//! set up), `waits` and `unplugged` (the amber lines), `refused` (the error
+//! set up), `waits` and `unplugged` (the amber lines), `calls` (only calls are
+//! asked about), `calls-cannot` (and why they can't be), `refused` (the error
 //! line), `ask-audio`, `ask-keep` and `ask-delete` (what erases something
 //! asks first); the setup's `step-1`, `step-2`, `step-2-agreed`, `step-3` and
 //! `step-4`, the last while it hears someone; what that ends with, `heard`,
@@ -56,11 +57,13 @@ const COMPACT: (u32, u32) = (960, 660);
 const NARROW: (u32, u32) = (820, 540);
 
 /// Each picture: its name and the window's size.
-const SCENES: [(&str, (u32, u32)); 21] = [
+const SCENES: [(&str, (u32, u32)); 23] = [
     ("page", WINDOW),
     ("new", WINDOW),
     ("waits", WINDOW),
     ("unplugged", WINDOW),
+    ("calls", WINDOW),
+    ("calls-cannot", WINDOW),
     ("refused", WINDOW),
     ("ask-audio", WINDOW),
     ("ask-keep", WINDOW),
@@ -291,6 +294,10 @@ fn check_contrast(
         });
         for (scene, texts) in [
             ("unplugged", &["The one you chose"][..]),
+            (
+                "calls-cannot",
+                &["Scribe can't ask about", "Everyone on a call"][..],
+            ),
             ("step-2", &["This records everyone"][..]),
             ("step-3", &["Turn on drive"][..]),
             ("heard", &["Scribe heard: "][..]),
@@ -347,7 +354,7 @@ fn open_scene(
     let main = MainWindow::new(false, Arc::new(ShellState::new()), None);
     let engine = Arc::new(FixtureListening::new(None));
     let scene = match name {
-        "waits" | "unplugged" => name,
+        "waits" | "unplugged" | "calls" | "calls-cannot" => name,
         "page" | "refused" | "ask-audio" | "ask-keep" | "ask-delete" | "compact" | "narrow" => "on",
         _ => "new",
     };

@@ -5,28 +5,33 @@
 //!
 //! Every call may block: the controller makes them off the interface thread.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
 pub use scribe_core::ambient::pages::audio::{Reason as Silence, Time};
 pub use scribe_core::ambient::pages::store::{
-    Conversation, ConversationId, Deletion, DeletionId, Dictation, DictationId, Disclosure, Found,
-    HistoryCopy, Item, Moment, NoteText, Phrase, PhraseId, Reason, SavedAs, Source,
-    State as PhraseState, Stretch, StretchId, StretchKind, Timeline, TitleBy,
+    Call, CallEnd, CallGap, Captures, Conversation, ConversationId, Deletion, DeletionId,
+    Dictation, DictationId, Disclosure, Found, HistoryCopy, Item, Moment, NoteText, Phrase,
+    PhraseId, Reason, SavedAs, Side, Source, State as PhraseState, Stretch, StretchId, StretchKind,
+    Timeline, TitleBy, Uuid,
 };
 pub use scribe_core::ambient::pages::{About, Answer, Away, Day, Open, Problem, Status, Stay};
-pub use scribe_core::ambient::{StartState, shown::CannotStart};
+pub use scribe_core::ambient::{StartState, on_calls::Choice, shown::CannotStart};
 use scribe_core::{
     ambient::{
+        Answered, on_calls,
         pages::{self, Error, Running, Turned, audio::Sound, store},
-        shown::Shown,
     },
     core::Core,
     data_hygiene::{self, effective_data_dir},
     error::CommandError,
 };
 
+use crate::mark_window;
+use crate::on_screen;
+pub use crate::on_screen::{Recording, Shown};
 use crate::pages::your_data::engine::{pick, write_export};
 
 /// A question that waits for an answer.
@@ -41,11 +46,16 @@ pub struct Asked {
 pub struct Now {
     /// Why there is no status, if there is none.
     pub start: StartState,
+    /// There is an engine to read days from. Once calls are recorded, or were,
+    /// it is there without all-day listening too.
+    pub can_read: bool,
     /// `None` while there is no engine: before the setup is complete, or
     /// when it could not start.
     pub status: Option<Status>,
     /// The same as the tray and the mark on the screen show it.
     pub shown: Option<Shown>,
+    /// What listening asks. What is asked about a call that can be recorded is
+    /// in `shown` alone.
     pub question: Option<Asked>,
     /// By how many whole minutes the text is behind the talk.
     pub behind: i64,
@@ -53,11 +63,25 @@ pub struct Now {
     pub key: String,
 }
 
+/// A recorded call of a day, with what the [`Timeline`] doesn't say of its
+/// conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallOnDay {
+    pub call: Call,
+    /// Whose words each phrase has, by its id.
+    pub sides: HashMap<i64, Side>,
+    /// What one side missed. The other may have been heard.
+    pub gaps: Vec<CallGap>,
+}
+
 pub trait TimelineEngine: Send + Sync + 'static {
     fn time(&self) -> DateTime<Utc>;
     fn now(&self) -> Now;
     fn read_day(&self, day: NaiveDate) -> Result<Day, CommandError>;
-    /// The lines with these words, on every day.
+    /// The recorded calls that reach into the day, the oldest first.
+    fn calls(&self, day: NaiveDate) -> Result<Vec<CallOnDay>, CommandError>;
+    /// The lines with these words, on every day. One of a recorded call begins
+    /// with who said it, as in a note.
     fn search(&self, words: &str, limit: usize) -> Result<Vec<Found>, CommandError>;
     fn conversation_items(&self, id: ConversationId) -> Result<Vec<Item>, CommandError>;
 
@@ -70,11 +94,19 @@ pub trait TimelineEngine: Send + Sync + 'static {
     fn guest(&self) -> Result<(), CommandError>;
     /// Answers `asked`, unless something else is asked by now.
     fn answer(&self, asked: &Asked, answer: Answer) -> Result<(), CommandError>;
+    /// Answers the question about a call of this number, likewise.
+    fn answer_call(&self, number: u64, choice: Choice) -> Result<(), CommandError>;
     /// "Don't ask if I'm still here", for how long.
     fn stay(&self, stay: Stay) -> Result<(), CommandError>;
+    /// Ends the recording of the call, not the call.
+    fn stop_recording(&self, recording: &Recording) -> Result<(), CommandError>;
+    /// "Still on the call": its app let go of the microphone.
+    fn still_on_the_call(&self, call: Uuid) -> Result<(), CommandError>;
 
     // What was said.
     fn delete(&self, items: &[Item]) -> Result<Option<Deletion>, CommandError>;
+    /// A recorded call, both sides. One that is still recorded is stopped.
+    fn delete_call(&self, call: Uuid) -> Result<Option<Deletion>, CommandError>;
     /// The last `length`, with the sentence being said just now.
     fn delete_last(&self, length: Duration) -> Result<Option<Deletion>, CommandError>;
     /// Whether it was still in time.
@@ -104,6 +136,13 @@ pub trait TimelineEngine: Send + Sync + 'static {
     fn dictation_clip(&self, dictation: &Dictation) -> Result<Vec<u8>, CommandError>;
 }
 
+/// The code of the error that says that the microphone may still be open.
+pub const STILL_OPEN: &str = "timeline_still_open";
+
+/// "Yes, record this call" opens two devices first. Then the page reads anew
+/// whether it is still asked.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
+
 pub struct CoreTimeline(pub Core);
 
 pub(crate) fn failed(error: Error) -> CommandError {
@@ -124,7 +163,7 @@ pub(crate) fn failed(error: Error) -> CommandError {
             "Listening can't be started right now. Try again.",
         ),
         Error::StillOpen => (
-            "timeline_still_open",
+            STILL_OPEN,
             "Your microphone may still be on. Restart Scribe to be sure it's off.",
         ),
     };
@@ -194,7 +233,8 @@ impl TimelineEngine for CoreTimeline {
         Now {
             start: listening.start_state(),
             status: listening.status(),
-            shown: listening.shown(),
+            can_read: listening.engine().is_some(),
+            shown: on_screen::join(listening.shown().as_ref(), &listening.calls()),
             question: listening.question().map(|question| Asked {
                 about: question.about,
                 since: question.since,
@@ -221,6 +261,25 @@ impl TimelineEngine for CoreTimeline {
         }
     }
 
+    fn calls(&self, day: NaiveDate) -> Result<Vec<CallOnDay>, CommandError> {
+        let Some(engine) = self.0.listening().engine() else {
+            return Ok(Vec::new());
+        };
+        let mut calls = Vec::new();
+        for call in engine.calls(day).map_err(failed)? {
+            // `None`: it was deleted a moment ago.
+            if let Some(whole) = engine.whole_call(call.uuid).map_err(failed)? {
+                let phrases = whole.phrases.into_iter();
+                calls.push(CallOnDay {
+                    call: whole.call,
+                    sides: phrases.map(|line| (line.phrase.id.0, line.side)).collect(),
+                    gaps: whole.gaps,
+                });
+            }
+        }
+        Ok(calls)
+    }
+
     fn search(&self, words: &str, limit: usize) -> Result<Vec<Found>, CommandError> {
         let listening = self.0.listening();
         let Some(engine) = listening.engine() else {
@@ -236,7 +295,15 @@ impl TimelineEngine for CoreTimeline {
             private: true,
             limit,
         };
-        engine.search(&search).map_err(failed)
+        let mut found = engine.search(&search).map_err(failed)?;
+        for line in &mut found {
+            if let Item::Phrase(phrase) = line.item
+                && let Some((_, side)) = engine.side_of(phrase).map_err(failed)?
+            {
+                line.text = format!("{}: {}", side.label(), line.text);
+            }
+        }
+        Ok(found)
     }
 
     fn conversation_items(&self, id: ConversationId) -> Result<Vec<Item>, CommandError> {
@@ -286,14 +353,50 @@ impl TimelineEngine for CoreTimeline {
         }
     }
 
+    fn answer_call(&self, number: u64, choice: Choice) -> Result<(), CommandError> {
+        let (done, answered) = std::sync::mpsc::channel();
+        self.0
+            .listening()
+            .answer_call(number, choice, move |became| {
+                let _ = done.send(became);
+            });
+        match answered.recv_timeout(ANSWERS_WITHIN) {
+            Ok(Answered::Taken | Answered::TooLate) => Ok(()),
+            Ok(Answered::Failed) | Err(_) => Err(CommandError::new(
+                "timeline_not_answered",
+                on_calls::NOT_ANSWERED,
+            )),
+        }
+    }
+
     fn stay(&self, stay: Stay) -> Result<(), CommandError> {
         let engine = self.engine()?;
         self.0.listening().is_answered();
         engine.stay(Some(stay)).map_err(failed)
     }
 
+    /// As the mark's own Stop, which says so when the microphone may still be
+    /// open.
+    fn stop_recording(&self, recording: &Recording) -> Result<(), CommandError> {
+        let (core, call, app) = (self.0.clone(), recording.id, recording.app.clone());
+        // Fails only once the event loop is gone, and the engine with it.
+        let _ = slint::invoke_from_event_loop(move || {
+            mark_window::stop_recording(&core, call, app);
+        });
+        Ok(())
+    }
+
+    fn still_on_the_call(&self, call: Uuid) -> Result<(), CommandError> {
+        self.0.listening().still_on_the_call(call);
+        Ok(())
+    }
+
     fn delete(&self, items: &[Item]) -> Result<Option<Deletion>, CommandError> {
         self.engine()?.delete(items).map_err(failed)
+    }
+
+    fn delete_call(&self, call: Uuid) -> Result<Option<Deletion>, CommandError> {
+        self.engine()?.delete_call(call).map_err(failed)
     }
 
     fn delete_last(&self, length: Duration) -> Result<Option<Deletion>, CommandError> {
