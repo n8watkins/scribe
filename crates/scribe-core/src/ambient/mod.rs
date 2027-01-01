@@ -20,8 +20,7 @@
 //! - "ambient-windows" is told of the lock, sleep and so on, and "ambient-pc"
 //!   does what follows from it ([`pc`]).
 //! - "ambient-calls" is told which other apps have the microphone ([`calls`]).
-//! - "ambient-guest" lives for one press of "Someone's here", and
-//!   "ambient-stop" for one Stop of a recorded call.
+//! - "ambient-guest" lives for one press of "Someone's here".
 //! - "ambient-room-test" lives for one go at the room test of the setup, the
 //!   one thing that works without an engine ([`room_test`]).
 //! - "ambient-shown" tells the shell what to show ([`watch`]).
@@ -31,7 +30,6 @@ pub(crate) mod calls;
 pub mod copies;
 pub mod pages;
 pub(crate) mod pc;
-mod recorded;
 pub(crate) mod reports;
 mod room_test;
 pub mod shown;
@@ -54,7 +52,7 @@ use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use scribe_ambient::{
     audio::{RealDisk, Rules, SystemClock},
     on_a_thread,
-    store::{Keep, Uuid},
+    store::Keep,
     About, Answer, Away, Dictated, Engine, Parts, Question, QuestionId, Running, Status, Stay,
     Turned,
 };
@@ -65,7 +63,7 @@ use self::{
     app::Scribe,
     pc::{Following, Pc},
     reports::Report,
-    shown::{CannotStart, Main, Pick, Shown},
+    shown::{CannotStart, Main, Shown},
     watch::{Eyes, Look},
 };
 use crate::{
@@ -298,12 +296,6 @@ impl Listening {
                     // The mouse on its way here was an answer already.
                     _ => Ok(()),
                 },
-                // A shell names the call it means, and hears whether the
-                // microphone is closed ([`Listening::stop_recording`]).
-                Main::StopRecording => match engine.recording() {
-                    Some(call) => engine.stop_recording(call.id).map(drop),
-                    None => Ok(()),
-                },
             };
             if let Err(error) = done {
                 log::error!("All-day listening can't {main:?}: {error}");
@@ -348,26 +340,19 @@ impl Listening {
         });
     }
 
-    /// A click on one of the buttons of a question that was shown
+    /// A click on one of the two buttons of a question that was shown
     /// ([`shown::Asking`]). One that comes too late, or meets another question
-    /// by now, answers nothing. Returns at once, and tells `done` what became
-    /// of it on another thread, unless Scribe closes first.
-    pub fn answer_asking(
-        &self,
-        number: u64,
-        pick: Pick,
-        done: impl FnOnce(Answered) + Send + 'static,
-    ) {
+    /// by now, answers nothing. Returns at once.
+    pub fn answer_asking(&self, number: u64, yes: bool) {
         let Some(look) = self.look() else {
-            return done(Answered::TooLate);
+            return;
         };
         self.order(move |engine| {
             let Some(asked) = look.asked(number) else {
-                log::info!("A click on a question of all-day listening came too late");
-                return done(Answered::TooLate);
+                return log::info!("A click on a question of all-day listening came too late");
             };
             look.answered();
-            let answered = match shown::answer(&asked.about, pick) {
+            let answered = match shown::answer(&asked.about, yes) {
                 Some(answer) => engine.answer(asked.id, answer),
                 // "Pause now". The mouse on its way there may have been an
                 // answer already, and still it has to pause, however long
@@ -381,63 +366,11 @@ impl Listening {
                 }
                 None => Ok(false),
             };
-            done(match answered {
-                Ok(true) => {
-                    log::info!("A question of all-day listening was answered");
-                    Answered::Taken
-                }
-                Ok(false) => {
-                    log::info!("An answer to all-day listening came too late");
-                    Answered::TooLate
-                }
-                Err(error) => {
-                    log::error!("An answer to all-day listening failed: {error}");
-                    Answered::Failed
-                }
-            });
-        });
-    }
-
-    /// "Stop" of the call that is being recorded
-    /// ([`shown::Recording::id`]). The call itself goes on. Returns at once.
-    /// On another thread, `done` is told whether both sides are closed now.
-    /// If not, **the microphone may still be open**, and the user has to hear
-    /// that.
-    ///
-    /// Not behind an order, which may be at work for ten seconds.
-    pub fn stop_recording(&self, call: Uuid, done: impl FnOnce(bool) + Send + 'static) {
-        let (Some(engine), look) = (self.engine(), self.look()) else {
-            // There is nothing that could be open.
-            return done(true);
-        };
-        let stop = move || {
-            let stopped = engine.stop_recording(call);
-            drop(engine);
-            match &stopped {
-                Ok(true) => log::info!("The recording of a call was stopped"),
-                Ok(false) => log::info!("A call to stop was not recorded any more"),
-                Err(error) => log::error!("The recording of a call can't be stopped: {error}"),
+            match answered {
+                Ok(true) => log::info!("A question of all-day listening was answered"),
+                Ok(false) => log::info!("An answer to all-day listening came too late"),
+                Err(error) => log::error!("An answer to all-day listening failed: {error}"),
             }
-            if let Some(look) = look {
-                look.again();
-            }
-            done(stopped.is_ok());
-        };
-        let started = thread::Builder::new()
-            .name("ambient-stop".into())
-            .spawn(stop);
-        if let Err(error) = started {
-            log::error!("Stopping a recording has no thread of its own: {error}");
-            self.click(Main::StopRecording);
-        }
-    }
-
-    /// "Still on the call", though its app let go of the microphone. Returns
-    /// at once; one that comes too late changes nothing.
-    pub fn still_on_the_call(&self, call: Uuid) {
-        self.order(move |engine| {
-            let goes_on = engine.still_on_the_call(call);
-            log::info!("Still on the call, in time: {goes_on}");
         });
     }
 
@@ -607,17 +540,6 @@ impl Listening {
     }
 }
 
-/// What became of an answer ([`Listening::answer_asking`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Answered {
-    Taken,
-    /// It was not asked any more, or was no answer to it. Nothing changed.
-    TooLate,
-    /// It could not be taken. It is still asked, and nothing is heard or
-    /// recorded that was not before.
-    Failed,
-}
-
 /// How far all-day listening got with its start.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StartState {
@@ -697,7 +619,7 @@ fn open(core: &Core, devices: Devices, settings: &AppSettings) -> Open {
     let place = Arc::new(Mutex::new(None));
     let cannot_start = Arc::default();
     let set_up = Arc::new(AtomicBool::new(true));
-    let (look, eyes) = watch::look(asks_when_away, devices.records_calls);
+    let (look, eyes) = watch::look(asks_when_away);
     let work = Work {
         host: core.host().clone(),
         backend: core.backend().clone(),
@@ -855,7 +777,6 @@ impl Work {
             look: self.look.clone(),
             pc: Arc::clone(&self.devices.pc),
             keep: Arc::clone(&self.keep),
-            records_calls: self.devices.records_calls,
         });
         let drive = self.folder.clone();
         let parts = Parts {

@@ -20,7 +20,6 @@ use scribe_ambient::{audio::Time, MicrophoneUser, Running};
 
 use super::{lock, watch::Look};
 
-pub(crate) mod browsers;
 #[cfg(any(windows, test))]
 pub(crate) mod process;
 
@@ -140,6 +139,7 @@ impl Entry {
     }
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) fn is_packaged(app: &str) -> bool {
     !app.contains('#')
 }

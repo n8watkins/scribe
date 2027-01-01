@@ -20,11 +20,10 @@ use std::{
 use chrono::{DateTime, Local, Utc};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use scribe_ambient::{
-    audio::Time, store::Reason, About, MicrophoneUser, Question, RecordedCall, Running, Status,
+    audio::Time, store::Reason, About, MicrophoneUser, Question, Running, Status,
 };
 
 use super::{
-    calls::browsers::is_browser,
     lock,
     shown::{self, hears, shown, Shown},
 };
@@ -32,28 +31,24 @@ use crate::{events::CoreEvent, host::Host};
 
 /// What is known beside the engine, and what was seen last.
 struct Known {
-    /// The other apps that have the microphone open.
-    apps: Mutex<Vec<shown::User>>,
+    /// The names of the other apps that have the microphone open.
+    apps: Mutex<Vec<String>>,
     asks_when_away: AtomicBool,
-    /// Scribe can record calls (`App::records_calls`).
-    records_calls: bool,
     /// The number of the last question the user answered in Scribe.
     answered: AtomicU64,
     told: Mutex<Told>,
 }
 
 impl Known {
-    /// `None` when it is not set up any more, or closed. None of the
-    /// questions to the engine waits for anything it is doing.
+    /// `None` when it is not set up any more, or closed. Neither question to
+    /// the engine waits for anything it is doing.
     fn see(&self, engine: Option<&Running>, set_up: &AtomicBool) -> Option<Seen> {
         let engine = engine.filter(|_| set_up.load(Ordering::SeqCst))?;
         Some(Seen {
             status: engine.status(),
             asked: engine.question(),
-            recording: engine.recording(),
             apps: lock(&self.apps).clone(),
             asks_when_away: self.asks_when_away.load(Ordering::SeqCst),
-            records_calls: self.records_calls,
             answered: self.answered.load(Ordering::SeqCst),
         })
     }
@@ -76,12 +71,7 @@ impl Look {
     /// These apps have the microphone now. Which they are goes to the user's
     /// screen and into no log.
     pub fn microphone_users(&self, users: &[MicrophoneUser]) {
-        let user = |user: &MicrophoneUser| shown::User {
-            name: user.name.clone(),
-            is_browser: is_browser(&user.app),
-            is_known: !user.app.is_empty(),
-        };
-        *lock(&self.known.apps) = users.iter().map(user).collect();
+        *lock(&self.known.apps) = users.iter().map(|user| user.name.clone()).collect();
         self.again();
     }
 
@@ -138,12 +128,11 @@ pub(super) struct Eyes {
     known: Arc<Known>,
 }
 
-pub(super) fn look(asks_when_away: bool, records_calls: bool) -> (Look, Eyes) {
+pub(super) fn look(asks_when_away: bool) -> (Look, Eyes) {
     let (again, todo) = bounded(1);
     let known = Arc::new(Known {
         apps: Mutex::default(),
         asks_when_away: AtomicBool::new(asks_when_away),
-        records_calls,
         answered: AtomicU64::default(),
         told: Mutex::default(),
     });
@@ -200,10 +189,8 @@ fn clock(at: Time) -> String {
 struct Seen {
     status: Status,
     asked: Option<Question>,
-    recording: Option<RecordedCall>,
-    apps: Vec<shown::User>,
+    apps: Vec<String>,
     asks_when_away: bool,
-    records_calls: bool,
     /// As [`Known::answered`]; zero is no question's number.
     answered: u64,
 }
@@ -295,8 +282,6 @@ impl Told {
                 apps: &seen.apps,
                 since: self.hears_since.or(self.since),
                 asks_when_away: seen.asks_when_away,
-                records_calls: seen.records_calls,
-                recording: seen.recording.as_ref(),
             };
             shown(&known, clock)
         });
@@ -317,10 +302,8 @@ mod tests {
         Some(Seen {
             status,
             asked: None,
-            recording: None,
             apps: Vec::new(),
             asks_when_away: false,
-            records_calls: false,
             answered: 0,
         })
     }
@@ -355,12 +338,7 @@ mod tests {
         let mut told = Told::default();
         told.next(seen(Status::Listening), at(1));
         let with = |status, apps: &[&str]| {
-            let user = |app: &&str| shown::User {
-                name: app.to_string(),
-                is_browser: false,
-                is_known: true,
-            };
-            let apps = apps.iter().map(user).collect();
+            let apps = apps.iter().map(|app| app.to_string()).collect();
             Some(Seen {
                 apps,
                 ..seen(status).unwrap()
@@ -412,7 +390,7 @@ mod tests {
         let asked = |number| Shown {
             question: Some(shown::Asking {
                 number,
-                question: shown::question(&still_there, at(1), shown::Call::default(), clock),
+                question: shown::question(&still_there, at(1), clock),
             }),
             ..Shown::default()
         };

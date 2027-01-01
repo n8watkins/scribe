@@ -65,13 +65,7 @@ pub(crate) struct Devices {
     pub pc: Arc<dyn Pc>,
     /// Who else has a microphone of this PC open.
     pub microphones: Arc<dyn Microphones>,
-    /// Whether calls can be recorded ([`RECORDS_CALLS`]).
-    pub records_calls: bool,
 }
-
-/// Whether Scribe can record both sides of a call (docs/CALLS.md). As long
-/// as this says no, nothing of it is offered or shown anywhere.
-const RECORDS_CALLS: bool = false;
 
 impl Devices {
     /// The microphone the settings name, the voice detector Scribe ships, and
@@ -108,7 +102,6 @@ impl Devices {
             microphones: Arc::new(TheseMicrophones::default()),
             #[cfg(not(windows))]
             microphones: Arc::new(TheseMicrophones),
-            records_calls: RECORDS_CALLS,
         }
     }
 }
@@ -163,7 +156,6 @@ pub(super) struct Scribe {
     /// As the settings say. It is asked for with the database held, so it is
     /// not read from there.
     pub keep: Arc<Mutex<Keep>>,
-    pub records_calls: bool,
 }
 
 impl App for Scribe {
@@ -255,10 +247,8 @@ impl App for Scribe {
         }
     }
 
-    fn records_calls(&self) -> bool {
-        self.records_calls
-    }
-
+    /// Ready for recorded calls, and not asked before `records_calls` says
+    /// yes (docs/CALLS.md).
     fn call_app(&self, app: &str) -> CallApp {
         self.pc.call_app(app)
     }

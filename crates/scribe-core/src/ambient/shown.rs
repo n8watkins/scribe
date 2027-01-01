@@ -9,13 +9,8 @@
 
 use std::time::Duration;
 
-use scribe_ambient::{
-    audio::Reason, audio::Time, About, Answer, Away, Problem, RecordedCall, Status,
-};
+use scribe_ambient::{audio::Reason, audio::Time, About, Answer, Away, Problem, Status};
 use serde::Serialize;
-
-use super::recorded::{self, Beside};
-pub use super::recorded::{not_stopped, Concern, Recording, Warning};
 
 /// Listening goes on for this long while it asks whether anybody is still
 /// there ([`About::StillThere`]).
@@ -41,8 +36,6 @@ pub enum Mark {
     Answer,
     /// An exclamation mark: it should listen and can't.
     Problem,
-    /// A red dot: a call is being recorded ([`Shown::recording`]).
-    Recording,
 }
 
 /// What a click on the mark and the first item of the tray menu do.
@@ -58,9 +51,6 @@ pub enum Main {
     /// Scribe asks whether anybody is still there: yes. The microphone is open
     /// meanwhile, so a click must not turn it off.
     KeepListening,
-    /// Ends the recording of the call, not the call
-    /// ([`super::Listening::stop_recording`]).
-    StopRecording,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -83,9 +73,6 @@ pub struct Shown {
     /// again once the user answered in Scribe or anything else changed. The
     /// hand that touched the mouse may be on its way to a button.
     pub just_over: Option<u64>,
-    /// The call that is being recorded. That comes before everything else
-    /// there is to show, whatever the settings say.
-    pub recording: Option<Recording>,
 }
 
 /// Why there is no engine although all-day listening is set up
@@ -139,159 +126,33 @@ pub struct Asking {
     pub question: Question,
 }
 
-/// A question in words, and its answers.
+/// A question in words, and its two answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
     pub title: String,
-    /// "" when the answers say it all.
     pub words: String,
-    /// In the order they stand. Either all of them say what they do or none.
-    pub answers: Vec<Choice>,
-    /// What to do before one of them, or "".
-    pub tip: &'static str,
-    /// What to say when the answer could not be taken and it is still asked.
-    pub failed: &'static str,
-}
-
-/// One answer of a question.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Choice {
-    pub pick: Pick,
-    pub text: &'static str,
-    /// What it does: "You and Discord, no other app". Or "".
-    pub does: String,
-    /// What it also does, for which the user has to look twice, or "".
-    pub also: &'static str,
-}
-
-/// Which answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Pick {
-    No,
-    Yes,
-    /// Both sides of the call are recorded from that moment.
-    Record,
-}
-
-impl Choice {
-    fn new(pick: Pick, text: &'static str, does: impl Into<String>) -> Self {
-        Self {
-            pick,
-            text,
-            does: does.into(),
-            also: "",
-        }
-    }
-}
-
-/// What the question about a call depends on, beside the call.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Call<'a> {
-    /// It can be recorded, and no other is.
-    pub can_be_recorded: bool,
-    /// Its app is a browser.
-    pub in_a_browser: bool,
-    /// Listening is on, so there is something to go on with.
-    pub listens: bool,
-    /// The app of the call that is being recorded, which waits for the answer.
-    pub recorded: Option<&'a str>,
-}
-
-/// The question about a call in `app`.
-fn about_a_call(app: &str, call: Call<'_>) -> Question {
-    let title = format!("Call in {app}. Has everyone agreed to be recorded?");
-    let failed = "That didn't work, so nothing is recorded. Try again.";
-    let pause = |does: String| Choice::new(Pick::No, "Pause for this call", does);
-    if let Some(recorded) = call.recorded {
-        return Question {
-            title,
-            words: format!("The recording of {recorded} waits until you answer."),
-            answers: vec![
-                Choice::new(
-                    Pick::Yes,
-                    "Yes, keep recording",
-                    format!("You and {recorded}, as before"),
-                ),
-                pause(format!("Nothing is saved until {app} stops")),
-            ],
-            tip: "",
-            failed,
-        };
-    }
-    if !call.can_be_recorded {
-        return Question {
-            title,
-            words: "Scribe doesn't listen until you answer.".into(),
-            answers: vec![
-                pause(String::new()),
-                Choice::new(Pick::Yes, "Yes, keep listening", ""),
-            ],
-            tip: "",
-            failed,
-        };
-    }
-    let record = Choice {
-        also: match call.in_a_browser {
-            true => "Also other tabs that play sound",
-            false => "",
-        },
-        ..Choice::new(
-            Pick::Record,
-            "Yes, record this call",
-            match call.in_a_browser {
-                true => format!("You and {app}'s sound"),
-                false => format!("You and {app}, no other app"),
-            },
-        )
-    };
-    let nothing = "Nothing is saved".to_string();
-    Question {
-        title,
-        words: String::new(),
-        answers: match call.listens {
-            true => vec![
-                record,
-                Choice::new(
-                    Pick::Yes,
-                    "Yes, keep listening",
-                    "Only what your microphone hears",
-                ),
-                pause(nothing),
-            ],
-            false => vec![record, Choice::new(Pick::No, "Not this call", nothing)],
-        },
-        tip: "Wear a headset to keep the sides apart.",
-        failed,
-    }
+    pub no: &'static str,
+    pub yes: &'static str,
 }
 
 /// `about` as Scribe asks it since `since`. `clock` as for [`shown`].
-pub fn question(
-    about: &About,
-    since: Time,
-    call: Call<'_>,
-    clock: impl Fn(Time) -> String,
-) -> Question {
-    let two = |no, yes| {
-        vec![
-            Choice::new(Pick::No, no, ""),
-            Choice::new(Pick::Yes, yes, ""),
-        ]
-    };
+pub fn question(about: &About, since: Time, clock: impl Fn(Time) -> String) -> Question {
     match about {
         About::Guest => Question {
             title: "Is everyone all right with recording?".into(),
             words: "\"This computer can record what we say and turn it into text. \
                     Is that all right with you?\""
                 .into(),
-            answers: two("Stay paused", "Everyone said yes"),
-            tip: "",
-            failed: "That didn't work, so nothing is recorded. Try again.",
+            no: "Stay paused",
+            yes: "Everyone said yes",
         },
-        About::Call { app } => about_a_call(app, call),
+        About::Call { app } => Question {
+            title: format!("Call in {app}. Has everyone agreed to be recorded?"),
+            words: "Scribe doesn't listen until you answer.".into(),
+            no: "Pause for this call",
+            yes: "Yes, keep listening",
+        },
         About::StillThere { by_voice } => Question {
             title: "Are you still here?".into(),
             words: format!(
@@ -303,25 +164,22 @@ pub fn question(
                 },
                 clock(Time(since.0 + ANSWER_WITHIN.as_micros() as i64))
             ),
-            answers: two("Pause now", "Keep listening"),
-            tip: "",
-            failed: "That didn't work. Try again.",
+            no: "Pause now",
+            yes: "Keep listening",
         },
     }
 }
 
-/// What the button for `pick` answers. `None` for "Pause now": that pauses,
-/// and the click alone has said that somebody is there. Only a call has
-/// something to record, and no other question offers it.
-pub fn answer(about: &About, pick: Pick) -> Option<Answer> {
-    match (about, pick) {
-        (About::Guest, Pick::Yes) => Some(Answer::EveryoneSaidYes),
-        (About::Guest, Pick::No | Pick::Record) => Some(Answer::StayPaused),
-        (About::Call { .. }, Pick::Record) => Some(Answer::RecordThisCall),
-        (About::Call { .. }, Pick::Yes) => Some(Answer::KeepListening),
-        (About::Call { .. }, Pick::No) => Some(Answer::PauseForThisCall),
-        (About::StillThere { .. }, Pick::Yes) => Some(Answer::StillHere),
-        (About::StillThere { .. }, Pick::No | Pick::Record) => None,
+/// What the button for `yes` answers. `None` for "Pause now": that pauses, and
+/// the click alone has said that somebody is there.
+pub fn answer(about: &About, yes: bool) -> Option<Answer> {
+    match (about, yes) {
+        (About::Guest, true) => Some(Answer::EveryoneSaidYes),
+        (About::Guest, false) => Some(Answer::StayPaused),
+        (About::Call { .. }, true) => Some(Answer::KeepListening),
+        (About::Call { .. }, false) => Some(Answer::PauseForThisCall),
+        (About::StillThere { .. }, true) => Some(Answer::StillHere),
+        (About::StillThere { .. }, false) => None,
     }
 }
 
@@ -353,89 +211,15 @@ pub struct Known<'a> {
     pub asked: Option<Asked<'a>>,
     /// As [`Shown::just_over`], if that is what the status allows.
     pub just_over: Option<u64>,
-    /// The other apps that have the microphone open.
-    pub apps: &'a [User],
+    /// The other apps that have the microphone open, as the user calls them.
+    pub apps: &'a [String],
     /// Since when it is like this, if that is known.
     pub since: Option<Time>,
     pub asks_when_away: bool,
-    /// Calls can be recorded.
-    pub records_calls: bool,
-    pub recording: Option<&'a RecordedCall>,
-}
-
-/// An app that has the microphone open.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct User {
-    /// As the user calls it.
-    pub name: String,
-    pub is_browser: bool,
-    /// Which app it is. Nobody can record a call in one that isn't known.
-    pub is_known: bool,
-}
-
-/// Whether the app of this name is a browser. There may be two apps of one
-/// name, and then the warning is better said once too often.
-fn is_browser(apps: &[User], name: &str) -> bool {
-    apps.iter().any(|app| app.name == name && app.is_browser)
-}
-
-/// What there is to show while `call` is being recorded. It comes before the
-/// status, which only says that the room is closed meanwhile.
-fn recorded(known: &Known<'_>, call: &RecordedCall, clock: &dyn Fn(Time) -> String) -> Shown {
-    let asked = known.asked.filter(|asked| asked.is_asked_in(known.status));
-    let others: Vec<String> = known
-        .apps
-        .iter()
-        .filter(|app| app.name != call.app)
-        .map(|app| app.name.clone())
-        .collect();
-    let beside = Beside {
-        browser: is_browser(known.apps, &call.app),
-        others: &others,
-        asks: asked.is_some(),
-    };
-    Shown {
-        mark: Mark::Recording,
-        text: match recorded::waits(call) {
-            true => format!("The recording of {} waits", call.app),
-            false => format!("Recording {} since {}", call.app, clock(call.since)),
-        },
-        main: Main::StopRecording,
-        hears: false,
-        asks_when_away: known.asks_when_away,
-        question: asked.map(|asked| asking(known, asked, clock)),
-        just_over: None,
-        recording: Some(recorded::recording(call, beside, clock)),
-    }
-}
-
-fn asking(known: &Known<'_>, asked: Asked<'_>, clock: &dyn Fn(Time) -> String) -> Asking {
-    let recorded = known.recording.map(|call| call.app.as_str());
-    let call = match asked.about {
-        About::Call { app } => Call {
-            can_be_recorded: known.records_calls
-                && recorded.is_none()
-                && known
-                    .apps
-                    .iter()
-                    .any(|one| one.name == *app && one.is_known),
-            in_a_browser: is_browser(known.apps, app),
-            listens: true,
-            recorded,
-        },
-        _ => Call::default(),
-    };
-    Asking {
-        number: asked.number,
-        question: question(asked.about, asked.since, call, clock),
-    }
 }
 
 /// `clock` writes a time as the user reads it: "2:50 PM".
 pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
-    if let Some(call) = known.recording {
-        return recorded(known, call, &clock);
-    }
     let at = |before: &str| match known.since {
         Some(since) => format!(" {before} {}", clock(since)),
         None => String::new(),
@@ -479,7 +263,7 @@ pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
         (_, Status::Away(Away::Call)) => (
             Mark::Paused,
             match known.apps {
-                [app] => format!("Paused: {} is using the microphone", app.name),
+                [app] => format!("Paused: {app} is using the microphone"),
                 [] => "Paused: another app is using the microphone".into(),
                 _ => "Paused: other apps are using the microphone".into(),
             },
@@ -512,11 +296,13 @@ pub fn shown(known: &Known<'_>, clock: impl Fn(Time) -> String) -> Shown {
         main,
         hears: hears(known.status),
         asks_when_away: known.asks_when_away,
-        question: asked.map(|asked| asking(known, asked, &clock)),
+        question: asked.map(|asked| Asking {
+            number: asked.number,
+            question: question(asked.about, asked.since, clock),
+        }),
         just_over: known
             .just_over
             .filter(|_| asked.is_none() && known.status == Status::Listening),
-        recording: None,
     }
 }
 
@@ -547,17 +333,8 @@ mod tests {
     const NINE: Time = Time(9);
     const TEN: Time = Time(10);
 
-    fn users(apps: &[&str]) -> Vec<User> {
-        let user = |app: &&str| User {
-            name: app.to_string(),
-            is_browser: *app == "Firefox",
-            is_known: *app != "another app",
-        };
-        apps.iter().map(user).collect()
-    }
-
     fn look(status: Status, asked: Option<About>, apps: &[&str]) -> Shown {
-        let apps = users(apps);
+        let apps: Vec<String> = apps.iter().map(|app| app.to_string()).collect();
         let known = Known {
             status,
             asked: asked.as_ref().map(|about| Asked {
@@ -569,8 +346,6 @@ mod tests {
             apps: &apps,
             since: Some(NINE),
             asks_when_away: false,
-            records_calls: false,
-            recording: None,
         };
         shown(&known, |time| format!("{}:00 AM", time.0))
     }
@@ -671,234 +446,11 @@ mod tests {
         ];
         let minute = |time: Time| format!("minute {}", time.0 / 60_000_000);
         for (about, title, words, no, yes) in table {
-            let asked = question(&about, Time(5 * 60_000_000), Call::default(), minute);
+            let asked = question(&about, Time(5 * 60_000_000), minute);
             assert_eq!((asked.title.as_str(), asked.words.as_str()), (title, words));
-            let [first, second] = &asked.answers[..] else {
-                panic!("two answers, not {:?}", asked.answers);
-            };
-            assert_eq!((first.pick, second.pick), (Pick::No, Pick::Yes));
-            assert!(first.does.is_empty() && second.does.is_empty() && asked.tip.is_empty());
-            assert_eq!((first.text, answer(&about, first.pick)), no);
-            assert_eq!((second.text, answer(&about, second.pick)), yes);
+            assert_eq!((asked.no, answer(&about, false)), no);
+            assert_eq!((asked.yes, answer(&about, true)), yes);
         }
-    }
-
-    fn call(app: &str) -> About {
-        About::Call { app: app.into() }
-    }
-
-    /// Who asks and who has the microphone, with calls that can be recorded.
-    fn recording_look(
-        recording: Option<&RecordedCall>,
-        asked: Option<&About>,
-        apps: &[&str],
-    ) -> Shown {
-        let known = Known {
-            status: Status::Away(Away::Call),
-            asked: asked.map(|about| Asked {
-                number: 7,
-                about,
-                since: NINE,
-            }),
-            just_over: None,
-            apps: &users(apps),
-            since: Some(NINE),
-            asks_when_away: true,
-            records_calls: true,
-            recording,
-        };
-        shown(&known, |time| format!("{}:00 AM", time.0))
-    }
-
-    fn answers(question: &Question) -> Vec<(Pick, &str, &str, &str)> {
-        let answers = question.answers.iter();
-        answers
-            .map(|one| (one.pick, one.text, one.does.as_str(), one.also))
-            .collect()
-    }
-
-    const TIP: &str = "Wear a headset to keep the sides apart.";
-
-    #[test]
-    fn a_call_that_can_be_recorded_offers_it_and_says_what_each_answer_saves() {
-        let about = call("Discord");
-        let asked = recording_look(None, Some(&about), &["Discord"]);
-        assert_eq!(asked.mark, Mark::Answer);
-        let question = asked.question.unwrap().question;
-        assert_eq!(
-            (
-                question.title.as_str(),
-                question.words.as_str(),
-                question.tip
-            ),
-            (
-                "Call in Discord. Has everyone agreed to be recorded?",
-                "",
-                TIP
-            )
-        );
-        assert_eq!(
-            answers(&question),
-            [
-                (
-                    Pick::Record,
-                    "Yes, record this call",
-                    "You and Discord, no other app",
-                    ""
-                ),
-                (
-                    Pick::Yes,
-                    "Yes, keep listening",
-                    "Only what your microphone hears",
-                    ""
-                ),
-                (Pick::No, "Pause for this call", "Nothing is saved", ""),
-            ]
-        );
-        let given = question.answers.iter().map(|one| answer(&about, one.pick));
-        assert_eq!(
-            given.collect::<Vec<_>>(),
-            [
-                Some(Answer::RecordThisCall),
-                Some(Answer::KeepListening),
-                Some(Answer::PauseForThisCall)
-            ]
-        );
-    }
-
-    #[test]
-    fn a_browser_is_recorded_with_its_other_tabs_and_that_is_said() {
-        let asked = recording_look(None, Some(&call("Firefox")), &["Discord", "Firefox"]);
-        let question = asked.question.unwrap().question;
-        assert_eq!(
-            answers(&question)[0],
-            (
-                Pick::Record,
-                "Yes, record this call",
-                "You and Firefox's sound",
-                "Also other tabs that play sound"
-            )
-        );
-        // Not for the app beside it.
-        let asked = recording_look(None, Some(&call("Discord")), &["Discord", "Firefox"]);
-        assert_eq!(answers(&asked.question.unwrap().question)[0].3, "");
-    }
-
-    #[test]
-    fn with_listening_off_there_is_only_the_call_to_say_yes_to() {
-        let off = Call {
-            can_be_recorded: true,
-            ..Call::default()
-        };
-        let question = question(&call("Discord"), NINE, off, |_| unreachable!());
-        assert_eq!(
-            answers(&question),
-            [
-                (
-                    Pick::Record,
-                    "Yes, record this call",
-                    "You and Discord, no other app",
-                    ""
-                ),
-                (Pick::No, "Not this call", "Nothing is saved", ""),
-            ]
-        );
-        assert_eq!(question.tip, TIP);
-    }
-
-    /// Nobody could say whose sound to record.
-    #[test]
-    fn an_app_nobody_knows_is_not_offered_to_be_recorded() {
-        let asked = recording_look(None, Some(&call("another app")), &["another app"]);
-        let question = asked.question.unwrap().question;
-        let picks: Vec<_> = question.answers.iter().map(|one| one.pick).collect();
-        assert_eq!(picks, [Pick::No, Pick::Yes]);
-    }
-
-    fn recorded_call() -> RecordedCall {
-        use scribe_ambient::{audio::call_sound::Captures, store::Uuid, Heard};
-        RecordedCall {
-            id: Uuid::nil(),
-            app: "Discord".into(),
-            since: NINE,
-            captures: Some(Captures::App),
-            me: Heard::Yes,
-            them: Heard::Yes,
-            them_is_silent: false,
-            let_go: None,
-            not_saved: false,
-        }
-    }
-
-    #[test]
-    fn a_recorded_call_comes_before_what_the_room_does() {
-        let call = recorded_call();
-        let shown = recording_look(Some(&call), None, &["Discord"]);
-        assert_eq!(
-            (shown.mark, shown.text.as_str(), shown.main, shown.hears),
-            (
-                Mark::Recording,
-                "Recording Discord since 9:00 AM",
-                Main::StopRecording,
-                false
-            )
-        );
-        let recording = shown.recording.unwrap();
-        assert_eq!((recording.id, recording.since), (call.id, 9));
-        assert_eq!((shown.question, recording.warnings), (None, Vec::new()));
-    }
-
-    /// Only one call is recorded at a time, and what both sides say to the
-    /// other app is nobody's yes.
-    #[test]
-    fn another_app_during_a_recording_is_asked_about_and_never_offers_to_record() {
-        use scribe_ambient::Heard;
-        let waits = Heard::No {
-            reason: Reason::Away,
-            since: TEN,
-        };
-        let call = RecordedCall {
-            me: waits,
-            them: waits,
-            ..recorded_call()
-        };
-        let zoom = About::Call { app: "Zoom".into() };
-        let shown = recording_look(Some(&call), Some(&zoom), &["Discord", "Zoom"]);
-        assert_eq!(shown.mark, Mark::Recording);
-        assert_eq!(shown.main, Main::StopRecording);
-        assert_eq!(shown.text, "The recording of Discord waits");
-        assert!(!shown.recording.as_ref().unwrap().hears);
-        assert_eq!(shown.recording.unwrap().warnings, []);
-        let question = shown.question.unwrap().question;
-        assert_eq!(
-            question.words,
-            "The recording of Discord waits until you answer."
-        );
-        assert_eq!(question.tip, "");
-        assert_eq!(
-            answers(&question),
-            [
-                (
-                    Pick::Yes,
-                    "Yes, keep recording",
-                    "You and Discord, as before",
-                    ""
-                ),
-                (
-                    Pick::No,
-                    "Pause for this call",
-                    "Nothing is saved until Zoom stops",
-                    ""
-                ),
-            ]
-        );
-        // Answered with a no: then a card says why nothing is saved.
-        let shown = recording_look(Some(&call), None, &["Discord", "Zoom"]);
-        let [warning] = &shown.recording.as_ref().unwrap().warnings[..] else {
-            panic!("one warning");
-        };
-        assert_eq!(warning.about, Concern::Waits);
-        assert!(warning.words.starts_with("Zoom is using the microphone"));
     }
 
     /// The card comes with the question and goes with it.
@@ -969,8 +521,6 @@ mod tests {
                 apps: &[],
                 since: None,
                 asks_when_away: false,
-                records_calls: false,
-                recording: None,
             };
             assert_eq!(shown(&known, |_| unreachable!()).text, text);
         }
