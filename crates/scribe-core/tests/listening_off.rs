@@ -105,7 +105,8 @@ fn older_settings() -> serde_json::Value {
 fn without_listening(settings: &mut serde_json::Value) {
     let ours = |name: &String| {
         let name = name.to_lowercase();
-        name.contains("listening") || name.contains("timeline") || name.contains("lastminutes")
+        let parts = ["listening", "timeline", "lastminutes", "callsask"];
+        parts.iter().any(|part| name.contains(part))
     };
     let all = settings.as_object_mut().unwrap();
     all.retain(|name, _| !ours(name));

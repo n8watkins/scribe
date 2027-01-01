@@ -12,7 +12,7 @@
 use serde::Serialize;
 
 use crate::{
-    ambient::shown::Shown,
+    ambient::{on_calls::Calls, shown::Shown},
     app_state::AppStateSnapshot,
     assistants::Activity,
     audio::{AudioLevelEvent, RecordingErrorEvent, RecordingResult, RecordingSessionInfo},
@@ -134,6 +134,10 @@ pub enum CoreEvent {
     /// `scribe:listening`: what to show of all-day listening now, and `None`
     /// while it is not set up. Only the native shell opens it.
     Listening(Option<Shown>),
+    /// `scribe:calls`: what to show of calls now, whether or not all-day
+    /// listening is set up. Only an app that can record them is told
+    /// (`Host::records_calls`).
+    Calls(Calls),
 }
 
 impl CoreEvent {
@@ -171,6 +175,7 @@ impl CoreEvent {
             Self::AssistantActivity(_) => "scribe:assistant-activity",
             Self::SuggestionsChanged { .. } => "scribe:suggestions-changed",
             Self::Listening(_) => "scribe:listening",
+            Self::Calls(_) => "scribe:calls",
         }
     }
 
@@ -184,7 +189,10 @@ impl CoreEvent {
 mod tests {
     use super::*;
     use crate::{
-        ambient::shown::{Asking, Main, Mark, Question},
+        ambient::{
+            on_calls::{CallAnswer, CallQuestion, Choice, Notice, NoticeKind, Recording},
+            shown::{Asking, Main, Mark, Question},
+        },
         app_state::{AppErrorCode, AppErrorInfo, AppStatus},
         audio::RecordingResultStatus,
         dictation::DictationStatus,
@@ -198,6 +206,7 @@ mod tests {
     };
     use chrono::{DateTime, Utc};
     use serde_json::json;
+    use uuid::Uuid;
 
     fn at() -> DateTime<Utc> {
         "2026-01-02T03:04:05Z".parse().unwrap()
@@ -288,6 +297,7 @@ mod tests {
             CoreEvent::SuggestionsChanged { .. } => 28,
             CoreEvent::LetterKeys(_) => 29,
             CoreEvent::Listening(_) => 30,
+            CoreEvent::Calls(_) => 31,
         }
     }
 
@@ -744,13 +754,74 @@ mod tests {
                     }
                 }),
             ),
+            (
+                CoreEvent::Calls(Calls {
+                    question: Some(CallQuestion {
+                        number: 4,
+                        app: "Zoom".into(),
+                        title: "Call in Zoom. Has everyone agreed to be recorded?".into(),
+                        answers: vec![CallAnswer {
+                            choice: Choice::NotThisCall,
+                            label: "Pause for this call",
+                            saves: "Nothing is saved until it ends".into(),
+                            warning: None,
+                        }],
+                        hint: None,
+                    }),
+                    recording: Some(Recording {
+                        id: Uuid::from_u128(5),
+                        app: "Discord".into(),
+                        since_ms: 1_798_774_320_000,
+                        text: "Recording Discord since 7:32 PM".into(),
+                        saves: "Saving your microphone and Discord's sound.".into(),
+                        paused: false,
+                        notices: vec![Notice {
+                            kind: NoticeKind::ThemSilent,
+                            title: "No sound from Discord".into(),
+                            words: "Nothing has come from it for a minute.".into(),
+                            button: "OK",
+                        }],
+                    }),
+                    problem: None,
+                }),
+                "scribe:calls",
+                json!({
+                    "question": {
+                        "number": 4,
+                        "app": "Zoom",
+                        "title": "Call in Zoom. Has everyone agreed to be recorded?",
+                        "answers": [{
+                            "choice": "notThisCall",
+                            "label": "Pause for this call",
+                            "saves": "Nothing is saved until it ends",
+                            "warning": null
+                        }],
+                        "hint": null
+                    },
+                    "recording": {
+                        "id": "00000000-0000-0000-0000-000000000005",
+                        "app": "Discord",
+                        "sinceMs": 1_798_774_320_000_i64,
+                        "text": "Recording Discord since 7:32 PM",
+                        "saves": "Saving your microphone and Discord's sound.",
+                        "paused": false,
+                        "notices": [{
+                            "kind": "themSilent",
+                            "title": "No sound from Discord",
+                            "words": "Nothing has come from it for a minute.",
+                            "button": "OK"
+                        }]
+                    },
+                    "problem": null
+                }),
+            ),
         ]
     }
 
     #[test]
     fn every_event_keeps_its_name_and_payload() {
         let samples = samples();
-        assert_eq!(samples.len(), 31);
+        assert_eq!(samples.len(), 32);
         for (position, (event, name, json)) in samples.iter().enumerate() {
             assert_eq!(index(event), position, "{name} is out of order");
             assert_eq!(event.name(), *name);
@@ -765,7 +836,7 @@ mod tests {
         let mut names: Vec<_> = samples().iter().map(|(event, _, _)| event.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 31);
+        assert_eq!(names.len(), 32);
     }
 
     /// The settings event carries the settings the windows read, key for key.

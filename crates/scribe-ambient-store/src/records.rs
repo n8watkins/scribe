@@ -251,6 +251,22 @@ impl AmbientStore {
         )
     }
 
+    /// Whether nothing is left to show, keep or erase: no phrase, no call and
+    /// no dictation, and no delete that is not finished. When it listened is
+    /// no such thing.
+    pub fn is_empty(&self) -> Result<bool> {
+        let something: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM segments)
+                 OR EXISTS (SELECT 1 FROM calls)
+                 OR EXISTS (SELECT 1 FROM spans WHERE kind = 'dictation')
+                 OR EXISTS (SELECT 1 FROM doomed_files)
+                 OR EXISTS (SELECT 1 FROM deletions WHERE state <> 'erased')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(!something)
+    }
+
     /// Remembers a file Scribe wrote, and what was sent to make it.
     pub fn add_draft(
         &mut self,

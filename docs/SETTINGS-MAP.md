@@ -179,7 +179,7 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Off by default.
   Only the end of the setup on the Listening page turns it on, after "Everyone I record will know and agree first" was ticked (`Listening::finish_setup`).
   Leaving the setup before its end stores nothing.
-- Off, the engine stays closed: no folder, database, thread or microphone comes from it, and there is no mark, no question, and no change to the tray icon or its menu.
+- Off, and with "Ask to record calls" (`callsAsk`, below) off too, the engine stays closed: no folder, database, thread or microphone comes from it, and there is no mark, no question, and no change to the tray icon or its menu.
   Only the Timeline and Listening pages, the two hotkeys below and their rows on Hotkeys are there.
 - Implications:
   - Listening uses the model that is loaded for dictation. It never loads another one, and it never keeps one loaded longer than "Unload the model after" says.
@@ -264,6 +264,21 @@ Field names are the ones in `AppSettings` (`app/src/backend.ts`, `crates/scribe-
 - Off: listening rests only while the PC is locked, another user is at it, or it sleeps.
   Nothing is asked, and Windows is never asked for the last input.
 - A change works at once, also while a question waits.
+
+### Ask to record calls (`callsAsk`)
+
+- Connects to: the recording of PC calls, which is done by the engine of all-day listening ([`CALLS.md`](CALLS.md)).
+- Off by default, for new and existing installs.
+  It does nothing in an app without the screens for it (`Host::records_calls`), and no app has them yet.
+- It needs no setup of all-day listening, and turning it on turns no listening on.
+- On: when another app has taken the microphone, Scribe asks whether to record that call, every time.
+  Nothing is heard or saved before the yes.
+- On without listening: the engine is open and reads Windows' list of which apps have the microphone, and the state of the PC (locked, asleep).
+  No microphone is open.
+- Off: a call that is being recorded ends at once, and what was recorded stays.
+  With listening on, a call is asked about with its two old answers.
+- The Keep settings above (`listeningKeepDays`, `listeningSavesAudio`) count for calls too, also while this is off and listening is not set up.
+- The microphone of a call is that of all-day listening (`listeningMicId`), which is dictation's unless another was chosen.
 
 ### Delete the Timeline's copy with a History entry (`deleteFromTimelineToo`)
 

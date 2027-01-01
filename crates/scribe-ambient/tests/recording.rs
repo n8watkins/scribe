@@ -147,13 +147,15 @@ fn nothing_is_half_done(world: &World, when: &str) {
 fn it_is_refused_until_the_app_can_do_it() {
     let mut world = a_call_is_asked_about();
     can_record(&world, false);
-    let question = world.engine().question();
     let id = asked(&world);
     let tries = world.room().tries.len();
     assert!(!world.engine().answer(id, Answer::RecordThisCall).unwrap());
     world.say(3.0);
     assert_eq!(world.engine().recording(), None);
-    assert_eq!(world.engine().question(), question);
+    let question = world.engine().question().unwrap();
+    assert_eq!(question.id, id);
+    let others = [Answer::KeepListening, Answer::PauseForThisCall];
+    assert_eq!(question.answers, others);
     assert_eq!(world.engine().status(), CALL);
     assert!(calls(&world).is_empty() && world.call_files() == 0);
     assert!(nothing_is_open(&world));

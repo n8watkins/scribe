@@ -149,6 +149,8 @@ pub(super) struct Scribe {
     pub host: Arc<dyn Host>,
     pub backend: BackendState,
     pub set_up: Arc<AtomicBool>,
+    /// The user wants to be asked about calls, and the app can record them.
+    pub asks_about_calls: Arc<AtomicBool>,
     pub microphone: MakeMicrophone,
     pub voice_detector: MakeDetector,
     pub look: Look,
@@ -234,7 +236,11 @@ impl App for Scribe {
         if let News::StillThere(_) = news {
             log::info!("All-day listening asks whether anybody is still there");
         }
-        if let Some((title, body)) = words_for(&news) {
+        let words = match self.set_up.load(Ordering::SeqCst) {
+            true => words_for(&news),
+            false => words_without_listening(&news),
+        };
+        if let Some((title, body)) = words {
             log::warn!("All-day listening: {news:?}");
             notify(self.host.as_ref(), title, body);
         }
@@ -247,8 +253,10 @@ impl App for Scribe {
         }
     }
 
-    /// Ready for recorded calls, and not asked before `records_calls` says
-    /// yes (docs/CALLS.md).
+    fn records_calls(&self) -> bool {
+        self.asks_about_calls.load(Ordering::SeqCst)
+    }
+
     fn call_app(&self, app: &str) -> CallApp {
         self.pc.call_app(app)
     }
@@ -314,6 +322,34 @@ fn words_for(news: &News) -> Option<(&'static str, &'static str)> {
         ),
         // It is asked, not notified.
         News::Space(Space::Enough) | News::StillThere(_) => return None,
+    })
+}
+
+/// The same while only calls are recorded: nothing is said of a feature the
+/// user never turned on. What goes wrong in a call is shown with the call.
+fn words_without_listening(news: &News) -> Option<(&'static str, &'static str)> {
+    use scribe_ambient::audio::ServiceError;
+    Some(match news {
+        News::Broken(ServiceError::Stuck) => (
+            "Your microphone may still be on",
+            "Something that records calls doesn't answer. Restart Scribe to be sure it's off.",
+        ),
+        News::Space(Space::Low) => (
+            "Your drive is filling up",
+            "Less than 20 GB is free. Scribe saves recorded calls there.",
+        ),
+        News::Space(Space::TextOnly) => (
+            "Your drive is almost full",
+            "Scribe keeps only the text of recorded calls until there is more room.",
+        ),
+        News::Space(Space::Full) => (
+            "Your drive is full",
+            "Scribe can't record calls until you free up some space.",
+        ),
+        News::NotHearing(_)
+        | News::Broken(ServiceError::Gone)
+        | News::Space(Space::Enough)
+        | News::StillThere(_) => return None,
     })
 }
 

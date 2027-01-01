@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use super::{is_set_up, Running};
-use crate::{core::Core, error::CommandError};
+use crate::{core::Core, error::CommandError, settings::AppSettings};
 
 /// An entry of History the Timeline has a copy of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,13 +23,17 @@ pub struct Copied {
 }
 
 /// Which of these entries of History have a copy on the Timeline; none while
-/// all-day listening is not set up. An error when that can't be read right
-/// now. Blocks.
+/// neither all-day listening nor asking about calls was ever turned on. An
+/// error when that can't be read right now. Blocks.
 pub fn copies(core: &Core, ids: &[String]) -> Result<Vec<Copied>, CommandError> {
-    if ids.is_empty() || !is_set_up(&core.backend().db()?.get_settings()?) {
+    if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let copies = engine(core)?.copies_of(ids).map_err(failed)?;
+    let settings = core.backend().db()?.get_settings()?;
+    let Some(engine) = engine(core, &settings)? else {
+        return Ok(Vec::new());
+    };
+    let copies = engine.copies_of(ids).map_err(failed)?;
     Ok(copies
         .into_iter()
         .map(|copy| Copied {
@@ -45,27 +49,32 @@ pub fn copies(core: &Core, ids: &[String]) -> Result<Vec<Copied>, CommandError> 
 /// there takes nothing here. After an error every copy is still there.
 /// Blocks.
 pub fn erase_copies(core: &Core, ids: &[String]) -> Result<usize, CommandError> {
-    let gone = {
+    let (gone, settings) = {
         let db = core.backend().db()?;
-        if !is_set_up(&db.get_settings()?) {
-            return Ok(0);
-        }
         let mut gone = Vec::new();
         for id in ids {
             if db.get_transcript_by_id(id)?.is_none() {
                 gone.push(id.clone());
             }
         }
-        gone
+        (gone, db.get_settings()?)
     };
     if gone.is_empty() {
         return Ok(0);
     }
-    engine(core)?.erase_copies_of(&gone).map_err(failed)
+    match engine(core, &settings)? {
+        Some(engine) => engine.erase_copies_of(&gone).map_err(failed),
+        None => Ok(0),
+    }
 }
 
-fn engine(core: &Core) -> Result<Arc<Running>, CommandError> {
-    core.listening().engine().ok_or_else(|| {
+/// The engine, or `None` when there is nothing it could have a copy of.
+fn engine(core: &Core, settings: &AppSettings) -> Result<Option<Arc<Running>>, CommandError> {
+    let listening = core.listening();
+    if !is_set_up(settings) && !listening.may_have_calls(core) {
+        return Ok(None);
+    }
+    listening.engine().map(Some).ok_or_else(|| {
         CommandError::new(
             "listening_not_open",
             "The Timeline is not open. Try again in a moment.",

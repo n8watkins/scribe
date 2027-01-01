@@ -506,7 +506,7 @@ fn every_ending_is_reported_in_order() {
     let bench = Bench::new();
     let core = bench.core();
     let backend = core.backend();
-    let reports = backend.reports().connect();
+    let (_, reports) = backend.reports().connect();
     let scribe = scribe(&bench);
     // What the reports since the last call say, all of them of `session`.
     let told = |session: &str| {
@@ -623,9 +623,10 @@ fn scribe(bench: &Bench) -> Scribe {
         host: bench.core().host().clone(),
         backend: bench.core().backend().clone(),
         set_up: Arc::new(AtomicBool::new(true)),
+        asks_about_calls: Arc::default(),
         microphone: devices.microphone,
         voice_detector: Box::new(|| Box::new(ByLoudness)),
-        look: watch::look(true).0,
+        look: watch::look(true, false).0,
         pc: devices.pc,
         keep: Arc::new(Mutex::new(app::keep(&AppSettings::default()))),
     }
@@ -648,7 +649,7 @@ fn the_pc_says_which_process_a_call_app_is() {
 fn the_name_of_a_recording_finds_it_after_a_crash() {
     let bench = Bench::new();
     let backend = bench.core().backend();
-    let reports = backend.reports().connect();
+    let (_, reports) = backend.reports().connect();
     let began = || {
         let mut names = reports.try_iter().filter_map(|report| match report {
             Report::Began { session, .. } => Some(session),
